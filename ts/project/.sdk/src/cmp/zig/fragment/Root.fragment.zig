@@ -76,6 +76,7 @@ pub const AuditFeature = @import("feature/audit.zig").AuditFeature;
 pub const ClienttrackFeature = @import("feature/clienttrack.zig").ClienttrackFeature;
 pub const RbacFeature = @import("feature/rbac.zig").RbacFeature;
 pub const CostFeature = @import("feature/cost.zig").CostFeature;
+pub const transfer = @import("core/transfer.zig");
 // GATED features (model/feature/<name>.aontu `needs:`), exported ONLY when the
 // model activates them: their source reaches a named build module (the
 // vendored sekreto for `secrets`) that build.zig declares under the same

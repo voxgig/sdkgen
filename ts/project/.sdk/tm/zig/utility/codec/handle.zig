@@ -135,8 +135,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
 
         // What the server said of the last completed transfer of this slot.
         pub fn info(self: Self) ?control_mod.TransferInfo {
-            const ext = self.featureExt() orelse return null;
-            return ext.info(ext.ptr, @intFromPtr(self.entity), self.slot);
+            return self.entity.binary_info.get(self.slot);
         }
 
         fn reader(self: Self, what: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {
@@ -170,7 +169,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
             const run = h.A().create(Run) catch unreachable;
             run.* = .{ .entity = self.entity, .op = (if (read) def.read else def.write) orelse "update" };
             return .{
-                .entity = @intFromPtr(self.entity),
+                .infos = &self.entity.binary_info,
                 .entity_name = self.entity.name,
                 .slot = self.slot,
                 .direction = way,

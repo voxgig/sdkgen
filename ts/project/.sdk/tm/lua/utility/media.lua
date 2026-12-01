@@ -164,12 +164,28 @@ function M.media_headers(point, headers)
   return headers
 end
 
--- A string, of bytes or text, sent as it is.
-function M.raw_body(values)
+-- A string, of bytes or text, sent as it is. A caller's bare stream is read
+-- into memory within `max` bytes, and answers nil past them, read no further.
+function M.raw_body(values, max)
   if type(values) ~= "table" then
     return nil
   end
-  return values[M.RAW_BODY]
+  local raw = values[M.RAW_BODY]
+  if type(raw) ~= "function" or max == nil then
+    return raw
+  end
+  local parts, size = {}, 0
+  while true do
+    local chunk = raw()
+    if chunk == nil then
+      return table.concat(parts)
+    end
+    size = size + #chunk
+    if max < size then
+      return nil
+    end
+    parts[#parts + 1] = chunk
+  end
 end
 
 return M

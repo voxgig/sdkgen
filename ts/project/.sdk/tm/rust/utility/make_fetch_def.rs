@@ -70,6 +70,28 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
         }
         setp(&fetchdef, "headers", headers);
         setp(&fetchdef, "body", plan.to_value());
+        // A fresh body for another attempt, only where every source can be
+        // read again. Values hold no reader, so it answers the body read
+        // whole, which only a supplied fetch needs.
+        if plan.replayable() {
+            let weak = Rc::downgrade(ctx);
+            let again = plan.clone();
+            setp(&fetchdef, "reopen", crate::core::helpers::vfn(move |_| {
+                use std::io::Read;
+                let ctx = match weak.upgrade() {
+                    Some(c) => c,
+                    None => return Value::Noval,
+                };
+                let mut bytes = Vec::new();
+                match again.open(&ctx).read_to_end(&mut bytes) {
+                    Ok(_) => match String::from_utf8(bytes) {
+                        Ok(text) => Value::str(text),
+                        Err(e) => crate::utility::media::bytes_value(e.as_bytes()),
+                    },
+                    Err(_) => Value::Noval,
+                }
+            }));
+        }
         return Ok(fetchdef);
     }
 

@@ -132,12 +132,23 @@ fn inside(dir: []const u8, name: []const u8) Res([]const u8) {
     return .{ .ok = Path.join(h.A(), &.{ dir, name }) catch name };
 }
 
+// The base inside a partial's name is cut so the whole fits a file system's
+// name limit, never inside a UTF-8 sequence.
+const PART_BASE_MAX: usize = 232;
+
+fn partBase(base: []const u8) []const u8 {
+    if (base.len <= PART_BASE_MAX) return base;
+    var end: usize = PART_BASE_MAX;
+    while (0 < end and 0x80 == (base[end] & 0xC0)) end -= 1;
+    return base[0..end];
+}
+
 fn partName(file: []const u8) []const u8 {
     var bytes: [8]u8 = undefined;
     h.IO().randomSecure(&bytes) catch @panic("no source of random bytes for a partial file name");
     const hex = std.fmt.bytesToHex(bytes, .lower);
     const dir = Path.dirname(file) orelse ".";
-    const name = std.fmt.allocPrint(h.A(), ".{s}.{s}.part", .{ Path.basename(file), &hex }) catch "";
+    const name = std.fmt.allocPrint(h.A(), ".{s}.{s}.part", .{ partBase(Path.basename(file)), &hex }) catch "";
     return Path.join(h.A(), &.{ dir, name }) catch name;
 }
 

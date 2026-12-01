@@ -297,8 +297,6 @@ const Expect = struct {
     digest: ?Offered,
 };
 
-const InfoEntry = struct { entity: usize, slot: []const u8, info: TransferInfo };
-
 const TickState = struct {
     progress: ?control.ProgressFn,
     last: ?i64 = null,
@@ -338,7 +336,7 @@ const Verified = struct {
         if (0 == self.rest.len) {
             switch (h.call_vfn(self.stream, h.vnull())) {
                 .string => |s| self.rest = s,
-                else => return .{ .err = mk("response_body_read", "response: body could not be read") },
+                else => return .{ .err = self.transfer.lapse orelse mk("response_body_read", "response: body could not be read") },
             }
         }
         const n = @min(self.rest.len, buf.len);
@@ -408,7 +406,6 @@ const ReadJob = struct {
 pub const Core = struct {
     options: Value = .{ .null = {} },
     plugins: Plugins = .{},
-    infos: std.ArrayList(InfoEntry) = .empty,
     ext: binary.BinaryExt = undefined,
 
     fn allows(self: *Core, way: []const u8) bool {
@@ -430,15 +427,9 @@ pub const Core = struct {
         return t;
     }
 
-    fn record(self: *Core, call: BinaryCall, t: *Transfer) void {
+    fn record(_: *Core, call: BinaryCall, t: *Transfer) void {
         const info = t.info orelse return;
-        for (self.infos.items) |*e| {
-            if (e.entity == call.entity and std.mem.eql(u8, e.slot, call.slot)) {
-                e.info = info;
-                return;
-            }
-        }
-        self.infos.append(h.A(), .{ .entity = call.entity, .slot = call.slot, .info = info }) catch {};
+        call.infos.put(h.A(), call.slot, info) catch {};
     }
 
     fn finish(self: *Core, call: BinaryCall, t: *Transfer) void {
@@ -651,7 +642,6 @@ pub const Core = struct {
             .save = extSave,
             .saveInto = extSaveInto,
             .put = extPut,
-            .info = extInfo,
         };
     }
 };
@@ -839,13 +829,6 @@ fn extPut(p: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ct
         t.count = t.total orelse 0;
     }
     core.finish(call, t);
-    return null;
-}
-
-fn extInfo(p: *anyopaque, entity: usize, slot: []const u8) ?TransferInfo {
-    for (core_of(p).infos.items) |e| {
-        if (e.entity == entity and std.mem.eql(u8, e.slot, slot)) return e.info;
-    }
     return null;
 }
 

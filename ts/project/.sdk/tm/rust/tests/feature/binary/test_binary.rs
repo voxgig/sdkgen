@@ -444,6 +444,30 @@ fn short_client(net: &Net) -> codec_entities::Client {
     client
 }
 
+// A supplied transport that keeps each fetch definition it is handed and
+// answers an upload's record.
+fn recording() -> (Value, Rc<RefCell<Vec<Value>>>) {
+    let defs: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = defs.clone();
+    let fetch = RUSTCRATE::core::helpers::vfn(move |args| {
+        let def = RUSTCRATE::utility::voxgigstruct::get_elem(args, &Value::Num(1.0), Value::Noval);
+        // Opened while the call is in flight, as a transport would.
+        let reopen = getp(&def, "reopen");
+        if !reopen.is_noval() {
+            setp(&def, "reopened", RUSTCRATE::core::helpers::call_vfn(&reopen, &Value::Noval));
+        }
+        seen.borrow_mut().push(def);
+        jo(vec![
+            ("status", Value::Num(200.0)),
+            ("statusText", Value::str("OK")),
+            ("headers", jo(vec![("content-type", Value::str("application/json"))])),
+            ("json", RUSTCRATE::core::helpers::json_thunk(jo(vec![("id", Value::str("p1"))]))),
+            ("body", Value::str("{\"id\":\"p1\"}")),
+        ])
+    });
+    (fetch, defs)
+}
+
 type Case = (String, Box<dyn Fn(&Net) -> R>);
 
 fn ctrl_progress(seen: Rc<RefCell<Vec<Progress>>>) -> BinaryCtrl {
@@ -641,6 +665,29 @@ fn read_cases(s: &Slot) -> Vec<Case> {
     }
 
     if has("fs") {
+        for (label, base) in [
+            ("ASCII", format!("{}.bin", "n".repeat(251))),
+            ("multi-byte", "\u{00e9}".repeat(127) + "x"),
+        ] {
+            let (sl, u) = (s.clone(), url.clone());
+            let name = format!("a destination name of 255 bytes ({}) saves, and leaves no partial file", label);
+            let named = name.clone();
+            add(&name, Box::new(move |net| {
+                assert_eq!(base.len(), 255);
+                let dir = tmpdir();
+                let path = dir.join(&base);
+                // A file system with a shorter name limit cannot hold the case.
+                if std::fs::write(&path, b"").and_then(|_| std::fs::remove_file(&path)).is_err() {
+                    println!("binary: skip {}: the temporary directory holds no 255-byte name", named);
+                    return Ok(());
+                }
+                let h = handle(&client(net, Value::Noval, Value::Noval), &sl);
+                check(h.save(&path.to_string_lossy(), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "resolves to the entity")?;
+                eq(std::fs::read(&path).unwrap(), file(&u), "content")?;
+                eq(listing(&dir), vec![base.clone()], "listing")
+            }));
+        }
+
         let (sl, u) = (s.clone(), url.clone());
         add("save() writes the file whole, owner-only, and never over one", Box::new(move |net| {
             let dir = tmpdir();
@@ -699,6 +746,20 @@ fn read_cases(s: &Slot) -> Vec<Case> {
             let dir = tmpdir();
             let h = handle(&client(net, o(vec![("maxBytes", n(100))]), Value::Noval), &sl);
             eq(code(h.save(&dir.join("x.bin").to_string_lossy(), Value::Noval, BinaryCtrl::default())), "binary_too_large".into(), "refused")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        let sl = s.clone();
+        add("a progress callback that panics is not caught, and leaves no partial file", Box::new(move |net| {
+            let dir = tmpdir();
+            let ctrl = BinaryCtrl {
+                progress: Some(Rc::new(|_p: &Progress| panic!("the progress callback broke"))),
+                ..Default::default()
+            };
+            let h = handle(&client(net, Value::Noval, Value::Noval), &sl);
+            let target = dir.join("x.bin").to_string_lossy().to_string();
+            let unwound = catch_unwind(AssertUnwindSafe(|| h.save(&target, Value::Noval, ctrl)));
+            check(unwound.is_err(), "the panic reached the caller")?;
             eq(listing(&dir), Vec::<String>::new(), "listing")
         }));
 
@@ -837,6 +898,21 @@ fn write_cases(s: &Slot) -> Vec<Case> {
             eq(last, Some(c.len() as u64), "progress")
         }));
 
+        let (sl, c) = (s.clone(), content.clone());
+        add("a file upload is marked a transfer, with a reopen for another attempt", Box::new(move |net| {
+            let path = tmpdir().join("again.bin");
+            std::fs::write(&path, &c).unwrap();
+            let (fetch, defs) = recording();
+            let cl = client(net, Value::Noval, jo(vec![("system", jo(vec![("fetch", fetch)]))]));
+            let h = handle(&cl, &sl);
+            let src = cl.binary().path(&path.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+            h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let def = defs.borrow().first().cloned().ok_or("no request")?;
+            eq(get_str(&getp(&def, "transfer"), "direction").as_deref(), Some("write"), "direction")?;
+            check(!getp(&def, "reopen").is_noval(), "no reopen")?;
+            eq(RUSTCRATE::utility::media::body_bytes(&getp(&def, "reopened")), Some(c.clone()), "reopen()")
+        }));
+
         let (sl, c, lb) = (s.clone(), content.clone(), lab.clone());
         add("a failed upload of a file carries neither its bytes nor its path", Box::new(move |net| {
             let dir = tmpdir();
@@ -868,6 +944,51 @@ fn write_cases(s: &Slot) -> Vec<Case> {
             eq(net.arrivals()[0].body.clone(), c.clone(), "body")?;
             eq(code(h.put(src, Value::Noval, BinaryCtrl::default())), "binary_source_spent".into(), "spent")?;
             eq(net.arrivals().len(), 1, "a spent source is refused before any request")
+        }));
+
+        let (sl, c) = (s.clone(), content.clone());
+        add("a streamed upload is marked a transfer, with no reopen", Box::new(move |net| {
+            let (fetch, defs) = recording();
+            let cl = client(net, Value::Noval, jo(vec![("system", jo(vec![("fetch", fetch)]))]));
+            let h = handle(&cl, &sl);
+            let src = cl.binary().stream(std::io::Cursor::new(c.clone()), None, None, None).map_err(|e| e.msg)?;
+            h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let def = defs.borrow().first().cloned().ok_or("no request")?;
+            eq(get_str(&getp(&def, "transfer"), "direction").as_deref(), Some("write"), "direction")?;
+            eq(get_str(&getp(&def, "transfer"), "slot").as_deref(), Some(sl.slot.as_str()), "slot")?;
+            check(getp(&def, "reopen").is_noval(), "a stream has no reopen")
+        }));
+
+        let sl = s.clone();
+        add("a stream source past maxBuffer still moves, unbuffered", Box::new(move |net| {
+            let cl = client(net, Value::Noval, o(vec![("maxBuffer", n(1024))]));
+            let h = handle(&cl, &sl);
+            let body: Vec<u8> = (0..64u8).flat_map(|i| vec![i; 512]).collect();
+            let src = cl.binary().stream(std::io::Cursor::new(body), None, None, None).map_err(|e| e.msg)?;
+            h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let got = net.arrivals()[0].body.clone();
+            eq((got.len(), got.last().copied()), (64 * 512, Some(63)), "arrived")
+        }));
+
+        let sl = s.clone();
+        add("a source that fails mid-send under its transfer limits reports its own error", Box::new(move |net| {
+            struct Broken(usize);
+            impl Read for Broken {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    if 65536 <= self.0 {
+                        return Err(std::io::Error::other("the source broke mid-send"));
+                    }
+                    let n = buf.len().min(65536 - self.0);
+                    buf[..n].fill(7);
+                    self.0 += n;
+                    Ok(n)
+                }
+            }
+            let cl = client(net, o(vec![("idle", n(5000)), ("connect", n(5000))]), Value::Noval);
+            let h = handle(&cl, &sl);
+            let src = cl.binary().stream(Broken(0), None, None, None).map_err(|e| e.msg)?;
+            let err = h.put(src, Value::Noval, BinaryCtrl::default()).err().ok_or("not refused")?;
+            check(err.msg.contains("the source broke mid-send"), &err.msg)
         }));
     } else {
         add("binary.stream() names the stream plugin", Box::new(move |net| {
@@ -914,9 +1035,24 @@ fn multipart_cases(s: &Slot) -> Vec<Case> {
     }) as Box<dyn Fn(&Net) -> R>)]
 }
 
+// An SDK built with every feature need not declare a binary slot. libtest
+// has no runtime skip, so each test returns early and the suite says so once;
+// the binary lane requires the `ran` line, so a skip there still fails it.
+fn no_slot(found: &Found) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let none = found.read.is_empty() && found.write.is_empty() && found.multipart.is_empty();
+    if none {
+        SAID.call_once(|| println!("binary: skipped, this SDK declares no binary slot"));
+    }
+    none
+}
+
 #[test]
 fn binary_slots_move_through_the_feature() {
     let found = slots();
+    if no_slot(&found) {
+        return;
+    }
     let mut cases: Vec<Case> = Vec::new();
     for s in &found.read {
         cases.extend(read_cases(s));
@@ -975,4 +1111,198 @@ fn a_server_file_name_and_a_digest_field() {
     assert_eq!(offered_digest("md5=:AAA=:, sha-256=:BBB=:"), Some(("sha-256".to_string(), "BBB=".to_string())));
     assert_eq!(offered_digest("sha-256=:A=:,sha-512=:B=:").map(|d| d.0), Some("sha-512".to_string()));
     assert_eq!(offered_digest("md5=:AAA=:"), None);
+}
+
+
+// The same handle in test mode, against the test feature's byte store: no
+// listener, every slot seeded or written through the feature itself.
+const STORE: usize = 1000;
+
+fn seeded(s: &Slot) -> Vec<u8> {
+    (0..STORE).map(|i| ((i * 13 + s.slot.len()) & 255) as u8).collect()
+}
+
+fn offline(s: &Slot, digest: Option<&str>) -> codec_entities::Client {
+    offline_seeded(s, digest, true)
+}
+
+fn offline_seeded(s: &Slot, digest: Option<&str>, typed: bool) -> codec_entities::Client {
+    let media = get_str(&getp(&s.point, "response"), "media")
+        .or_else(|| get_str(&getp(&s.point, "body"), "media"))
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    let data = Value::list(seeded(s).into_iter().map(|b| Value::Num(b as f64)).collect());
+    let seed = if typed { jo(vec![("data", data), ("type", Value::str(media))]) } else { data };
+    if let Some(d) = digest {
+        setp(&seed, "digest", Value::str(d));
+    }
+    let key = if s.slot.is_empty() { "$body" } else { s.slot.as_str() };
+    let testopts = jo(vec![
+        ("entity", jo(vec![(s.entity.as_str(), jo(vec![("p1", params(&s.point))]))])),
+        ("binary", jo(vec![(s.entity.as_str(), jo(vec![("p1", jo(vec![(key, seed)]))]))])),
+    ]);
+    RUSTCRATE::test_sdk(testopts, jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))]))
+}
+
+type StoreCase = (String, Box<dyn Fn() -> R>);
+
+fn store_cases(found: &Found) -> Vec<StoreCase> {
+    let mut out: Vec<StoreCase> = Vec::new();
+    let mut add = |s: &Slot, name: &str, run: Box<dyn Fn() -> R>| {
+        out.push((format!("{}:{}: {}", s.entity, if s.slot.is_empty() { "(unnamed)" } else { &s.slot }, name), run))
+    };
+    for s in &found.read {
+        let sl = s.clone();
+        add(s, "bytes() reads the seeded slot, verified where it can be", Box::new(move || {
+            let h = handle(&offline(&sl, None), &sl);
+            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "bytes")?;
+            let info = h.info().ok_or("no info")?;
+            eq(info.size, Some(STORE as u64), "size")?;
+            eq(info.etag.as_ref().map(|e| e.len()), Some(34), "etag")?;
+            eq(info.digest.map(|d| d.verified), Some(has("digest")), "verified")
+        }));
+        let sl = s.clone();
+        add(s, "a slot seeded with no type is answered as the point declares", Box::new(move || {
+            let h = handle(&offline_seeded(&sl, None, false), &sl);
+            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "bytes")
+        }));
+        let sl = s.clone();
+        add(s, "bytes() reads a range of each form", Box::new(move || {
+            let h = handle(&offline(&sl, None), &sl);
+            eq(h.bytes(span(10.0, 5.0), BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl)[10..15].to_vec(), "span")?;
+            let r = h.info().and_then(|i| i.range).ok_or("no range")?;
+            eq((r.start, r.end, r.total), (10, 14, Some(STORE as u64)), "info range")?;
+            let last = h.bytes(o(vec![("range", o(vec![("last", n(4))]))]), BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(last, seeded(&sl)[STORE - 4..].to_vec(), "last")
+        }));
+        let sl = s.clone();
+        add(s, "ifMatch reads the version named, and refuses another", Box::new(move || {
+            let h = handle(&offline(&sl, None), &sl);
+            h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let etag = h.info().and_then(|i| i.etag).ok_or("no etag")?;
+            eq(h.bytes(o(vec![("ifMatch", Value::str(etag))]), BinaryCtrl::default()).map_err(|e| e.msg)?, seeded(&sl), "named")?;
+            let err = h.bytes(o(vec![("ifMatch", Value::str("\"other\""))]), BinaryCtrl::default()).err().ok_or("not refused")?;
+            eq(err.status, 412, "status")
+        }));
+        let sl = s.clone();
+        add(s, "a seeded digest that does not match fails closed", Box::new(move || {
+            let wrong = sha("sha-256", b"not the content");
+            let h = handle(&offline(&sl, Some(&wrong)), &sl);
+            if has("digest") {
+                eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_digest_mismatch".into(), "refused")
+            } else {
+                h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(false), "verified")
+            }
+        }));
+        if has("stream") {
+            let sl = s.clone();
+            add(s, "stream() and pipe() read the slot", Box::new(move || {
+                let h = handle(&offline(&sl, None), &sl);
+                let mut got = Vec::new();
+                h.stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?
+                    .read_to_end(&mut got).map_err(|e| e.to_string())?;
+                eq(got, seeded(&sl), "stream")?;
+                let mut piped: Vec<u8> = Vec::new();
+                h.pipe(Sink::Writer(&mut piped), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(piped, seeded(&sl), "pipe")
+            }));
+        }
+        if has("fs") {
+            let sl = s.clone();
+            add(s, "save() writes the slot to a file", Box::new(move || {
+                let h = handle(&offline(&sl, None), &sl);
+                let file = tmpdir().join("saved.bin");
+                check(h.save(&file.to_string_lossy(), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "resolves to the entity")?;
+                eq(std::fs::read(&file).unwrap(), seeded(&sl), "file")
+            }));
+        }
+    }
+    for s in &found.write {
+        let read = match found.read.iter().find(|r| r.entity == s.entity && r.slot == s.slot) {
+            Some(r) => r.clone(),
+            None => continue,
+        };
+        let mut content = b"stored\x00\xff".to_vec();
+        content.extend_from_slice(s.slot.as_bytes());
+        let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
+        add(s, "put() stores what bytes() then reads, under its conditions", Box::new(move || {
+            let cl = offline(&rd, None);
+            let h = handle(&cl, &sl);
+            h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            let before = h.info().and_then(|i| i.etag).ok_or("no etag")?;
+            let src = || cl.binary().bytes(c.clone(), None, None);
+            eq(h.put(src(), o(vec![("ifMatch", Value::str("\"other\""))]), BinaryCtrl::default()).err().map(|e| e.status), Some(412), "ifMatch")?;
+            eq(h.put(src(), o(vec![("ifNoneMatch", Value::str("*"))]), BinaryCtrl::default()).err().map(|e| e.status), Some(412), "ifNoneMatch")?;
+            h.put(src(), o(vec![("ifMatch", Value::str(before.clone()))]), BinaryCtrl::default()).map_err(|e| e.msg)?;
+            check(h.info().and_then(|i| i.etag) != Some(before), "the stored version did not change")?;
+            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, c.clone(), "read back")
+        }));
+        if has("digest") {
+            let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
+            add(s, "put() with a digest is checked by the store", Box::new(move || {
+                let cl = offline(&rd, None);
+                let h = handle(&cl, &sl);
+                h.put(cl.binary().bytes(c.clone(), None, None), o(vec![("digest", Value::str("sha-256"))]), BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, c.clone(), "read back")
+            }));
+        }
+        if has("stream") {
+            let (sl, rd, c) = (s.clone(), read.clone(), content.clone());
+            add(s, "put() of a stream source stores it whole", Box::new(move || {
+                let cl = offline(&rd, None);
+                let h = handle(&cl, &sl);
+                let (a, b) = c.split_at(3);
+                let src = cl.binary().stream(std::io::Cursor::new(a.to_vec()).chain(std::io::Cursor::new(b.to_vec())), None, None, None).map_err(|e| e.msg)?;
+                h.put(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, c.clone(), "read back")
+            }));
+        }
+    }
+    out
+}
+
+#[test]
+fn binary_slots_move_through_the_store() {
+    let found = slots();
+    if no_slot(&found) {
+        return;
+    }
+    let cases = store_cases(&found);
+    assert!(!cases.is_empty(), "no binary slot was found");
+    let mut failed = 0;
+    for (name, run) in &cases {
+        match catch_unwind(AssertUnwindSafe(|| run())) {
+            Ok(Ok(())) => println!("binary: ok {}", name),
+            Ok(Err(why)) => {
+                failed += 1;
+                println!("binary: FAILED {}: {}", name, why);
+            }
+            Err(_) => {
+                failed += 1;
+                println!("binary: FAILED {}: panicked", name);
+            }
+        }
+    }
+    println!("binary: store ran {} case(s), {} failed", cases.len(), failed);
+    assert_eq!(0, failed, "store cases failed");
+}
+
+#[test]
+fn an_entity_keeps_its_own_transfer_info() {
+    // What info() answers lives on the entity: a second instance of the same
+    // record has none of the first's, and the first keeps its own however
+    // many others come and go.
+    let found = slots();
+    let s = match found.read.first() {
+        Some(s) => s.clone(),
+        None => return,
+    };
+    let cl = offline(&s, None);
+    let first = handle(&cl, &s);
+    first.bytes(Value::Noval, BinaryCtrl::default()).expect("a read");
+    for _ in 0..64 {
+        let other = handle(&cl, &s);
+        assert!(other.info().is_none(), "a new entity inherited another's info");
+    }
+    assert_eq!(first.info().and_then(|i| i.size), Some(STORE as u64));
 }

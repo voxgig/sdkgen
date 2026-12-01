@@ -77,6 +77,7 @@ pub fn make_error_util(
         }
         text == crate::utility::clean::clean_str(ctx, &text)
     });
+    sdk_err.timeout = err.timeout.clone();
 
     ctrl.borrow_mut().err = Some(sdk_err.clone());
 

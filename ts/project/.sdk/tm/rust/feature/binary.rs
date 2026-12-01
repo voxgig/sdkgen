@@ -7,7 +7,6 @@
 pub mod plugin;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::io::Read;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -271,7 +270,6 @@ impl BinaryFeature {
             core: Rc::new(BinaryCore {
                 options: RefCell::new(Value::Noval),
                 plugins: plugin::plugins(),
-                info: RefCell::new(HashMap::new()),
             }),
         }
     }
@@ -416,7 +414,6 @@ struct Expect {
 pub struct BinaryCore {
     options: RefCell<Value>,
     plugins: Plugins,
-    info: RefCell<HashMap<(usize, String), TransferInfo>>,
 }
 
 impl BinaryCore {
@@ -509,7 +506,7 @@ impl BinaryCore {
 
     fn record(&self, call: &BinaryCall, transfer: &Rc<RefCell<Transfer>>) {
         if let Some(info) = transfer.borrow().info.clone() {
-            self.info.borrow_mut().insert((call.entity, call.slot.clone()), info);
+            call.infos.borrow_mut().insert(call.slot.clone(), info);
         }
     }
 
@@ -1005,9 +1002,6 @@ impl BinaryExt for BinaryCore {
         Ok(())
     }
 
-    fn info(&self, entity: usize, slot: &str) -> Option<TransferInfo> {
-        self.info.borrow().get(&(entity, slot.to_string())).cloned()
-    }
 }
 
 impl BinaryCore {

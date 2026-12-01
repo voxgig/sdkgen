@@ -258,6 +258,12 @@ sub _source_at {
   return undef;
 }
 
+# The dotted path of the first source in a value, or undef.
+sub source_in {
+  my ($value) = @_;
+  return _source_at($value, '', 0, {});
+}
+
 # The data keys whose values are file content: a multipart or form body's
 # binary fields, and the whole of a raw body.
 sub binary_names {

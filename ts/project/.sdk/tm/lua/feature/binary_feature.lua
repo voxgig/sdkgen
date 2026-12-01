@@ -353,7 +353,8 @@ function BinaryFeature:_transfer(call, opts, ctrl)
     local t = now()
     if type(progress) == "function" and (final == true or PROGRESS_INTERVAL <= t - last) then
       last = t
-      progress({
+      -- A callback that errors is the caller's own; cancelling is the signal's job.
+      pcall(progress, {
         slot = transfer.slot, direction = transfer.direction, count = transfer.count,
         total = transfer.total, attempt = transfer.attempt, restarted = 1 < transfer.attempt,
       })

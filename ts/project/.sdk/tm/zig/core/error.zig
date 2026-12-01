@@ -18,6 +18,10 @@ pub const ProjectNameError = struct {
     spec: Value = .{ .null = {} },
     // The HTTP status, -1 when there was no response.
     status: i64 = -1,
+    // A file transfer's lapsed limit: `{ kind, ms }`.
+    timeout: Value = .{ .null = {} },
+    // What a refused retry failed with, as a record.
+    cause: Value = .{ .null = {} },
 
     // Heap-allocate a fresh error on the SDK arena (so it can be pointed at
     // from ctx.pending_err / ctrl.err and outlive the call frame).
@@ -39,6 +43,7 @@ pub const ProjectNameError = struct {
         out.object.put("status", .{ .integer = self.status }) catch {};
         out.object.put("result", self.result) catch {};
         out.object.put("spec", self.spec) catch {};
+        if (self.timeout != .null) out.object.put("timeout", self.timeout) catch {};
         return vs.jsonifyCompact(mem.a(), out) catch "{}";
     }
 

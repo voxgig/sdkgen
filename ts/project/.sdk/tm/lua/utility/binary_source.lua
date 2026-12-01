@@ -259,6 +259,11 @@ local function source_at(value, path, depth, seen)
 end
 
 
+function M.source_in(value)
+  return source_at(value, "", 0, {})
+end
+
+
 -- The data keys whose values are file content: a multipart or form body's
 -- binary fields, and the whole of a raw body.
 function M.binary_names(point)

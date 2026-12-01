@@ -1,9 +1,11 @@
 // Every binary slot this SDK has, moved through the binary feature. This
-// target ships no transport, so the listener is a system.fetch: it reads an
-// upload's body function to its end, honours ranges and validators, serves
-// digests and a file name, answers a body as a function of chunks, and
-// misbehaves when a case asks it to. The slots come from the client's own
-// config; the entities from the generated table beside this file.
+// target ships no transport, and a supplied fetch decides redirects for
+// itself, so there is no rule for other origins here to drive; the listener
+// is a system.fetch: it reads an upload's body function to its end, honours
+// ranges and validators, serves digests and a file name, answers a body as a
+// function of chunks, and misbehaves or stalls when a case asks it to. The
+// slots come from the client's own config; the entities from the generated
+// table beside this file.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -137,6 +139,33 @@ const Chunks = struct {
     }
 };
 
+fn sleepMs(ms: i64) void {
+    h.sleep_ms(ms);
+}
+
+var last_def: Value = .{ .null = {} };
+var found_writes: []const Slot = &.{};
+
+// A body that stalls before its first byte, after `abc`, or trickles a byte
+// at a time.
+const Slow = struct {
+    kind: []const u8,
+    n: usize = 0,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Slow = @ptrCast(@alignCast(p));
+        self.n += 1;
+        if (eql(self.kind, "trickle")) {
+            if (8 < self.n) return h.vstr("");
+            sleepMs(25);
+            return h.vstr("x");
+        }
+        if (eql(self.kind, "stall-body") and 1 == self.n) return h.vstr("abc");
+        sleepMs(300);
+        return h.vstr("");
+    }
+};
+
 fn chunks(data: []const u8, fail_at: ?usize) Value {
     const c = A().create(Chunks) catch unreachable;
     c.* = .{ .data = data, .fail_at = fail_at };
@@ -173,8 +202,20 @@ fn fetchCall(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
     const url = pathOf(if (first == .string) first.string else "");
     const fetchdef = h.get_elem(arg, h.vnum(1), h.vnull());
     fetches += 1;
+    last_def = fetchdef;
     const method = h.get_str(fetchdef, "method") orelse "GET";
     const headers = h.getp(fetchdef, "headers");
+
+    // The limit listener of the brief, in memory: a fetch answers when it
+    // returns, and a stall is time spent before it does.
+    if (eql(fault, "stall-upload")) {
+        const b = h.getp(fetchdef, "body");
+        _ = h.call_vfn(b, h.vnull());
+        sleepMs(300);
+        _ = h.call_vfn(b, h.vnull());
+        return h.jo(&.{.{ "__err__", h.vstr("the upload was not read") }});
+    }
+    if (eql(fault, "silent")) sleepMs(300);
 
     var body: std.ArrayList(u8) = .empty;
     const given = h.getp(fetchdef, "body");
@@ -260,6 +301,13 @@ fn fetchCall(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
     }
     if (eql(fault, "chunked")) {
         h.setp(out, "stream", chunks(served, null));
+        return out;
+    }
+    if (eql(fault, "stall-headers") or eql(fault, "stall-body") or eql(fault, "trickle")) {
+        _ = out_headers.object.fetchOrderedRemove("repr-digest");
+        const sl = h.A().create(Slow) catch unreachable;
+        sl.* = .{ .kind = fault };
+        h.setp(out, "stream", h.callable(@ptrCast(sl), Slow.call));
         return out;
     }
     h.setp(out_headers, "content-length", h.vstr(fmt("{d}", .{served.len})));
@@ -566,6 +614,8 @@ const Which = enum {
     stream_inactive,
     save,
     save_link,
+    save_long_ascii,
+    save_long_multibyte,
     save_failed,
     save_max_bytes,
     save_cancelled,
@@ -582,6 +632,16 @@ const Which = enum {
     put_stream,
     stream_source_inactive,
     multipart,
+    marked_stream,
+    marked_path,
+    broken_source,
+    past_max_buffer,
+    limit_silent,
+    limit_stall_headers,
+    limit_stall_body,
+    limit_upload,
+    limit_trickle,
+    limit_feature,
 };
 
 const Case = struct {
@@ -623,6 +683,11 @@ fn readCases(out: *std.ArrayList(Case), s: Slot) void {
     add(out, s, .require_digest, "requireDigest refuses a file with no digest");
     add(out, s, .read_denied, "read: false refuses before any request");
     add(out, s, .progress, "progress reports the count, and once at the end");
+    add(out, s, .limit_silent, "a fetch that answers past connect fails connect");
+    add(out, s, .limit_stall_headers, "a body that starts past idle fails idle");
+    add(out, s, .limit_stall_body, "a body that stalls past idle fails idle");
+    add(out, s, .limit_trickle, "a slow body that keeps moving arrives");
+    add(out, s, .limit_feature, "the timeout feature leaves a transfer to its limits");
     if (has("stream")) {
         add(out, s, .stream_whole, "stream() yields the file a chunk at a time");
         add(out, s, .stream_short, "stream() fails on its last read when bytes are missing");
@@ -633,6 +698,8 @@ fn readCases(out: *std.ArrayList(Case), s: Slot) void {
     if (has("fs")) {
         add(out, s, .save, "save() writes the file whole, owner-only, and never over one");
         add(out, s, .save_link, "save() never writes through a link");
+        add(out, s, .save_long_ascii, "a destination name of 255 bytes (ASCII) saves, and leaves no partial file");
+        add(out, s, .save_long_multibyte, "a destination name of 255 bytes (multi-byte) saves, and leaves no partial file");
         add(out, s, .save_failed, "a failed save leaves no partial file");
         add(out, s, .save_max_bytes, "an undeclared length past maxBytes fails, and leaves no partial file");
         add(out, s, .save_cancelled, "a cancelled save leaves no partial file");
@@ -667,8 +734,13 @@ fn writeCases(out: *std.ArrayList(Case), s: Slot) void {
     } else {
         add(out, s, .path_inactive, "binary.path() names the fs plugin");
     }
+    if (has("fs")) add(out, s, .marked_path, "a file upload is marked a transfer, with a reopen for another attempt");
     if (has("stream")) {
         add(out, s, .put_stream, "put() streams a source once, and refuses it spent");
+        add(out, s, .marked_stream, "a streamed upload is marked a transfer, with no reopen");
+        add(out, s, .broken_source, "a source that fails mid-send under its transfer limits reports its own error");
+        add(out, s, .past_max_buffer, "a stream source past maxBuffer still moves, unbuffered");
+        add(out, s, .limit_upload, "an upload the server stops reading fails idle");
     } else {
         add(out, s, .stream_source_inactive, "binary.stream() names the stream plugin");
     }
@@ -873,6 +945,23 @@ fn run(c: Case) !void {
             try check(eql(readFile(aim), "kept"), "the link's target changed");
             try eqNum(arrivals.items.len, 0, "a link is refused before any request");
         },
+        .save_long_ascii, .save_long_multibyte => {
+            const base = if (c.which == .save_long_ascii) "n" ** 251 ++ ".bin" else "\u{00e9}" ** 127 ++ "x";
+            comptime std.debug.assert(255 == ("n" ** 251 ++ ".bin").len and 255 == ("\u{00e9}" ** 127 ++ "x").len);
+            const dir = tmpdir();
+            const path = join(dir, base);
+            // A file system with a shorter name limit cannot hold the case.
+            Dir.cwd().writeFile(h.IO(), .{ .sub_path = path, .data = "" }) catch {
+                std.debug.print("binary: skip {s}: the temporary directory holds no 255-byte name\n", .{c.name});
+                return;
+            };
+            Dir.cwd().deleteFile(h.IO(), path) catch {};
+            const e = try ent(plain(), s);
+            try check(try okOf(e.xsave.?(e.ptr, s.slot, path, none, .{})), "resolves to the entity");
+            try check(eql(readFile(path), file(url)), "the file differs");
+            const names = listing(dir);
+            try eqNum(names.len, 1, "one file and no partial");
+        },
         .save_failed => {
             setFault("short", null);
             const dir = tmpdir();
@@ -1007,6 +1096,128 @@ fn run(c: Case) !void {
             try eqStr(x.code, "binary_feature_inactive", "code");
             try check(std.mem.indexOf(u8, x.msg, "stream plugin") != null, x.msg);
         },
+        .marked_stream, .marked_path => {
+            const data = content(s, "RIFF\x00\xff");
+            const cl = plain();
+            const e = try ent(cl, s);
+            const src = if (c.which == .marked_path) blk: {
+                const path = join(tmpdir(), "again.bin");
+                writeFile(path, data);
+                break :blk try okOf(cl.Binary().path(path, null, null));
+            } else try okOf(cl.Binary().stream(sdk.binary.bytesReader(data), null, null, null));
+            _ = try okOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            const tr = h.getp(last_def, "transfer");
+            try eqStr(h.get_str(tr, "direction"), "write", "direction");
+            try eqStr(h.get_str(tr, "slot"), s.slot, "slot");
+            const reopen = h.getp(last_def, "reopen");
+            if (c.which == .marked_stream) {
+                try check(reopen == .null, "a stream has no reopen");
+            } else {
+                try check(reopen == .function, "no reopen");
+                const again = h.call_vfn(reopen, none);
+                var got: std.ArrayList(u8) = .empty;
+                while (true) {
+                    const chunk = h.call_vfn(again, none);
+                    if (chunk != .string or 0 == chunk.string.len) break;
+                    got.appendSlice(A(), chunk.string) catch {};
+                }
+                try check(eql(got.items, data), "reopen() does not give the file");
+            }
+        },
+        .broken_source => {
+            const Broken = struct {
+                at: usize = 0,
+                fn read(p: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+                    const self: *@This() = @ptrCast(@alignCast(p));
+                    if (65536 <= self.at) return .{ .err = Err.make("stream_failed", "the source broke mid-send") };
+                    const n = @min(buf.len, 65536 - self.at);
+                    @memset(buf[0..n], 7);
+                    self.at += n;
+                    return .{ .n = n };
+                }
+            };
+            const b = A().create(Broken) catch unreachable;
+            b.* = .{};
+            const cl = client(h.jo(&.{ .{ "idle", h.vnum(5000) }, .{ "connect", h.vnum(5000) } }), none);
+            const e = try ent(cl, s);
+            const src = try okOf(cl.Binary().stream(.{ .ptr = @ptrCast(b), .readFn = Broken.read }, null, null, null));
+            const x = try errOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            try check(std.mem.indexOf(u8, x.msg, "the source broke mid-send") != null, x.msg);
+        },
+        .past_max_buffer => {
+            const cl = client(none, h.jo(&.{.{ "maxBuffer", h.vnum(1024) }}));
+            const e = try ent(cl, s);
+            const data = A().alloc(u8, 64 * 512) catch unreachable;
+            for (data, 0..) |*byte, i| byte.* = @intCast(i / 512);
+            const src = try okOf(cl.Binary().stream(sdk.binary.bytesReader(data), null, null, null));
+            _ = try okOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            try eqNum(arrivals.items[0].body.len, 64 * 512, "arrived");
+            try eqNum(arrivals.items[0].body[64 * 512 - 1], 63, "last byte");
+        },
+        .limit_silent, .limit_stall_headers, .limit_stall_body => {
+            setFault(switch (c.which) {
+                .limit_silent => "silent",
+                .limit_stall_headers => "stall-headers",
+                else => "stall-body",
+            }, null);
+            // Wide margins: the in-memory server's own work counts towards each limit.
+            const silent = c.which == .limit_silent;
+            const lim: i64 = 100;
+            const opts = h.jo(&.{ .{ "connect", h.vnum(if (silent) lim else 10000) }, .{ "idle", h.vnum(lim) } });
+            const e = try ent(client(opts, none), s);
+            const x = try errOf(e.xbytes.?(e.ptr, s.slot, none, .{}));
+            try eqStr(x.code, "timeout", "code");
+            try eqStr(h.get_str(x.timeout, "kind"), if (silent) "connect" else "idle", "kind");
+            try check(h.veq(h.getp(x.timeout, "ms"), h.vnum(lim)), "ms");
+        },
+        .limit_upload => {
+            setFault("stall-upload", null);
+            const e = try ent(client(h.jo(&.{.{ "idle", h.vnum(100) }}), none), s);
+            const Endless = struct {
+                fn read(_: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+                    @memset(buf, 'z');
+                    return .{ .n = buf.len };
+                }
+            };
+            var anchor: u8 = 0;
+            const src = try okOf(plain().Binary().stream(.{ .ptr = @ptrCast(&anchor), .readFn = Endless.read }, null, null, null));
+            const x = try errOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            try eqStr(h.get_str(x.timeout, "kind"), "idle", "kind");
+        },
+        .limit_trickle, .limit_feature => {
+            setFault("trickle", null);
+            const sdkopts = if (c.which == .limit_feature) h.jo(&.{.{ "feature", h.jo(&.{
+                .{ "binary", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "idle", h.vnum(400) } }) },
+                .{ "timeout", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "ms", h.vnum(50) } }) },
+            }) }}) else none;
+            const cl = client(h.jo(&.{.{ "idle", h.vnum(400) }}), sdkopts);
+            const e = try ent(cl, s);
+            try eqStr(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), "xxxxxxxx", "trickle");
+            if (c.which == .limit_feature and has("stream")) {
+                // An upload that keeps moving for longer than the deadline.
+                for (found_writes) |w| {
+                    if (!eql(w.entity, s.entity)) continue;
+                    const Trickle = struct {
+                        n: usize = 0,
+                        fn read(p: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+                            const self: *@This() = @ptrCast(@alignCast(p));
+                            if (8 <= self.n) return .{ .n = 0 };
+                            sleepMs(25);
+                            self.n += 1;
+                            buf[0] = 'x';
+                            return .{ .n = 1 };
+                        }
+                    };
+                    const t = A().create(Trickle) catch unreachable;
+                    t.* = .{};
+                    setFault("", null);
+                    const we = try ent(cl, w);
+                    const src = try okOf(cl.Binary().stream(.{ .ptr = @ptrCast(t), .readFn = Trickle.read }, null, null, null));
+                    _ = try okOf(we.xput.?(we.ptr, w.slot, src, none, .{}));
+                    break;
+                }
+            }
+        },
         .multipart => {
             const data = content(s, "part\x00\xff");
             var field: []const u8 = "";
@@ -1032,6 +1243,17 @@ fn run(c: Case) !void {
     }
 }
 
+// An SDK built with every feature need not declare a binary slot; the
+// binary lane requires the `ran` line, so a skip there still fails it. The
+// suite says so once, whichever test meets it first.
+var said_no_slot = false;
+
+fn noSlot() error{SkipZigTest} {
+    if (!said_no_slot) std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
+    said_no_slot = true;
+    return error.SkipZigTest;
+}
+
 test "binary: slots move through the feature" {
     var found = slots();
     var all: std.ArrayList(Case) = .empty;
@@ -1040,18 +1262,14 @@ test "binary: slots move through the feature" {
         media.append(A(), .{ .url = urlOf(s.point), .media = h.get_str(h.getp(s.point, "response"), "media") orelse "" }) catch {};
     }
     for (found.write.items) |s| writeCases(&all, s);
+    found_writes = found.write.items;
     if (has("fs") or has("stream")) {
         for (found.multipart.items) |s| {
             all.append(A(), .{ .name = fmt("{s}: a multipart body streams its file part", .{s.label()}), .slot = s, .which = .multipart }) catch {};
         }
     }
     _ = &found;
-    // An SDK built with every feature need not declare a binary slot; the
-    // binary lane requires the `ran` line, so a skip there still fails it.
-    if (0 == all.items.len) {
-        std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
-        return error.SkipZigTest;
-    }
+    if (0 == all.items.len) return noSlot();
 
     var ran: usize = 0;
     var failed: usize = 0;
@@ -1084,4 +1302,184 @@ test "binary: a server file name and a digest field" {
     try std.testing.expectEqualStrings("BBB=", d.value);
     try std.testing.expectEqualStrings("sha-512", bf.offered_digest("sha-256=:A=:,sha-512=:B=:").?.algorithm);
     try std.testing.expect(bf.offered_digest("md5=:AAA=:") == null);
+}
+
+
+// The same handle in test mode, against the test feature's byte store: no
+// fetch of the suite's own, every slot seeded or written through the feature.
+const STORE: usize = 1000;
+
+fn seeded(s: Slot) []const u8 {
+    const out = A().alloc(u8, STORE) catch unreachable;
+    for (out, 0..) |*b, i| b.* = @truncate(i * 13 + s.slot.len);
+    return out;
+}
+
+fn offline(s: Slot, digest: ?[]const u8) *sdk.SDK {
+    return offlineSeeded(s, digest, true);
+}
+
+fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
+    const ty = h.get_str(h.getp(s.point, "response"), "media") orelse
+        h.get_str(h.getp(s.point, "body"), "media") orelse "application/octet-stream";
+    const seed = if (typed) h.jo(&.{ .{ "data", h.vstr(seeded(s)) }, .{ "type", h.vstr(ty) } }) else h.vstr(seeded(s));
+    if (digest) |d| h.setp(seed, "digest", h.vstr(d));
+    const key = if (0 == s.slot.len) "$body" else s.slot;
+    const testopts = h.jo(&.{
+        .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
+        .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ key, seed }}) }}) }}) },
+    });
+    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+}
+
+const StoreWhich = enum { read, untyped, range, if_match, digest, stream, save, put, put_digest, put_stream };
+
+const StoreCase = struct { name: []const u8, slot: Slot, read: Slot, which: StoreWhich };
+
+fn runStore(c: StoreCase) !void {
+    const s = c.slot;
+    const none = h.vnull();
+    switch (c.which) {
+        .read => {
+            const e = try ent(offline(s, null), s);
+            try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), seeded(s)), "the bytes differ");
+            const info = e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{});
+            try eqNum(info.size, @as(?u64, STORE), "size");
+            try eqNum((info.etag orelse @as([]const u8, "")).len, 34, "etag");
+            try eqNum((info.digest orelse return fail("no digest", .{})).verified, has("digest"), "verified");
+        },
+        .untyped => {
+            const e = try ent(offlineSeeded(s, null, false), s);
+            try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), seeded(s)), "the bytes differ");
+        },
+        .range => {
+            const e = try ent(offline(s, null), s);
+            try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, span(10, 5), .{})), seeded(s)[10..15]), "the range differs");
+            const r = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).range orelse return fail("no range", .{});
+            try eqNum(r.start, 10, "start");
+            try eqNum(r.end, 14, "end");
+            try eqNum(r.total, @as(?u64, STORE), "total");
+            const last = try okOf(e.xbytes.?(e.ptr, s.slot, h.jo(&.{.{ "range", h.jo(&.{.{ "last", h.vnum(4) }}) }}), .{}));
+            try check(eql(last, seeded(s)[STORE - 4 ..]), "the last bytes differ");
+        },
+        .if_match => {
+            const e = try ent(offline(s, null), s);
+            _ = try okOf(e.xbytes.?(e.ptr, s.slot, none, .{}));
+            const etag = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).etag orelse "";
+            try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.jo(&.{.{ "ifMatch", h.vstr(etag) }}), .{})), seeded(s)), "named");
+            try eqNum((try errOf(e.xbytes.?(e.ptr, s.slot, h.jo(&.{.{ "ifMatch", h.vstr("\"other\"") }}), .{}))).status, 412, "status");
+        },
+        .digest => {
+            const e = try ent(offline(s, sha("sha-256", "not the content")), s);
+            if (has("digest")) {
+                try expectCode(e.xbytes.?(e.ptr, s.slot, none, .{}), "binary_digest_mismatch", "refused");
+            } else {
+                _ = try okOf(e.xbytes.?(e.ptr, s.slot, none, .{}));
+                const d = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+                try eqNum(d.verified, false, "verified");
+            }
+        },
+        .stream => {
+            const e = try ent(offline(s, null), s);
+            const rs = try okOf(e.xstream.?(e.ptr, s.slot, none, .{}));
+            var got: std.ArrayList(u8) = .empty;
+            var buf: [4096]u8 = undefined;
+            while (true) {
+                switch (rs.read(&buf)) {
+                    .err => |x| return fail("{s}", .{x.msg}),
+                    .n => |n| {
+                        if (0 == n) break;
+                        got.appendSlice(A(), buf[0..n]) catch {};
+                    },
+                }
+            }
+            try check(eql(got.items, seeded(s)), "stream");
+            var col: Collect = .{};
+            _ = try okOf(e.xpipe.?(e.ptr, s.slot, .{ .ptr = @ptrCast(&col), .write = Collect.write }, none, .{}));
+            try check(eql(col.got.items, seeded(s)), "pipe");
+        },
+        .save => {
+            const e = try ent(offline(s, null), s);
+            const path = join(tmpdir(), "saved.bin");
+            try check(try okOf(e.xsave.?(e.ptr, s.slot, path, none, .{})), "resolves to the entity");
+            try check(eql(readFile(path), seeded(s)), "the file differs");
+        },
+        .put, .put_digest, .put_stream => {
+            const data = fmt("stored\x00\xff{s}", .{s.slot});
+            const cl = offline(c.read, null);
+            const e = try ent(cl, s);
+            if (c.which == .put) {
+                _ = try okOf(e.xbytes.?(e.ptr, s.slot, none, .{}));
+                const before = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).etag orelse "";
+                try eqNum((try errOf(e.xput.?(e.ptr, s.slot, sdk.BinarySource.bytes(data, null, null), h.jo(&.{.{ "ifMatch", h.vstr("\"other\"") }}), .{}))).status, 412, "ifMatch");
+                try eqNum((try errOf(e.xput.?(e.ptr, s.slot, sdk.BinarySource.bytes(data, null, null), h.jo(&.{.{ "ifNoneMatch", h.vstr("*") }}), .{}))).status, 412, "ifNoneMatch");
+                _ = try okOf(e.xput.?(e.ptr, s.slot, sdk.BinarySource.bytes(data, null, null), h.jo(&.{.{ "ifMatch", h.vstr(before) }}), .{}));
+                const after = (e.xinfo.?(e.ptr, s.slot) orelse return fail("no info", .{})).etag orelse "";
+                try check(!eql(before, after), "the stored version did not change");
+            } else if (c.which == .put_digest) {
+                _ = try okOf(e.xput.?(e.ptr, s.slot, sdk.BinarySource.bytes(data, null, null), h.jo(&.{.{ "digest", h.vstr("sha-256") }}), .{}));
+            } else {
+                const src = try okOf(cl.Binary().stream(sdk.binary.bytesReader(data), null, null, null));
+                _ = try okOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
+            }
+            try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), data), "read back");
+        },
+    }
+}
+
+test "binary: slots move through the store" {
+    const found = slots();
+    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    var all: std.ArrayList(StoreCase) = .empty;
+    const add = struct {
+        fn f(o_: *std.ArrayList(StoreCase), sl: Slot, rd: Slot, w: StoreWhich, name: []const u8) void {
+            o_.append(A(), .{ .name = fmt("{s}:{s}: {s}", .{ sl.entity, if (0 == sl.slot.len) "(unnamed)" else sl.slot, name }), .slot = sl, .read = rd, .which = w }) catch {};
+        }
+    }.f;
+    for (found.read.items) |s| {
+        add(&all, s, s, .read, "bytes() reads the seeded slot, verified where it can be");
+        add(&all, s, s, .untyped, "a slot seeded with no type is answered as the point declares");
+        add(&all, s, s, .range, "bytes() reads a range of each form");
+        add(&all, s, s, .if_match, "ifMatch reads the version named, and refuses another");
+        add(&all, s, s, .digest, "a seeded digest that does not match fails closed");
+        if (has("stream")) add(&all, s, s, .stream, "stream() and pipe() read the slot");
+        if (has("fs")) add(&all, s, s, .save, "save() writes the slot to a file");
+    }
+    for (found.write.items) |s| {
+        for (found.read.items) |r| {
+            if (!eql(r.entity, s.entity) or !eql(r.slot, s.slot)) continue;
+            add(&all, s, r, .put, "put() stores what bytes() then reads, under its conditions");
+            if (has("digest")) add(&all, s, r, .put_digest, "put() with a digest is checked by the store");
+            if (has("stream")) add(&all, s, r, .put_stream, "put() of a stream source stores it whole");
+        }
+    }
+    try std.testing.expect(0 < all.items.len);
+    var failed: usize = 0;
+    for (all.items) |c| {
+        runStore(c) catch |e| {
+            failed += 1;
+            std.debug.print("binary: FAILED {s}: {s}\n", .{ c.name, @errorName(e) });
+            continue;
+        };
+        std.debug.print("binary: ok {s}\n", .{c.name});
+    }
+    std.debug.print("binary: store ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+test "binary: an entity keeps its own transfer info" {
+    // What info() answers lives on the entity: a second instance of the same
+    // record has none of the first's, and the first keeps its own however
+    // many others come and go.
+    const found = slots();
+    if (0 == found.read.items.len) return;
+    const s = found.read.items[0];
+    const cl = offline(s, null);
+    const first = try ent(cl, s);
+    _ = try okOf(first.xbytes.?(first.ptr, s.slot, h.vnull(), .{}));
+    for (0..64) |_| {
+        const other = try ent(cl, s);
+        try std.testing.expect(other.xinfo.?(other.ptr, s.slot) == null);
+    }
+    try std.testing.expectEqual(@as(?u64, STORE), (first.xinfo.?(first.ptr, s.slot) orelse return error.NoInfo).size);
 }

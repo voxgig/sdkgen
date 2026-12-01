@@ -84,7 +84,9 @@ pub fn make_request_util(
     // A source that failed while the transport read it says why; the
     // transport's own report names only itself.
     let failure = ctx.plan.borrow().as_ref().and_then(|p| p.failure.borrow().clone());
-    if let (Some(failure), true) = (failure, response.borrow().err.is_some()) {
+    // Read before the write below: a borrow in the condition lives through the block.
+    let failed = response.borrow().err.is_some();
+    if let (Some(failure), true) = (failure, failed) {
         response.borrow_mut().err = Some(failure);
     }
     response.borrow_mut().stream = ctx.stream_in.borrow_mut().take();

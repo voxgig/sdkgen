@@ -13,6 +13,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/error.pm"));
+require(Cwd::abs_path("$__dir/transfer.pm"));
 
 package ProjectNameUtilities;
 
@@ -91,11 +92,6 @@ sub _is_credential {
   return ref $secret eq 'CODE' && $secret->($ctx, $name, $value) ? 1 : 0;
 }
 
-# HTTP::Tiny cannot resolve a relative-path Location, so it follows none here.
-# A GET or HEAD follows a redirect, unless the fetch definition says "manual",
-# each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
-# a body would go to another origin, the 3xx is the answer. Another origin is
-# not sent the request's credentials.
 # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 # the authority. Empty is unset; undef for neither.
 sub _tls_trust {
@@ -153,15 +149,24 @@ sub _tls_options {
   };
 }
 
+# HTTP::Tiny cannot resolve a relative-path Location, so it follows none here.
+# A GET or HEAD follows a redirect, unless the fetch definition says "manual",
+# each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
+# a body would go to another origin, the 3xx is the answer. Another origin is
+# not sent the request's credentials. A file transfer decides each hop for
+# itself, whatever its method: HTTP::Tiny follows nothing here, so this loop
+# reads every Location.
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
   my ($trust, $untrusted) = _tls_trust($ctx);
   return (undef, $untrusted) if defined $untrusted;
 
+  my $transfer = transfer_of($ctx, $fetchdef);
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
-  my $follow = ($method eq 'GET' || $method eq 'HEAD')
-    && !(defined $fetchdef->{redirect} && !ref $fetchdef->{redirect} && 'manual' eq $fetchdef->{redirect});
+  my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
+    && 'manual' eq $fetchdef->{redirect};
+  my $follow = ($method eq 'GET' || $method eq 'HEAD' || $transfer) && !$manual;
   my $url = $fullurl;
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
@@ -172,11 +177,38 @@ our $DefaultHttpFetch = sub {
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
     $res->{cancel}->() if ref $res->{cancel} eq 'CODE';
-    if (_origin($next) ne _origin($url)) {
-      return ($res, $err) if defined $fetchdef->{body};
-      my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
-      $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
-        grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
+    my $cross = _origin($next) ne _origin($url);
+    my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
+
+    unless ($transfer) {
+      if ($cross) {
+        return ($res, $err) if defined $fetchdef->{body};
+        $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
+          grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
+      }
+      $url = $next;
+      next;
+    }
+
+    # As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
+    my $status = $res->{status};
+    my $toget = 303 == $status ? ('HEAD' ne $method && 'GET' ne $method)
+      : ('POST' eq $method && 307 != $status && 308 != $status);
+    register_capability($ctx, $next) if $cross;
+    my ($body, $spent) = defined $fetchdef->{body} && !$toget ? resend_body($fetchdef) : (undef, 0);
+    my $why = hop_refusal($ctx, $transfer, $fetchdef, $url, $next)
+      // ($spent ? 'its body, a stream, cannot be sent again' : undef);
+    return (undef, redirect_refused($ctx, $status, $why)) if defined $why;
+    my %kept = map { $_ => $headers->{$_} } grep {
+      !($toget && /\Acontent-/i) && !($cross && _is_credential($ctx, $_, $headers->{$_}))
+    } keys %$headers;
+    $fetchdef = { %$fetchdef, headers => \%kept, method => ($toget ? 'GET' : $method) };
+    $method = $fetchdef->{method};
+    if (defined $body) {
+      $fetchdef->{body} = $body;
+    }
+    else {
+      delete $fetchdef->{body};
     }
     $url = $next;
   }
@@ -435,11 +467,16 @@ $REGISTRY{fetcher} = sub {
   }
 
   my $sys_fetch = ProjectNameHelpers::gpath($options, 'system.fetch');
+  return (undef, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function'))
+    if defined $sys_fetch && ref $sys_fetch ne 'CODE';
 
-  return $DefaultHttpFetch->($fullurl, $fetchdef, $ctx) if !defined $sys_fetch;
-  return $sys_fetch->($fullurl, $fetchdef) if ref $sys_fetch eq 'CODE';
-
-  return (undef, $ctx->make_error('fetch_invalid', 'system.fetch is not a valid function'));
+  my $send = sub {
+    my ($def) = @_;
+    return defined $sys_fetch ? $sys_fetch->($fullurl, $def)
+      : $DefaultHttpFetch->($fullurl, $def, $ctx);
+  };
+  return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send)
+    : $send->($fetchdef);
 };
 
 1;

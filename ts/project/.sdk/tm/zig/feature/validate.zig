@@ -24,6 +24,7 @@ const types = @import("../core/types.zig");
 const schema = @import("../core/schema.zig");
 const sup = @import("support.zig");
 const vs = @import("voxgig-struct");
+const binary = @import("../core/binary.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -61,6 +62,8 @@ fn close_spec(node: Value) Value {
 }
 
 pub const ValidateFeature = struct {
+    pub const lifted = liftedContent;
+
     name: []const u8 = "validate",
     active: bool = true,
     add_opts: Value = .{ .null = {} },
@@ -157,7 +160,10 @@ pub const ValidateFeature = struct {
         const opspec = h.getp(h.getp(self.entity_spec(ctx), "op"), opname);
         if (opspec == .null) return;
 
-        const errs = self.check(ctx, payload(ctx, opname), opspec) orelse return;
+        const data = payload(ctx, opname);
+        const content = liftedContent(ctx, opspec, data);
+        const checked = self.check(ctx, data, content.spec);
+        const errs = if (content.errs) |c| (if (checked) |e| fmt("{s} | {s}", .{ c, e }) else c) else checked orelse return;
         if (std.mem.eql(u8, self.mode, "report")) return;
 
         const e = ctx.make_error("validate_failed", fmt(
@@ -292,3 +298,57 @@ pub const ValidateFeature = struct {
         .dispatch = vdispatch,
     };
 };
+
+
+pub const Content = struct { spec: Value, errs: ?[]const u8 };
+
+// A binary field's value was lifted out of the data before this hook: it is
+// checked as file content and described in the payload, never typed as text.
+// Content is a source the call passed, or a string in the data.
+pub fn liftedContent(ctx: *Context, opspec: Value, data: Value) Content {
+    const lifted = ctx.sources orelse return .{ .spec = opspec, .errs = null };
+    var names: std.ArrayList([]const u8) = .empty;
+    for (lifted) |l| {
+        if (std.mem.eql(u8, l.name, binary.RAW_BODY)) continue;
+        for (names.items) |n| {
+            if (std.mem.eql(u8, n, l.name)) break;
+        } else names.append(h.A(), l.name) catch {};
+    }
+    if (0 == names.items.len) return .{ .spec = opspec, .errs = null };
+    const spec = h.clone(opspec);
+    var errs: std.ArrayList(u8) = .empty;
+    for (names.items) |name| {
+        var descs: std.ArrayList(Value) = .empty;
+        var bad: ?[]const u8 = null;
+        for (lifted) |l| {
+            if (!std.mem.eql(u8, l.name, name)) continue;
+            if (l.source) |src| {
+                descs.append(h.A(), src.to_value()) catch {};
+                continue;
+            }
+            switch (l.data) {
+                .string => |text| descs.append(h.A(), textDesc(text)) catch {},
+                .array => |items| for (items.data.items) |item| switch (item) {
+                    .null => {},
+                    .string => |text| descs.append(h.A(), textDesc(text)) catch {},
+                    else => bad = "a list holding other values",
+                },
+                .integer, .float, .number_string => bad = "number",
+                .bool => bad = "boolean",
+                .object => bad = "object",
+                else => bad = "undefined",
+            }
+        }
+        if (bad) |what| {
+            if (0 < errs.items.len) errs.appendSlice(h.A(), " | ") catch {};
+            errs.appendSlice(h.A(), fmt("Expected field {s} to be file content (a binary source, bytes or a string), but found {s}.", .{ name, what })) catch {};
+        }
+        h.setp(spec, name, h.vstr("`$ANY`"));
+        h.setp(data, name, if (1 == descs.items.len) descs.items[0] else h.ja(descs.items));
+    }
+    return .{ .spec = spec, .errs = if (0 < errs.items.len) errs.items else null };
+}
+
+fn textDesc(text: []const u8) Value {
+    return h.jo(&.{ .{ "binary$", h.vstr("bytes") }, .{ "size", h.vnum(@intCast(text.len)) } });
+}

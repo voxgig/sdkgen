@@ -170,6 +170,9 @@ pub fn plugin_inactive(what: &str, plugin: &str) -> ProjectNameError {
 struct SdkIo {
     code: String,
     msg: String,
+    // A lapsed limit's kind and its ms, which the value union cannot carry
+    // across threads.
+    timeout: Option<(String, f64)>,
 }
 
 impl std::fmt::Display for SdkIo {
@@ -181,13 +184,24 @@ impl std::fmt::Display for SdkIo {
 impl std::error::Error for SdkIo {}
 
 pub fn io_error(err: ProjectNameError) -> std::io::Error {
-    std::io::Error::other(SdkIo { code: err.code, msg: err.msg })
+    let timeout = get_str(&err.timeout, "kind").map(|kind| {
+        let ms = match getp(&err.timeout, "ms") {
+            Value::Num(n) => n,
+            _ => 0.0,
+        };
+        (kind, ms)
+    });
+    std::io::Error::other(SdkIo { code: err.code, msg: err.msg, timeout })
 }
 
 pub fn sdk_error(err: &std::io::Error) -> Option<ProjectNameError> {
-    err.get_ref()
-        .and_then(|e| e.downcast_ref::<SdkIo>())
-        .map(|e| ProjectNameError::new(&e.code, &e.msg))
+    err.get_ref().and_then(|e| e.downcast_ref::<SdkIo>()).map(|e| {
+        let mut out = ProjectNameError::new(&e.code, &e.msg);
+        if let Some((kind, ms)) = &e.timeout {
+            out.timeout = jo(vec![("kind", Value::str(kind.clone())), ("ms", Value::Num(*ms))]);
+        }
+        out
+    })
 }
 
 pub enum PlanPart {
@@ -318,8 +332,11 @@ pub fn aborted() -> ProjectNameError {
 
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
+// What the last transfer of each slot recorded, by slot.
+pub type SlotInfos = Rc<RefCell<std::collections::HashMap<String, TransferInfo>>>;
+
 pub struct BinaryCall<'a> {
-    pub entity: usize,
+    pub infos: SlotInfos,
     pub entity_name: String,
     pub slot: String,
     pub direction: &'static str,
@@ -385,7 +402,6 @@ pub trait BinaryExt {
     fn save(self: Rc<Self>, call: &BinaryCall, path: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
     fn save_into(self: Rc<Self>, call: &BinaryCall, dir: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
     fn put(self: Rc<Self>, call: &BinaryCall, source: BinarySource, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
-    fn info(&self, entity: usize, slot: &str) -> Option<TransferInfo>;
 }
 
 // The request data is a closed value union with no variant for a source, so

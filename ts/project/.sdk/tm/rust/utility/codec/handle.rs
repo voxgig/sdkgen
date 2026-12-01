@@ -133,7 +133,7 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
 
     // What the server said of the last completed transfer of this slot.
     pub fn info(&self) -> Option<TransferInfo> {
-        self.entity.binary_ext()?.info(Rc::as_ptr(&self.entity) as *const () as usize, &self.slot)
+        self.entity.binary_info()?.borrow().get(&self.slot).cloned()
     }
 
     fn feature(&self, what: &str) -> Result<Rc<dyn BinaryExt>, ProjectNameError> {
@@ -165,7 +165,7 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
     ) -> Result<T, ProjectNameError> {
         let run = |select: Value, ctrl: Value, opwith: OpWith| self.run(def, way, select, ctrl, opwith);
         let call = BinaryCall {
-            entity: Rc::as_ptr(&self.entity) as *const () as usize,
+            infos: self.entity.binary_info().unwrap_or_default(),
             entity_name: self.entity.get_name(),
             slot: self.slot.clone(),
             direction: way,

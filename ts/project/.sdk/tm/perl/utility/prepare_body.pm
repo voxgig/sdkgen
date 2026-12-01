@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -73,7 +74,16 @@ $REGISTRY{prepare_body} = sub {
     return $refused if $refused;
 
     if (is_raw_request($ctx->{point})) {
-      my $raw = raw_body($ctx->{sources});
+      # A caller's bare stream can be read once; it is read now, within
+      # maxBuffer, so that a retry sends the same bytes. A source's stream is
+      # never buffered.
+      my $max = ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer');
+      $max = 16777216 unless defined $max && !ref $max && Scalar::Util::looks_like_number($max);
+      my $raw = raw_body($ctx->{sources}, $max);
+      return $ctx->make_error('binary_too_large', 'A stream given as the body is read into memory '
+        . "before it is sent, and this one is longer than maxBuffer ($max bytes): send it as "
+        . '$client->binary->stream(...), which the binary feature streams.')
+        if !defined $raw && defined ProjectNameHelpers::gp($ctx->{sources}, '$body');
       return in_memory($raw) ? $raw->data
         : is_source($raw) ? ProjectNameBodyPlan->new([$raw], $raw->type) : $raw;
     }

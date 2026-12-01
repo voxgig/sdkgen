@@ -23,6 +23,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameTimeoutFeature;
 
@@ -61,6 +62,11 @@ sub init {
 
 sub with_timeout {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
+  # A file transfer is bounded by its connect and idle limits instead.
+  return ProjectNameUtilities::timed_transfer($ctx, $fetchdef,
+    sub { $inner->($ctx, $url, $_[0]) })
+    if defined ProjectNameUtilities::transfer_of($ctx, $fetchdef);
+
   my $ms = defined $self->{options}{ms} ? $self->{options}{ms} : 30000;
   return $inner->($ctx, $url, $fetchdef) if $ms <= 0;
 
@@ -88,7 +94,8 @@ sub with_timeout {
   };
   my $e = $@;
   eval { Time::HiRes::ualarm(0) } if $armed;
-  if (!$ok) {
+  # HTTP::Tiny turns the alarm's die into a 599 answer, so the call returns.
+  if (!$ok || $timed_out) {
     if ($timed_out) {
       $self->_track($ctx, $ms);
       return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));

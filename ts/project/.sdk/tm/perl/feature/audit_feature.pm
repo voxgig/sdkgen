@@ -20,6 +20,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../utility/op_key.pm"));
 
 package ProjectNameAuditFeature;
@@ -92,6 +93,11 @@ sub _emit {
   };
   my $action = ProjectNameUtilities::op_action($ctx);
   $entry->{action} = $action if defined $action;
+  my $moved = ProjectNameUtilities::transfer_moved($ctx);
+  if ($moved) {
+    $entry->{slot} = $moved->{slot};
+    $entry->{bytes} = $moved->{bytes};
+  }
   my $record = $ctx->{utility}{clean}->($ctx, $entry);
 
   my $track = $self->{client}{_audit};

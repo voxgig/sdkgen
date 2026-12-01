@@ -257,16 +257,21 @@ sub _transfer {
   }
   my $last = 0;
   my $progress = ref $ctrl eq 'HASH' ? $ctrl->{progress} : undef;
+  # The record's own closures hold it weakly, so it is freed with its call.
+  my $held = $transfer;
+  Scalar::Util::weaken($held);
   $transfer->{tick} = sub {
     my ($final) = @_;
     my $now = Time::HiRes::time();
-    return unless ref $progress eq 'CODE' && ($final || $PROGRESS_INTERVAL <= $now - $last);
+    return unless $held && ref $progress eq 'CODE' && ($final || $PROGRESS_INTERVAL <= $now - $last);
     $last = $now;
-    $progress->({
-      slot => $transfer->{slot}, direction => $transfer->{direction},
-      count => $transfer->{count}, total => $transfer->{total},
-      attempt => $transfer->{attempt}, restarted => (1 < $transfer->{attempt} ? 1 : 0),
-    });
+    # A callback that dies is the caller's own; cancelling is the signal's job.
+    eval { $progress->({
+      slot => $held->{slot}, direction => $held->{direction},
+      count => $held->{count}, total => $held->{total},
+      attempt => $held->{attempt}, restarted => (1 < $held->{attempt} ? 1 : 0),
+    }) };
+    return;
   };
   $MINE{$transfer} = 1;
   return $transfer;
@@ -284,9 +289,11 @@ sub _read {
   $transfer->{acceptWhole} = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{acceptWhole})
     ? 1 : 0;
   my $signal = ref $ctrl eq 'HASH' && ref $ctrl->{signal} eq 'CODE' ? $ctrl->{signal} : undef;
+  my $held = $transfer;
+  Scalar::Util::weaken($held);
   $transfer->{receive} = sub {
     my ($ctx, $response) = @_;
-    return $self->_receive($ctx, $response, $transfer, $sink, $mode, $signal);
+    return $self->_receive($ctx, $response, $held, $sink, $mode, $signal);
   };
 
   my $op = $call->{op};
@@ -459,6 +466,9 @@ sub _verified {
   $transfer->{count} = 0;
   my $next = _body_chunks($response);
   my $done = 0;
+  my $held = $transfer;
+  Scalar::Util::weaken($held);
+  $transfer = undef;
 
   return sub {
     return undef if $done;
@@ -470,32 +480,32 @@ sub _verified {
     my $chunk = $next->();
     if (defined $chunk) {
       $chunk = ProjectNameBinary::to_bytes($chunk);
-      $transfer->{count} += length $chunk;
-      if (defined $expect->{length} && $expect->{length} < $transfer->{count}) {
+      $held->{count} += length $chunk;
+      if (defined $expect->{length} && $expect->{length} < $held->{count}) {
         $done = 1;
         die $ctx->make_error('binary_truncated', "The server sent more than the "
           . "$expect->{length} bytes it declared.");
       }
-      if (defined $expect->{cap} && $expect->{cap} < $transfer->{count}) {
+      if (defined $expect->{cap} && $expect->{cap} < $held->{count}) {
         $done = 1;
         die $ctx->make_error('binary_too_large', "response: body is longer than "
           . "$expect->{capname} ($expect->{cap} bytes)");
       }
       $hasher->{update}->($chunk) if $hasher;
-      $transfer->{tick}->();
+      $held->{tick}->();
       return $chunk;
     }
 
     $done = 1;
-    if (defined $expect->{length} && $transfer->{count} != $expect->{length}) {
-      die $ctx->make_error('binary_truncated', "The server sent $transfer->{count} of the "
+    if (defined $expect->{length} && $held->{count} != $expect->{length}) {
+      die $ctx->make_error('binary_truncated', "The server sent $held->{count} of the "
         . "$expect->{length} bytes it declared.");
     }
     if ($hasher) {
       die $ctx->make_error('binary_digest_mismatch', 'The file does not match its '
         . "$expect->{digest}{algorithm} digest.")
         if $hasher->{digest}->() ne $expect->{digest}{value};
-      $transfer->{info}{digest}{verified} = Voxgig::Struct::JTRUE();
+      $held->{info}{digest}{verified} = Voxgig::Struct::JTRUE();
     }
     return undef;
   };

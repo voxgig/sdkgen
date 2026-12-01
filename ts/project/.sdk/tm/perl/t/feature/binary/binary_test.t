@@ -106,6 +106,13 @@ sub slots {
 
 my $FOUND = slots();
 
+# An SDK built with every feature need not declare a binary slot; the binary
+# lane requires the counted lines, so a skip there still fails it.
+unless (grep { @{ $FOUND->{$_} } } qw(read write multipart)) {
+  note('binary: skipped, this SDK declares no binary slot');
+  plan skip_all => 'this SDK declares no binary slot';
+}
+
 sub client {
   my ($base, $opts, $sdkopts) = @_;
   return ProjectNameSDK->new({ base => $base, %{ $sdkopts || {} },
@@ -331,6 +338,7 @@ sub listen_once {
       }
       close $conn;
     }
+    # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }
   close $listen;
@@ -373,6 +381,26 @@ sub read_cases {
     is($info->{name}, 'take.bin', 'name');
     is($info->{digest}{verified} ? 1 : 0, has('digest'), 'verified');
     is(arrivals()->[0]{headers}{'accept-encoding'}, 'identity', 'identity asked');
+  });
+
+  $add->('the feature keeps no transfer record, and info only while the entity lives', sub {
+    my ($base) = @_;
+    my $record;
+    my $sdk = client($base, {}, { system => { fetch => sub {
+      my ($url, $def) = @_;
+      $record = $def->{transfer};
+      Scalar::Util::weaken($record);
+      return $ProjectNameUtilities::DefaultHttpFetch->($url, $def, undef);
+    } } });
+    my ($ent, $h) = handle($sdk, $slot);
+    is(length($h->bytes), $SIZE, 'read');
+    ok(!defined $record, 'the transfer record is freed with its call');
+    my $info = $h->info;
+    ok(ref $info eq 'HASH', 'info answers while the entity lives');
+    Scalar::Util::weaken($info);
+    undef $h;
+    undef $ent;
+    ok(!defined $info, 'info is freed with the entity');
   });
 
   $add->('bytes() reads a range { start, length }', sub {
@@ -498,6 +526,16 @@ sub read_cases {
     ok(0 < @seen, 'progress called');
     is_deeply($seen[-1], { slot => $slot->{slot}, direction => 'read', count => $SIZE,
       total => $SIZE, attempt => 1, restarted => 0 }, 'the last call');
+  });
+
+  $add->('a progress callback that dies changes nothing in a read', sub {
+    my ($base) = @_;
+    my (undef, $h) = handle(client($base), $slot);
+    my $calls = 0;
+    is($h->bytes(undef, { progress => sub { $calls++; die "caller bug\n" } }), file_for($url),
+      'the file');
+    ok(0 < $calls, 'progress called');
+    is(scalar @{ arrivals() }, 1, 'asked once');
   });
 
   if (has('stream')) {
@@ -712,6 +750,20 @@ sub write_cases {
       is($seen[-1]{count}, length $content, 'progress count');
     });
 
+    $add->('a progress callback that dies changes nothing in a put()', sub {
+      my ($base) = @_;
+      my $dir = tmpdir();
+      spew("$dir/up.bin", $content);
+      my $sdk = client($base);
+      my ($ent, $h) = handle($sdk, $slot);
+      my $calls = 0;
+      is($h->put($sdk->binary->path("$dir/up.bin"), undef,
+        { progress => sub { $calls++; die "caller bug\n" } }), $ent, 'answers the entity');
+      ok(0 < $calls, 'progress called');
+      is(scalar @{ arrivals() }, 1, 'sent once');
+      is(arrivals()->[0]{body}, $content, 'the whole file');
+    });
+
     $add->('a failed upload of a file carries neither its bytes nor its path', sub {
       my ($base) = @_;
       my $dir = tmpdir();
@@ -732,6 +784,76 @@ sub write_cases {
       my $err = refused(sub { client($base)->binary->path('x') });
       is(code_of($err), 'binary_feature_inactive', 'inactive');
       like("$err", qr/fs plugin/, 'names the plugin');
+    });
+  }
+
+  # The transport sees the transfer it carries, and a reopen only where the
+  # source can be read again.
+  my $recording = sub {
+    my ($seen) = @_;
+    return { system => { fetch => sub {
+      my ($url, $def) = @_;
+      push @$seen, $def;
+      my $body = '';
+      if (ref $def->{body} eq 'CODE') { while (defined(my $c = $def->{body}->())) { $body .= $c } }
+      $def->{sent} = $body;
+      return ({ status => 200, statusText => 'OK', headers => { 'content-type' => 'application/json' },
+        json => sub { {} }, body => '{}' }, undef);
+    } } };
+  };
+
+  if (has('stream')) {
+    $add->('a stream is sent as a write transfer, with no reopen', sub {
+      my ($base) = @_;
+      my @seen;
+      my $sdk = client($base, {}, $recording->(\@seen));
+      my (undef, $h) = handle($sdk, $slot);
+      my @pieces = ($content);
+      $h->put($sdk->binary->stream(sub { shift @pieces }));
+      is($seen[0]{transfer}{direction}, 'write', 'direction');
+      is($seen[0]{transfer}{slot}, $slot->{slot}, 'slot');
+      ok(!exists $seen[0]{reopen}, 'no reopen');
+    });
+
+    $add->('a source that breaks mid-send fails with its own error', sub {
+      my ($base) = @_;
+      my $sdk = client($base, { idle => 5000, connect => 5000 });
+      my (undef, $h) = handle($sdk, $slot);
+      my $sent = 0;
+      my $src = $sdk->binary->stream(sub {
+        die "the source broke mid-send\n" if $sent++;
+        return 'x' x 65536;
+      });
+      like("" . refused(sub { $h->put($src) }), qr/the source broke mid-send/, 'its own error');
+      # The listener records the broken request once it sees the connection
+      # end, which must not land in the next case.
+      for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
+    });
+
+    $add->('a stream source moves past maxBuffer', sub {
+      my ($base) = @_;
+      my $sdk = client($base, {}, { maxBuffer => 1024 });
+      my (undef, $h) = handle($sdk, $slot);
+      my $n = 0;
+      $h->put($sdk->binary->stream(sub { $n++ < 64 ? 'y' x 512 : undef }));
+      is(length(arrivals()->[0]{body}), 32768, 'every byte');
+    });
+  }
+
+  if (has('fs')) {
+    $add->('a file is sent with a reopen that reads it again', sub {
+      my ($base) = @_;
+      my $dir = tmpdir();
+      spew("$dir/again.bin", $content);
+      my @seen;
+      my $sdk = client($base, {}, $recording->(\@seen));
+      my (undef, $h) = handle($sdk, $slot);
+      $h->put($sdk->binary->path("$dir/again.bin"));
+      is(ref $seen[0]{reopen}, 'CODE', 'reopen');
+      my $again = $seen[0]{reopen}->();
+      my $read = '';
+      while (defined(my $c = $again->())) { $read .= $c }
+      is($read, $content, 'the file again');
     });
   }
 
@@ -791,11 +913,188 @@ sub multipart_cases {
 }
 
 
+# The test feature's byte store under the binary feature, offline: no
+# listener, the mock answers every slot.
+sub store_cases {
+  my @out;
+  my %reads = map { ($_->{entity} . "\x00" . $_->{slot} => $_) } @{ $FOUND->{read} };
+  for my $slot (@{ $FOUND->{read} }) {
+    my $label = $slot->{entity} . '.' . $slot->{op} . ('' eq $slot->{slot} ? '' : ':' . $slot->{slot});
+    my $seed = pack('C*', map { ($_ * 13 + length $slot->{slot}) & 255 } 0 .. 999);
+    my $add = sub { push @out, { name => "$label (store): $_[0]", run => $_[1] } };
+    my $offline = sub {
+      my ($extra) = @_;
+      my $id = params($slot->{point});
+      my $sdk = ProjectNameSDK->test({
+        entity => { $slot->{entity} => { p1 => { id => 'p1', %$id } } },
+        binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) => {
+          data => $seed, type => $slot->{point}{response}{media}, %{ $extra || {} } } } } },
+      }, { feature => { binary => { active => $JTRUE } } });
+      return ($sdk, handle($sdk, $slot));
+    };
+
+    $add->('bytes() answers the seed', sub {
+      my (undef, undef, $h) = $offline->();
+      is($h->bytes, $seed, 'the seed');
+      is($h->info->{size}, 1000, 'size');
+      is(length $h->info->{etag}, 34, 'a strong etag');
+      is($h->info->{digest}{verified} ? 1 : 0, has('digest'), 'verified');
+    });
+
+    $add->('a seed with no type is answered as the declared type', sub {
+      my $sdk = ProjectNameSDK->test({
+        entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
+        binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) => $seed } } },
+      }, { feature => { binary => { active => $JTRUE } } });
+      my (undef, $h) = handle($sdk, $slot);
+      is($h->bytes, $seed, 'the seed');
+      is($h->info->{type}, $slot->{point}{response}{media}, 'the declared type');
+    });
+
+    $add->('bytes() reads ranges', sub {
+      my (undef, undef, $h) = $offline->();
+      is($h->bytes({ range => { start => 10, length => 5 } }), substr($seed, 10, 5), 'start, length');
+      is_deeply($h->info->{range}, { start => 10, end => 14, total => 1000 }, 'info range');
+      is($h->bytes({ range => { last => 4 } }), substr($seed, -4), 'last');
+    });
+
+    $add->('bytes() is conditional', sub {
+      my (undef, undef, $h) = $offline->();
+      $h->bytes;
+      my $etag = $h->info->{etag};
+      is($h->bytes({ ifMatch => $etag }), $seed, 'if-match');
+      is(refused(sub { $h->bytes({ ifMatch => '"other"' }) })->{status}, 412, 'if-match other');
+    });
+
+    $add->('a seeded digest that does not hold', sub {
+      my (undef, undef, $h) = $offline->({ digest => 'sha-256=:'
+        . MIME::Base64::encode_base64(Digest::SHA::sha256('not the content'), '') . ':' });
+      if (has('digest')) {
+        is(code_of(refused(sub { $h->bytes })), 'binary_digest_mismatch', 'refused');
+      }
+      else {
+        is($h->bytes, $seed, 'read');
+        ok(!$h->info->{digest}{verified}, 'not verified');
+      }
+    });
+
+    if (has('stream')) {
+      $add->('stream() and pipe() answer the seed', sub {
+        my (undef, undef, $h) = $offline->();
+        my $reader = $h->stream;
+        my $got = '';
+        while (defined(my $c = $reader->read)) { $got .= $c }
+        is($got, $seed, 'stream');
+        my $piped = '';
+        $h->pipe(sub { $piped .= $_[0] });
+        is($piped, $seed, 'pipe');
+      });
+    }
+
+    if (has('fs')) {
+      for my $long (['ASCII', ('a' x 251) . '.bin'], ['multi-byte', "\x{20ac}" x 85]) {
+        $add->("save() to a 255-byte $long->[0] name leaves no partial", sub {
+          my (undef, $ent, $h) = $offline->();
+          my $dir = tmpdir();
+          my $name = $long->[1];
+          my $probe = "$dir/$name";
+          my $fh;
+          unless (CORE::open($fh, '>', $probe)) {
+            SKIP: { skip 'this file system holds no 255-byte name', 1 }
+            return;
+          }
+          close $fh;
+          unlink $probe;
+          is($h->save("$dir/$name"), $ent, 'answers the entity');
+          is(slurp("$dir/$name"), $seed, 'the file');
+          opendir(my $dh, $dir) or die;
+          is_deeply([grep { /\.part\z/ } readdir $dh], [], 'no partial left');
+          closedir $dh;
+        });
+      }
+
+      $add->('save() writes the seed', sub {
+        my (undef, $ent, $h) = $offline->();
+        my $dir = tmpdir();
+        is($h->save("$dir/seed.bin"), $ent, 'answers the entity');
+        is(slurp("$dir/seed.bin"), $seed, 'the file');
+      });
+    }
+  }
+
+  for my $slot (@{ $FOUND->{write} }) {
+    next unless $reads{ $slot->{entity} . "\x00" . $slot->{slot} };
+    my $read = $reads{ $slot->{entity} . "\x00" . $slot->{slot} };
+    my $label = $slot->{entity} . '.' . $slot->{op} . ('' eq $slot->{slot} ? '' : ':' . $slot->{slot});
+    my $add = sub { push @out, { name => "$label (store): $_[0]", run => $_[1] } };
+    my $offline = sub {
+      my $sdk = ProjectNameSDK->test({
+        entity => { $slot->{entity} => { p1 => { id => 'p1', %{ params($slot->{point}) } } } },
+        binary => { $slot->{entity} => { p1 => { ('' eq $slot->{slot} ? '$body' : $slot->{slot}) =>
+          { data => 'before', type => $read->{point}{response}{media} } } } },
+      }, { feature => { binary => { active => $JTRUE } } });
+      return ($sdk, handle($sdk, $slot));
+    };
+
+    $add->('put() is conditional, then read back', sub {
+      my ($sdk, undef, $h) = $offline->();
+      is(refused(sub { $h->put($sdk->binary->bytes('after'), { ifMatch => '"other"' }) })->{status},
+        412, 'if-match other');
+      is(refused(sub { $h->put($sdk->binary->bytes('after'), { ifNoneMatch => '*' }) })->{status},
+        412, 'if-none-match');
+      $h->bytes;
+      my $before = $h->info->{etag};
+      $h->put($sdk->binary->bytes('after'), { ifMatch => $before });
+      is($h->bytes, 'after', 'read back');
+      isnt($h->info->{etag}, $before, 'a new etag');
+    });
+
+    if (has('digest')) {
+      $add->('put() with a digest is accepted', sub {
+        my ($sdk, undef, $h) = $offline->();
+        $h->put($sdk->binary->bytes('digested'), { digest => 'sha-256' });
+        is($h->bytes, 'digested', 'read back');
+      });
+    }
+
+    if (has('stream')) {
+      $add->('put() of a stream is read back whole', sub {
+        my ($sdk, undef, $h) = $offline->();
+        my @pieces = ('two ', 'chunks');
+        $h->put($sdk->binary->stream(sub { shift @pieces }));
+        is($h->bytes, 'two chunks', 'read back');
+      });
+    }
+  }
+  return @out;
+}
+
+my @STORE = store_cases();
+my ($sran, $sfailed) = (0, 0);
+for my $kase (@STORE) {
+  $sran++;
+  my $ok = subtest $kase->{name} => sub {
+    my $done = eval { $kase->{run}->(); 1 };
+    fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
+  };
+  $sfailed++ unless $ok;
+}
+note("binary: store ran $sran case(s), $sfailed failed");
+
+
 my @CASES = (
   (map { read_cases($_) } @{ $FOUND->{read} }),
   (map { write_cases($_) } @{ $FOUND->{write} }),
   (map { multipart_cases($_) } @{ $FOUND->{multipart} }),
 );
+
+# The listener forks per connection, stalls in sleep and is stopped by a
+# signal, none of which a perl that forks threads delivers (Windows).
+if ($^O eq 'MSWin32') {
+  note('binary: skipped, this perl forks threads (Windows)');
+  done_testing();
+  exit 0;
+}
 
 my ($PID, $BASE) = listen_once();
 my ($ran, $failed) = (0, 0);

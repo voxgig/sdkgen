@@ -21,7 +21,7 @@ fn too_large(ctx: &Context, code: &str, max: usize, declared: Option<usize>) -> 
 // default one reads no further than the bound for a raw point.
 pub fn read_bounded(
     ctx: &Context,
-    response: &Response,
+    response: &mut Response,
     max: usize,
     code: &str,
 ) -> Result<Vec<u8>, ProjectNameError> {
@@ -34,7 +34,22 @@ pub fn read_bounded(
         }
     }
 
+    // A body handed over as a reader is read no further than the bound.
+    let streamed = match response.stream.take() {
+        Some(reader) => {
+            use std::io::Read;
+            let mut out = Vec::new();
+            reader
+                .take(max as u64 + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| ctx.make_error("response_body_read", &format!("response: body could not be read ({})", e)))?;
+            Some(out)
+        }
+        None => None,
+    };
+
     let bytes = match &response.body {
+        _ if streamed.is_some() => streamed.unwrap_or_default(),
         Value::Noval | Value::Null => Vec::new(),
         Value::Str(s) => s.as_bytes().to_vec(),
         other => body_bytes(other).unwrap_or_else(|| {
@@ -76,14 +91,14 @@ pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
         let transfer = ctx.ctrl.borrow().borrow().transfer.clone();
         if let Some(transfer) = transfer {
             if "read" == transfer.borrow().direction {
-                let bytes = read_bounded(ctx, &response.borrow(), max, "binary_too_large")?;
+                let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "binary_too_large")?;
                 transfer.borrow_mut().bytes = Some(bytes);
             }
         }
         return Ok(());
     }
 
-    let bytes = read_bounded(ctx, &response.borrow(), max, "response_too_large")?;
+    let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "response_too_large")?;
     let out = jo(vec![]);
     setp(&out, RAW_BODY, Value::str(String::from_utf8_lossy(&bytes).to_string()));
     result.borrow_mut().body = out;

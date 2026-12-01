@@ -331,6 +331,8 @@ local function make_client(spec)
         headers = ctx.spec.headers,
         body = ctx.spec.body,
         signal = ctx.ctrl.signal,
+        transfer = ctx.ctrl.transfer,
+        reopen = o.reopen,
       }
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
     end
@@ -1166,6 +1168,156 @@ describe("feature", function()
       } })
       h.op({ op = "load" })
       assert.is_nil(h.client._audit)
+    end)
+  end) end
+
+
+  -- file transfers: retry, metrics, audit, validate ----------------------
+  -- A body reader as the binary feature sends one: a source answering chunks.
+  local function body_reader(text)
+    local left = { text }
+    return function() return table.remove(left) end
+  end
+
+  if has_feature("retry") then describe("retry of a file transfer", function()
+    local retry = { name = "retry", options = { retries = 3, minDelay = 0, jitter = false,
+      sleep = function() end } }
+
+    it("D1: a stream with reopen is retried, each attempt from a new stream", function()
+      local reopened, sent = 0, {}
+      local rec = recording_server(function(n, def)
+        local body = {}
+        while true do
+          local c = def.body()
+          if c == nil then break end
+          body[#body + 1] = c
+        end
+        sent[#sent + 1] = { table.concat(body), def.body }
+        return n < 3 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc"),
+        reopen = function() reopened = reopened + 1 return body_reader("abc") end })
+      assert.is_true(res.ok)
+      assert.are.equal(2, reopened)
+      assert.are.same({ "abc", "abc", "abc" }, { sent[1][1], sent[2][1], sent[3][1] })
+      assert.is_true(sent[1][2] ~= sent[2][2] and sent[2][2] ~= sent[3][2])
+    end)
+
+    it("D2: a stream without reopen is sent once, and spent", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc") })
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal("binary_source_spent", res.error and res.error.code)
+      assert.is_truthy(tostring(res.error.msg):find("status 503", 1, true))
+      assert.is_truthy(tostring(res.error.msg):find("cannot be sent again", 1, true))
+      assert.are.equal(503, res.error.cause and res.error.cause.status)
+    end)
+
+    it("D3: a POST stream is not retried", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = body_reader("abc"),
+        reopen = function() return body_reader("abc") end })
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(503, res.result and res.result.status)
+    end)
+
+    it("D4: a keyed POST stream is retried", function()
+      local rec = recording_server(function(n)
+        return n < 2 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = body_reader("abc"),
+        reopen = function() return body_reader("abc") end, headers = { ["Idempotency-Key"] = "k1" } })
+      assert.are.equal(2, #rec.calls)
+      assert.is_true(res.ok)
+    end)
+
+    it("D5: a POST of bytes keeps the retry it had", function()
+      local rec = recording_server(function(n)
+        return n < 3 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = "abc" })
+      assert.are.equal(3, #rec.calls)
+      assert.is_true(res.ok)
+    end)
+
+    it("D6: a download answered 200 is not requested again", function()
+      local half = 0
+      local rec = recording_server(function()
+        local res = make_response(200, nil, { ["content-type"] = "audio/wav" })
+        res.stream = function()
+          half = half + 1
+          if half > 1 then return nil, "the body broke after half" end
+          return "half"
+        end
+        return res
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ ctrl = { transfer = { direction = "read" } } })
+      assert.are.equal(1, #rec.calls)
+      local stream = res.ctx.response.stream
+      assert.are.equal("half", stream())
+      local chunk, err = stream()
+      assert.is_nil(chunk)
+      assert.is_truthy(err)
+    end)
+  end) end
+
+  if has_feature("metrics") and has_feature("audit") then
+    it("E1: metrics and audit count the bytes a transfer moved, never the bytes", function()
+      local h = make_client({ features = { { name = "metrics" }, { name = "audit" } } })
+      h.op({ ctrl = { transfer = { slot = "audio", direction = "read", count = 5 } } })
+      h.op({ ctrl = { transfer = { slot = "audio", direction = "read", bytes = "abc" } } })
+      h.op({ op = "update", body = "abcd", ctrl = { transfer = { slot = "audio", direction = "write" } } })
+      h.op({ op = "list" })
+      local m = h.client._metrics
+      assert.are.same({ read = 8, written = 4 }, m.total.bytes)
+      assert.are.same({ read = 8, written = 0 }, m.ops["widget.load"].bytes)
+      assert.is_nil(m.ops["widget.list"].bytes)
+      local recs = h.client._audit.records
+      assert.are.same({ { "audio", 5 }, { "audio", 3 }, { "audio", 4 } },
+        { { recs[1].slot, recs[1].bytes }, { recs[2].slot, recs[2].bytes }, { recs[3].slot, recs[3].bytes } })
+      assert.is_nil(recs[4].slot)
+      assert.is_nil(recs[4].bytes)
+      local text = require("dkjson").encode({ m, recs })
+      assert.is_nil(text:find('abcd?"'))
+    end)
+  end
+
+  if has_feature("validate") then describe("validate of lifted content", function()
+    local spec = { ["`$OPEN`"] = true, title = "`$STRING`", audio = "`$STRING`" }
+    local lift = getmetatable(make_feature("validate")).__index._lifted_content
+    local source = require("utility.binary_source").binary.bytes("RIFF-CANARY", { type = "audio/wav" })
+    local function lifted(value)
+      local payload = { title = "t" }
+      local checked, errs = lift({ sources = { audio = value } }, spec, payload)
+      return checked, errs, payload
+    end
+
+    it("F1, F5: a source is content, described in the payload", function()
+      local checked, errs, payload = lifted(source)
+      assert.are.same({}, errs)
+      assert.are.equal("`$ANY`", checked.audio)
+      assert.is_nil(require("dkjson").encode(payload):find("RIFF-CANARY", 1, true))
+    end)
+
+    it("F2: a list of content", function()
+      local _, errs = lifted({ source, "\0\1", "text" })
+      assert.are.same({}, errs)
+    end)
+
+    it("F3: a number is not content", function()
+      local _, errs = lifted(7)
+      assert.is_truthy(table.concat(errs, ";"):find("audio to be file content", 1, true))
+    end)
+
+    it("F4: nothing lifted keeps the spec", function()
+      local checked = lift({ sources = {} }, spec, {})
+      assert.are.equal("`$STRING`", checked.audio)
     end)
   end) end
 

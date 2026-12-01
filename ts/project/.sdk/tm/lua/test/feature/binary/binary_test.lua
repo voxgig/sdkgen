@@ -349,6 +349,13 @@ end
 
 local FOUND = slots()
 
+-- An SDK built with every feature need not declare a binary slot; the binary
+-- lane requires the counted lines, so a skip there still fails it.
+local NO_SLOT = 0 == #FOUND.read + #FOUND.write + #FOUND.multipart
+if NO_SLOT then
+  print("binary: skipped, this SDK declares no binary slot")
+end
+
 
 local function client(base, opts, sdkopts)
   local options = { base = base }
@@ -427,6 +434,29 @@ local function read_cases(slot)
   local function add(name, run)
     out[#out + 1] = { name = label .. ": " .. name, run = run }
   end
+
+  -- The feature's bookkeeping knows a transfer by identity without keeping it:
+  -- its tables hold weak keys, so a collection frees what nothing else holds.
+  add("the feature keeps no transfer record, and info only while the entity lives", function(base)
+    local held = setmetatable({}, { __mode = "v" })
+    local live = client(base)
+    local ent, h = handle(live, slot)
+    assert.are.equal(SIZE, #assert(h:bytes()))
+    local feature = live._binary
+    local mine = 0
+    for _ in pairs(feature._mine) do mine = mine + 1 end
+    held[1] = h:info()
+    assert.is_truthy(held[1], "info answers while the entity lives")
+    collectgarbage()
+    collectgarbage()
+    local after = 0
+    for _ in pairs(feature._mine) do after = after + 1 end
+    assert.are.equal(0, after, "no transfer record outlives its call (" .. mine .. " before)")
+    ent, h = nil, nil
+    collectgarbage()
+    collectgarbage()
+    assert.is_nil(held[1], "info is freed with the entity")
+  end)
 
   add("bytes() reads the whole file, verified", function(base)
     local _, h = handle(client(base), slot)
@@ -545,6 +575,17 @@ local function read_cases(slot)
     assert.is_true(0 < #seen)
     assert.are.same({ slot = slot.slot, direction = "read", count = SIZE, total = SIZE,
       attempt = 1, restarted = false }, seen[#seen])
+  end)
+
+  add("a progress callback that errors changes nothing in a read", function(base)
+    local _, h = handle(client(base), slot)
+    local calls = 0
+    assert.are.equal(file_for(url), assert(h:bytes(nil, { progress = function()
+      calls = calls + 1
+      error("caller bug")
+    end })))
+    assert.is_true(0 < calls)
+    assert.are.equal(1, #arrivals())
   end)
 
   if has("stream") then
@@ -780,6 +821,21 @@ local function write_cases(slot)
       assert.are.equal(#content, seen[#seen].count)
     end)
 
+    add("a progress callback that errors changes nothing in a put()", function(base)
+      local dir = tmpdir()
+      spew(dir .. "/up.bin", content)
+      local c = client(base)
+      local ent, h = handle(c, slot)
+      local calls = 0
+      assert.are.equal(ent, assert(h:put(c.binary.path(dir .. "/up.bin"), nil, { progress = function()
+        calls = calls + 1
+        error("caller bug")
+      end })))
+      assert.is_true(0 < calls)
+      assert.are.equal(1, #arrivals())
+      assert.are.equal(content, arrivals()[1].body)
+    end)
+
     add("a failed upload of a file carries neither its bytes nor its path", function(base)
       local dir = tmpdir()
       spew(dir .. "/secret-name.bin", content)
@@ -797,6 +853,81 @@ local function write_cases(slot)
       local err = refused(function() return client(base).binary.path("x") end)
       assert.are.equal("binary_feature_inactive", code_of(err))
       assert.is_truthy(msg_of(err):find("fs plugin", 1, true))
+    end)
+  end
+
+  -- The transport sees the transfer it carries, and a reopen only where the
+  -- source can be read again.
+  local function recording(seen)
+    return { system = { fetch = function(_, def)
+      seen[#seen + 1] = def
+      if type(def.body) == "function" then
+        repeat until def.body() == nil
+      end
+      return { status = 200, statusText = "OK", headers = { ["content-type"] = "application/json" },
+        json = function() return {} end, body = "{}" }, nil
+    end } }
+  end
+
+  if has("stream") then
+    add("a stream is sent as a write transfer, with no reopen", function(base)
+      local seen = {}
+      local c = client(base, {}, recording(seen))
+      local _, h = handle(c, slot)
+      local pieces = { content }
+      assert(h:put(c.binary.stream(function() return table.remove(pieces) end)))
+      assert.are.equal("write", seen[1].transfer.direction)
+      assert.are.equal(slot.slot, seen[1].transfer.slot)
+      assert.is_nil(seen[1].reopen)
+    end)
+
+    add("a source that breaks mid-send fails with its own error", function(base)
+      local c = client(base, { idle = 5000, connect = 5000 })
+      local _, h = handle(c, slot)
+      local sent = 0
+      local src = c.binary.stream(function()
+        sent = sent + 1
+        if sent > 1 then error("the source broke mid-send", 0) end
+        return string.rep("x", 65536)
+      end)
+      local err = refused(function() return h:put(src) end)
+      assert.is_truthy(msg_of(err):find("the source broke mid-send", 1, true), msg_of(err))
+      -- The listener records the broken request once it sees the connection
+      -- end, which must not land in the next case.
+      for _ = 1, 100 do
+        if 0 < #arrivals() then break end
+        require("socket").sleep(0.02)
+      end
+    end)
+
+    add("a stream source moves past maxBuffer", function(base)
+      local c = client(base, {}, { maxBuffer = 1024 })
+      local _, h = handle(c, slot)
+      local n = 0
+      assert(h:put(c.binary.stream(function()
+        n = n + 1
+        return n <= 64 and string.rep("y", 512) or nil
+      end)))
+      assert.are.equal(32768, #arrivals()[1].body)
+    end)
+  end
+
+  if has("fs") then
+    add("a file is sent with a reopen that reads it again", function(base)
+      local dir = tmpdir()
+      spew(dir .. "/again.bin", content)
+      local seen = {}
+      local c = client(base, {}, recording(seen))
+      local _, h = handle(c, slot)
+      assert(h:put(c.binary.path(dir .. "/again.bin")))
+      assert.are.equal("function", type(seen[1].reopen))
+      local again, read = seen[1].reopen(), {}
+      while true do
+        local chunk = again()
+        if chunk == nil then break end
+        read[#read + 1] = chunk
+      end
+      assert.are.equal(content, table.concat(read))
     end)
   end
 
@@ -865,7 +996,196 @@ local function multipart_cases(slot)
 end
 
 
+-- The test feature's byte store under the binary feature, offline: no
+-- listener, the mock answers every slot.
+local function store_cases()
+  local out = {}
+  local reads = {}
+  for _, slot in ipairs(FOUND.read) do
+    reads[slot.entity .. "\0" .. slot.slot] = slot
+    local label = slot.entity .. "." .. slot.op .. (slot.slot == "" and "" or ":" .. slot.slot)
+    local seedb = {}
+    for i = 0, 999 do seedb[#seedb + 1] = string.char((i * 13 + #slot.slot) & 255) end
+    local seed = table.concat(seedb)
+    local function add(name, run) out[#out + 1] = { name = label .. " (store): " .. name, run = run } end
+    local function offline(extra)
+      local c = sdk.test({
+        entity = { [slot.entity] = { p1 = params(slot.point) } },
+        binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] = (function()
+          local seedopts = { data = seed, type = slot.point.response.media }
+          for k, v in pairs(extra or {}) do seedopts[k] = v end
+          return seedopts
+        end)() } } },
+      }, { feature = { binary = { active = true } } })
+      return c, handle(c, slot)
+    end
+
+    add("bytes() answers the seed", function()
+      local _, _, h = offline()
+      assert.are.equal(seed, assert(h:bytes()))
+      local info = h:info()
+      assert.are.equal(1000, info.size)
+      assert.are.equal(34, #info.etag)
+      assert.are.equal(has("digest"), info.digest ~= nil and info.digest.verified == true)
+    end)
+
+    add("a seed with no type is answered as the declared type", function()
+      local c = sdk.test({
+        entity = { [slot.entity] = { p1 = params(slot.point) } },
+        binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] = seed } } },
+      }, { feature = { binary = { active = true } } })
+      local _, h = handle(c, slot)
+      assert.are.equal(seed, assert(h:bytes()))
+      assert.are.equal(slot.point.response.media, h:info().type)
+    end)
+
+    add("bytes() reads ranges", function()
+      local _, _, h = offline()
+      assert.are.equal(seed:sub(11, 15), assert(h:bytes({ range = { start = 10, length = 5 } })))
+      assert.are.same({ start = 10, ["end"] = 14, total = 1000 }, h:info().range)
+      assert.are.equal(seed:sub(-4), assert(h:bytes({ range = { last = 4 } })))
+    end)
+
+    add("bytes() is conditional", function()
+      local _, _, h = offline()
+      assert(h:bytes())
+      local etag = h:info().etag
+      assert.are.equal(seed, assert(h:bytes({ ifMatch = etag })))
+      assert.are.equal(412, refused(function() return h:bytes({ ifMatch = '"other"' }) end).status)
+    end)
+
+    add("a seeded digest that does not hold", function()
+      local sha = require("utility.sha")
+      local _, _, h = offline({ digest = "sha-256=:" .. sha.base64(sha.sha256("not the content")) .. ":" })
+      if has("digest") then
+        assert.are.equal("binary_digest_mismatch", code_of(refused(function() return h:bytes() end)))
+      else
+        assert.are.equal(seed, assert(h:bytes()))
+        assert.is_falsy(h:info().digest and h:info().digest.verified)
+      end
+    end)
+
+    if has("stream") then
+      add("stream() and pipe() answer the seed", function()
+        local _, _, h = offline()
+        local reader, got = assert(h:stream()), {}
+        while true do
+          local chunk = reader:read()
+          if chunk == nil then break end
+          got[#got + 1] = chunk
+        end
+        assert.are.equal(seed, table.concat(got))
+        local piped = {}
+        assert(h:pipe(function(chunk) piped[#piped + 1] = chunk end))
+        assert.are.equal(seed, table.concat(piped))
+      end)
+    end
+
+    if has("fs") then
+      for _, long in ipairs({ { "ASCII", string.rep("a", 251) .. ".bin" },
+        { "multi-byte", string.rep("\u{20ac}", 85) } }) do
+        add("save() to a 255-byte " .. long[1] .. " name leaves no partial", function()
+          local _, ent, h = offline()
+          local dir = tmpdir()
+          local probe = io.open(dir .. "/" .. long[2], "wb")
+          if probe == nil then
+            print("skipped: save() to a 255-byte " .. long[1] .. " name: this file system holds no 255-byte name")
+            return
+          end
+          probe:close()
+          os.remove(dir .. "/" .. long[2])
+          assert.are.equal(ent, assert(h:save(dir .. "/" .. long[2])))
+          assert.are.equal(seed, slurp(dir .. "/" .. long[2]))
+          assert.are.same({ long[2] }, listing(dir))
+        end)
+      end
+
+      add("save() writes the seed", function()
+        local _, ent, h = offline()
+        local dir = tmpdir()
+        assert.are.equal(ent, assert(h:save(dir .. "/seed.bin")))
+        assert.are.equal(seed, slurp(dir .. "/seed.bin"))
+      end)
+    end
+  end
+
+  for _, slot in ipairs(FOUND.write) do
+    local read = reads[slot.entity .. "\0" .. slot.slot]
+    if read ~= nil then
+      local label = slot.entity .. "." .. slot.op .. (slot.slot == "" and "" or ":" .. slot.slot)
+      local function add(name, run) out[#out + 1] = { name = label .. " (store): " .. name, run = run } end
+      local function offline()
+        local c = sdk.test({
+          entity = { [slot.entity] = { p1 = params(slot.point) } },
+          binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] =
+            { data = "before", type = read.point.response.media } } } },
+        }, { feature = { binary = { active = true } } })
+        return c, handle(c, slot)
+      end
+
+      add("put() is conditional, then read back", function()
+        local c, _, h = offline()
+        assert.are.equal(412, refused(function() return h:put(c.binary.bytes("after"), { ifMatch = '"other"' }) end).status)
+        assert.are.equal(412, refused(function() return h:put(c.binary.bytes("after"), { ifNoneMatch = "*" }) end).status)
+        assert(h:bytes())
+        local before = h:info().etag
+        assert(h:put(c.binary.bytes("after"), { ifMatch = before }))
+        assert.are.equal("after", assert(h:bytes()))
+        assert.are_not.equal(before, h:info().etag)
+      end)
+
+      if has("digest") then
+        add("put() with a digest is accepted", function()
+          local c, _, h = offline()
+          assert(h:put(c.binary.bytes("digested"), { digest = "sha-256" }))
+          assert.are.equal("digested", assert(h:bytes()))
+        end)
+      end
+
+      if has("stream") then
+        add("put() of a stream is read back whole", function()
+          local c, _, h = offline()
+          local pieces = { "two ", "chunks" }
+          assert(h:put(c.binary.stream(function() return table.remove(pieces, 1) end)))
+          assert.are.equal("two chunks", assert(h:bytes()))
+        end)
+      end
+    end
+  end
+  return out
+end
+
+
+describe("binary: store", function()
+  if NO_SLOT then
+    pending("this SDK declares no binary slot")
+    return
+  end
+  local STORE = store_cases()
+  local ran, failed = 0, 0
+
+  teardown(function()
+    print("binary: store ran " .. ran .. " case(s), " .. failed .. " failed")
+  end)
+
+  for _, kase in ipairs(STORE) do
+    it(kase.name, function()
+      ran = ran + 1
+      local ok, err = pcall(kase.run)
+      if not ok then
+        failed = failed + 1
+        error(err, 0)
+      end
+    end)
+  end
+end)
+
+
 describe("binary", function()
+  if NO_SLOT then
+    pending("this SDK declares no binary slot")
+    return
+  end
   local CASES = {}
   for _, s in ipairs(FOUND.read) do for _, k in ipairs(read_cases(s)) do CASES[#CASES + 1] = k end end
   for _, s in ipairs(FOUND.write) do for _, k in ipairs(write_cases(s)) do CASES[#CASES + 1] = k end end

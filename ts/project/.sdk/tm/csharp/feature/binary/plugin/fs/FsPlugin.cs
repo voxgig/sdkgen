@@ -84,12 +84,29 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
         private readonly FileStream _out;
         private bool _open = true;
 
+        // The partial's name stays within the file system's name limit, cut at a character.
+        private static string CutUtf8(string text, int max)
+        {
+            var out_ = new System.Text.StringBuilder();
+            var size = 0;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                size += rune.Utf8SequenceLength;
+                if (max < size)
+                {
+                    break;
+                }
+                out_.Append(rune.ToString());
+            }
+            return out_.ToString();
+        }
+
         public FileSink(Context ctx, string file, bool overwrite)
         {
             _ctx = ctx;
             _file = file;
             _overwrite = overwrite;
-            _part = Path.Combine(Path.GetDirectoryName(file) ?? ".", "." + Path.GetFileName(file) + "." +
+            _part = Path.Combine(Path.GetDirectoryName(file) ?? ".", "." + CutUtf8(Path.GetFileName(file), 232) + "." +
                 Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant() + ".part");
             var options = new FileStreamOptions
             {

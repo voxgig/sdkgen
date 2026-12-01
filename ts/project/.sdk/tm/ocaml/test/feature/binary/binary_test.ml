@@ -415,6 +415,22 @@ let read_cases (s : slot) =
         check_eq "replaced" (read_file path) body;
         check "no part" (List.for_all (fun f -> not (Filename.check_suffix f ".part")) (listing dir)));
 
+    List.iter (fun (kind, long_name) ->
+        let case_name = "save() to a 255-byte " ^ kind ^ " name completes and leaves no partial file" in
+        add case_name (fun () ->
+            let dir = tmpdir () in
+            let path = Filename.concat dir long_name in
+            match (write_file path ""; Sys.remove path) with
+            | exception Sys_error _ ->
+              print_endline ("skip " ^ label ^ ": " ^ case_name ^ ": the file system holds no such name")
+            | () ->
+              let (ent, h) = handle (client ()) s in
+              check "entity" (h.bh_save path == ent);
+              check_eq "file" (read_file path) body;
+              check "no part" (List.for_all (fun f -> not (Filename.check_suffix f ".part")) (listing dir))))
+      [("ASCII", String.make 255 'n');
+       ("multi-byte", String.concat "" (List.init 85 (fun _ -> "\xe2\x82\xac")))];
+
     add "save() never writes through a link" (fun () ->
         let dir = tmpdir () in
         let aim = Filename.concat dir "aim.txt" in
@@ -900,9 +916,15 @@ let run_block label cases =
   (!ran, !failed)
 
 let () =
+  let (read, write, multipart) = slots () in
+  (* An SDK need not declare a binary slot; the binary lanes require the
+     counted lines, so a skip there still fails them. *)
+  if read = [] && write = [] && multipart = [] then begin
+    print_endline "binary: skipped, this SDK declares no binary slot";
+    exit 0
+  end;
   print_endline ("binary: the listener is a system.fetch in memory: this SDK ships no transport, " ^
                  "so redirects are the supplied fetch's to follow or refuse");
-  let (read, write, multipart) = slots () in
   let all = List.concat_map read_cases read @ List.concat_map write_cases write
             @ List.concat_map multipart_cases multipart @ vector_cases ()
             @ List.concat_map join_cases write @ limit_cases () in

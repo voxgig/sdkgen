@@ -592,6 +592,23 @@ object SdkBinaryTestMain {
         check(!listing(dir).exists(_.endsWith(".part")), "a partial file was left: " + listing(dir))
       }
 
+      for ((kind, longName) <- Seq("ASCII" -> "n" * 255, "multi-byte" -> "\u20ac" * 85)) {
+        val caseName = "save() to a 255-byte " + kind + " name completes and leaves no partial file"
+        add(caseName) { net =>
+          val dir = tmpdir()
+          val held = try { Files.delete(Files.createFile(dir.resolve(longName))); true }
+          catch { case _: Exception => false }
+          if (!held) println("skip " + label + ": " + caseName + ": the file system holds no such name")
+          else {
+            val file = dir.resolve(longName)
+            val (ent, h) = handle(client(net.base), slot)
+            check(call(h, "save", file.toString, null, null) eq ent, "save did not resolve to the entity")
+            same("file", net.file(url), Files.readAllBytes(file))
+            check(!listing(dir).exists(_.endsWith(".part")), "a partial file was left: " + listing(dir))
+          }
+        }
+      }
+
       add("save() never writes through a link") { net =>
         val dir = tmpdir()
         val aim = dir.resolve("aim.txt")
@@ -966,6 +983,12 @@ object SdkBinaryTestMain {
 
   def main(args: Array[String]): Unit = {
     val (read, write, multipart) = slots()
+    // An SDK need not declare a binary slot; the binary lanes require the
+    // counted lines, so a skip there still fails them.
+    if (read.isEmpty && write.isEmpty && multipart.isEmpty) {
+      println("binary: skipped, this SDK declares no binary slot")
+      return
+    }
     writers = write
 
     val store = storeCases(read)

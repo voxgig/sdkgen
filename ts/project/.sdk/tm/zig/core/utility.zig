@@ -24,6 +24,7 @@ const sdk = @import("sdk.zig");
 // (it imports only helpers and jsonparse), so this closes no cycle.
 const schema = @import("schema.zig");
 const binary = @import("binary.zig");
+const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
 
 const Value = h.Value;
@@ -629,6 +630,8 @@ pub fn make_error_util(ctx: *Context) E!Value {
     sdk_err.result = clean_util(ctx, result.to_value());
     sdk_err.spec = clean_util(ctx, spec_val);
     sdk_err.status = result.status;
+    sdk_err.timeout = the_err.timeout;
+    sdk_err.cause = clean_util(ctx, the_err.cause);
 
     c.err = sdk_err;
 
@@ -2717,7 +2720,10 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
     }
 
     if (sys_fetch == .function) {
-        const out = h.call_vfn(sys_fetch, h.ja(&.{ h.vstr(fullurl), fetchdef }));
+        const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, sys_fetch, fullurl, fetchdef) else h.call_vfn(sys_fetch, h.ja(&.{ h.vstr(fullurl), fetchdef }));
+        if (h.get_str(out, "__lapse__") != null) {
+            return ctx.fail_err(ctx.transfer().?.lapse.?);
+        }
         if (h.get_str(out, "__err__")) |msg| {
             return ctx.fail("fetch_system", msg);
         }

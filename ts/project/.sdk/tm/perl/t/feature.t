@@ -238,6 +238,8 @@ sub recording_server {
         'headers' => $ctx->{spec}{headers},
         'body' => $ctx->{spec}{body},
       };
+      $fetchdef->{reopen} = $args{reopen} if ref $args{reopen} eq 'CODE';
+      $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
       my ($fetched, $fetch_err) = $self->{utility}{fetcher}->($ctx, $url, $fetchdef);
 
       $ctx->{response} = Voxgig::Struct::ismap($fetched)
@@ -944,6 +946,143 @@ if (has_feature('audit')) {
   }
 }
 else { note('feature "audit" not present in this SDK') }
+
+
+# === file transfers: retry, metrics, audit, validate ===
+
+# A body reader as the binary feature sends one: a coderef answering chunks.
+sub body_reader {
+  my ($text, $seen) = @_;
+  my @left = ($text);
+  return sub { my $c = shift @left; push @$seen, $c if defined $c && $seen; $c };
+}
+
+if (has_feature('retry')) {
+  my $retry = fspec('retry', 'retries' => 3, 'minDelay' => 0, 'jitter' => 0, 'sleep' => sub { });
+
+  {
+    my $reopened = 0;
+    my @sent;
+    my ($server, $calls) = recording_server(sub {
+      my ($n, $def) = @_;
+      my $body = '';
+      while (defined(my $c = $def->{body}->())) { $body .= $c }
+      push @sent, [$body, $def->{body}];
+      return ($n < 3 ? make_response(503) : make_response(200, { 'ok' => 1 }), undef);
+    });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'update', 'method' => 'PUT', 'body' => body_reader('abc'),
+      'reopen' => sub { $reopened++; body_reader('abc') });
+    ok($res->{ok}, 'D1: a stream with reopen is retried to success');
+    is($reopened, 2, 'D1: reopen called for each further attempt');
+    is_deeply([map { $_->[0] } @sent], ['abc', 'abc', 'abc'], 'D1: each attempt sent the whole body');
+    my %distinct = map { (Scalar::Util::refaddr($_->[1]) => 1) } @sent;
+    is(scalar keys %distinct, 3, 'D1: each attempt a different stream');
+  }
+
+  {
+    my ($server, $calls) = recording_server(sub { (make_response(503), undef) });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'update', 'method' => 'PUT', 'body' => body_reader('abc'));
+    is(scalar @$calls, 1, 'D2: a stream without reopen is sent once');
+    is($res->{error} && $res->{error}->code, 'binary_source_spent', 'D2: binary_source_spent');
+    like("$res->{error}", qr/status 503.*cannot be sent again/, 'D2: message');
+  }
+
+  {
+    my ($server, $calls) = recording_server(sub { (make_response(503), undef) });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'create', 'method' => 'POST', 'body' => body_reader('abc'),
+      'reopen' => sub { body_reader('abc') });
+    is(scalar @$calls, 1, 'D3: a POST stream is not retried');
+    is($res->{result}{status}, 503, 'D3: the 503 returned');
+  }
+
+  {
+    my ($server, $calls) = recording_server(sub {
+      ($_[0] < 2 ? make_response(503) : make_response(200, { 'ok' => 1 }), undef);
+    });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'create', 'method' => 'POST', 'body' => body_reader('abc'),
+      'reopen' => sub { body_reader('abc') }, 'headers' => { 'Idempotency-Key' => 'k1' });
+    is(scalar @$calls, 2, 'D4: a keyed POST stream is retried');
+    ok($res->{ok}, 'D4: 200');
+  }
+
+  {
+    my ($server, $calls) = recording_server(sub {
+      ($_[0] < 3 ? make_response(503) : make_response(200, { 'ok' => 1 }), undef);
+    });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('opname' => 'create', 'method' => 'POST', 'body' => 'abc');
+    is(scalar @$calls, 3, 'D5: a POST of bytes keeps today\'s retry');
+    ok($res->{ok}, 'D5: 200');
+  }
+
+  {
+    my $half = 0;
+    my ($server, $calls) = recording_server(sub {
+      my $res = make_response(200, undef, { 'content-type' => 'audio/wav' });
+      $res->{stream} = sub { die "the body broke after half\n" if $half++; 'half' };
+      return ($res, undef);
+    });
+    my $h = harness([$retry], server => $server);
+    my $res = $h->op('transfer' => 1, 'ctrl' => { 'transfer' => { 'direction' => 'read' } });
+    is(scalar @$calls, 1, 'D6: a download answered 200 is not requested again');
+    my $stream = $res->{ctx}{response}{stream};
+    is($stream->(), 'half', 'D6: the body begins');
+    ok(!eval { $stream->(); 1 }, 'D6: reading the body fails');
+  }
+}
+
+if (has_feature('metrics') && has_feature('audit')) {
+  my $h = harness([fspec('metrics'), fspec('audit')]);
+  $h->op('ctrl' => { 'transfer' => { 'slot' => 'audio', 'direction' => 'read', 'count' => 5 } });
+  $h->op('ctrl' => { 'transfer' => { 'slot' => 'audio', 'direction' => 'read', 'bytes' => 'abc' } });
+  $h->op('opname' => 'update', 'body' => 'abcd',
+    'ctrl' => { 'transfer' => { 'slot' => 'audio', 'direction' => 'write' } });
+  $h->op('opname' => 'list');
+  my $m = $h->track('_metrics');
+  is_deeply($m->{total}{bytes}, { 'read' => 8, 'written' => 4 }, 'E1: total bytes');
+  is_deeply($m->{ops}{'widget.load'}{bytes}, { 'read' => 8, 'written' => 0 }, 'E1: load bytes');
+  ok(!exists $m->{ops}{'widget.list'}{bytes}, 'E1: a bucket that saw no transfer keeps its shape');
+  my $recs = $h->track('_audit')->{records};
+  is_deeply([map { [$_->{slot}, $_->{bytes}] } @$recs[0 .. 2]],
+    [['audio', 5], ['audio', 3], ['audio', 4]], 'E1: audit slot and bytes');
+  ok(!exists $recs->[3]{slot} && !exists $recs->[3]{bytes}, 'E1: a plain op has neither');
+  unlike(Voxgig::Struct::jsonify([$m, $recs]), qr/abcd?"/, 'E1: nothing holds the bytes');
+}
+
+if (has_feature('validate')) {
+  my $spec = { '`$OPEN`' => Voxgig::Struct::JTRUE(), 'title' => '`$STRING`', 'audio' => '`$STRING`' };
+  my $source = ProjectNameSDK->binary->bytes('RIFF-CANARY', { type => 'audio/wav' });
+  my $lift = ref(ProjectNameFeatures::make_feature('validate'))->can('_lifted_content');
+  my $lifted = sub {
+    my ($value) = @_;
+    my $payload = { 'title' => 't' };
+    my ($checked, $errs) = $lift->(
+      { 'sources' => { 'audio' => $value } }, $spec, $payload);
+    return ($checked, $errs, $payload);
+  };
+  {
+    my ($checked, $errs, $payload) = $lifted->($source);
+    is_deeply($errs, [], 'F1: a source is file content');
+    is($checked->{audio}, '`$ANY`', 'F1: the field is checked as any');
+    unlike(Voxgig::Struct::jsonify($payload), qr/RIFF-CANARY/, 'F5: the payload holds the description');
+  }
+  {
+    my (undef, $errs) = $lifted->([$source, "\x00\x01", 'text']);
+    is_deeply($errs, [], 'F2: a list of content');
+  }
+  {
+    my (undef, $errs) = $lifted->(7);
+    like(join(';', @$errs), qr/audio to be file content/, 'F3: a number is not content');
+  }
+  {
+    my ($checked, $errs) = $lift->({ 'sources' => {} }, $spec, {});
+    is($checked->{audio}, '`$STRING`', 'F4: nothing lifted keeps the spec');
+  }
+}
 
 
 # === action keys ===

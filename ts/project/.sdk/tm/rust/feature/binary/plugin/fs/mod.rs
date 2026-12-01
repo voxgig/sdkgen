@@ -77,12 +77,20 @@ impl Read for Exact {
     }
 }
 
+// The base inside a partial's name is cut so the whole fits a file system's
+// name limit, at a character boundary.
+const PART_BASE_MAX: usize = 232;
+
 fn part_name(file: &Path) -> PathBuf {
     let mut bytes = [0u8; 8];
     getrandom::getrandom(&mut bytes).expect("no source of random bytes for a partial file name");
     let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
     let base = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    file.with_file_name(format!(".{}.{}.part", base, hex))
+    let mut end = base.len().min(PART_BASE_MAX);
+    while !base.is_char_boundary(end) {
+        end -= 1;
+    }
+    file.with_file_name(format!(".{}.{}.part", &base[..end], hex))
 }
 
 // Owner-only, created afresh: never through a link a race put there.
@@ -103,6 +111,18 @@ struct PartSink {
     part: PathBuf,
     target: PathBuf,
     overwrite: bool,
+    settled: bool,
+}
+
+// A caller's callback that panics unwinds through here: the partial goes
+// with it.
+impl Drop for PartSink {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.file = None;
+            let _ = fs::remove_file(&self.part);
+        }
+    }
 }
 
 impl PartSink {
@@ -145,6 +165,7 @@ impl ChunkSink for PartSink {
             file.sync_all()
                 .map_err(|e| err("binary_path_refused", &format!("The file could not be written ({:?}).", e.kind())))?;
         }
+        self.settled = true;
         let placed = self.place();
         if placed.is_err() {
             let _ = fs::remove_file(&self.part);
@@ -153,6 +174,7 @@ impl ChunkSink for PartSink {
     }
 
     fn abort(&mut self) {
+        self.settled = true;
         self.file = None;
         let _ = fs::remove_file(&self.part);
     }
@@ -230,7 +252,7 @@ impl FsPlugin for Plugin {
         let part = part_name(&target);
         let handle = create_part(&part)
             .map_err(|e| err("binary_path_refused", &format!("The file could not be created ({:?}).", e.kind())))?;
-        Ok(Box::new(PartSink { file: Some(handle), part, target, overwrite }))
+        Ok(Box::new(PartSink { file: Some(handle), part, target, overwrite, settled: false }))
     }
 }
 

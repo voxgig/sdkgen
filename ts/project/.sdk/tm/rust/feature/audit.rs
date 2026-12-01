@@ -83,6 +83,10 @@ impl AuditFeature {
         if let Some(action) = op_action(ctx) {
             setp(&record, "action", Value::str(action));
         }
+        if let Some((slot, _, moved)) = crate::utility::transfer::transfer_moved(ctx) {
+            setp(&record, "slot", Value::str(slot));
+            setp(&record, "bytes", Value::Num(moved as f64));
+        }
 
         let record = ctx.util().clean(ctx, &record);
 

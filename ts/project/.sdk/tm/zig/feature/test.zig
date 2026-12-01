@@ -9,6 +9,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+pub const store = @import("test/store.zig");
 
 const Value = h.Value;
 const Allocator = std.mem.Allocator;
@@ -21,6 +22,7 @@ pub const TestFeature = struct {
     active: bool = true,
     add_opts: Value = .{ .null = {} },
     options: Value = .{ .null = {} },
+    store: *store.ByteStore = undefined,
 
     pub fn make() Feature {
         const self = h.A().create(TestFeature) catch unreachable;
@@ -56,8 +58,14 @@ pub const TestFeature = struct {
         _ = vs.walk(h.A(), entity, fixIds, null, vs.MAXDEPTH) catch {};
         seedDeclaredIds(entity, ctx.config);
 
+        self.store = store.ByteStore.make();
+        self.store.seed(h.getp(options, "binary"));
+        // The store, reached from a test through the client's utility.
+        h.setp(ctx.util().custom, "testSeedSlots", h.callable(@ptrCast(self.store), seedCall));
+        h.setp(ctx.util().custom, "testSlots", h.callable(@ptrCast(self.store), viewCall));
+
         const tw = h.A().create(TestWrap) catch unreachable;
-        tw.* = .{ .entity = entity };
+        tw.* = .{ .entity = entity, .store = self.store };
         const test_fetcher = Fetcher{ .ctx = @ptrCast(tw), .call = testFetchCall };
 
         const net = h.to_map(h.getp(options, "net"));
@@ -313,19 +321,62 @@ fn build_args(ctx: *Context, args: Value) Value {
 
 const TestWrap = struct {
     entity: Value,
+    store: *store.ByteStore,
 };
+
+fn seedCall(p: *anyopaque, _: Allocator, seeds: Value) anyerror!Value {
+    const s: *store.ByteStore = @ptrCast(@alignCast(p));
+    s.seed(seeds);
+    return h.vnull();
+}
+
+fn viewCall(p: *anyopaque, _: Allocator, _: Value) anyerror!Value {
+    const s: *store.ByteStore = @ptrCast(@alignCast(p));
+    return s.view();
+}
 
 fn testFetchCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *TestWrap = @ptrCast(@alignCast(p));
-    return test_fetch(w.entity, ctx, url, fetchdef);
+    return test_fetch(w.entity, w.store, ctx, url, fetchdef);
 }
 
-fn test_fetch(entity: Value, ctx: *Context, _: []const u8, _: Value) err.E!Value {
+// The record a slot point names by its path parameters.
+fn slotRecord(ctx: *Context, entmap: Value) Value {
+    const names = store.pathParams(ctx.point);
+    if (0 == names.len) return h.vnull();
+    const args = h.omap();
+    for (names) |name| h.setp(args, name, ctx.util().param(ctx, h.vstr(name)));
+    const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
+    const ent = h.get_elem(found, h.vnum(0), h.vnull());
+    if (ent != .object) return h.vnull();
+    h.del_prop(ent, h.vstr("$KEY"));
+    return ent;
+}
+
+// A multipart write fills its slots after the record it names is written.
+fn withParts(bs: *store.ByteStore, ctx: *Context, kind: ?store.SlotKind, id: Value, fetchdef: Value, out: Value) Value {
+    if (kind == .parts and !bs.fillParts(ctx, ctx.op.entity, id, fetchdef)) return store.badRequest();
+    return out;
+}
+
+fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8, fetchdef: Value) err.E!Value {
     const op = ctx.op;
+    // A record created for an entity nothing seeded is kept for the next call.
     const entmap: Value = switch (h.to_map(h.getp(entity, op.entity))) {
         .object => h.to_map(h.getp(entity, op.entity)),
-        else => h.omap(),
+        else => blk: {
+            const made = h.omap();
+            h.setp(entity, op.entity, made);
+            break :blk made;
+        },
     };
+
+    const kind = store.slotKind(ctx.point, op.name);
+    if (kind == .read or kind == .write) {
+        const ent = slotRecord(ctx, entmap);
+        if (ent != .object) return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
+        return bs.answerSlot(ctx, op.entity, ent, fetchdef, kind.?);
+    }
 
     if (std.mem.eql(u8, op.name, "load")) {
         const args = build_args(ctx, ctx.reqmatch);
@@ -362,7 +413,7 @@ fn test_fetch(entity: Value, ctx: *Context, _: []const u8, _: Value) err.E!Value
             ent = h.merge(h.ja(&.{ ent, rec }));
         }
         h.del_prop(ent, h.vstr("$KEY"));
-        return respond(ctx, 200, h.clone(ent), &.{});
+        return withParts(bs, ctx, kind, h.getp(ent, "id"), fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
     } else if (std.mem.eql(u8, op.name, "remove")) {
         const args = build_args(ctx, ctx.reqmatch);
         const found = vs.select(h.A(), entmap, args) catch h.olist();
@@ -392,7 +443,7 @@ fn test_fetch(entity: Value, ctx: *Context, _: []const u8, _: Value) err.E!Value
             }
             if (id == .string) h.setp(entmap, id.string, ent);
             h.del_prop(ent, h.vstr("$KEY"));
-            return respond(ctx, 200, h.clone(ent), &.{});
+            return withParts(bs, ctx, kind, id, fetchdef, respond(ctx, 200, h.clone(ent), &.{}));
         }
         return respond(ctx, 200, ent, &.{});
     }

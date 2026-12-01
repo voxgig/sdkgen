@@ -149,12 +149,28 @@ sub _random_hex {
   return unpack('H*', $bytes);
 }
 
+# The base name as it goes inside a partial's name: at most `$max` bytes of
+# UTF-8, cut before a lead byte.
+sub _cut_utf8 {
+  my ($base, $max) = @_;
+  my $wide = utf8::is_utf8($base);
+  my $bytes = $base;
+  utf8::encode($bytes) if $wide;
+  return $base if $max >= length $bytes;
+  my $at = $max;
+  $at-- while 0 < $at && 0x80 == (ord(substr($bytes, $at, 1)) & 0xC0);
+  $bytes = substr($bytes, 0, $at);
+  utf8::decode($bytes) if $wide;
+  return $bytes;
+}
+
 # A temporary file beside the destination, created afresh and owner-only,
 # moved into place whole or removed.
 sub _fs_sink {
   my ($ctx, $file, $opts) = @_;
   my ($vol, $dirs, $base) = File::Spec->splitpath($file);
-  my $part = File::Spec->catpath($vol, $dirs, '.' . $base . '.' . _random_hex() . '.part');
+  my $part = File::Spec->catpath($vol, $dirs, '.' . _cut_utf8($base, 232) . '.' . _random_hex()
+    . '.part');
   my $fh;
   # Where the platform has no file modes (Windows) the mode is not applied;
   # the exclusive creation still is.

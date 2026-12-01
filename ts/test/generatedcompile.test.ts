@@ -13497,7 +13497,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['csharp', 'go', 'js', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
+const ORIGINS_TARGETS = ['csharp', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -13994,6 +13994,38 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       }
     },
   },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    prepare: () => null,
+    // cargo hides a passing test's stdout; the file lines must reach the lane.
+    command: () => cargoTest(['--test', 'episode_entity_test', '--test', 'artwork_entity_test',
+      '--test', 'filecontent_test', '--', '--nocapture']),
+  },
+  {
+    target: 'perl',
+    needs: 'perl',
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : {
+        bin: perl,
+        args: ['-e', 'for (@ARGV) { system($^X, "-Ilib", $_) == 0 or exit 1 }',
+          ...['episode_entity.t', 'artwork_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
+      }
+    },
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork']
+        .map((e) => Path.join('test', e + '_entity_test.lua')), Path.join('test', 'filecontent_test.lua')])
+      return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -14072,7 +14104,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['csharp', 'go', 'js', 'ocaml', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
+const STORE_TARGETS = ['csharp', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

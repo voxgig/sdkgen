@@ -81,6 +81,10 @@ pub trait Entity {
     fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
         None
     }
+
+    fn binary_info(&self) -> Option<crate::utility::binary::SlotInfos> {
+        None
+    }
 }
 
 /// ProjectNameEntityBase: the full CRUD contract every generated entity

@@ -94,8 +94,15 @@ function EntyClass:deleted()
 end
 
 
+-- A record never holds a binary source; the record is kept as it was.
 function EntyClass:data_set(args)
   if args ~= nil then
+    local path = require("utility.binary_source").source_in(args)
+    if path ~= nil then
+      error(self._entctx:make_error("binary_source_refused", 'A binary source was passed to ' ..
+        'data_set() in "' .. path .. '": a record never holds one. Send it with the operation ' ..
+        "that declares the field, or with entity:binary(slot):put()."), 0)
+    end
     self._data = vs.clone(args)
     self._utility.feature_hook(self._entctx, "SetData")
   end

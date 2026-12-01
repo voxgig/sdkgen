@@ -150,14 +150,31 @@ sub media_headers {
 # filehandle can be read once, so it is read here, before the first attempt,
 # and a retry sends the same bytes again.
 sub raw_body {
-  my ($values) = @_;
+  my ($values, $max) = @_;
   my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;
+  my $next;
   if (ref $body && Scalar::Util::openhandle($body)) {
-    local $/;
-    my $data = <$body>;
-    return defined $data ? $data : '';
+    binmode($body);
+    $next = sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
   }
-  return $body;
+  elsif (ref $body eq 'CODE') {
+    $next = $body;
+  }
+  return $body unless $next;
+  return read_within($next, $max);
+}
+
+# A caller's bare stream, read whole, but undef once past `max` bytes, read no
+# further.
+sub read_within {
+  my ($next, $max) = @_;
+  my $out = '';
+  while (defined(my $chunk = $next->())) {
+    utf8::encode($chunk) if utf8::is_utf8($chunk);
+    $out .= $chunk;
+    return undef if defined $max && $max < length $out;
+  }
+  return $out;
 }
 
 1;

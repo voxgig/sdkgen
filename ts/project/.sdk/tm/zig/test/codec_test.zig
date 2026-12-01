@@ -288,7 +288,7 @@ fn expectCode(code: []const u8, got: ?*sdk.ProjectNameError) !void {
     }
 }
 
-const Kind = enum { encoded, raw_write, raw_read, refusals };
+const Kind = enum { encoded, raw_write, raw_read, refusals, store_read, store_write, store_parts };
 
 const Case = struct {
     name: []const u8,
@@ -296,9 +296,95 @@ const Case = struct {
     entity: []const u8,
     opname: []const u8 = "",
     point: Value = .{ .null = {} },
+    // The store cases: the slot or field, and the read point that names it.
+    slot: []const u8 = "",
+    read: Value = .{ .null = {} },
 };
 
+// A test client whose record p1 is the one the point names, with the slot's
+// bytes seeded where given.
+fn storeClient(ename: []const u8, point: Value, slots: Value) *sdk.SDK {
+    const testopts = h.jo(&.{.{ "entity", h.jo(&.{.{ ename, h.jo(&.{.{ "p1", params(point) }}) }}) }});
+    if (slots != .null) h.setp(testopts, "binary", h.jo(&.{.{ ename, h.jo(&.{.{ "p1", slots }}) }}));
+    return sdk.test_sdk(testopts, h.vnull());
+}
+
+// The slots of an entity that answer bytes, and the write points of any
+// binary field, driven offline against the test feature's byte store. A
+// record here never holds a source: the data is a value union with no
+// variant for one, so there is no data() refusal to drive.
+fn runStore(c: Case) !void {
+    switch (c.kind) {
+        .store_read => {
+            const e = ents.entity(storeClient(c.entity, c.point, h.vnull()), c.entity) orelse return error.NoEntity;
+            e.set(e.ptr, params(c.point));
+            switch (e.bytes.?(e.ptr, c.slot, h.vnull(), h.vnull())) {
+                .err => |x| if (404 != x.status) return error.NotA404,
+                .ok => return error.NotRefused,
+            }
+            const seed = try std.fmt.allocPrint(A(), "seed\x00{s}", .{c.slot});
+            const key = if (0 == c.slot.len) "$body" else c.slot;
+            const slots = h.jo(&.{.{ key, h.jo(&.{
+                .{ "data", h.vstr(seed) },
+                .{ "type", h.vstr(h.get_str(h.getp(c.point, "response"), "media") orelse "") },
+            }) }});
+            const s = ents.entity(storeClient(c.entity, c.point, slots), c.entity) orelse return error.NoEntity;
+            s.set(s.ptr, params(c.point));
+            switch (s.bytes.?(s.ptr, c.slot, h.vnull(), h.vnull())) {
+                .err => return error.BytesFailed,
+                .ok => |b| if (!eql(b, seed)) return error.BytesDiffer,
+            }
+        },
+        .store_write => {
+            const cl = storeClient(c.entity, c.point, h.vnull());
+            const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
+            e.set(e.ptr, params(c.point));
+            const bytes = content(try std.fmt.allocPrint(A(), "offline {s}", .{c.slot}));
+            const media = h.get_str(h.getp(c.point, "body"), "media");
+            switch (e.put.?(e.ptr, c.slot, sdk.BinarySource.bytes(bytes, null, media), h.vnull())) {
+                .err => return error.PutFailed,
+                .ok => |same| if (!same) return error.PutNotTheEntity,
+            }
+            switch (e.bytes.?(e.ptr, c.slot, h.vnull(), h.vnull())) {
+                .err => return error.BytesFailed,
+                .ok => |b| if (!eql(b, bytes)) return error.BytesDiffer,
+            }
+            const view = h.call_vfn(h.getp(cl.get_utility().custom, "testSlots"), h.vnull());
+            const one = h.getp(h.getp(h.getp(view, c.entity), "p1"), c.slot);
+            if (one != .object or 3 != one.object.count()) return error.NotDescribed;
+            if (std.mem.indexOf(u8, h.jsonify_compact(view), "offline") != null) return error.ContentInView;
+        },
+        .store_parts => {
+            const cl = sdk.test_sdk(h.jo(&.{.{ "entity", h.jo(&.{.{ c.entity, h.omap() }}) }}), h.vnull());
+            const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
+            const bytes = content(try std.fmt.allocPrint(A(), "part {s}", .{c.slot}));
+            var field_media: ?[]const u8 = null;
+            for (items(h.getp(h.getp(c.point, "body"), "fields"))) |f| {
+                if (eql(h.get_str(f, "name") orelse "", c.slot)) field_media = h.get_str(f, "media");
+            }
+            const sources = [_]sdk.SourceEntry{.{ .name = c.slot, .source = sdk.BinarySource.bytes(bytes, null, field_media) }};
+            const made = switch (e.op(e.ptr, "create", args(c.point), h.vnull(), .{ .sources = &sources })) {
+                .err => return error.CreateFailed,
+                .ok => |d| d,
+            };
+            if (std.mem.indexOf(u8, h.jsonify_compact(made), "part ") != null) return error.ContentInRecord;
+            const m = h.omap();
+            for (keys(params(c.read))) |k| {
+                const v = h.getp(made, k);
+                h.setp(m, k, if (v == .null) h.getp(made, "id") else v);
+            }
+            e.set(e.ptr, m);
+            switch (e.bytes.?(e.ptr, c.slot, h.vnull(), h.vnull())) {
+                .err => return error.BytesFailed,
+                .ok => |b| if (!eql(b, bytes)) return error.BytesDiffer,
+            }
+        },
+        else => unreachable,
+    }
+}
+
 fn runCase(c: Case) !void {
+    if (c.kind == .store_read or c.kind == .store_write or c.kind == .store_parts) return runStore(c);
     const e = ents.entity(client(), c.entity) orelse return error.NoEntity;
     const rb = h.getp(c.point, "body");
     const rs = h.getp(c.point, "response");
@@ -403,6 +489,7 @@ fn runCase(c: Case) !void {
                 };
             }
         },
+        .store_read, .store_write, .store_parts => unreachable,
     }
 }
 
@@ -439,6 +526,8 @@ fn cases() []const Case {
                 }
             }
         }
+        storeCases(&out, ename, ops);
+
         if (ents.entity(client(), ename)) |e| {
             if (e.inactive != null) {
                 out.append(A(), .{ .name = ename, .kind = .refusals, .entity = ename }) catch {};
@@ -446,6 +535,42 @@ fn cases() []const Case {
         }
     }
     return out.items;
+}
+
+fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
+    var reads: std.ArrayList(Case) = .empty;
+    for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
+        const rs = h.getp(point, "response");
+        if (!eql(h.get_str(rs, "kind") orelse "", "raw") or !(h.getp(rs, "binary") == .bool and h.getp(rs, "binary").bool)) continue;
+        const slot = action(point) orelse "";
+        const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "",
+            .kind = .store_read, .entity = ename, .point = point, .slot = slot };
+        reads.append(A(), c) catch {};
+        out.append(A(), c) catch {};
+    }
+    for ([_][]const u8{ "create", "update", "patch" }) |opname| {
+        for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
+            const rb = h.getp(point, "body");
+            const slot = action(point) orelse "";
+            const raw = eql(h.get_str(rb, "kind") orelse "", "raw") and h.getp(rb, "binary") == .bool and h.getp(rb, "binary").bool;
+            for (reads.items) |r| {
+                if (raw and eql(r.slot, slot)) {
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "",
+                        .kind = .store_write, .entity = ename, .point = point, .slot = slot }) catch {};
+                }
+            }
+            if (!eql(h.get_str(rb, "kind") orelse "", "multipart") or !eql(opname, "create")) continue;
+            for (items(h.getp(rb, "fields"))) |f| {
+                if (!(h.getp(f, "binary") == .bool and h.getp(f, "binary").bool)) continue;
+                const name = h.get_str(f, "name") orelse continue;
+                for (reads.items) |r| {
+                    if (!eql(r.slot, name)) continue;
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.create: multipart field \"{s}\" fills its slot offline", .{ ename, name }) catch "",
+                        .kind = .store_parts, .entity = ename, .point = point, .slot = name, .read = r.point }) catch {};
+                }
+            }
+        }
+    }
 }
 
 test "codec: every body point round-trips through system.fetch" {

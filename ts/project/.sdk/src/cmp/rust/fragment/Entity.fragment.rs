@@ -26,6 +26,7 @@ pub struct EntyClass {
     entctx: RefCell<Option<Rc<Context>>>,
     // Set when a remove marks this instance deleted.
     deleted: RefCell<bool>,
+    binary_info: crate::utility::binary::SlotInfos,
 }
 
 impl EntyClass {
@@ -49,6 +50,7 @@ impl EntyClass {
             mtch: RefCell::new(Value::empty_map()),
             entctx: RefCell::new(None),
             deleted: RefCell::new(false),
+            binary_info: Default::default(),
         });
 
         let entctx = e.utility.make_context(
@@ -261,6 +263,10 @@ fn stream_items(data: Value) -> std::vec::IntoIter<Value> {
 impl Entity for EntyClass {
     fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
         self.client.binary_ext()
+    }
+
+    fn binary_info(&self) -> Option<crate::utility::binary::SlotInfos> {
+        Some(self.binary_info.clone())
     }
 
     fn get_name(&self) -> String {

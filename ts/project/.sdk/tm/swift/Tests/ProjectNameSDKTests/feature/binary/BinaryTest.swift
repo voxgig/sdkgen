@@ -428,6 +428,20 @@ final class BinaryTest: XCTestCase {
     return (read: read, write: write, multipart: multipart)
   }
 
+  static let noSlot = "binary: skipped, this SDK declares no binary slot"
+  // Lazily initialised: the first test that skips prints the line.
+  static let saidNoSlot: Void = print(BinaryTest.noSlot)
+
+  // An SDK need not declare a binary slot; the binary lanes require the
+  // counted lines, so a skip there still fails them.
+  static func skipWithoutSlot() throws {
+    let found = slots()
+    if found.read.isEmpty && found.write.isEmpty && found.multipart.isEmpty {
+      _ = saidNoSlot
+      throw XCTSkip(noSlot)
+    }
+  }
+
   static func client(_ net: Server, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
     let binary = vm(("active", .bool(true)))
     for (key, value) in opts?.entries ?? [:] {
@@ -734,6 +748,24 @@ final class BinaryTest: XCTestCase {
         try check(!entries(dir).contains { $0.hasSuffix(".part") }, "a partial file was left")
       }
 
+      for (kind, longName) in [("ASCII", String(repeating: "n", count: 255)),
+                               ("multi-byte", String(repeating: "\u{20AC}", count: 85))] {
+        let caseName = "save() to a 255-byte " + kind + " name completes and leaves no partial file"
+        add(caseName) { net in
+          let dir = tmpdir()
+          let file = dir + "/" + longName
+          guard FileManager.default.createFile(atPath: file, contents: Data()) else {
+            print("skip " + label + ": " + caseName + ": the file system holds no such name")
+            return
+          }
+          try FileManager.default.removeItem(atPath: file)
+          let (_, h) = try handleOf(client(net), slot)
+          _ = try h.save(file, nil, nil)
+          try check(read(file) == net.file(path), "saved differs")
+          try check(!entries(dir).contains { $0.hasSuffix(".part") }, "a partial file was left")
+        }
+      }
+
       add("save() never writes through a link") { net in
         let dir = tmpdir()
         let aim = dir + "/aim.txt"
@@ -1022,7 +1054,8 @@ final class BinaryTest: XCTestCase {
     }]
   }
 
-  func testEverySlotMovesThroughTheFeature() {
+  func testEverySlotMovesThroughTheFeature() throws {
+    try BinaryTest.skipWithoutSlot()
     let found = BinaryTest.slots()
     var cases: [Case] = []
     for slot in found.read {
@@ -1208,7 +1241,8 @@ final class BinaryTest: XCTestCase {
     return out
   }
 
-  func testTheStoreAnswersEverySlotOffline() {
+  func testTheStoreAnswersEverySlotOffline() throws {
+    try BinaryTest.skipWithoutSlot()
     let cases = BinaryTest.storeCases()
     var failures: [String] = []
     for kase in cases {

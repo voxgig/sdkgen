@@ -79,6 +79,20 @@ extension BinaryPlugin {
     return file
   }
 
+  // The partial's name stays within the file system's name limit, cut at a character.
+  static func fsCutUtf8(_ text: String, _ max: Int) -> String {
+    var out = String.UnicodeScalarView()
+    var size = 0
+    for scalar in text.unicodeScalars {
+      size += String(scalar).utf8.count
+      if max < size {
+        break
+      }
+      out.append(scalar)
+    }
+    return String(out)
+  }
+
   // A temporary file beside the destination, owner-only and created afresh,
   // moved into place whole or removed.
   static func fsSink(_ ctx: Context, _ file: String, _ overwrite: Bool) throws -> Sink {
@@ -89,7 +103,7 @@ extension BinaryPlugin {
     }.joined()
     let url = URL(fileURLWithPath: file)
     let part = url.deletingLastPathComponent().appendingPathComponent(
-      "." + url.lastPathComponent + "." + tag + ".part").path
+      "." + fsCutUtf8(url.lastPathComponent, 232) + "." + tag + ".part").path
 
     let fd = open(part, O_WRONLY | O_CREAT | O_EXCL, 0o600)
     if fd < 0 {

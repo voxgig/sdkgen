@@ -12,6 +12,7 @@ pub mod feature_add;
 pub mod feature_hook;
 pub mod feature_init;
 pub mod fetcher;
+pub mod transfer;
 pub mod jsonparse;
 pub mod make_context;
 pub mod make_error;

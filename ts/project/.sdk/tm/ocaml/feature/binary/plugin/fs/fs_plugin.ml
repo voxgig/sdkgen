@@ -87,10 +87,16 @@ let inside (dir : string) (name : string) : string =
   then fail "binary_path_refused" "The file name does not stay inside the directory.";
   Filename.concat dir name
 
+(* The partial's name stays within the file system's name limit, cut at a character. *)
+let cut_utf8 (text : string) (max : int) : string =
+  let n = ref (min max (String.length text)) in
+  while !n > 0 && !n < String.length text && Char.code text.[!n] land 0xc0 = 0x80 do decr n done;
+  String.sub text 0 !n
+
 let part_name (file : string) : string =
   let st = Random.State.make_self_init () in
   let hex = String.concat "" (List.init 8 (fun _ -> Printf.sprintf "%02x" (Random.State.int st 256))) in
-  Filename.concat (Filename.dirname file) ("." ^ Filename.basename file ^ "." ^ hex ^ ".part")
+  Filename.concat (Filename.dirname file) ("." ^ cut_utf8 (Filename.basename file) 232 ^ "." ^ hex ^ ".part")
 
 let exists () = fail "binary_exists" "The destination exists; pass overwrite: true to replace it."
 

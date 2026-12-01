@@ -138,7 +138,11 @@ function ValidateFeature:PreSpec(ctx)
     return
   end
 
-  local errs = self:_check(ctx, self:_payload(ctx, opname), opspec, "request")
+  local payload = self:_payload(ctx, opname)
+  local checked, errs = ValidateFeature._lifted_content(ctx, opspec, payload)
+  for _, e in ipairs(self:_check(ctx, payload, checked, "request")) do
+    errs[#errs + 1] = e
+  end
   if #errs == 0 or self.mode == "report" then
     return
   end
@@ -220,6 +224,69 @@ function ValidateFeature:PreDone(ctx)
   result.resdata = nil
 
   return err
+end
+
+
+local function describe_content(value)
+  local binary = require("utility.binary_source")
+  if type(value) == "table" and not binary.is_source(value) then
+    local items, count = {}, 0
+    for _ in pairs(value) do
+      count = count + 1
+    end
+    for i, item in ipairs(value) do
+      items[i] = describe_content(item)
+      if items[i] == nil then
+        return nil
+      end
+    end
+    return #items == count and items or nil
+  end
+  if binary.is_source(value) then
+    return value:describe()
+  end
+  if type(value) == "function" then
+    return { ["binary$"] = "stream" }
+  end
+  if type(value) == "string" then
+    return { ["binary$"] = "bytes", size = #value }
+  end
+  return nil
+end
+
+
+-- A binary field's value was lifted out of the data before this hook: it is
+-- checked as file content and described in the payload, never typed as text.
+function ValidateFeature._lifted_content(ctx, opspec, payload)
+  local sources = type(ctx.sources) == "table" and ctx.sources or {}
+  local names = {}
+  for name in pairs(sources) do
+    if name ~= "$body" then
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names)
+  if #names == 0 then
+    return opspec, {}
+  end
+  local spec = {}
+  for k, v in pairs(opspec) do
+    spec[k] = v
+  end
+  local errs = {}
+  for _, name in ipairs(names) do
+    local desc = describe_content(sources[name])
+    if desc == nil then
+      errs[#errs + 1] = "Expected field " .. name .. " to be file content (a binary source, " ..
+        "bytes or a string), but found " .. (type(sources[name]) == "table"
+          and "a list holding other values" or "a " .. type(sources[name])) .. "."
+    end
+    spec[name] = "`$ANY`"
+    if type(payload) == "table" then
+      payload[name] = desc
+    end
+  end
+  return spec, errs
 end
 
 

@@ -146,10 +146,25 @@ object FsPlugin extends BinaryFsPlugin {
     file.toString
   }
 
+  // The partial's name stays within the file system's name limit, cut at a character.
+  private def cutUtf8(text: String, max: Int): String = {
+    val out = new java.lang.StringBuilder
+    var size = 0
+    val points = text.codePoints.iterator
+    var open = true
+    while (open && points.hasNext) {
+      val cp = points.nextInt()
+      size += (if (cp < 0x80) 1 else if (cp < 0x800) 2 else if (cp < 0x10000) 3 else 4)
+      if (max < size) open = false
+      else out.appendCodePoint(cp)
+    }
+    out.toString
+  }
+
   private def partName(file: Path): Path = {
     val bytes = new Array[Byte](8)
     random.nextBytes(bytes)
-    file.resolveSibling("." + file.getFileName + "." + bytes.map(b => "%02x".format(b & 0xff)).mkString + ".part")
+    file.resolveSibling("." + cutUtf8(file.getFileName.toString, 232) + "." + bytes.map(b => "%02x".format(b & 0xff)).mkString + ".part")
   }
 
   // A temporary file beside the destination, owner-only where the file system

@@ -33,6 +33,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/binary_source.pm"));
 
 package ProjectNameValidateFeature;
 
@@ -40,6 +41,7 @@ our @ISA = ('ProjectNameBaseFeature');
 
 # Built rather than written, so the backticks cannot be lost in an edit.
 my $OPEN = chr(96) . '$OPEN' . chr(96);
+my $ANY = chr(96) . '$ANY' . chr(96);
 
 sub new {
   my ($class) = @_;
@@ -105,7 +107,9 @@ sub PreSpec {
 
   return unless defined $opspec;
 
-  my $errs = $self->_check($ctx, $self->_payload($ctx, $opname), $opspec, 'request');
+  my $payload = $self->_payload($ctx, $opname);
+  my ($checked, $contenterrs) = _lifted_content($ctx, $opspec, $payload);
+  my $errs = [ @$contenterrs, @{ $self->_check($ctx, $payload, $checked, 'request') } ];
   return if 0 == scalar(@$errs) || 'report' eq $self->{mode};
 
   my $entname = _entname($ctx);
@@ -209,6 +213,40 @@ sub _payload {
   delete $out{'$body'};
 
   return \%out;
+}
+
+# A binary field's value was lifted out of the data before this hook: it is
+# checked as file content and described in the payload, never typed as text.
+sub _lifted_content {
+  my ($ctx, $opspec, $payload) = @_;
+  my $sources = ref $ctx->{sources} eq 'HASH' ? $ctx->{sources} : {};
+  my @names = sort grep { '$body' ne $_ } keys %$sources;
+  return ($opspec, []) unless @names;
+  my $spec = { %$opspec };
+  my @errs;
+  for my $name (@names) {
+    my $desc = _describe_content($sources->{$name});
+    push @errs, "Expected field $name to be file content (a binary source, bytes or a string), "
+      . 'but found ' . (ref $sources->{$name} eq 'ARRAY' ? 'a list holding other values'
+        : ref $sources->{$name} ? lc ref $sources->{$name} : 'a number') . '.'
+      unless defined $desc;
+    $spec->{$name} = $ANY;
+    $payload->{$name} = $desc;
+  }
+  return ($spec, \@errs);
+}
+
+sub _describe_content {
+  my ($value) = @_;
+  if (ref $value eq 'ARRAY') {
+    my @items = map { _describe_content($_) } grep { defined $_ } @$value;
+    return (grep { !defined $_ } @items) ? undef : \@items;
+  }
+  return $value->TO_JSON if ProjectNameUtilities::is_source($value);
+  return { 'binary$' => 'stream' } if ProjectNameUtilities::is_stream_value($value);
+  return undef if !defined $value || ref $value || Scalar::Util::looks_like_number($value)
+    && !Voxgig::Struct::_is_string_sv($value);
+  return { 'binary$' => 'bytes', size => length(ProjectNameBinary::to_bytes($value)) };
 }
 
 sub _entity_spec {

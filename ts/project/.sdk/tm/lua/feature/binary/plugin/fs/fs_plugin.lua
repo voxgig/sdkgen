@@ -161,11 +161,25 @@ local function random_hex()
 end
 
 
+-- The base name as it goes inside a partial's name: at most `max` bytes of
+-- UTF-8, cut before a lead byte.
+local function cut_utf8(base, max)
+  if #base <= max then
+    return base
+  end
+  local at = max
+  while 0 < at and (string.byte(base, at + 1) & 0xC0) == 0x80 do
+    at = at - 1
+  end
+  return string.sub(base, 1, at)
+end
+
+
 -- A temporary file beside the destination, moved into place whole or
 -- removed; see the head of this file for what Lua cannot promise here.
 local function sink(ctx, file, opts)
   local dir, base = string.match(file, "^(.-)([^/\\]*)$")
-  local part = dir .. "." .. base .. "." .. random_hex() .. ".part"
+  local part = dir .. "." .. cut_utf8(base, 232) .. "." .. random_hex() .. ".part"
   if kind_of(part) ~= nil then
     error(ctx:make_error("binary_path_refused", "The destination directory cannot be written."), 0)
   end

@@ -19,6 +19,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../utility/op_key.pm"));
 
 package ProjectNameMetricsFeature;
@@ -103,6 +104,16 @@ sub _record {
 
   $self->_bump($m->{total}, $ok, $dur);
   $self->_bump($op, $ok, $dur);
+
+  # Bytes a file transfer moved, beside the counts; never the bytes.
+  my $moved = ProjectNameUtilities::transfer_moved($ctx);
+  if ($moved) {
+    my $way = 'read' eq $moved->{direction} ? 'read' : 'written';
+    for my $bucket ($m->{total}, $op) {
+      $bucket->{bytes} //= { 'read' => 0, 'written' => 0 };
+      $bucket->{bytes}{$way} += $moved->{bytes};
+    }
+  }
 
   my $sink = $self->{options}{sink};
   if (ref $sink eq 'CODE') {

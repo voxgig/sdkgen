@@ -64,6 +64,8 @@ pub const Transfer = struct {
     cancel: ?*std.atomic.Value(bool) = null,
     // A download stream() defers until the operation is done.
     chunks: ?binary.Reader = null,
+    // The limit that lapsed while a body moved, which a read reports.
+    lapse: ?*err.ProjectNameError = null,
 
     pub fn make(slot: []const u8, direction: []const u8) *Transfer {
         const t = h.A().create(Transfer) catch unreachable;

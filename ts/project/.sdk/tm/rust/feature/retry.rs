@@ -90,6 +90,18 @@ fn with_retry(
             return out;
         }
 
+        // A streamed body is sent again only from a fresh open of its plan,
+        // and only where the method may be repeated; nothing buffers it.
+        let plan = ctx.plan.borrow().clone();
+        if let Some(plan) = plan {
+            if !crate::utility::transfer::idempotent(ctx, fetchdef) {
+                return out;
+            }
+            if !plan.replayable() {
+                return Err(spent(ctx, &out));
+            }
+        }
+
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
         track_attempt(track, attempt + 1, &out, wait);
         if fwait(options, fetchdef, wait) {
@@ -234,4 +246,25 @@ fn track_attempt(
         }
     }
     t.retries.push(entry);
+}
+
+fn spent(ctx: &Rc<Context>, out: &Result<Value, ProjectNameError>) -> ProjectNameError {
+    let (failed, cause) = match out {
+        Err(e) => (e.msg.clone(), e.clone()),
+        Ok(res) => {
+            let status = fres_status(res).unwrap_or(-1);
+            let mut failure = ProjectNameError::new("request_status", &format!("status {}", status));
+            failure.status = status;
+            (format!("status {}", status), failure)
+        }
+    };
+    let mut err = ctx.make_error(
+        "binary_source_spent",
+        &format!(
+            "The request failed ({}) and is not retried: its body is a stream, which cannot be sent again.",
+            failed
+        ),
+    );
+    err.cause = Some(Rc::new(cause));
+    err
 }

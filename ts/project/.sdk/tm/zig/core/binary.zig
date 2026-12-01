@@ -246,10 +246,14 @@ const PlanReader = struct {
     }
 };
 
+// What the last transfer of each slot recorded, kept by the entity so it
+// lives exactly as long as the entity does.
+pub const SlotInfos = std.StringHashMapUnmanaged(control_mod.TransferInfo);
+
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
 pub const BinaryCall = struct {
-    entity: usize,
+    infos: *SlotInfos,
     entity_name: []const u8,
     slot: []const u8,
     direction: []const u8,
@@ -312,7 +316,6 @@ pub const BinaryExt = struct {
     save: *const fn (ptr: *anyopaque, call: BinaryCall, path: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     saveInto: *const fn (ptr: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     put: *const fn (ptr: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
-    info: *const fn (ptr: *anyopaque, entity: usize, slot: []const u8) ?control_mod.TransferInfo,
 };
 
 // A client's source constructors, `client.binary()`. Those beyond bytes

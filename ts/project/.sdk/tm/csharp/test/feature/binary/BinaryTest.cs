@@ -426,6 +426,27 @@ public class BinaryTest
         return (read, write, multipart);
     }
 
+    private static int _skipSaid;
+
+    // An SDK need not declare a binary slot. xunit 2 has no runtime skip, so a
+    // test without one returns early; the binary lanes require the counted
+    // lines, so a skip there still fails them.
+    private bool NoSlot()
+    {
+        var (read, write, multipart) = Slots();
+        if (0 < read.Count + write.Count + multipart.Count)
+        {
+            return false;
+        }
+        const string line = "binary: skipped, this SDK declares no binary slot";
+        if (0 == Interlocked.Exchange(ref _skipSaid, 1))
+        {
+            Console.WriteLine(line);
+        }
+        _out.WriteLine(line);
+        return true;
+    }
+
     private static ProjectNameSDK Client(Listener net, Dictionary<string, object?>? opts = null,
         Dictionary<string, object?>? sdkopts = null)
     {
@@ -787,6 +808,31 @@ public class BinaryTest
                 Check(!Entries(dir).Any(f => f.EndsWith(".part")), "a partial file was left");
             });
 
+            foreach (var (kind, longName) in new[] { ("ASCII", new string('n', 255)),
+                ("multi-byte", string.Concat(Enumerable.Repeat("\u20ac", 85))) })
+            {
+                var caseName = "Save() to a 255-byte " + kind + " name completes and leaves no partial file";
+                Add(caseName, net =>
+                {
+                    var dir = Tmpdir();
+                    var file = Path.Combine(dir, longName);
+                    try
+                    {
+                        File.WriteAllBytes(file, Array.Empty<byte>());
+                        File.Delete(file);
+                    }
+                    catch (IOException)
+                    {
+                        Console.WriteLine("skip " + label + ": " + caseName + ": the file system holds no such name");
+                        return;
+                    }
+                    var (_, h) = HandleOf(Client(net), slot);
+                    h.Save(file);
+                    Check(File.ReadAllBytes(file).SequenceEqual(net.File(url)), "saved differs");
+                    Check(!Entries(dir).Any(f => f.EndsWith(".part")), "a partial file was left");
+                });
+            }
+
             Add("Save() never writes through a link", net =>
             {
                 var dir = Tmpdir();
@@ -1106,6 +1152,10 @@ public class BinaryTest
     [Fact]
     public void EverySlotMovesThroughTheFeature()
     {
+        if (NoSlot())
+        {
+            return;
+        }
         var (read, write, multipart) = Slots();
         var cases = read.SelectMany(ReadCases).Concat(write.SelectMany(WriteCases))
             .Concat(multipart.SelectMany(MultipartCases)).ToList();
@@ -1318,6 +1368,10 @@ public class BinaryTest
     [Fact]
     public void TheStoreAnswersEverySlotOffline()
     {
+        if (NoSlot())
+        {
+            return;
+        }
         var cases = StoreCases();
         var failures = new List<string>();
         foreach (var (name, run) in cases)

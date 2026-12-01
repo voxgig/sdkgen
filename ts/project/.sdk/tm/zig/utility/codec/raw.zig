@@ -43,7 +43,22 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
             if (max < declared) return too_large(ctx, code, max, declared);
         }
     }
-    const body: []const u8 = switch (response.body) {
+    // A body handed over as a stream is read no further than the bound.
+    const body: []const u8 = if (response.stream == .function) blk: {
+        var out: std.ArrayList(u8) = .empty;
+        while (out.items.len <= max) {
+            const chunk = h.call_vfn(response.stream, h.vnull());
+            if (chunk != .string) {
+                if (ctx.transfer()) |t| {
+                    if (t.lapse) |lapse| return ctx.fail_err(lapse);
+                }
+                return ctx.fail("response_body_read", "response: body could not be read");
+            }
+            if (0 == chunk.string.len) break;
+            out.appendSlice(h.A(), chunk.string) catch {};
+        }
+        break :blk out.items;
+    } else switch (response.body) {
         .null => "",
         .string => |s| s,
         else => |v| h.stringify(v),

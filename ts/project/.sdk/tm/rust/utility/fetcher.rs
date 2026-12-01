@@ -12,20 +12,24 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, json_thunk, setp};
 use crate::utility::voxgigstruct::Value;
 
-// One agent per `proxy` annotation (set by the proxy feature) and TLS
-// trust: ureq pools keep-alive connections per agent, and cloning shares the
-// pool. None follows a redirect: ureq offers no hook on a hop, so the hops
-// are made in default_http_fetch.
-fn agent_for(fetchdef: &Value, trust: &Option<TlsTrust>) -> Result<ureq::Agent, ProjectNameError> {
+// One agent per `proxy` annotation (set by the proxy feature), TLS trust
+// and a transfer's limits: ureq pools keep-alive connections per agent, and
+// cloning shares the pool. None follows a redirect: ureq offers no hook on a
+// hop, so the hops are made in default_http_fetch.
+fn agent_for(
+    fetchdef: &Value,
+    trust: &Option<TlsTrust>,
+    limits: Option<(u64, u64)>,
+) -> Result<ureq::Agent, ProjectNameError> {
     let proxy = get_str(fetchdef, "proxy").filter(|p| !p.is_empty());
 
-    type Key = (Option<String>, Option<(Option<Vec<u8>>, String)>);
+    type Key = (Option<String>, Option<(Option<Vec<u8>>, String)>, Option<(u64, u64)>);
     static AGENTS: OnceLock<Mutex<HashMap<Key, ureq::Agent>>> = OnceLock::new();
     let mut agents = AGENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())));
+    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())), limits);
     if let Some(agent) = agents.get(&key) {
         return Ok(agent.clone());
     }
@@ -35,6 +39,18 @@ fn agent_for(fetchdef: &Value, trust: &Option<TlsTrust>) -> Result<ureq::Agent, 
     }
     if let Some(trust) = trust {
         builder = builder.tls_config(tls_config(trust)?);
+    }
+    // ureq sees the connection, so connect is the real connect phase and
+    // idle bounds each read and write from there on.
+    if let Some((connect, idle)) = limits {
+        if 0 < connect {
+            builder = builder.timeout_connect(std::time::Duration::from_millis(connect));
+        }
+        if 0 < idle {
+            builder = builder
+                .timeout_read(std::time::Duration::from_millis(idle))
+                .timeout_write(std::time::Duration::from_millis(idle));
+        }
     }
     let agent = builder.build();
     agents.insert(key, agent.clone());
@@ -176,6 +192,33 @@ fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectName
     Ok(Arc::new(config))
 }
 
+// A send that lapsed: the connect phase, or a read or write within idle.
+fn lapse_of(ctx: &Context, err: &ureq::Error, limits: Option<(u64, u64)>) -> Option<ProjectNameError> {
+    let (connect, idle) = limits?;
+    let transport = match err {
+        ureq::Error::Transport(t) => t,
+        _ => return None,
+    };
+    let mut source = std::error::Error::source(transport);
+    let mut timed = false;
+    while let Some(e) = source {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            timed = timed || crate::utility::transfer::lapsed(io);
+        }
+        source = e.source();
+    }
+    if !timed {
+        return None;
+    }
+    Some(if ureq::ErrorKind::ConnectionFailed == transport.kind() {
+        crate::utility::transfer::timeout_error(ctx, "connect", connect)
+    } else {
+        crate::utility::transfer::timeout_error(ctx, "idle", idle)
+    })
+}
+
+const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
+
 const GETONLY_ENV: &str = "VOXGIG_GETONLY_GUARD";
 
 // A GET-only live run refuses any other method before it is sent. The error
@@ -250,7 +293,9 @@ fn default_http_fetch(
 
     let options = ctx.client.borrow().as_ref().map(|c| c.options_map()).unwrap_or(Value::Noval);
     let trust = tls_trust(&options)?;
-    let agent = agent_for(fetchdef, &trust)?;
+    let transfer = ctx.transfer();
+    let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
+    let agent = agent_for(fetchdef, &trust, limits)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
 
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -307,9 +352,59 @@ fn default_http_fetch(
             Ok(r) => r,
             Err(ureq::Error::Status(_code, r)) => r,
             Err(e) => {
+                if let Some(lapse) = lapse_of(ctx, &e, limits) {
+                    return Err(lapse);
+                }
                 return Err(ProjectNameError::new("fetch_transport", &format!("{}", e)));
             }
         };
+
+        // A file transfer decides each hop for itself.
+        if let Some(t) = &transfer {
+            let status = resp.status();
+            let location = resp.header("location").map(|l| l.to_string());
+            let target = location.as_deref().and_then(|l| redirect_target(&agent, &url, l));
+            let (next, cross) = match target {
+                Some(t) if !manual && REDIRECT_STATUS.contains(&status) && hops < REDIRECT_MAX => t,
+                _ => break resp,
+            };
+            // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+            let toget = if 303 == status {
+                !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD")
+            } else {
+                method.eq_ignore_ascii_case("POST") && 307 != status && 308 != status
+            };
+            if cross {
+                crate::utility::transfer::register_capability(ctx, &next);
+            }
+            let streamed = ctx.plan.borrow().clone();
+            let upload = "write" == t.borrow().direction || body.is_some() || streamed.is_some();
+            let spent = !toget && streamed.as_ref().map_or(false, |p| !p.replayable());
+            let hosts = crate::utility::transfer::transfer_hosts(ctx);
+            let why = crate::utility::transfer::hop_refusal(&url, &next, upload, &hosts)
+                .or(if spent { Some("its body, a stream, cannot be sent again") } else { None });
+            if let Some(why) = why {
+                return Err(crate::utility::transfer::redirect_refused(ctx, status, why));
+            }
+            if toget {
+                headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
+                body = None;
+            } else {
+                // A replayable plan opens afresh for the hop; bytes go again as they are.
+                plan = streamed;
+            }
+            if cross {
+                headers.retain(|(name, value)| !is_credential(ctx, name, value));
+            }
+            let next_method = if toget { "GET".to_string() } else { method.clone() };
+            if let Some(refused) = getonly_refusal(&next, &next_method) {
+                return Err(refused);
+            }
+            url = next;
+            method = next_method;
+            hops += 1;
+            continue;
+        }
 
         let hop = if manual || REDIRECT_MAX <= hops {
             None
@@ -358,7 +453,12 @@ fn default_http_fetch(
         .transfer()
         .map_or(false, |t| t.borrow().receive.is_some() && "read" == t.borrow().direction);
     if streamed {
-        *ctx.stream_in.borrow_mut() = Some(Box::new(resp.into_reader()));
+        let reader = resp.into_reader();
+        let reader: Box<dyn std::io::Read> = match limits {
+            Some((_, idle)) if 0 < idle => Box::new(crate::utility::transfer::IdleReader::new(ctx, reader, idle)),
+            _ => reader,
+        };
+        *ctx.stream_in.borrow_mut() = Some(reader);
         return Ok(jo(vec![
             ("status", Value::Num(status as f64)),
             ("statusText", Value::str(status_text)),
@@ -367,7 +467,7 @@ fn default_http_fetch(
     }
 
     if crate::utility::media::is_raw_response(&ctx.point.borrow()) {
-        return raw_response(ctx, resp, status, status_text, headers);
+        return raw_response(ctx, resp, status, status_text, headers, limits);
     }
 
     // ureq decodes nothing here (its gzip feature is off, so the binary
@@ -409,6 +509,7 @@ fn raw_response(
     status: i64,
     status_text: String,
     headers: Value,
+    limits: Option<(u64, u64)>,
 ) -> Result<Value, ProjectNameError> {
     use std::io::Read;
     let max = crate::utility::binary::max_buffer(ctx);
@@ -418,15 +519,18 @@ fn raw_response(
         .map_or(false, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"));
     let mut bytes: Vec<u8> = Vec::new();
     if declared.map_or(true, |n| n <= max) {
-        let reader: Box<dyn Read> = if gzip {
-            Box::new(flate2::read::GzDecoder::new(resp.into_reader()))
-        } else {
-            resp.into_reader()
+        let reader: Box<dyn Read> = match limits {
+            Some((_, idle)) if 0 < idle => {
+                Box::new(crate::utility::transfer::IdleReader::new(ctx, resp.into_reader(), idle))
+            }
+            _ => resp.into_reader(),
         };
+        let reader: Box<dyn Read> = if gzip { Box::new(flate2::read::GzDecoder::new(reader)) } else { reader };
         reader
             .take(max as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?;
+            .map_err(|e| crate::utility::binary::sdk_error(&e)
+                .unwrap_or_else(|| ProjectNameError::new("fetch_body", &format!("{}", e))))?;
     }
     // A failure is read as any other: as JSON, else as unreadable.
     let (body, parsed) = match String::from_utf8(bytes) {

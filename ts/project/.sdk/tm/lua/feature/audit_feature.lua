@@ -95,7 +95,10 @@ function AuditFeature:_emit(ctx, outcome)
     actor = "anonymous"
   end
 
+  local moved = require("utility.transfer").moved(ctx)
   local record = ctx.utility.clean(ctx, {
+    slot = moved ~= nil and moved.slot or nil,
+    bytes = moved ~= nil and moved.bytes or nil,
     seq = self.seq,
     ts = self:_now(),
     actor = actor,

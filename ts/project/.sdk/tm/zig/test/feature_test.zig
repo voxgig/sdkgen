@@ -1582,3 +1582,474 @@ test "feature composition: cache hit skips simulated failure" {
 test "feature support smoke" {
     try testing.expect(std.mem.eql(u8, h.stringify(h.vstr("x")), "x"));
 }
+
+// =====================================================================
+// file transfers: the test feature's byte store
+// =====================================================================
+
+fn docPoint(way: []const u8) Value {
+    const point = h.jo(&.{
+        .{ "parts", h.ja(&.{ h.vstr("doc"), h.vstr("{id}"), h.vstr("file") }) },
+        .{ "select", h.jo(&.{.{ "$action", h.vstr("file") }}) },
+    });
+    if (std.mem.eql(u8, way, "read")) {
+        h.setp(point, "response", h.jo(&.{ .{ "kind", h.vstr("raw") }, .{ "binary", h.vbool(true) } }));
+    } else if (std.mem.eql(u8, way, "write")) {
+        h.setp(point, "body", h.jo(&.{ .{ "kind", h.vstr("raw") }, .{ "binary", h.vbool(true) } }));
+    } else {
+        h.setp(point, "body", h.jo(&.{
+            .{ "kind", h.vstr("multipart") },
+            .{ "fields", h.ja(&.{
+                h.jo(&.{ .{ "name", h.vstr("file") }, .{ "binary", h.vbool(true) } }),
+                h.jo(&.{.{ "name", h.vstr("title") }}),
+            }) },
+        }));
+    }
+    return point;
+}
+
+const Answer = struct {
+    status: i64,
+    headers: Value,
+    body: []const u8,
+    record: Value,
+
+    fn header(self: Answer, name: []const u8) []const u8 {
+        if (self.headers != .object) return "";
+        var it = self.headers.object.iterator();
+        while (it.next()) |kv| {
+            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name) and kv.value_ptr.* == .string) return kv.value_ptr.*.string;
+        }
+        return "";
+    }
+};
+
+const Store = struct {
+    client: *sdk.SDK,
+
+    fn make(seed: bool) Store {
+        const testopts = h.jo(&.{.{ "entity", h.jo(&.{.{ "doc", h.jo(&.{.{ "d1", h.jo(&.{.{ "title", h.vstr("one") }}) }}) }}) }});
+        if (seed) h.setp(testopts, "binary", h.jo(&.{.{ "doc", h.jo(&.{.{ "d1", h.jo(&.{.{ "file", h.jo(&.{
+            .{ "data", h.vstr("0123456789") },
+            .{ "type", h.vstr("text/plain") },
+        }) }}) }}) }}));
+        return .{ .client = sdk.test_sdk(testopts, vnull()) };
+    }
+
+    fn call(self: Store, op: []const u8, way: []const u8, id: ?[]const u8, pairs: []const [2][]const u8, body: Value) !Answer {
+        const utility = self.client.get_utility();
+        const explain = h.omap();
+        const ctx = utility.make_context(sdk.CtxSpec{
+            .opname = op,
+            .ctrl = h.jo(&.{.{ "explain", explain }}),
+            .point = docPoint(way),
+        }, self.client.get_root_ctx());
+        ctx.op = sdk.Operation.make(h.jo(&.{
+            .{ "entity", h.vstr("doc") },
+            .{ "name", h.vstr(op) },
+            .{ "input", h.vstr(if (std.mem.eql(u8, op, "load")) "match" else "data") },
+        }));
+        if (id) |i| {
+            ctx.reqmatch = h.jo(&.{.{ "id", h.vstr(i) }});
+            if (!std.mem.eql(u8, op, "load")) ctx.reqdata = h.jo(&.{.{ "id", h.vstr(i) }});
+        } else {
+            ctx.reqdata = h.jo(&.{.{ "title", h.vstr("made") }});
+        }
+        const headers = h.omap();
+        for (pairs) |p| h.setp(headers, p[0], h.vstr(p[1]));
+        const fetchdef = h.jo(&.{.{ "headers", headers }});
+        if (!h.is_noval(body)) h.setp(fetchdef, "body", body);
+        const out = try utility.fetch(ctx, "http://mock/doc", fetchdef);
+        var bytes: std.ArrayList(u8) = .empty;
+        const stream = h.getp(out, "stream");
+        if (stream == .function) {
+            while (true) {
+                const chunk = h.call_vfn(stream, vnull());
+                if (chunk != .string or 0 == chunk.string.len) break;
+                try bytes.appendSlice(h.A(), chunk.string);
+            }
+        }
+        const text = h.jsonify_compact(out);
+        const said = h.jsonify_compact(explain);
+        try testing.expect(std.mem.indexOf(u8, text, "0123456789") == null);
+        try testing.expect(std.mem.indexOf(u8, said, "0123456789") == null);
+        const status = h.getp(out, "status");
+        return .{
+            .status = if (status == .integer) status.integer else @intFromFloat(status.float),
+            .headers = h.getp(out, "headers"),
+            .body = bytes.items,
+            .record = h.call_json(h.getp(out, "json")),
+        };
+    }
+
+    fn get(self: Store, pairs: []const [2][]const u8) !Answer {
+        return self.call("load", "read", "d1", pairs, vnull());
+    }
+
+    fn put(self: Store, pairs: []const [2][]const u8, body: Value) !Answer {
+        return self.call("update", "write", "d1", pairs, body);
+    }
+};
+
+test "feature test: the store answers a slot as a server would" {
+    const s = Store.make(true);
+    const whole = try s.get(&.{});
+    try testing.expectEqual(@as(i64, 200), whole.status);
+    try testing.expectEqualStrings("0123456789", whole.body);
+    try testing.expectEqualStrings("10", whole.header("content-length"));
+    try testing.expectEqualStrings("bytes", whole.header("accept-ranges"));
+    const etag = whole.header("etag");
+    try testing.expectEqual(@as(usize, 34), etag.len);
+    try testing.expect(std.mem.startsWith(u8, whole.header("repr-digest"), "sha-256=:"));
+
+    const Row = struct { range: []const u8, status: i64, body: []const u8, cr: []const u8 };
+    for ([_]Row{
+        .{ .range = "bytes=2-4", .status = 206, .body = "234", .cr = "bytes 2-4/10" },
+        .{ .range = "bytes=7-", .status = 206, .body = "789", .cr = "bytes 7-9/10" },
+        .{ .range = "bytes=-3", .status = 206, .body = "789", .cr = "bytes 7-9/10" },
+        .{ .range = "bytes=8-20", .status = 206, .body = "89", .cr = "bytes 8-9/10" },
+        .{ .range = "bytes=-20", .status = 206, .body = "0123456789", .cr = "bytes 0-9/10" },
+        .{ .range = "bytes=10-", .status = 416, .body = "", .cr = "bytes */10" },
+        .{ .range = "bytes=-0", .status = 416, .body = "", .cr = "bytes */10" },
+        .{ .range = "bytes=4-2", .status = 200, .body = "0123456789", .cr = "" },
+        .{ .range = "bytes=0-1,4-5", .status = 200, .body = "0123456789", .cr = "" },
+    }) |row| {
+        const a = try s.get(&.{.{ "range", row.range }});
+        try testing.expectEqual(row.status, a.status);
+        try testing.expectEqualStrings(row.body, a.body);
+        try testing.expectEqualStrings(row.cr, a.header("content-range"));
+    }
+    try testing.expectEqualStrings("3", (try s.get(&.{.{ "range", "bytes=2-4" }})).header("content-length"));
+
+    const weak = try std.fmt.allocPrint(h.A(), "\"other\", W/{s}", .{etag});
+    try testing.expectEqual(@as(i64, 304), (try s.get(&.{.{ "if-none-match", etag }})).status);
+    try testing.expectEqual(@as(i64, 304), (try s.get(&.{.{ "if-none-match", weak }})).status);
+    try testing.expectEqual(@as(i64, 200), (try s.get(&.{.{ "if-none-match", "\"other\"" }})).status);
+    try testing.expectEqual(@as(i64, 412), (try s.get(&.{.{ "if-match", "\"other\"" }})).status);
+    try testing.expectEqual(@as(i64, 200), (try s.get(&.{.{ "if-match", etag }})).status);
+    const weak_match = try std.fmt.allocPrint(h.A(), "W/{s}", .{etag});
+    try testing.expectEqual(@as(i64, 412), (try s.get(&.{.{ "if-match", weak_match }})).status);
+    const nm = try s.get(&.{.{ "if-none-match", etag }});
+    try testing.expectEqualStrings(etag, nm.header("etag"));
+    try testing.expectEqual(@as(i64, 200), (try s.get(&.{ .{ "range", "bytes=0-0" }, .{ "if-range", "\"other\"" } })).status);
+    try testing.expectEqual(@as(i64, 206), (try s.get(&.{ .{ "range", "bytes=0-0" }, .{ "if-range", etag } })).status);
+}
+
+const ChunkBody = struct {
+    parts: []const []const u8,
+    at: usize = 0,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *ChunkBody = @ptrCast(@alignCast(p));
+        if (self.parts.len <= self.at) return h.vstr("");
+        self.at += 1;
+        return h.vstr(self.parts[self.at - 1]);
+    }
+};
+
+fn chunkBody(parts: []const []const u8) Value {
+    const c = h.A().create(ChunkBody) catch unreachable;
+    c.* = .{ .parts = parts };
+    return h.callable(@ptrCast(c), ChunkBody.call);
+}
+
+test "feature test: the store takes a write under its conditions" {
+    const s = Store.make(true);
+    const etag = (try s.get(&.{})).header("etag");
+    try testing.expectEqual(@as(i64, 412), (try s.put(&.{.{ "if-match", "\"other\"" }}, h.vstr("x"))).status);
+    try testing.expectEqual(@as(i64, 412), (try s.put(&.{.{ "if-none-match", "*" }}, h.vstr("x"))).status);
+    try testing.expectEqual(@as(i64, 400), (try s.put(&.{.{ "repr-digest", "sha-256=:AAAA:" }}, h.vstr("x"))).status);
+
+    const put = try s.put(&.{ .{ "content-type", "image/png" }, .{ "if-match", etag } }, h.vstr("\x00\xff\x01"));
+    try testing.expectEqual(@as(i64, 200), put.status);
+    try testing.expectEqualStrings("d1", h.get_str(put.record, "id") orelse "");
+    try testing.expectEqualStrings("one", h.get_str(put.record, "title") orelse "");
+    const got = try s.get(&.{});
+    try testing.expectEqualStrings("\x00\xff\x01", got.body);
+    try testing.expectEqualStrings("image/png", got.header("content-type"));
+    try testing.expect(!std.mem.eql(u8, etag, got.header("etag")));
+
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("abc", &sum, .{});
+    var b64: [44]u8 = undefined;
+    const digest = try std.fmt.allocPrint(h.A(), "sha-256=:{s}:", .{std.base64.standard.Encoder.encode(&b64, &sum)});
+    try testing.expectEqual(@as(i64, 200), (try s.put(&.{.{ "repr-digest", digest }}, chunkBody(&.{ "a", "bc" }))).status);
+    try testing.expectEqualStrings("abc", (try s.get(&.{})).body);
+}
+
+test "feature test: the store misses, and fills slots from multipart" {
+    const s = Store.make(false);
+    try testing.expectEqual(@as(i64, 404), (try s.get(&.{})).status);
+    try testing.expectEqual(@as(i64, 404), (try s.get(&.{.{ "if-match", "*" }})).status);
+    try testing.expectEqual(@as(i64, 404), (try s.call("update", "write", "nope", &.{}, h.vstr("x"))).status);
+
+    const body = "--BOUNDARYx1\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.png\"\r\nContent-Type: image/png\r\n\r\n\x00PART\r\n" ++
+        "--BOUNDARYx1\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nT\r\n--BOUNDARYx1--\r\n";
+    const made = try s.call("create", "parts", null, &.{.{ "content-type", "multipart/form-data; boundary=BOUNDARYx1" }}, h.vstr(body));
+    try testing.expectEqual(@as(i64, 200), made.status);
+    const id = h.get_str(made.record, "id") orelse return error.NoRecord;
+    const got = try s.call("load", "read", id, &.{}, vnull());
+    try testing.expectEqualStrings("\x00PART", got.body);
+    try testing.expectEqualStrings("image/png", got.header("content-type"));
+
+    const view = h.call_vfn(h.getp(s.client.get_utility().custom, "testSlots"), vnull());
+    const one = h.getp(h.getp(h.getp(view, "doc"), id), "file");
+    try testing.expectEqual(@as(usize, 3), one.object.count());
+    try testing.expect(h.getp(one, "etag") == .string and h.getp(one, "type") == .string and h.getp(one, "size") != .null);
+}
+
+test "feature test: a record created where nothing was seeded is kept" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const Call = struct {
+        fn run(u: *sdk.Utility, c: *sdk.SDK, op: []const u8, data: Value, mtch: Value) !Value {
+            const ctx = u.make_context(sdk.CtxSpec{ .opname = op, .point = h.omap() }, c.get_root_ctx());
+            ctx.op = sdk.Operation.make(h.jo(&.{
+                .{ "entity", h.vstr("fresh") },
+                .{ "name", h.vstr(op) },
+                .{ "input", h.vstr(if (std.mem.eql(u8, op, "create")) "data" else "match") },
+            }));
+            ctx.reqdata = data;
+            ctx.reqmatch = mtch;
+            return u.fetch(ctx, "http://mock/fresh", h.omap());
+        }
+    };
+    const made = try Call.run(utility, client, "create", h.jo(&.{.{ "title", h.vstr("kept") }}), h.omap());
+    const id = h.get_str(h.call_json(h.getp(made, "json")), "id") orelse return error.NoId;
+    const found = try Call.run(utility, client, "load", h.omap(), h.jo(&.{.{ "id", h.vstr(id) }}));
+    try testing.expect(h.veq(h.getp(found, "status"), h.vnum(200)));
+}
+
+// =====================================================================
+// file transfers: retry, metrics, audit, validate
+// =====================================================================
+
+// A body as the transport reads it: the next chunk per call, opened afresh
+// by each reopen.
+const Opens = struct {
+    n: usize = 0,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Opens = @ptrCast(@alignCast(p));
+        self.n += 1;
+        return chunkBody(&.{ "stream", "ed" });
+    }
+};
+
+// A server that reads each streamed body whole, answering by the list given.
+const Reading = struct {
+    statuses: []const i64,
+    bodies: std.ArrayList([]const u8) = .empty,
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, fetchdef: Value) fh.E!Value {
+        const self: *Reading = @ptrCast(@alignCast(p));
+        var body: std.ArrayList(u8) = .empty;
+        const b = h.getp(fetchdef, "body");
+        if (b == .function) {
+            while (true) {
+                const chunk = h.call_vfn(b, vnull());
+                if (chunk != .string or 0 == chunk.string.len) break;
+                body.appendSlice(h.A(), chunk.string) catch {};
+            }
+        }
+        self.bodies.append(h.A(), body.items) catch {};
+        const n = self.bodies.items.len;
+        const status = if (n <= self.statuses.len) self.statuses[n - 1] else 200;
+        return fh.fh_response(status, h.jo(&.{.{ "ok", h.vbool(true) }}), vnull());
+    }
+
+    fn make(statuses: []const i64) *Reading {
+        const r = h.A().create(Reading) catch unreachable;
+        r.* = .{ .statuses = statuses };
+        return r;
+    }
+
+    fn fetcher(self: *Reading) fh.Fetcher {
+        return .{ .ctx = @ptrCast(self), .call = call };
+    }
+};
+
+fn retryHarness(server: *Reading) *fh.FhHarness {
+    return fh.fh_make(server.fetcher(), &.{.{ .feat = sdk.RetryFeature.make(), .options = h.jo(&.{
+        .{ "retries", h.vnum(3) },
+        .{ "minDelay", h.vnum(0) },
+        .{ "jitter", h.vbool(false) },
+    }) }});
+}
+
+test "feature retry: a stream is sent again only from its reopen" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    // D1: a reopen, PUT, 503, 503, 200.
+    {
+        const server = Reading.make(&.{ 503, 503, 200 });
+        const opens = h.A().create(Opens) catch unreachable;
+        opens.* = .{};
+        const res = retryHarness(server).op(.{ .op = "update", .method = "PUT", .body = chunkBody(&.{ "stream", "ed" }),
+            .reopen = h.callable(@ptrCast(opens), Opens.call) });
+        try testing.expect(res.ok);
+        try testing.expectEqual(@as(usize, 2), opens.n);
+        try testing.expectEqual(@as(usize, 3), server.bodies.items.len);
+        for (server.bodies.items) |b| try testing.expectEqualStrings("streamed", b);
+    }
+    // D2: no reopen, PUT, 503.
+    {
+        const server = Reading.make(&.{503});
+        const res = retryHarness(server).op(.{ .op = "update", .method = "PUT", .body = chunkBody(&.{"x"}) });
+        const e = res.err orelse return error.NotRefused;
+        try testing.expectEqualStrings("binary_source_spent", e.code);
+        try testing.expect(std.mem.indexOf(u8, e.msg, "status 503") != null and std.mem.indexOf(u8, e.msg, "cannot be sent again") != null);
+        try testing.expect(h.veq(h.getp(e.cause, "status"), h.vnum(503)));
+        try testing.expectEqual(@as(usize, 1), server.bodies.items.len);
+    }
+    // D3: POST is not repeated.
+    {
+        const server = Reading.make(&.{ 503, 200 });
+        const opens = h.A().create(Opens) catch unreachable;
+        opens.* = .{};
+        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}),
+            .reopen = h.callable(@ptrCast(opens), Opens.call) });
+        try testing.expect(!res.ok);
+        try testing.expectEqual(@as(i64, 503), res.result.?.status);
+        try testing.expectEqual(@as(usize, 1), server.bodies.items.len);
+    }
+    // D4: unless the idempotency key names it.
+    {
+        const server = Reading.make(&.{ 503, 200 });
+        const opens = h.A().create(Opens) catch unreachable;
+        opens.* = .{};
+        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}),
+            .reopen = h.callable(@ptrCast(opens), Opens.call), .headers = h.jo(&.{.{ "Idempotency-Key", h.vstr("k1") }}) });
+        try testing.expect(res.ok);
+        try testing.expectEqual(@as(usize, 2), server.bodies.items.len);
+    }
+    // D5: bytes keep today's retry.
+    {
+        const server = Reading.make(&.{ 503, 503, 200 });
+        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = h.vstr("bytes") });
+        try testing.expect(res.ok);
+        try testing.expectEqual(@as(usize, 3), server.bodies.items.len);
+    }
+}
+
+// D6: a body that fails inside is not requested again: its read comes
+// after the fetch, which answered 200.
+const HalfServer = struct {
+    n: usize = 0,
+
+    fn half(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        return h.vnull();
+    }
+
+    fn call(p: *anyopaque, _: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        const self: *HalfServer = @ptrCast(@alignCast(p));
+        self.n += 1;
+        const out = fh.fh_response(200, vnull(), vnull());
+        h.setp(out, "stream", h.callable(@ptrCast(self), half));
+        return out;
+    }
+};
+
+test "feature retry: never asks again for a body that fails inside" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const server = h.A().create(HalfServer) catch unreachable;
+    server.* = .{};
+    const hh = fh.fh_make(.{ .ctx = @ptrCast(server), .call = HalfServer.call }, &.{.{ .feat = sdk.RetryFeature.make(), .options = h.jo(&.{.{ "minDelay", h.vnum(0) }}) }});
+    const res = hh.op(.{ .op = "load", .ctrl = h.jo(&.{.{ "transfer", h.jo(&.{ .{ "slot", h.vstr("audio") }, .{ "direction", h.vstr("read") } }) }}) });
+    try testing.expect(res.ok);
+    try testing.expectEqual(@as(usize, 1), server.n);
+    try testing.expect(h.call_vfn(res.ctx.response.?.stream, vnull()) != .string);
+}
+
+const Mover = struct {
+    fn call(_: *anyopaque, ctx: *sdk.Context, _: []const u8, _: Value) fh.E!Value {
+        if (ctx.transfer()) |t| {
+            if (std.mem.eql(u8, t.direction, "read") and std.mem.eql(u8, t.slot, "first")) {
+                t.attempt = 1;
+                t.count = 5;
+            } else if (std.mem.eql(u8, t.direction, "read")) {
+                t.bytes = "abc";
+            }
+        }
+        return fh.fh_response(200, h.jo(&.{.{ "id", h.vstr("p1") }}), vnull());
+    }
+};
+
+var mover_anchor: u8 = 0;
+
+test "feature metrics and audit: the bytes a transfer moved" {
+    if (!fh.fh_present(&.{ "metrics", "audit" })) return;
+    const mf_feat = sdk.MetricsFeature.make();
+    const mf: *sdk.MetricsFeature = @ptrCast(@alignCast(mf_feat.ptr));
+    const af_feat = sdk.AuditFeature.make();
+    const af: *sdk.AuditFeature = @ptrCast(@alignCast(af_feat.ptr));
+    const hh = fh.fh_make(.{ .ctx = @ptrCast(&mover_anchor), .call = Mover.call }, &.{
+        .{ .feat = mf_feat, .options = vnull() },
+        .{ .feat = af_feat, .options = vnull() },
+    });
+    const transfer = struct {
+        fn of(slot: []const u8, way: []const u8) Value {
+            return h.jo(&.{.{ "transfer", h.jo(&.{ .{ "slot", h.vstr(slot) }, .{ "direction", h.vstr(way) } }) }});
+        }
+    }.of;
+    _ = hh.op(.{ .entity = "episode", .op = "load", .ctrl = transfer("first", "read") });
+    _ = hh.op(.{ .entity = "episode", .op = "load", .ctrl = transfer("audio", "read") });
+    _ = hh.op(.{ .entity = "episode", .op = "update", .ctrl = transfer("audio", "write"), .body = h.vstr("wxyz") });
+    _ = hh.op(.{ .entity = "episode", .op = "list" });
+
+    const total = mf.total.bytes orelse return error.NoBytes;
+    try testing.expectEqual(@as(u64, 8), total.read);
+    try testing.expectEqual(@as(u64, 4), total.written);
+    const load = (mf.ops.get("episode.load") orelse return error.NoBucket).bytes orelse return error.NoBytes;
+    try testing.expectEqual(@as(u64, 8), load.read);
+    try testing.expectEqual(@as(u64, 0), load.written);
+    try testing.expect((mf.ops.get("episode.list") orelse return error.NoBucket).bytes == null);
+
+    const recs = af.records.items;
+    try testing.expectEqual(@as(usize, 4), recs.len);
+    try testing.expectEqualStrings("first", h.get_str(recs[0], "slot") orelse "");
+    try testing.expect(h.veq(h.getp(recs[0], "bytes"), h.vnum(5)));
+    try testing.expect(h.veq(h.getp(recs[1], "bytes"), h.vnum(3)));
+    try testing.expect(h.veq(h.getp(recs[2], "bytes"), h.vnum(4)));
+    try testing.expect(h.getp(recs[3], "slot") == .null and h.getp(recs[3], "bytes") == .null);
+}
+
+test "feature validate: a binary field is checked as file content" {
+    if (!@hasDecl(sdk, "ValidateFeature")) return;
+    const client = sdk.test_sdk(vnull(), vnull());
+    const Check = struct {
+        fn run(c: *sdk.SDK, lifted: ?[]const sdk.binary.Lifted, strict: bool) !struct { errs: ?[]const u8, payload: Value } {
+            const ctx = c.get_utility().make_context(sdk.CtxSpec{}, c.get_root_ctx());
+            ctx.sources = lifted;
+            const spec = h.jo(&.{ .{ "title", h.vstr("`$STRING`") }, .{ "audio", h.vstr("`$STRING`") } });
+            if (!strict) h.setp(spec, "`$OPEN`", h.vbool(true));
+            const payload = h.jo(&.{.{ "title", h.vstr("t") }});
+            const got = sdk.ValidateFeature.lifted(ctx, spec, payload);
+            const res = try sdk.vs.validate(h.A(), payload, got.spec);
+            const errs = if (got.errs) |c2| (if (res.err) |e| try std.fmt.allocPrint(h.A(), "{s} | {s}", .{ c2, e }) else c2) else res.err;
+            return .{ .errs = errs, .payload = payload };
+        }
+    };
+    const src = sdk.binary.Lifted{ .name = "audio", .source = sdk.BinarySource.bytes("\x00secret-bytes", null, null) };
+    for ([_]bool{ false, true }) |strict| {
+        const got = try Check.run(client, &.{src}, strict);
+        try testing.expect(got.errs == null);
+        try testing.expect(std.mem.indexOf(u8, h.jsonify_compact(got.payload), "secret-bytes") == null);
+    }
+    const two = try Check.run(client, &.{ src, .{ .name = "audio", .data = h.vstr("text") } }, false);
+    try testing.expect(two.errs == null);
+    const seven = try Check.run(client, &.{.{ .name = "audio", .data = h.vnum(7) }}, false);
+    try testing.expect(std.mem.indexOf(u8, seven.errs orelse "", "audio to be file content") != null);
+    const none = try Check.run(client, null, false);
+    try testing.expect(std.mem.indexOf(u8, none.errs orelse "", "audio") != null);
+}
+
+test "feature lift: a source in a field that is not binary is refused" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const ctx = client.get_utility().make_context(sdk.CtxSpec{ .point = docPoint("parts") }, client.get_root_ctx());
+    ctx.passed = &.{.{ .name = "title", .source = sdk.BinarySource.bytes("x", null, null) }};
+    sdk.binary.lift_sources(ctx) catch {
+        try testing.expectEqualStrings("binary_source_refused", ctx.pending_err.?.code);
+        return;
+    };
+    return error.NotRefused;
+}

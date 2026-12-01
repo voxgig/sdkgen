@@ -1,0 +1,290 @@
+# ProjectName SDK utility: transfer
+
+use strict;
+use warnings;
+
+use File::Basename ();
+use Cwd ();
+use Scalar::Util ();
+use Time::HiRes ();
+use Hash::Util::FieldHash ();
+
+my $__dir;
+BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+
+package ProjectNameUtilities;
+
+# A file transfer is bounded by connect and idle time, never by a deadline on
+# the whole exchange.
+our $TRANSFER_CONNECT = 10000;
+our $TRANSFER_IDLE = 30000;
+
+my @LOOPBACK = ('127.0.0.1', '[::1]', 'localhost');
+my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
+
+# The fetch definitions already under a transfer's limits, by identity.
+Hash::Util::FieldHash::fieldhash(my %TIMED);
+
+# The transfer record a request carries: the fetch definition's mark, else
+# the call's own.
+sub transfer_of {
+  my ($ctx, $fetchdef) = @_;
+  for my $t ((ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef),
+    (ref $ctx ? ($ctx->{transfer}, ($ctx->{ctrl} ? $ctx->{ctrl}{transfer} : undef)) : ())) {
+    return $t if ref $t eq 'HASH';
+  }
+  return undef;
+}
+
+sub _binary_options {
+  my ($ctx) = @_;
+  my $options = ref $ctx ? $ctx->{options} : undef;
+  my $b = ProjectNameHelpers::gpath($options, 'feature.binary');
+  return Voxgig::Struct::ismap($b) ? $b : {};
+}
+
+sub _limit {
+  my ($value, $fallback) = @_;
+  return $fallback
+    unless defined $value && !ref $value && Scalar::Util::looks_like_number($value) && 0 <= $value;
+  return 0 + $value;
+}
+
+# Zero switches a limit off.
+sub transfer_limits {
+  my ($ctx) = @_;
+  my $opts = _binary_options($ctx);
+  return (_limit($opts->{connect}, $TRANSFER_CONNECT), _limit($opts->{idle}, $TRANSFER_IDLE));
+}
+
+sub transfer_hosts {
+  my ($ctx) = @_;
+  my $hosts = _binary_options($ctx)->{hosts};
+  return () unless Voxgig::Struct::islist($hosts);
+  return map { my $h = lc $_; $h =~ s/^\s+|\s+$//g; $h }
+    grep { defined $_ && !ref $_ && '' ne $_ } @$hosts;
+}
+
+sub is_upload {
+  my ($transfer, $fetchdef) = @_;
+  return 1 if ref $transfer eq 'HASH' && 'write' eq ($transfer->{direction} // '');
+  return ref $fetchdef eq 'HASH' && defined $fetchdef->{body} ? 1 : 0;
+}
+
+# The bytes a transfer moved, for a record of it; never the bytes themselves.
+sub transfer_moved {
+  my ($ctx) = @_;
+  my $transfer = transfer_of($ctx);
+  return undef unless ref $transfer eq 'HASH';
+  my $bytes = $transfer->{count};
+  unless (defined $bytes && !ref $bytes && Scalar::Util::looks_like_number($bytes)) {
+    my $body = 'read' eq ($transfer->{direction} // '') ? $transfer->{bytes}
+      : ($ctx->{spec} ? $ctx->{spec}{body} : undef);
+    if (defined $body && !ref $body) {
+      my $b = "$body";
+      utf8::encode($b) if utf8::is_utf8($b);
+      $bytes = length $b;
+    }
+    else {
+      $bytes = 0;
+    }
+  }
+  return { slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''),
+    bytes => 0 + $bytes };
+}
+
+# A URL's parts: scheme, host (with any port), host name, port, path, query.
+sub parse_url {
+  my ($url) = @_;
+  my ($scheme, $host, $path, $query) =
+    "$url" =~ m{\A([A-Za-z][A-Za-z0-9+.-]*):(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?};
+  return undef unless defined $scheme;
+  $host //= '';
+  $host =~ s/\A[^@]*@//;
+  my ($name, $port) = $host =~ /\A(\[[^\]]*\]|[^:]*)(?::(\d*))?\z/;
+  $scheme = lc $scheme;
+  $port = ('https' eq $scheme ? 443 : 80) unless defined $port && length $port;
+  return { scheme => $scheme, host => lc $host, hostname => lc($name // ''), port => $port,
+    path => ('' eq ($path // '') ? '/' : $path), query => $query };
+}
+
+sub _url_origin {
+  my ($u) = @_;
+  return $u->{scheme} . '://' . $u->{hostname} . ':' . $u->{port};
+}
+
+sub _unescape {
+  my ($s) = @_;
+  $s =~ tr/+/ /;
+  $s =~ s/%([0-9A-Fa-f]{2})/chr(hex $1)/ge;
+  return $s;
+}
+
+# A capability URL on another origin is a secret from the moment it is
+# seen: the whole of it, and what its query carries.
+sub register_capability {
+  my ($ctx, $url) = @_;
+  my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add} : undef;
+  return unless ref $add eq 'CODE';
+  my $u = parse_url($url);
+  return unless $u;
+  $add->($ctx, "$url");
+  my $query = defined $u->{query} && length $u->{query} ? '?' . $u->{query} : '';
+  my ($rawhost) = "$url" =~ m{\A[^:]*://([^/?#]*)};
+  $add->($ctx, ($rawhost // $u->{host}) . $u->{path} . $query);
+  if ('' ne $query) {
+    $add->($ctx, $u->{query});
+    for my $pair (split /&/, $u->{query}) {
+      my (undef, $value) = split /=/, $pair, 2;
+      $add->($ctx, _unescape($value)) if defined $value && length $value;
+    }
+  }
+  return;
+}
+
+sub _loopback {
+  my ($u) = @_;
+  return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;
+}
+
+# Why a file transfer may not take a redirect hop, or undef.
+sub hop_refusal {
+  my ($ctx, $transfer, $fetchdef, $fromurl, $tourl) = @_;
+  my $from = parse_url($fromurl);
+  my $to = parse_url($tourl);
+  return 'it leaves http and https'
+    unless $to && ('http' eq $to->{scheme} || 'https' eq $to->{scheme});
+  return 'it leaves https for http' if 'https' eq $from->{scheme} && 'http' eq $to->{scheme};
+  return undef if _url_origin($from) eq _url_origin($to);
+  my @hosts = transfer_hosts($ctx);
+  my $listed = (grep { $_ eq $to->{hostname} || $_ eq $to->{host} } @hosts) ? 1 : 0;
+  return 'an upload never follows a redirect to another origin'
+    if is_upload($transfer, $fetchdef) && !$listed;
+  return "its host is not one the binary feature's hosts option names" if @hosts && !$listed;
+  return 'another origin is reached only over https'
+    if 'http' eq $to->{scheme} && !$listed && !(_loopback($from) && _loopback($to));
+  return undef;
+}
+
+sub redirect_refused {
+  my ($ctx, $status, $why) = @_;
+  return $ctx->make_error('binary_redirect_refused', 'The file transfer was answered by a '
+    . "redirect ($status) that it does not follow: $why.");
+}
+
+# A method whose request may be sent again with the same effect, or one the
+# idempotency feature keyed.
+sub idempotent {
+  my ($ctx, $fetchdef) = @_;
+  my $method = uc($fetchdef->{method} // 'GET');
+  return 1 if grep { $_ eq $method } @IDEMPOTENT;
+  my $name = lc(ProjectNameHelpers::gpath($ctx->{options}, 'feature.idempotency.header')
+    // 'idempotency-key');
+  return (grep { $name eq lc $_ } keys %{ $fetchdef->{headers} || {} }) ? 1 : 0;
+}
+
+sub is_stream_body {
+  my ($body) = @_;
+  return 0 unless ref $body;
+  return 1 if ref $body eq 'CODE' || Scalar::Util::openhandle($body);
+  return Scalar::Util::blessed($body) && $body->can('read') ? 1 : 0;
+}
+
+# The body for another attempt: a stream only from its reopen, never a stream
+# read twice and never one buffered to make it re-sendable. Answers
+# (body, spent).
+sub resend_body {
+  my ($fetchdef) = @_;
+  return ($fetchdef->{body}, 0) unless is_stream_body($fetchdef->{body});
+  return ($fetchdef->{reopen}->(), 0) if ref $fetchdef->{reopen} eq 'CODE';
+  return (undef, 1);
+}
+
+sub timeout_error {
+  my ($ctx, $kind, $ms) = @_;
+  my $err = $ctx->make_error('timeout', 'File transfer ' . ('connect' eq $kind
+    ? 'did not start within its connect timeout' : 'moved no byte within its idle timeout')
+    . " of ${ms}ms");
+  $err->{timeout} = { kind => $kind, ms => $ms };
+  return $err;
+}
+
+# Runs one exchange of a file transfer under its connect and idle limits:
+# connect until the first byte moves either way (a request body chunk pulled
+# or the response headers read), then idle between bytes, the response body
+# included. Perl's transports are synchronous, so each limit is an alarm
+# around the blocking call, which it interrupts; the idle limit runs while a
+# read of the body is waiting, not while the caller holds the reader.
+sub timed_transfer {
+  my ($ctx, $fetchdef, $send) = @_;
+  my ($connect, $idle) = transfer_limits($ctx);
+  return $send->($fetchdef) if $TIMED{$fetchdef} || (0 >= $connect && 0 >= $idle);
+
+  my $phase = 'connect';
+  my $expired;
+  my $ms = sub { 'connect' eq $_[0] ? $connect : $idle };
+  my $arm = sub {
+    my ($kind) = @_;
+    $phase = $kind;
+    Time::HiRes::alarm(0 < $ms->($kind) ? $ms->($kind) / 1000 : 0);
+  };
+  my $ring = sub {
+    $expired //= timeout_error($ctx, $phase, $ms->($phase));
+    die $expired;
+  };
+
+  my $tick = sub {
+    my ($source) = @_;
+    return sub {
+      die $expired if $expired;
+      my $chunk = $source->();
+      $arm->('idle');
+      return $chunk;
+    };
+  };
+
+  my %def = %$fetchdef;
+  $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
+  $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
+  $TIMED{ \%def } = 1;
+
+  my ($res, $err);
+  {
+    local $SIG{ALRM} = $ring;
+    $arm->('connect');
+    my $ok = eval { ($res, $err) = $send->(\%def); 1 };
+    my $e = $@;
+    Time::HiRes::alarm(0);
+    return (undef, $expired) if $expired;
+    die $e unless $ok;
+  }
+  return ($res, $err) if defined $err || ref $res ne 'HASH' || ref $res->{stream} ne 'CODE'
+    || 0 >= $idle;
+
+  # The wrapper outlives the call inside the response the context holds, so
+  # it holds its error rather than the context.
+  my $stream = $res->{stream};
+  my $cancel = $res->{cancel};
+  my $stalled = timeout_error($ctx, 'idle', $idle);
+  my $ring_idle = sub { $expired //= $stalled; die $expired };
+  $res->{stream} = sub {
+    die $expired if $expired;
+    local $SIG{ALRM} = $ring_idle;
+    $arm->('idle');
+    my $chunk;
+    my $ok = eval { $chunk = $stream->(); 1 };
+    my $e = $@;
+    Time::HiRes::alarm(0);
+    if ($expired) {
+      eval { $cancel->() } if ref $cancel eq 'CODE';
+      die $expired;
+    }
+    die $e unless $ok;
+    return $chunk;
+  };
+  return ($res, $err);
+}
+
+1;

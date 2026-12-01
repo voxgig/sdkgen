@@ -12,6 +12,7 @@ const std = @import("std");
 const h = @import("../core/helpers.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -73,6 +74,10 @@ pub const AuditFeature = struct {
         h.setp(record, "correlationId", h.vstr(ctx.id));
         if (ctx.result) |r| h.setp(record, "status", h.vnum(r.status));
         if (h.op_action(ctx)) |action| h.setp(record, "action", h.vstr(action));
+        if (transfer.transferMoved(ctx)) |moved| {
+            h.setp(record, "slot", h.vstr(moved.slot));
+            h.setp(record, "bytes", h.vnum(@intCast(moved.bytes)));
+        }
 
         const out = ctx.util().clean(ctx, record);
 

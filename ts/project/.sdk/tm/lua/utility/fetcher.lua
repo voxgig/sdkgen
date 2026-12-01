@@ -3,6 +3,7 @@
 local vs = require("utility.struct.struct")
 local json = require("dkjson")
 local tls = require("utility.tls")
+local transfer = require("utility.transfer")
 
 local getonly_refusal = require("utility.getonly")
 
@@ -210,7 +211,8 @@ end
 -- read gives, however short. `cancel` closes the connection.
 local IDLE = 60
 
-local function stream_once(http, fullurl, method, headers, body_str, body_source, create)
+local function stream_once(http, fullurl, method, headers, body_str, body_source, create, idle_limit)
+  local idle_after = idle_limit or IDLE
   local url = require("socket.url")
   local parsed = url.parse(fullurl, { path = "/", scheme = "http" })
   local port = tonumber(parsed.port) or (parsed.scheme == "https" and 443 or 80)
@@ -273,7 +275,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
         return ""
       end
       idle = idle + 0.1
-      if IDLE <= idle then
+      if idle_after <= idle then
         error("timeout", 0)
       end
     end
@@ -291,7 +293,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
         error("Unexpected end of stream", 0)
       end
       idle = idle + 0.1
-      if IDLE <= idle then
+      if idle_after <= idle then
         error("timeout", 0)
       end
     end
@@ -400,9 +402,14 @@ local function send_once(fullurl, fetchdef, trust)
     return nil, refused
   end
 
-  local transfer = fetchdef["transfer"]
-  if type(transfer) == "table" and transfer.direction == "read" and type(http.open) == "function" then
-    return stream_once(http, fullurl, method, headers, body_str, body_source, create)
+  local limits = transfer.limits_of(fetchdef)
+  if limits ~= nil then
+    create = transfer.timed_create(create or require("socket").tcp, limits)
+  end
+  local mark = fetchdef["transfer"]
+  if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then
+    return stream_once(http, fullurl, method, headers, body_str, body_source, create,
+      limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil)
   end
 
   -- A bound in milliseconds, for a caller beneath the timeout feature;
@@ -499,7 +506,8 @@ end
 -- GET or HEAD follows a redirect here, unless the fetch definition says
 -- "manual", each hop passing the GET-only guard first; past REDIRECT_MAX hops,
 -- or where a body would go to another origin, the 3xx is the answer. Another
--- origin is not sent the credentials.
+-- origin is not sent the credentials. A file transfer decides each hop for
+-- itself, whatever its method.
 local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(type(ctx) == "table" and ctx.client ~= nil
     and ctx.client:options_map() or {})
@@ -507,7 +515,8 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     return nil, untrusted
   end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
-  local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
+  local mark = transfer.transfer_of(ctx, fetchdef)
+  local follow = (method == "GET" or method == "HEAD" or mark ~= nil) and fetchdef["redirect"] ~= "manual"
   local url = fullurl
   local hops = 0
   while true do
@@ -525,7 +534,41 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       res.cancel()
     end
     local nexturl = string.gsub(require("socket.url").absolute(url, (string.gsub(location, "%s", ""))), "#.*$", "")
-    if origin(nexturl) ~= origin(url) then
+    local cross = origin(nexturl) ~= origin(url)
+    if mark ~= nil then
+      -- As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
+      local status = res.status
+      local toget = (status == 303 and method ~= "GET" and method ~= "HEAD")
+        or (method == "POST" and status ~= 307 and status ~= 308)
+      if cross then
+        transfer.register_capability(ctx, nexturl)
+      end
+      local body, spent = nil, false
+      if fetchdef["body"] ~= nil and not toget then
+        body, spent = transfer.resend_body(fetchdef)
+      end
+      local why = transfer.hop_refusal(ctx, mark, fetchdef, url, nexturl)
+        or (spent and "its body, a stream, cannot be sent again" or nil)
+      if why ~= nil then
+        return nil, transfer.redirect_refused(ctx, status, why)
+      end
+      local copy = {}
+      for k, v in pairs(fetchdef) do
+        copy[k] = v
+      end
+      local headers = {}
+      for k, v in pairs(fetchdef["headers"] or {}) do
+        local lk = string.lower(tostring(k))
+        if not (toget and string.find(lk, "^content%-")) and not (cross and is_credential(ctx, k, v)) then
+          headers[k] = v
+        end
+      end
+      copy["headers"] = headers
+      copy["method"] = toget and "GET" or method
+      copy["body"] = body
+      method = copy["method"]
+      fetchdef = copy
+    elseif cross then
       if fetchdef["body"] ~= nil then
         return res, err
       end
@@ -564,15 +607,20 @@ local function fetcher_util(ctx, fullurl, fetchdef)
 
   local sys_fetch = vs.getpath(options, "system.fetch")
 
-  if sys_fetch == nil then
-    return default_http_fetch(ctx, fullurl, fetchdef)
+  if sys_fetch ~= nil and type(sys_fetch) ~= "function" then
+    return nil, ctx:make_error("fetch_invalid", "system.fetch is not a valid function")
   end
 
-  if type(sys_fetch) == "function" then
-    return sys_fetch(fullurl, fetchdef)
+  local send = function(def)
+    if sys_fetch ~= nil then
+      return sys_fetch(fullurl, def)
+    end
+    return default_http_fetch(ctx, fullurl, def)
   end
-
-  return nil, ctx:make_error("fetch_invalid", "system.fetch is not a valid function")
+  if transfer.transfer_of(ctx, fetchdef) ~= nil then
+    return transfer.timed_transfer(ctx, fetchdef, send)
+  end
+  return send(fetchdef)
 end
 
 return fetcher_util

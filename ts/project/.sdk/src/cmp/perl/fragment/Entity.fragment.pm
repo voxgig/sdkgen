@@ -92,6 +92,11 @@ sub deleted {
 sub data_set {
   my ($self, $args) = @_;
   if (defined $args) {
+    # A record never holds bytes or a source: they move with an operation.
+    my $stray = ProjectNameUtilities::source_in($args);
+    die $self->{_entctx}->make_error('binary_source_refused', 'A binary source was passed to '
+      . "data_set() in \"$stray\": a record never holds one. Send it with the operation that "
+      . 'declares the field, or with $entity->binary($slot)->put().') if defined $stray;
     $self->{_data} = Voxgig::Struct::clone($args);
     $self->{_utility}{feature_hook}->($self->{_entctx}, 'SetData');
   }
