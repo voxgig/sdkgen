@@ -19,6 +19,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   # that it lives exactly as long as the entity does: a weak map would hold
   # the record itself weakly too, and lose it at a collection.
   INFO = :@_binary_info
+  # The slot's last kept partial's token, held as the record is.
+  TOKENS = :@_binary_tokens
   DIGESTS = ["sha-512", "sha-256"].freeze
   DIGEST_VALUE = %r{\A:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):\z}
   MAX_BUFFER = 16777216
@@ -38,7 +40,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     @mine = ObjectSpace::WeakMap.new
   end
 
-  attr_reader :plugins
+  attr_reader :plugins, :options
 
   def init(ctx, options)
     @options = options.is_a?(Hash) ? options : {}
@@ -58,6 +60,30 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   def info(entity, slot)
     found = (entity.instance_variable_get(INFO) || {})[slot]
     found.nil? ? nil : Marshal.load(Marshal.dump(found))
+  end
+
+  def token(entity, slot)
+    found = (entity.instance_variable_get(TOKENS) || {})[slot]
+    found.nil? ? nil : JSON.parse(JSON.generate(found))
+  end
+
+  # The slot's last kept partial, a convenience: the call that kept it also
+  # has it on its error.
+  def _keep_token(entity, slot, token)
+    slots = entity.instance_variable_get(TOKENS) || {}
+    slots[slot] = token
+    entity.instance_variable_set(TOKENS, slots)
+  end
+
+  # A call forgets the slot's token only when it is that call's own partial.
+  def _drop_token(entity, slot, part)
+    slots = entity.instance_variable_get(TOKENS)
+    slots.delete(slot) if !slots.nil? && slots[slot].is_a?(Hash) && slots[slot]["part"] == part
+  end
+
+  # The checks of a first answer, for the resume plugin's restart.
+  def _expect(ctx, response, transfer, mode)
+    expected(ctx, response, transfer, mode)
   end
 
   # The name a server gives a file, made safe to join to a directory: its
@@ -224,6 +250,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
     if transfer["direction"] == "read"
       set.call("range", self.class.range_header(transfer["range"])) unless transfer["range"].nil?
+      set.call("if-range", transfer["ifRange"]) unless transfer["ifRange"].nil?
       set.call("accept-encoding", "identity") unless @options["identity"] == false
     elsif !transfer["reprDigest"].nil?
       set.call("repr-digest", transfer["reprDigest"])
@@ -275,14 +302,25 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   def save(call, path, opts, ctrl)
     plugin = plugin_of(call, "fs", "save()")
     allowed(call)
+    resume = resume_from(call, opts)
     file = plugin["target"].call(root(call), path, opts)
-    read(call, opts, ctrl, "sink", ->(ctx, _transfer) { plugin["sink"].call(ctx, file, opts) })
+    kept = resume.nil? ? nil : plugin["resume_part"].call(root(call), file, resume["token"])
+    begin
+      read(call, resume.nil? ? opts : resume["opts"], ctrl, "sink",
+        ->(ctx, _transfer) { plugin["sink"].call(ctx, file, opts, kept) }, resume&.dig("resuming"))
+    ensure
+      kept["close"].call rescue nil unless kept.nil?
+    end
     call["entity"]
   end
 
   def save_into(call, dir, opts, ctrl)
     plugin = plugin_of(call, "fs", "save_into()")
     allowed(call)
+    unless opt(opts, "resume").nil?
+      raise root(call).make_error("binary_resume_invalid", "save_into() takes no resume token: resume " \
+        "with save() and the path the partial belongs to.")
+    end
     into = plugin["directory"].call(root(call), dir)
     read(call, opts, ctrl, "sink", lambda { |ctx, transfer|
       given = transfer["info"]["name"]
@@ -334,6 +372,35 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
   def root(call)
     call["entity"].get_client.get_root_ctx
+  end
+
+  # A save asked to continue a kept partial: its token checked against this
+  # call, and the request it makes, from the offset, only if unchanged. The
+  # resume's own transfer fields travel beside the options, out of the
+  # caller's reach.
+  def resume_from(call, opts)
+    given = opt(opts, "resume")
+    return nil if given.nil?
+    plugin = plugin_of(call, "resume", "save() with a resume token")
+    entity = call["entity"]
+    token = plugin["check"].call(root(call), given, {
+      "entity" => entity.get_name, "match" => entity.match_get, "slot" => call["slot"],
+    })
+    {
+      "token" => token,
+      "opts" => opts.merge("range" => { "start" => token["offset"], "length" => token["size"] - token["offset"] },
+        "acceptWhole" => true),
+      "resuming" => { "ifRange" => token["etag"], "resumeFrom" => token },
+    }
+  end
+
+  def resume_env
+    @resume_env ||= {
+      "body_chunks" => ->(res) { self.class.body_chunks(res) },
+      "cancel_body" => ->(res) { self.class.cancel_body(res) },
+      "offered_digest" => ->(header) { self.class.offered_digest(header) },
+      "header_value" => ->(headers, name) { ProjectNameUtilities.header_value(headers, name) },
+    }
   end
 
   def moves(ctx)
@@ -390,7 +457,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       begin
         progress.call({
           "slot" => transfer["slot"], "direction" => transfer["direction"], "count" => transfer["count"],
-          "total" => transfer["total"], "attempt" => transfer["attempt"], "restarted" => transfer["attempt"] > 1,
+          "total" => transfer["total"], "attempt" => transfer["attempt"],
+          "restarted" => transfer["restarted"].nil? ? transfer["attempt"] > 1 : transfer["restarted"],
         })
       rescue StandardError
         nil
@@ -400,7 +468,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer
   end
 
-  def read(call, opts, ctrl, mode, sink)
+  def read(call, opts, ctrl, mode, sink, resuming = nil)
     allowed(call)
     range = opt(opts, "range")
     unless range.nil?
@@ -412,7 +480,9 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     end
     transfer = make_transfer(call, opts, ctrl)
     transfer["range"] = range unless range.nil?
+    transfer.merge!(resuming) unless resuming.nil?
     transfer["acceptWhole"] = opt(opts, "acceptWhole") == true
+    transfer["keepPartial"] = opt(opts, "keepPartial") == true
     transfer["streamed"] = true if mode == "defer"
     transfer["receive"] = ->(ctx, response) { receive(ctx, response, transfer, sink, mode) }
 
@@ -443,8 +513,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       raise
     end
 
-    chunks = verified(ctx, response, transfer, expect)
     if mode == "defer" || sink.nil?
+      chunks = verified(ctx, response, transfer, expect)
       transfer["chunks"] = self.class.reported(ctx, chunks)
       transfer["cancel"] = -> { self.class.cancel_body(response) }
       return
@@ -456,6 +526,13 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       self.class.cancel_body(response)
       raise
     end
+
+    # A sink that can be kept is resumed through, where the plugin is.
+    resume = @plugins["resume"]
+    return resume["receive"].call(self, resume_env, ctx, response, transfer, expect, out) if
+      !resume.nil? && out.key?("keep")
+
+    chunks = verified(ctx, response, transfer, expect)
     # Whatever ends the copy before its commit, an exception or a non-local
     # exit, removes what the sink wrote.
     done = false
@@ -511,6 +588,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     if status == 206
       answered = ProjectNameUtilities.content_range(value.call("content-range"))
       unless ProjectNameUtilities.range_answered?(range, answered)
+        unless transfer["resumeFrom"].nil?
+          raise ctx.make_error("binary_resume_invalid", "The resume token does not fit this download: " \
+            "the server answered a range other than the rest of the file.")
+        end
         raise ctx.make_error("binary_truncated", range.nil? ?
           "The server answered part of a file where the whole was asked for." :
           "The server answered a range other than the one asked for " \
@@ -549,7 +630,9 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       raise ctx.make_error("binary_digest_mismatch", "The server's #{digest['algorithm']} digest is " \
         "not a base64 value.")
     end
-    if digest.nil? && @options["requireDigest"] == true
+    # A resume's partial answer: the plugin asks for a digest of the whole file.
+    resuming = status == 206 && !transfer["resumeFrom"].nil?
+    if digest.nil? && @options["requireDigest"] == true && !resuming
       raise ctx.make_error("binary_digest_required", encoded ? "The server answered a coded file, " \
         "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
         "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " \
@@ -571,6 +654,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       "cap" => memory ? max : length.nil? ? ProjectNameUtilities.numeric_option(@options["maxBytes"], MAX_BYTES) : nil,
       "capName" => memory ? "maxBuffer" : "maxBytes",
       "digest" => @plugins["digest"].nil? ? nil : digest,
+      "coded" => encoded,
     }
   end
 

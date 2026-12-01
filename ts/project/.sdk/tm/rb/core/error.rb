@@ -6,6 +6,9 @@ class ProjectNameError < StandardError
   attr_accessor :is_sdk_error, :sdk, :code, :msg, :ctx, :result, :spec, :status
   # A file transfer's limit that expired: `{ "kind" => connect | idle, "ms" }`.
   attr_accessor :timeout
+  # A failed download's resume token, where its partial was kept. Not under
+  # `token`, a name clean masks whole.
+  attr_accessor :resume
   # What a refusal was caused by, where it is not the exception raised under it.
   attr_writer :failure
 
@@ -54,7 +57,7 @@ class ProjectNameError < StandardError
   # What make_error attached is already cleaned; the context is not part of
   # the record.
   def to_h
-    {
+    out = {
       "sdk" => @sdk,
       "code" => @code,
       "message" => @msg,
@@ -62,6 +65,8 @@ class ProjectNameError < StandardError
       "result" => @result,
       "spec" => @spec,
     }
+    out["resume"] = @resume unless @resume.nil?
+    out
   end
 
   def as_json(*)
@@ -85,6 +90,7 @@ class ProjectNameError < StandardError
     err.status = record["status"]
     err.result = record["result"]
     err.spec = record["spec"]
+    err.resume = record["resume"]
     err.set_backtrace(record["backtrace"]) unless record["backtrace"].nil?
     err
   end

@@ -931,6 +931,317 @@ class ProjectNameBinaryStoreTest < Minitest::Test
 end
 
 
+# A broken save() asked again from where it stopped, against a listener that
+# cuts its answers, ignores a range, changes its file or lies about it; and
+# the same loop against the test feature's store and its simulated faults.
+class ProjectNameBinaryResumeTest < Minitest::Test
+  T = ProjectNameBinaryTest
+  SIZE = 70000
+
+  @@ran = 0
+  @@failed = 0
+
+  PLAN = { "cuts" => [], "version" => 1, "weak" => false, "norange" => false, "lie" => false,
+    "retagAfter" => nil }
+  GETS = []
+  READ = T::FOUND["read"].first
+  MEDIA = (READ.nil? ? nil : READ.dig("point", "response", "media")) || "application/octet-stream"
+
+  def self.version(v)
+    (0...SIZE).map { |i| (i * 7 + v * 31) & 255 }.pack("C*")
+  end
+
+  def self.tag(v)
+    (PLAN["weak"] ? "W/" : "") + "\"r#{v}\""
+  end
+
+  def self.reset
+    GETS.clear
+    PLAN.merge!("cuts" => [], "version" => 1, "weak" => false, "norange" => false, "lie" => false,
+      "retagAfter" => nil)
+  end
+
+  SERVER = TCPServer.new("127.0.0.1", 0)
+  BASE = "http://127.0.0.1:#{SERVER.addr[1]}"
+  LOCK = Mutex.new
+
+  def self.serve(sock)
+    sock.gets("\r\n")
+    headers = {}
+    while (line = sock.gets("\r\n")) && line != "\r\n"
+      k, v = line.split(":", 2)
+      headers[k.strip.downcase] = v.to_s.strip
+    end
+    cut = nil
+    status = 200
+    out = {}
+    part = nil
+    LOCK.synchronize do
+      GETS << headers
+      PLAN["version"] = 2 if !PLAN["retagAfter"].nil? && PLAN["retagAfter"] < GETS.length
+      body = version(PLAN["version"])
+      out = { "content-type" => MEDIA, "etag" => tag(PLAN["version"]), "accept-ranges" => "bytes",
+        "repr-digest" => T::NET.sha("sha-256", body) }
+      range = headers["range"].to_s.match(/\Abytes=(\d+)-(\d*)\z/)
+      if_range = headers["if-range"]
+      honour = !range.nil? && !PLAN["norange"] && (if_range.nil? || if_range == tag(PLAN["version"]))
+      part = body
+      if honour || (PLAN["lie"] && !range.nil?)
+        start = range[1].to_i
+        stop = range[2].empty? ? SIZE - 1 : range[2].to_i
+        part = body.byteslice(start, stop - start + 1)
+        status = 206
+        out["content-range"] = "bytes #{start}-#{stop}/#{SIZE}"
+      end
+      cut = PLAN["cuts"].shift
+    end
+    out["content-length"] = part.bytesize
+    sock.write("HTTP/1.1 #{status} #{status == 206 ? 'Partial Content' : 'OK'}\r\n" +
+      out.map { |k, v| "#{k}: #{v}\r\n" }.join + "connection: close\r\n\r\n")
+    sock.write(cut.nil? ? part : part.byteslice(0, cut))
+    sock.flush
+    sleep 0.02 unless cut.nil?
+  end
+
+  ACCEPTOR = Thread.new do
+    loop do
+      sock = SERVER.accept
+      Thread.new(sock) do |s|
+        serve(s)
+      rescue StandardError
+        nil
+      ensure
+        s.close rescue nil
+      end
+    end
+  rescue IOError, SystemCallError
+    nil
+  end
+
+  Minitest.after_run do
+    puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    SERVER.close rescue nil
+    ACCEPTOR.kill
+  end
+
+  def self.client(opts = {})
+    ProjectNameSDK.new({ "base" => BASE, "feature" => { "binary" => { "active" => true }.merge(opts) } })
+  end
+
+  def self.handle(sdk)
+    T.handle(sdk, READ)[1]
+  end
+
+  def self.partials(dir)
+    Dir.children(dir).select { |n| n.end_with?(".part") }
+  end
+
+  def self.refused(&block)
+    T.refused(&block)
+  end
+
+  CASES = []
+
+  def self.add(name, &run)
+    CASES << [name, run]
+  end
+
+  if !READ.nil? && T.has?("fs") && T.has?("resume")
+    add("a cut body is asked again from where it stopped, If-Range on its validator") do |t|
+      PLAN["cuts"] = [1000]
+      file = File.join(T.tmpdir, "r.bin")
+      seen = []
+      handle(client).save(file, nil, { "progress" => ->(p) { seen << p } })
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal 2, GETS.length
+      t.assert_equal "bytes=1000-#{SIZE - 1}", GETS[1]["range"]
+      t.assert_equal '"r1"', GETS[1]["if-range"]
+      t.assert_equal [SIZE, 2, false], seen.last.values_at("count", "attempt", "restarted")
+      t.assert_equal [], partials(File.dirname(file))
+    end
+
+    add("three cuts at different offsets still make one whole file") do |t|
+      PLAN["cuts"] = [500, 20000, 9000]
+      file = File.join(T.tmpdir, "r.bin")
+      handle(client).save(file)
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal 4, GETS.length
+      t.assert_equal ["bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999"], GETS[1..].map { |g| g["range"] }
+    end
+
+    add("a server that ignores the range restarts the file from zero, and says so") do |t|
+      PLAN["cuts"] = [4000]
+      PLAN["norange"] = true
+      file = File.join(T.tmpdir, "r.bin")
+      seen = []
+      handle(client).save(file, nil, { "progress" => ->(p) { seen << p } })
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal true, seen.last["restarted"]
+    end
+
+    add("a file that changes between attempts is never joined: it restarts whole") do |t|
+      PLAN["cuts"] = [30000]
+      PLAN["retagAfter"] = 1
+      file = File.join(T.tmpdir, "r.bin")
+      handle(client).save(file)
+      t.assert_equal version(2), File.binread(file)
+      t.assert_equal '"r1"', GETS[1]["if-range"]
+    end
+
+    add("with restart: false a changed file fails binary_changed, and leaves nothing") do |t|
+      PLAN["cuts"] = [30000]
+      PLAN["retagAfter"] = 1
+      dir = T.tmpdir
+      t.assert_equal "binary_changed", refused { handle(client("restart" => false)).save(File.join(dir, "r.bin")) }.code
+      t.assert_equal [], Dir.children(dir)
+    end
+
+    add("a server that answers a resume with another version is refused") do |t|
+      PLAN["cuts"] = [30000]
+      PLAN["retagAfter"] = 1
+      PLAN["lie"] = true
+      dir = T.tmpdir
+      t.assert_equal "binary_truncated", refused { handle(client).save(File.join(dir, "r.bin")) }.code
+      t.assert_equal [], Dir.children(dir)
+    end
+
+    add("a weak validator means no resume: one request, and the failure is final") do |t|
+      PLAN["cuts"] = [1000]
+      PLAN["weak"] = true
+      dir = T.tmpdir
+      h = handle(client)
+      refused { h.save(File.join(dir, "r.bin"), { "keepPartial" => true }) }
+      t.assert_equal 1, GETS.length
+      t.assert_equal [], Dir.children(dir)
+      t.assert_nil h.token
+    end
+
+    add("the attempts option bounds the loop") do |t|
+      PLAN["cuts"] = [100, 100, 100, 100]
+      dir = T.tmpdir
+      refused { handle(client("attempts" => 3)).save(File.join(dir, "r.bin")) }
+      t.assert_equal 3, GETS.length
+      t.assert_equal [], Dir.children(dir)
+    end
+
+    if T.has?("digest")
+      add("the digest is verified over the whole resumed file") do |t|
+        PLAN["cuts"] = [33333]
+        h = handle(client)
+        h.save(File.join(T.tmpdir, "r.bin"))
+        t.assert_equal({ "algorithm" => "sha-256", "verified" => true }, h.info["digest"])
+      end
+    end
+
+    add("a kept partial resumes in another client from its token") do |t|
+      PLAN["cuts"] = [5000]
+      dir = T.tmpdir
+      file = File.join(dir, "r.bin")
+      first = handle(client("attempts" => 1))
+      refused { first.save(file, { "keepPartial" => true }) }
+      token = first.token
+      t.assert_equal [5000, SIZE, '"r1"'], token.values_at("offset", "size", "etag")
+      t.refute_includes JSON.generate(token), dir, "the token names a path"
+      t.assert_equal 1, partials(dir).length
+
+      other = handle(client)
+      [token.merge("slot" => "other"), token.merge("offset" => 4000), token.merge("etag" => 'W/"r1"'),
+        token.merge("part" => "../x.part")].each do |bad|
+        t.assert_equal "binary_resume_invalid", refused { other.save(file, { "resume" => bad }) }.code, bad.inspect
+      end
+      t.assert_equal 1, GETS.length
+      other.save(file, { "resume" => token })
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal "bytes=5000-69999", GETS[1]["range"]
+      t.assert_equal '"r1"', GETS[1]["if-range"]
+      t.assert_equal [], partials(dir)
+    end
+
+    if T.has?("stream")
+      add("stream() is not resumed: a cut stream fails once") do |t|
+        PLAN["cuts"] = [1000]
+        reader = handle(client).stream
+        refused { reader.each { |_c| nil } }
+        t.assert_equal 1, GETS.length
+      end
+    end
+  elsif !READ.nil? && T.has?("fs")
+    add("without the resume plugin a cut save fails once, and a token is refused") do |t|
+      PLAN["cuts"] = [1000]
+      dir = T.tmpdir
+      h = handle(client)
+      refused { h.save(File.join(dir, "r.bin"), { "keepPartial" => true }) }
+      t.assert_equal 1, GETS.length
+      t.assert_equal [], Dir.children(dir)
+      err = refused { h.save(File.join(dir, "r.bin"), { "resume" => { "binary$" => "resume" } }) }
+      t.assert_equal "binary_feature_inactive", err.code
+      t.assert_includes err.message, "resume plugin"
+    end
+  end
+
+  # The same loop against the store and its simulated faults: no socket.
+  if !READ.nil? && T.has?("fs") && T.has?("resume")
+    SEED = version(3)
+
+    def self.offline(net, opts = {})
+      ProjectNameSDK.test({
+        "entity" => { READ["entity"] => { "p1" => T.params(READ["point"]) } },
+        "binary" => { READ["entity"] => { "p1" => { (READ["slot"].empty? ? "$body" : READ["slot"]) =>
+          { "data" => SEED.bytes, "type" => MEDIA } } } },
+        "net" => net,
+      }, { "feature" => { "binary" => { "active" => true }.merge(opts) } })
+    end
+
+    add("offline: a cut in the store's answer is resumed to the whole file") do |t|
+      h = handle(offline({ "body" => { "cut" => { "after" => 12345, "times" => 2 } } }))
+      file = File.join(T.tmpdir, "r.bin")
+      h.save(file)
+      t.assert_equal SEED, File.binread(file)
+      t.assert_equal true, h.info.dig("digest", "verified") if T.has?("digest")
+    end
+
+    if T.has?("digest")
+      add("offline: a corrupt byte fails the digest, and nothing is kept") do |t|
+        h = handle(offline({ "body" => { "corrupt" => { "at" => 777 } } }))
+        dir = T.tmpdir
+        t.assert_equal "binary_digest_mismatch",
+          refused { h.save(File.join(dir, "r.bin"), { "keepPartial" => true }) }.code
+        t.assert_equal [], Dir.children(dir)
+      end
+    end
+
+    add("offline: a stall shorter than the idle limit is waited through") do |t|
+      slept = []
+      h = handle(offline({ "sleep" => ->(ms) { slept << ms }, "body" => { "stall" => { "after" => 100, "ms" => 5 } } }))
+      file = File.join(T.tmpdir, "r.bin")
+      h.save(file)
+      t.assert_equal SEED, File.binread(file)
+      t.assert_equal [5], slept
+    end
+  end
+
+  def test_this_sdk_has_a_save_to_resume_or_says_why_not
+    skip "this SDK declares no binary slot" if T::NOSLOT
+    assert(!CASES.empty? || READ.nil? || !T.has?("fs"), "no resume case was built")
+  end
+
+  CASES.each_with_index do |(name, run), i|
+    define_method("test_resume_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      @@ran += 1
+      self.class.reset
+      begin
+        run.call(self)
+      rescue Minitest::Skip
+        raise
+      rescue StandardError, Minitest::Assertion
+        @@failed += 1
+        raise
+      end
+    end
+  end
+end
+
+
 # What a server, the path or the caller's own code may do to a transfer, and
 # what the SDK holds against each, mostly on a scripted system.fetch.
 class ProjectNameBinaryHardeningTest < Minitest::Test
@@ -1605,6 +1916,266 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
     end
   end
 
+  if !READ.nil? && T.has?("fs") && T.has?("resume")
+    RSIZE = 20000
+    FULL = (0...RSIZE).map { |i| (i * 11 + 17) & 255 }.pack("C*")
+
+    # A body that sends its bytes and then breaks, as a dropped connection does.
+    def self.broken(bytes)
+      body = Enumerator.new do |out|
+        out << bytes
+        raise IOError, "connection reset"
+      end
+      body.define_singleton_method(:close) { nil }
+      body
+    end
+
+    def self.cut(at, headers = {})
+      answer(200, typed({ "etag" => '"k1"', "content-length" => RSIZE.to_s }.merge(headers)),
+        broken(FULL.byteslice(0, at)))
+    end
+
+    # A 206 for the rest of the file from `first`, each header overridable,
+    # or left out when given as nil.
+    def self.rest(first, over = {}, body = nil)
+      headers = typed({ "etag" => '"k1"', "content-range" => "bytes #{first}-#{RSIZE - 1}/#{RSIZE}",
+        "content-length" => (RSIZE - first).to_s })
+      over.each { |k, v| v.nil? ? headers.delete(k) : headers[k] = v }
+      answer(206, headers, body || FULL.byteslice(first..))
+    end
+
+    # A save broken at `at` bytes that kept its partial.
+    def self.kept(at = 5000)
+      dir = T.tmpdir
+      file = File.join(dir, "k.bin")
+      _, fetch = scripted { cut(at) }
+      h = handle(via(fetch, { "attempts" => 1 }), READ)
+      err = refused { h.save(file, { "keepPartial" => true }) }
+      token = h.token
+      part = File.join(dir, token.nil? ? "none" : token["part"].to_s)
+      { "dir" => dir, "file" => file, "err" => err, "token" => token, "part" => part, "h" => h,
+        "bytes" => -> { File.binread(part) } }
+    end
+
+    add("H22: a progress callback that raises is not a broken body to the resume loop") do |t|
+      file = File.join(T.tmpdir, "g.bin")
+      calls, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : rest(5000) }
+      handle(via(fetch), READ).save(file, nil, { "progress" => ->(_p) { raise "CALLER-CALLBACK" } })
+      t.assert_equal FULL, File.binread(file)
+      t.assert_equal 2, calls.length
+    end
+
+    add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was") do |t|
+      k = kept
+      t.assert_equal "binary_truncated", k["err"].code
+      before = k["bytes"].call
+      [["no etag", { "etag" => nil }], ["a weak etag", { "etag" => 'W/"k1"' }],
+        ["another etag", { "etag" => '"k2"' }], ["another first byte", nil],
+        ["another total", { "content-range" => "bytes 5000-19999/30000" }],
+        ["no total", { "content-range" => "bytes 5000-19999/*" }]].each do |name, over|
+        _, fetch = scripted { over.nil? ? rest(4000) : rest(5000, over) }
+        err = refused { handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }) }
+        t.assert_equal "binary_resume_invalid", err.code, name
+        t.assert_equal before, k["bytes"].call, name
+        t.refute File.exist?(k["file"]), name
+      end
+      _, whole = scripted { answer(200, typed("etag" => '"k2"', "content-length" => RSIZE.to_s), FULL) }
+      t.assert_equal "binary_changed",
+        refused { handle(via(whole, { "restart" => false }), READ).save(k["file"], { "resume" => k["token"] }) }.code
+      t.assert_equal before, k["bytes"].call
+      elsewhere = k["token"].merge("match" => k["token"]["match"].merge("other" => "p2"))
+      calls, fetch = scripted { rest(5000) }
+      t.assert_equal "binary_resume_invalid",
+        refused { handle(via(fetch), READ).save(k["file"], { "resume" => elsewhere }) }.code
+      t.assert_equal 0, calls.length
+      _, fetch = scripted { rest(5000, { "content-digest" => T::NET.sha("sha-256", FULL.byteslice(5000..)) }) }
+      h = handle(via(fetch), READ)
+      h.save(k["file"], { "resume" => k["token"] })
+      t.assert_equal FULL, File.binread(k["file"])
+      t.refute_equal true, h.info.dig("digest", "verified"), "a digest of the part verified the file"
+      t.assert_equal [], partials(k["dir"])
+    end
+
+    add("H24: a continuation that sends more than it declared, or starts elsewhere, is final") do |t|
+      k = kept
+      more, fetch = scripted { rest(5000, {}, FULL.byteslice(5000..) + ("\0" * 100).b) }
+      t.assert_equal "binary_truncated", refused { handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }) }.code
+      t.assert_equal 1, more.length
+      t.refute File.exist?(k["file"])
+      dir = T.tmpdir
+      calls, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : rest(6000) }
+      t.assert_equal "binary_truncated", refused { handle(via(fetch), READ).save(File.join(dir, "g.bin")) }.code
+      t.assert_equal 2, calls.length
+      t.assert_equal [], Dir.children(dir)
+    end
+
+    add("H40: a continuation is checked as the first answer is: its media type and its coding") do |t|
+      [["another media type", { "content-type" => "text/html" }], ["a coded answer", { "content-encoding" => "gzip" }]].each do |name, over|
+        dir = T.tmpdir
+        file = File.join(dir, "g.bin")
+        calls, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : rest(5000, over) }
+        err = refused { handle(via(fetch), READ).save(file, { "keepPartial" => true }) }
+        t.assert_equal "binary_type_unexpected", err.code, name
+        t.assert_equal 2, calls.length, name
+        t.refute File.exist?(file), name
+        t.assert_equal FULL.byteslice(0, 5000), File.binread(File.join(dir, err.resume["part"].to_s)),
+          "#{name}: the continuation was written"
+
+        bare = T.tmpdir
+        _, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : rest(5000, over) }
+        t.assert_equal "binary_type_unexpected", refused { handle(via(fetch), READ).save(File.join(bare, "g.bin")) }.code, name
+        t.assert_equal [], Dir.children(bare), name
+
+        k = kept
+        before = k["bytes"].call
+        _, fetch = scripted { rest(5000, over) }
+        t.assert_equal "binary_type_unexpected",
+          refused { handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }) }.code, name
+        t.assert_equal before, k["bytes"].call, name
+        t.refute File.exist?(k["file"]), name
+      end
+    end
+
+    if T.has?("digest")
+      add("H41: a digest on a resumed download is verified, or it does not count") do |t|
+        part = ->(alg) { T::NET.sha(alg, FULL.byteslice(5000..)) }
+        wrong = T::NET.sha("sha-256", "another file")
+        resumed = lambda do |over, opts = {}|
+          k = kept
+          before = k["bytes"].call
+          _, fetch = scripted { rest(5000, over) }
+          h = handle(via(fetch, opts), READ)
+          err = nil
+          begin
+            h.save(k["file"], { "resume" => k["token"] })
+          rescue ProjectNameError => e
+            err = e
+          end
+          { "k" => k, "h" => h, "err" => err, "before" => before }
+        end
+
+        r = resumed.call({ "content-digest" => wrong })
+        t.assert_equal "binary_digest_mismatch", r["err"]&.code, "a wrong digest of the part passed"
+        t.refute File.exist?(r["k"]["file"])
+
+        r = resumed.call({ "content-digest" => part.call("sha-256") }, { "requireDigest" => true })
+        t.assert_equal "binary_digest_required", r["err"]&.code, "a digest of the part stood for the file"
+        t.refute File.exist?(r["k"]["file"])
+        t.assert_equal r["before"], r["k"]["bytes"].call
+
+        r = resumed.call({ "content-digest" => part.call("sha-256") })
+        t.assert_nil r["err"]
+        t.refute_equal true, r["h"].info.dig("digest", "verified"), "a digest of the part verified the file"
+
+        ["sha-256", "sha-512"].each do |alg|
+          r = resumed.call({ "repr-digest" => T::NET.sha(alg, FULL) }, { "requireDigest" => true })
+          t.assert_nil r["err"], alg
+          t.assert_equal FULL, File.binread(r["k"]["file"]), alg
+          t.assert_equal({ "algorithm" => alg, "verified" => true }, r["h"].info["digest"], alg)
+        end
+
+        r = resumed.call({ "repr-digest" => wrong })
+        t.assert_equal "binary_digest_mismatch", r["err"]&.code
+        t.refute File.exist?(r["k"]["file"])
+
+        dir = T.tmpdir
+        _, fetch = scripted { |_u, _d, n| n == 1 ? cut(5000) : rest(5000, { "content-digest" => wrong }) }
+        t.assert_equal "binary_digest_mismatch", refused { handle(via(fetch), READ).save(File.join(dir, "g.bin")) }.code,
+          "a continuation's wrong digest passed"
+        t.assert_equal [], Dir.children(dir)
+        _, fetch = scripted do |_u, _d, n|
+          n == 1 ? cut(5000, { "repr-digest" => T::NET.sha("sha-256", FULL) }) :
+            rest(5000, { "content-digest" => part.call("sha-256") })
+        end
+        h = handle(via(fetch), READ)
+        h.save(File.join(dir, "g.bin"))
+        t.assert_equal FULL, File.binread(File.join(dir, "g.bin"))
+        t.assert_equal true, h.info["digest"]["verified"]
+      end
+    end
+
+    add("H25: a kept partial that is a link, has another name, or other content is refused") do |t|
+      k = kept
+      t.assert_kind_of String, k["token"]["sha256"], "the token binds no content"
+      before = k["bytes"].call
+      victim = File.join(T.tmpdir, "victim.bin")
+      resume = lambda do |file = k["file"], token = k["token"]|
+        calls, fetch = scripted { rest(5000) }
+        err = refused { handle(via(fetch), READ).save(file, { "resume" => token }) }
+        t.assert_equal 0, calls.length
+        err.code
+      end
+
+      File.binwrite(victim, before)
+      File.rename(k["part"], k["part"] + ".away")
+      File.symlink(victim, k["part"])
+      t.assert_equal "binary_resume_invalid", resume.call, "a link"
+      t.assert_equal before, File.binread(victim)
+      File.unlink(k["part"])
+      File.rename(k["part"] + ".away", k["part"])
+
+      File.link(k["part"], victim + ".hard")
+      t.assert_equal "binary_resume_invalid", resume.call, "a second link"
+      File.unlink(victim + ".hard")
+
+      other = before.dup
+      other.setbyte(100, other.getbyte(100) ^ 0xff)
+      File.binwrite(k["part"], other)
+      t.assert_equal "binary_resume_invalid", resume.call, "other content"
+      t.assert_equal other, k["bytes"].call
+      File.binwrite(k["part"], before)
+
+      t.assert_equal "binary_resume_invalid", resume.call(File.join(k["dir"], "z.bin")), "another destination"
+      t.assert_equal "binary_resume_invalid", resume.call(k["file"], k["token"].merge("sha256" => nil)), "no hash"
+      t.assert_equal before, k["bytes"].call
+      t.refute File.exist?(k["file"])
+    end
+
+    add("H25: a partial swapped for a link while it is written is never moved into place") do |t|
+      k = kept
+      victim = File.join(T.tmpdir, "victim.bin")
+      File.write(victim, "VICTIM")
+      swapped = false
+      _, fetch = scripted { rest(5000) }
+      err = refused do
+        handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }, { "progress" => lambda do |_p|
+          next if swapped
+          swapped = true
+          File.rename(k["part"], k["part"] + ".away")
+          File.symlink(victim, k["part"])
+        end })
+      end
+      t.assert swapped, "no progress was reported"
+      t.assert_equal "binary_resume_invalid", err.code
+      t.assert_equal "VICTIM", File.read(victim)
+      t.refute File.exist?(k["file"]), "the destination was written"
+    end
+
+    add("H26: a failed save's token is on its error, and a later save of the slot keeps it") do |t|
+      dir = T.tmpdir
+      _, fetch = scripted do |_u, fetchdef, n|
+        if n == 1
+          cut(7000)
+        elsif !ProjectNameUtilities.header_value(fetchdef["headers"], "range").empty?
+          rest(7000)
+        else
+          answer(200, typed("etag" => '"k1"'), FULL)
+        end
+      end
+      h = handle(via(fetch, { "attempts" => 1 }), READ)
+      err = refused { h.save(File.join(dir, "a.bin"), { "keepPartial" => true }) }
+      t.assert_equal 7000, err.resume&.dig("offset")
+      t.refute_includes err.to_json, dir, "the error names a path"
+      t.assert_equal err.resume, h.token
+      h.save(File.join(dir, "b.bin"))
+      t.assert_equal err.resume, h.token
+      h.save(File.join(dir, "a.bin"), { "resume" => err.resume })
+      t.assert_equal FULL, File.binread(File.join(dir, "a.bin"))
+      t.assert_nil h.token
+      t.assert_equal ["a.bin", "b.bin"], Dir.children(dir).sort
+    end
+  end
+
   def test_this_sdk_has_a_slot_to_harden
     skip "this SDK declares no binary slot" if T::NOSLOT
     refute_empty CASES, "no binary slot was found"
@@ -1761,9 +2332,21 @@ class ProjectNameBinaryTransportTest < Minitest::Test
     if T.has?("fs")
       add("H23: a body closed early fails a save and leaves nothing behind") do |t|
         dir = T.tmpdir
-        err = H.refused { H.handle(client(EARLY.base), READ).save(File.join(dir, "early.bin")) }
+        err = H.refused { H.handle(client(EARLY.base, { "attempts" => 1 }), READ).save(File.join(dir, "early.bin")) }
         t.assert_equal "binary_truncated", err.code, err.message
         t.assert_equal [], Dir.children(dir)
+      end
+    end
+
+    if T.has?("fs") && T.has?("resume")
+      add("H23: a body closed early is asked again from where it stopped, and completes") do |t|
+        EARLY.asked.clear
+        file = File.join(T.tmpdir, "resumed.bin")
+        H.handle(client(EARLY.base), READ).save(file)
+        t.assert_equal 2, EARLY.asked.length, EARLY.asked.inspect
+        t.assert_equal "", EARLY.asked[0]
+        t.assert 0 < EARLY.asked[1].to_i && EARLY.asked[1].to_i <= CUT, EARLY.asked.inspect
+        t.assert_equal Digest::SHA256.digest(WHOLE), Digest::SHA256.digest(File.binread(file))
       end
     end
 
@@ -1817,6 +2400,22 @@ class ProjectNameBinaryTransportTest < Minitest::Test
       end
       t.assert_equal "binary_redirect_refused", H.refused { H.handle(H.via(away), READ).bytes }.code
       t.assert_equal ["hop", "away"], released
+    end
+  end
+
+  if !READ.nil? && T::CONFIG["feature"].is_a?(Hash) && !T::CONFIG["feature"]["netsim"].nil?
+    add("H38: a simulated body fault touches a transfer and nothing else") do |t|
+      _, fetch = H.scripted do |url|
+        url.include?("/plain") ? H.json('{"id":"p1","pad":"' + "z" * 40 + '"}') : H.answer(200, H.typed, FILE)
+      end
+      sdk = ProjectNameSDK.new({ "base" => "http://api.test", "system" => { "fetch" => fetch },
+        "feature" => { "binary" => { "active" => true },
+          "netsim" => { "active" => true, "body" => { "cut" => { "after" => 10 }, "corrupt" => { "at" => 2 } } } } })
+      plain = sdk.direct({ "path" => "/plain" })
+      t.assert_equal true, plain["ok"]
+      t.assert_equal({ "id" => "p1", "pad" => "z" * 40 }, plain["data"])
+      t.assert_equal "binary_truncated", H.refused { H.handle(sdk, READ).bytes }.code
+      t.assert_equal FILE, H.handle(sdk, READ).bytes
     end
   end
 

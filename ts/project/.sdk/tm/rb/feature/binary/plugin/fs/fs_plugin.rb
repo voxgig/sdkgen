@@ -4,6 +4,7 @@
 # own code is read as a source, and a download is written beside its
 # destination, owner-only and created afresh, then moved into place whole.
 require 'securerandom'
+require 'digest'
 require_relative '../../../../utility/binary_utility'
 
 # A local file the caller named in their own code. The only reader of a
@@ -169,26 +170,122 @@ module ProjectNameBinaryFs
     file
   end
 
-  def self.part_name(file)
-    File.join(File.dirname(file),
-      ".#{ProjectNameUtilities.cut_utf8(File.basename(file), 232)}.#{SecureRandom.hex(8)}.part")
+  # Where the platform has no such flag, a partial's content hash and the
+  # name held to the opened file are what bind it.
+  NOFOLLOW = defined?(File::NOFOLLOW) ? File::NOFOLLOW : 0
+  PART_NAME = /\A\.[^\/\\]+\.[0-9a-f]{16}\.part\z/
+  CHUNK = 65536
+
+  # The start of every partial of a destination.
+  def self.part_prefix(file)
+    ".#{ProjectNameUtilities.cut_utf8(File.basename(file), 232)}."
   end
 
-  # Exclusive creation never follows a link at the part's name, and creates
-  # it owner-only. Where the platform has no file modes the mode is ignored
-  # and exclusivity stays.
-  def self.sink(ctx, file, opts)
-    overwrite = opts.is_a?(Hash) && (opts["overwrite"] == true || opts[:overwrite] == true)
-    part = part_name(file)
+  def self.part_name(file)
+    File.join(File.dirname(file), "#{part_prefix(file)}#{SecureRandom.hex(8)}.part")
+  end
+
+  def self.closer(handle)
+    -> { handle.close unless handle.closed? }
+  end
+
+  def self.file_id(stat)
+    [stat.dev, stat.ino]
+  end
+
+  # The partial a resume token names, opened before any request and checked
+  # on the open handle: this destination's own, never through a link, a
+  # regular file with one name, of the process's user, holding exactly the
+  # bytes the token binds. Everything after uses the handle.
+  def self.resume_part(ctx, file, token)
+    refused = ->(why) { ctx.make_error("binary_resume_invalid", "The resume token does not fit this download: #{why}.") }
+    name = token["part"]
+    unless name.is_a?(String) && name.match?(PART_NAME) && name.start_with?(part_prefix(file))
+      raise refused.call("it names no partial file of this destination")
+    end
+    part = File.join(File.dirname(file), name)
     handle = begin
-      File.open(part, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600)
+      File.open(part, File::RDWR | NOFOLLOW | File::BINARY)
     rescue SystemCallError, IOError => e
+      raise refused.call("its partial file cannot be opened (#{errno(e)})")
+    end
+    close = closer(handle)
+    begin
+      stat = handle.stat
+      uid = Process.respond_to?(:uid) ? Process.uid : nil
+      if !stat.file? || stat.nlink != 1 || (!uid.nil? && uid != stat.uid)
+        raise refused.call("its partial file is not a file of this download alone")
+      end
+      # Where the open cannot refuse a link, the name is held to the file
+      # that was opened.
+      named = File.lstat(part) rescue nil
+      if named.nil? || named.symlink? || !same_file?(file_id(named), file_id(stat))
+        raise refused.call("its partial file is not a file of this download alone")
+      end
+      if stat.size != token["offset"]
+        raise refused.call("its partial file holds #{stat.size} bytes, not #{token['offset']}")
+      end
+      hash = Digest::SHA256.new
+      at = 0
+      while at < stat.size
+        piece = begin
+          handle.pread([CHUNK, stat.size - at].min, at)
+        rescue EOFError
+          break
+        end
+        hash.update(piece)
+        at += piece.bytesize
+      end
+      if [hash.digest].pack("m0") != token["sha256"]
+        raise refused.call("its partial file does not hold the bytes it was kept with")
+      end
+      { "part" => part, "handle" => handle, "id" => file_id(stat), "size" => stat.size, "hash" => hash,
+        "close" => close }
+    rescue StandardError
+      close.call rescue nil
+      raise
+    end
+  end
+
+  # A temporary file beside the destination, owner-only and created afresh,
+  # or a kept partial already opened, moved into place whole or removed, or
+  # kept for a later resume. A running SHA-256 of what it holds binds a token.
+  # Exclusive creation never follows a link at the part's name; where the
+  # platform has no file modes the mode is ignored and exclusivity stays.
+  def self.sink(ctx, file, opts, kept = nil)
+    overwrite = opts.is_a?(Hash) && (opts["overwrite"] == true || opts[:overwrite] == true)
+    part = kept.nil? ? part_name(file) : kept["part"]
+    handle = if kept.nil?
+               begin
+                 File.open(part, File::RDWR | File::CREAT | File::EXCL | File::BINARY, 0o600)
+               rescue SystemCallError, IOError => e
+                 raise failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
+               end
+             else
+               kept["handle"]
+             end
+    close = kept.nil? ? closer(handle) : kept["close"]
+    id = begin
+      kept.nil? ? file_id(handle.stat) : kept["id"]
+    rescue SystemCallError, IOError => e
+      close.call rescue nil
+      File.unlink(part) rescue nil
       raise failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
     end
+    hash = kept.nil? ? Digest::SHA256.new : kept["hash"]
+    position = kept.nil? ? 0 : kept["size"]
     placing = ->(e) { failed(ctx, "binary_path_refused", "The download cannot be moved into place", e) }
     writing = ->(e) { failed(ctx, "binary_path_refused", "The download cannot be written", e) }
 
-    place = lambda do
+    # Only the file this sink wrote is ever moved into place or removed.
+    ours = lambda do |path|
+      now = File.lstat(path) rescue nil
+      !now.nil? && now.file? && !now.symlink? && same_file?(file_id(now), id)
+    end
+    replaced = -> { ctx.make_error(kept.nil? ? "binary_path_refused" : "binary_resume_invalid",
+      "The partial file was replaced while it was written.") }
+
+    move = lambda do
       if overwrite
         stat = File.lstat(file) rescue nil
         if !stat.nil? && (stat.symlink? || !stat.file?)
@@ -219,25 +316,70 @@ module ProjectNameBinaryFs
       File.unlink(part) rescue nil
     end
 
+    place = lambda do
+      raise replaced.call unless ours.call(part)
+      move.call
+      unless ours.call(file)
+        File.unlink(file) rescue nil
+        raise replaced.call
+      end
+    end
+
     {
+      "part" => File.basename(part),
+      "size" => -> { position },
       "write" => lambda do |chunk|
-        handle.write(chunk)
-      rescue SystemCallError, IOError => e
-        raise writing.call(e)
+        at = 0
+        while at < chunk.bytesize
+          begin
+            wrote = handle.pwrite(at.zero? ? chunk : chunk.byteslice(at..), position)
+          rescue SystemCallError, IOError => e
+            raise writing.call(e)
+          end
+          at += wrote
+          position += wrote
+        end
+        hash.update(chunk)
+      end,
+      "truncate" => lambda do
+        handle.truncate(0)
+        position = 0
+        hash = Digest::SHA256.new
+      end,
+      "sha256" => -> { [hash.digest].pack("m0") },
+      # The partial's bytes so far, for a digest carried over from a token.
+      "read" => lambda do
+        Enumerator.new do |out|
+          at = 0
+          while at < position
+            piece = begin
+              handle.pread([CHUNK, position - at].min, at)
+            rescue EOFError
+              break
+            end
+            at += piece.bytesize
+            out << piece
+          end
+        end
+      end,
+      "keep" => lambda do
+        handle.fsync rescue nil
+        close.call rescue nil
       end,
       "commit" => lambda do
         begin
-          handle.flush
           handle.fsync
-          handle.close
+          close.call
         rescue SystemCallError, IOError => e
           raise writing.call(e)
         end
         place.call
       end,
       "abort" => lambda do
-        handle.close unless handle.closed?
-        File.unlink(part) if File.exist?(part)
+        close.call rescue nil
+        File.unlink(part) if ours.call(part)
+      rescue SystemCallError
+        nil
       end,
     }
   end
@@ -249,5 +391,6 @@ ProjectNameBinaryFsPlugin = {
   "target" => ->(ctx, path, opts) { ProjectNameBinaryFs.target(ctx, path, opts) },
   "directory" => ->(ctx, dir) { ProjectNameBinaryFs.directory(ctx, dir) },
   "inside" => ->(ctx, dir, name) { ProjectNameBinaryFs.inside(ctx, dir, name) },
-  "sink" => ->(ctx, file, opts) { ProjectNameBinaryFs.sink(ctx, file, opts) },
+  "resume_part" => ->(ctx, file, token) { ProjectNameBinaryFs.resume_part(ctx, file, token) },
+  "sink" => ->(ctx, file, opts, kept = nil) { ProjectNameBinaryFs.sink(ctx, file, opts, kept) },
 }.freeze

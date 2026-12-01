@@ -264,4 +264,85 @@ module ProjectNameUtilities
     err.timeout = { "kind" => kind, "ms" => ms.to_i }
     err
   end
+
+  BODY_FAULTS = ["cut", "stall", "corrupt"].freeze
+
+  # Faults inside an answer's body, for a simulated network: the body fails
+  # after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+  # applies to the next `times` answers (default 1) to a file transfer that
+  # have a 2xx status and a body; any other answer passes untouched and
+  # leaves the count as it was.
+  def self.body_faults(spec, sleep)
+    spec = nil unless spec.is_a?(Hash)
+    left = {}
+    BODY_FAULTS.each do |kind|
+      fault = spec.nil? ? nil : spec[kind]
+      left[kind] = fault.is_a?(Hash) ? numeric_option(fault["times"], 1) : 0
+    end
+
+    lambda do |ctx, res, fetchdef = nil|
+      next res unless res.is_a?(Hash) && !spec.nil? && !transfer_of(ctx, fetchdef).nil?
+      raw = res["stream"].nil? ? res["body"] : res["stream"]
+      status = res["status"]
+      next res unless (raw.is_a?(String) || stream_body?(raw)) && status.is_a?(Integer) &&
+        200 <= status && status < 300
+      apply = {}
+      left.each do |kind, n|
+        next unless 0 < n
+        left[kind] = n - 1
+        apply[kind] = spec[kind]
+      end
+      next res if apply.empty?
+      res.merge("stream" => faulty_body(ctx, raw, apply, sleep), "body" => nil)
+    end
+  end
+
+  def self.faulty_body(ctx, raw, apply, sleep)
+    cut = apply["cut"].nil? ? nil : numeric_option(apply["cut"]["after"], 0)
+    stall = apply["stall"].nil? ? nil : numeric_option(apply["stall"]["after"], 0)
+    corrupt = apply["corrupt"].nil? ? nil : numeric_option(apply["corrupt"]["at"], 0)
+    marks = [cut, stall].compact
+    cutting = -> { ctx.make_error("netsim_cut", "Simulated connection cut after #{cut} bytes") }
+    stalled = false
+
+    body = Enumerator.new do |out|
+      at = 0
+      chunks = if raw.is_a?(String)
+                 [raw]
+               elsif raw.respond_to?(:each)
+                 raw
+               else
+                 Enumerator.new do |y|
+                   while (piece = raw.read(65536)) && !piece.empty?
+                     y << piece
+                   end
+                 end
+               end
+      # Each chunk split at the marks, so a cut or a stall falls on its byte.
+      chunks.each do |whole|
+        chunk = whole.to_s.b
+        until chunk.empty?
+          mark = marks.select { |m| at < m && m < at + chunk.bytesize }.min
+          piece = mark.nil? ? chunk : chunk.byteslice(0, mark - at)
+          chunk = mark.nil? ? "".b : chunk.byteslice((mark - at)..)
+          if !corrupt.nil? && at <= corrupt && corrupt < at + piece.bytesize
+            piece = piece.dup
+            piece.setbyte(corrupt - at, piece.getbyte(corrupt - at) ^ 0xff)
+          end
+          raise cutting.call if !cut.nil? && cut <= at
+          if !stall.nil? && !stalled && stall <= at
+            stalled = true
+            sleep.call(numeric_option(apply["stall"]["ms"], 0))
+          end
+          at += piece.bytesize
+          out << piece
+        end
+      end
+      raise cutting.call if !cut.nil? && cut <= at
+    end
+    body.define_singleton_method(:close) do
+      raw.close if !raw.is_a?(String) && raw.respond_to?(:close)
+    end
+    body
+  end
 end

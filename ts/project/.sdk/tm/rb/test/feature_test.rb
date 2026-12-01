@@ -389,6 +389,81 @@ class FeatureTest < Minitest::Test
     assert_nil h.track(:@_netsim)
   end
 
+  # The body faults of netsim and of the test feature's net block, one
+  # implementation behind both: each fetcher is driven on its own answers.
+  def body_fault_fetchers(net, status: 200, body: :split)
+    inner = lambda do |_c, _u, _d|
+      stream = body == :split ? ["abcde", "fghij"] : body
+      [H.make_response(status).merge("body" => nil, "stream" => stream), nil]
+    end
+    out = []
+    if H.has_feature?("netsim")
+      h = harness([fspec("netsim", net)], server: inner)
+      out << ["netsim", h.rootctx, h.utility.fetcher]
+    end
+    out << ["test", harness([]).rootctx, ProjectNameTestFeature.new.make_netsim(net, inner)]
+    out
+  end
+
+  MOVING = { "transfer" => { "slot" => "", "direction" => "read" } }.freeze
+
+  def drained(res)
+    got = +""
+    begin
+      res["stream"].each { |chunk| got << chunk }
+    rescue ProjectNameError => e
+      return [got, e.code]
+    end
+    [got, nil]
+  end
+
+  def test_netsim_body_cut_fails_the_body_once_after_its_bytes
+    body_fault_fetchers({ "body" => { "cut" => { "after" => 4, "times" => 1 } } }).each do |name, ctx, f|
+      res, = f.call(ctx, "u", MOVING)
+      assert_equal 200, res["status"], name
+      assert_equal ["abcd", "netsim_cut"], drained(res), name
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+  end
+
+  def test_netsim_body_corrupt_flips_its_byte_times_answers
+    flipped = "abcdef" + ("g".ord ^ 0xff).chr.b + "hij"
+    body_fault_fetchers({ "body" => { "corrupt" => { "at" => 6, "times" => 2 } } }).each do |name, ctx, f|
+      2.times { assert_equal [flipped, nil], drained(f.call(ctx, "u", MOVING)[0]), name }
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+  end
+
+  def test_netsim_body_stall_waits_through_the_injected_sleep
+    slept = []
+    net = { "sleep" => ->(ms) { slept << ms }, "body" => { "stall" => { "after" => 3, "ms" => 250 } } }
+    body_fault_fetchers(net).each do |name, ctx, f|
+      slept.clear
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+      assert_equal [250], slept, name
+    end
+  end
+
+  def test_netsim_body_fault_leaves_an_error_and_an_empty_answer_untouched
+    net = { "body" => { "cut" => { "after" => 1 } } }
+    body_fault_fetchers(net, status: 404).each do |name, ctx, f|
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+    body_fault_fetchers(net, body: nil).each do |name, ctx, f|
+      res, = f.call(ctx, "u", MOVING)
+      assert_nil res["stream"], name
+      assert_nil res["body"], name
+    end
+  end
+
+  def test_netsim_body_fault_touches_only_a_transfer_counted_fail_closed
+    body_fault_fetchers({ "body" => { "cut" => { "after" => 2, "times" => -1 } } }).each do |name, ctx, f|
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", {})[0]), name
+      assert_equal ["ab", "netsim_cut"], drained(f.call(ctx, "u", MOVING)[0]), name
+      assert_equal ["abcdefghij", nil], drained(f.call(ctx, "u", MOVING)[0]), name
+    end
+  end
+
 
   # === retry ===
 

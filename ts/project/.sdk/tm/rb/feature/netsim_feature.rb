@@ -10,6 +10,7 @@
 # pseudo-random failures via a seeded LCG for coverage-style testing.
 
 require_relative 'base_feature'
+require_relative '../utility/transfer_utility'
 
 class ProjectNameNetsimFeature < ProjectNameBaseFeature
   def initialize
@@ -31,6 +32,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     @seed = (@options["seed"] || 0).to_i
     @seed = 1 if @seed == 0
     @calls = 0
+    @faults = ProjectNameUtilities.body_faults(@options["body"], ->(ms) { _sleep(ms) })
 
     return unless @active
 
@@ -98,7 +100,8 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     applied["latency"] = latency
     _track(ctx, applied)
     return nil, _aborted(ctx) if _sleep(latency, fetchdef)
-    inner.call(ctx, url, fetchdef)
+    res, err = inner.call(ctx, url, fetchdef)
+    [@faults.call(ctx, res, fetchdef), err]
   end
 
   # Latency in ms: a fixed number, or a uniform sample from {min,max}.

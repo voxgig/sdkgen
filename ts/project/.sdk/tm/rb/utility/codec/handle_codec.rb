@@ -66,14 +66,24 @@ class ProjectNameBinaryHandle
 
   # What the server said of the last completed transfer of this slot.
   def info
-    if @def.nil?
-      raise ProjectNameError.new("Entity \"#{@entity.get_name}\" has no binary slot \"#{@slot}\".",
-        code: "binary_slot_unknown")
-    end
+    slot_known
     feature&.info(@entity, @slot)
   end
 
+  # The resume token of this slot's last download kept partial, if any.
+  def token
+    slot_known
+    found = feature
+    found.respond_to?(:token) ? found.token(@entity, @slot) : nil
+  end
+
   private
+
+  def slot_known
+    return unless @def.nil?
+    raise ProjectNameError.new("Entity \"#{@entity.get_name}\" has no binary slot \"#{@slot}\".",
+      code: "binary_slot_unknown")
+  end
 
   def feature
     @entity.get_client._binary

@@ -2,6 +2,7 @@
 
 require_relative '../utility/struct/voxgig_struct'
 require_relative 'base_feature'
+require_relative '../utility/transfer_utility'
 require 'digest'
 
 class ProjectNameTestFeature < ProjectNameBaseFeature
@@ -437,6 +438,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     }
 
     do_sleep = ->(ms, fetchdef) { _wait(ms, net["sleep"], fetchdef) }
+    faults = ProjectNameUtilities.body_faults(net["body"], ->(ms) { _wait(ms, net["sleep"], nil) })
 
     ->(fctx, fullurl, fetchdef) {
       @netcalls += 1
@@ -467,7 +469,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
 
       return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
-      inner.call(fctx, fullurl, fetchdef)
+      res, err = inner.call(fctx, fullurl, fetchdef)
+      [faults.call(fctx, res, fetchdef), err]
     }
   end
 
