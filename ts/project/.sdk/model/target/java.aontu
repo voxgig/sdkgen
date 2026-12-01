@@ -7,7 +7,7 @@ main: kit: target: java: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'streamed'
+  codec: tier: 'resumable'
 
   provides: { sekreto: true, schema: true, binary: true }
 

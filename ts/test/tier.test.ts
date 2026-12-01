@@ -173,7 +173,7 @@ describe('codec tier', () => {
   })
 
   test('the tier table: the targets that resume; the others do not yet', () => {
-    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['go', 'js', 'php', 'py', 'rb', 'ts'])
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'ts'])
   })
 
   for (const t of SDK_TARGETS) {

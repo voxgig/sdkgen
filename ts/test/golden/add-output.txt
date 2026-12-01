@@ -718,7 +718,7 @@ tm/go-mcp/src/feature/test/.gitkeep e3b0c44298fc
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
-model/target/java.aontu 102b3f4a890e
+model/target/java.aontu e1993687e284
 model/target/target-index.aontu 8d89e7d2f73a
 src/cmp/java/CodecIndex_java.ts 981d4b98d904
 src/cmp/java/Config_java.ts 8f7c6795759e
@@ -985,7 +985,7 @@ tm/js/test/vendor/omni/util.js 398ca61739a8
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
-model/target/kotlin.aontu 39547c266041
+model/target/kotlin.aontu 2850dbe8278d
 model/target/target-index.aontu 5312fdf85ea6
 src/cmp/kotlin/CodecIndex_kotlin.ts a2e674651b98
 src/cmp/kotlin/Config_kotlin.ts 4111b49579bd
@@ -1096,7 +1096,7 @@ tm/kotlin/utility/struct/Struct.kt 401fd8df9591
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
-model/target/lua.aontu 7da8fe4cac6e
+model/target/lua.aontu e94c69390034
 model/target/target-index.aontu aaceadc98c0a
 src/cmp/lua/CodecIndex_lua.ts 6a6a797bc213
 src/cmp/lua/Config_lua.ts 0056cdb3bde3
@@ -1285,7 +1285,7 @@ tm/ocaml/utility/vregex.ml 174d6dfc9ea2
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
-model/target/perl.aontu 40738392060a
+model/target/perl.aontu b6613c200a1c
 model/target/target-index.aontu 5539e1afd228
 src/cmp/perl/CodecIndex_perl.ts f149ccf6565c
 src/cmp/perl/Config_perl.ts f2d61ad42c90
