@@ -5,6 +5,7 @@ using Voxgig.Struct;
 namespace ProjectNameSdk.Entity;
 
 public class EntyClass : ProjectNameEntityBase
+    // #SessionMarker
 {
     public EntyClass(ProjectNameSDK client, Dictionary<string, object?>? entopts = null)
         : base(client, entopts, "entityname")
@@ -17,6 +18,8 @@ public class EntyClass : ProjectNameEntityBase
     }
 
     // #BinarySlot
+
+    // #SessionDriver
 
     // #LoadOp
 

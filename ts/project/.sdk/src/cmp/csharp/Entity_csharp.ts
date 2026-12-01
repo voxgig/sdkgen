@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   Content, File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -34,6 +34,7 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/csharp/fragment/')
 
   const binarySlot = binarySlotSource(model.const.Name, cls, entitySlots(entity))
+  const session = entitySession(entity)
 
   Folder({ name: 'entity' }, () => {
 
@@ -74,6 +75,13 @@ const Entity = cmp(function Entity(props: any) {
           '#BinarySlot': ({ indent }: any) => null == binarySlot ? undefined :
             Content({ indent }, binarySlot),
 
+          '#SessionMarker': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `, IBinarySession
+`),
+
+          '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, sessionDriver(entity, session, cls)),
+
           ...opfrags,
         }
       })
@@ -82,6 +90,49 @@ const Entity = cmp(function Entity(props: any) {
   })
 })
 
+
+
+// An upload session: the entity's own Send(), Token() and Resume(), each the
+// binary feature's, which a session entity reaches through IBinarySession.
+function sessionDriver(entity: any, session: any, cls: string): string {
+  const lit = (v: any) => JSON.stringify(String(v))
+  const inactive = 'Entity "' + entity.name + '" is an upload session: Send(), Token() and Resume() ' +
+    'need the binary feature.'
+  return `private static readonly BinarySessionDef BinarySession =
+    new(${lit(session.dialect)}, ${lit(session.append)}, ${lit(session.offset)});
+
+// Moves a whole source through the entity's own operations, from the offset
+// the server holds; resolves to the entity.
+public ${cls} Send(object? source, Dictionary<string, object?>? opts = null,
+    Dictionary<string, object?>? ctrl = null)
+{
+    SessionDriver().Send(source, opts, ctrl);
+    return this;
+}
+
+// What resumes this session in another process: plain data, and a capability.
+public Dictionary<string, object?> Token()
+{
+    return SessionDriver().Token();
+}
+
+public ${cls} Resume(object? token)
+{
+    return (${cls})SessionDriver().Resume(token);
+}
+
+IEntity IBinarySession.Send(object? source, Dictionary<string, object?>? opts,
+    Dictionary<string, object?>? ctrl) => Send(source, opts, ctrl);
+
+IEntity IBinarySession.Resume(object? token) => Resume(token);
+
+private IBinarySessionDriver SessionDriver()
+{
+    return client._binary?.Session(this, BinarySession) ??
+        throw entctx.MakeError("binary_feature_inactive", ${lit(inactive)});
+}
+`
+}
 
 
 // A slot name as a constant identifier: its alphanumeric runs, capitalised.

@@ -81,6 +81,25 @@ public interface IBinaryResumePlugin
         BinaryExpect expect, IBinaryPartSink out_);
 }
 
+// An upload session's wire dialect, over an answer's headers by lowercase
+// name. A number the server states is digits only: Value null where it is
+// absent, Fits false where it is past the safe integer.
+public interface IBinarySessionDialect
+{
+    string Name { get; }
+    string Dialect { get; }
+    string Revision { get; }
+    Dictionary<string, string> OffsetHeaders();
+    Dictionary<string, string> AppendHeaders(long offset, long length, bool last);
+    (long? Value, bool Fits) OffsetOf(Dictionary<string, object?> headers);
+    (long? Value, bool Fits) SizeOf(Dictionary<string, object?> headers);
+    // The most an append may carry, where the dialect says; null where not.
+    long? LimitOf(Dictionary<string, object?> headers);
+    // Whether the dialect says an upload is complete at all.
+    bool Signals { get; }
+    bool? CompleteOf(Dictionary<string, object?> headers);
+}
+
 // What a body must add up to: its declared length, else a bound named by the
 // option that sets it; the digest to verify; whether it is coded.
 public sealed record BinaryExpect(long? Length, long? Cap, string CapName, string? Algorithm, string? Value,
@@ -123,6 +142,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private IBinaryFsPlugin? _fs;
     private IBinaryDigestPlugin? _digest;
     private IBinaryResumePlugin? _resume;
+    private readonly Dictionary<string, IBinarySessionDialect> _dialects = new();
+    private readonly BinarySessions _sessions;
     private readonly ConditionalWeakTable<Dictionary<string, object?>, object> _mine = new();
     private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _info = new();
     private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _tokens = new();
@@ -132,6 +153,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         Version = "0.1.0";
         Name = "binary";
         Active = true;
+        _sessions = new BinarySessions(this);
     }
 
     public override void Init(Context ctx, Dictionary<string, object?> options)
@@ -144,6 +166,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             _fs = plugin as IBinaryFsPlugin ?? _fs;
             _digest = plugin as IBinaryDigestPlugin ?? _digest;
             _resume = plugin as IBinaryResumePlugin ?? _resume;
+            if (plugin is IBinarySessionDialect dialect)
+            {
+                _dialects[dialect.Name] = dialect;
+            }
         }
         if (Active && ctx.Client != null)
         {
@@ -159,7 +185,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             "fs" => _fs != null,
             "digest" => _digest != null,
             "resume" => _resume != null,
-            _ => false,
+            _ => _dialects.ContainsKey(plugin),
         };
     }
 
@@ -167,6 +193,45 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         string? type)
     {
         return "stream" == kind ? _stream!.Source(ctx, from, size, name, type) : _fs!.Source(ctx, from, name, type);
+    }
+
+    // An upload session entity's driver: Send(), Token() and Resume().
+    public IBinarySessionDriver Session(ProjectNameEntityBase entity, BinarySessionDef def)
+    {
+        return _sessions.Driver(entity, def);
+    }
+
+    internal IBinarySessionDialect? Dialect(string name) => _dialects.GetValueOrDefault(name);
+
+    internal Dictionary<string, object?> Options() => _options;
+
+    internal void AllowedWrite(Context ctx)
+    {
+        if (Equals(Opt(_options, "write"), false))
+        {
+            throw Denied(ctx, "write");
+        }
+    }
+
+    // A session's offset read or append: its headers ride on the transfer.
+    internal Dictionary<string, object?> SessionTransfer(string dialect, string phase,
+        Dictionary<string, string> headers)
+    {
+        var transfer = new Dictionary<string, object?>
+        {
+            ["slot"] = "",
+            ["direction"] = "write",
+            ["count"] = 0L,
+            ["attempt"] = 0L,
+            ["session"] = new Dictionary<string, object?>
+            {
+                ["dialect"] = dialect,
+                ["phase"] = phase,
+                ["headers"] = headers,
+            },
+        };
+        _mine.AddOrUpdate(transfer, true);
+        return transfer;
     }
 
     public Dictionary<string, object?>? Info(object entity, string slot)
@@ -247,6 +312,15 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             headers[name] = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        if ((transfer.GetValueOrDefault("session") as Dictionary<string, object?>)?
+            .GetValueOrDefault("headers") is Dictionary<string, string> own)
+        {
+            foreach (var kv in own)
+            {
+                Set(kv.Key, kv.Value);
+            }
+        }
+
         if ("read".Equals(transfer.GetValueOrDefault("direction")))
         {
             if (transfer.GetValueOrDefault("range") is Dictionary<string, object?> range)
@@ -281,6 +355,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     public override void PreDone(Context ctx)
     {
         var transfer = ctx.Transfer;
+        BinarySessions.SessionAnswer(transfer, ctx.Result?.Headers);
+        _sessions.Done(ctx);
         if (transfer == null || !_mine.TryGetValue(transfer, out _) ||
             !"write".Equals(transfer.GetValueOrDefault("direction")))
         {

@@ -363,6 +363,7 @@ public class CodecTest
             {
                 continue;
             }
+            var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
 
@@ -398,7 +399,8 @@ public class CodecTest
                         }));
                     }
 
-                    if ("raw" == rbkind && writes)
+                    // An upload session's append is its driver's, not a slot.
+                    if ("raw" == rbkind && writes && !session)
                     {
                         var binary = rb!.GetValueOrDefault("binary") is true;
                         cases.Add(new CodecCase(label + " sends a raw " + (binary ? "binary" : "text") + " body", net =>
@@ -990,12 +992,15 @@ public class CodecTest
     private static List<(MethodInfo Accessor, string Slot, Dictionary<string, object?> Point, string Way)> Slots()
     {
         var slots = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
-        var accessors = Accessors(new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" }));
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            if (!accessors.TryGetValue(ename, out var accessor))
+            // An upload session's append is its driver's, not a slot.
+            if (!accessors.TryGetValue(ename, out var accessor) ||
+                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
             {
                 continue;
             }

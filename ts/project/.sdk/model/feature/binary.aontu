@@ -190,6 +190,7 @@ main: kit: feature: binary: {
       def: perl: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.pm' }
       def: kotlin: { binarySessionTus: 'feature/binary/plugin/session-tus/TusPlugin.kt' }
       def: lua: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.lua' }
+      def: csharp: { 'BinarySessionTusPlugin.Instance': 'feature/binary/plugin/session-tus/TusPlugin.cs' }
     }
 
     'session-rufh': {
@@ -211,6 +212,7 @@ main: kit: feature: binary: {
       def: perl: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.pm' }
       def: kotlin: { binarySessionRufh: 'feature/binary/plugin/session-rufh/RufhPlugin.kt' }
       def: lua: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.lua' }
+      def: csharp: { 'BinarySessionRufhPlugin.Instance': 'feature/binary/plugin/session-rufh/RufhPlugin.cs' }
     }
   }
 

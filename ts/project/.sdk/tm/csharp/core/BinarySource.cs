@@ -32,6 +32,23 @@ public abstract class BinarySourceBase
 
     public abstract IEnumerable<byte[]> Open(Context ctx);
 
+    // The content from an offset, for one attempt: read and dropped up to it,
+    // unless the source can seek.
+    public virtual IEnumerable<byte[]> OpenAt(Context ctx, long offset)
+    {
+        var skip = offset;
+        foreach (var chunk in Open(ctx))
+        {
+            if (skip >= chunk.LongLength)
+            {
+                skip -= chunk.LongLength;
+                continue;
+            }
+            yield return 0 == skip ? chunk : chunk.AsSpan((int)skip).ToArray();
+            skip = 0;
+        }
+    }
+
     // What the source holds of the caller's, let go when a request ends
     // before the source is read to its end.
     public virtual void Release()
@@ -62,6 +79,8 @@ public abstract class BinarySourceBase
 [JsonConverter(typeof(BinarySourceJson))]
 public sealed class BinarySource : BinarySourceBase
 {
+    private const int Chunk = 65536;
+
     public readonly byte[] Data;
 
     private BinarySource(byte[] data, string? name, string? type)
@@ -77,6 +96,14 @@ public sealed class BinarySource : BinarySourceBase
     public override IEnumerable<byte[]> Open(Context ctx)
     {
         yield return Data;
+    }
+
+    public override IEnumerable<byte[]> OpenAt(Context ctx, long offset)
+    {
+        for (var at = offset; at < Data.LongLength; at += Chunk)
+        {
+            yield return Data.AsSpan((int)at, (int)Math.Min(Chunk, Data.LongLength - at)).ToArray();
+        }
     }
 
     // Static, not a client member: an entity named binary owns the client's Binary.
@@ -297,6 +324,10 @@ public sealed class BodyPlan
 
         public override int Read(byte[] buffer, int offset, int count)
         {
+            if (0 == count)
+            {
+                return 0;
+            }
             try
             {
                 while (_at >= _chunk.Length)
@@ -394,6 +425,28 @@ public interface IBinaryTransfers
     void Put(BinaryCall call, object? source, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl);
     Dictionary<string, object?>? Info(object entity, string slot);
     Dictionary<string, object?>? Token(object entity, string slot);
+    // An upload session entity's driver, for one call.
+    IBinarySessionDriver Session(ProjectNameEntityBase entity, BinarySessionDef def);
+}
+
+// What the model says of an upload session entity: its dialect, and the
+// operations that append to it and read its offset.
+public sealed record BinarySessionDef(string Dialect, string Append, string Offset);
+
+public interface IBinarySessionDriver
+{
+    IEntity Send(object? source, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl);
+    Dictionary<string, object?> Token();
+    IEntity Resume(object? token);
+}
+
+// An upload session entity: Send() moves a whole source, from the offset the
+// server holds; Token() is plain data that Resume() takes in another process.
+public interface IBinarySession
+{
+    IEntity Send(object? source, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
+    Dictionary<string, object?> Token();
+    IEntity Resume(object? token);
 }
 
 // A download stream()'s reader: what the server said of the file.

@@ -771,7 +771,9 @@ public sealed class BinaryPathSource : BinarySourceBase
     // .NET has no non-blocking open: the file is checked as a regular file
     // just before it is opened, and the window between the two is the
     // platform's. The open handle is checked again.
-    public override IEnumerable<byte[]> Open(Context ctx)
+    public override IEnumerable<byte[]> Open(Context ctx) => OpenAt(ctx, 0);
+
+    public override IEnumerable<byte[]> OpenAt(Context ctx, long offset)
     {
         if (FileStat.Of(_path, true) is { } now)
         {
@@ -806,7 +808,8 @@ public sealed class BinaryPathSource : BinarySourceBase
             {
                 throw Changed(ctx);
             }
-            var left = _size;
+            file.Position = offset;
+            var left = _size - offset;
             while (0 < left)
             {
                 var buf = new byte[Math.Min(Chunk, left)];

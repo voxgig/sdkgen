@@ -409,6 +409,23 @@ public static partial class SdkUtility
         }
     }
 
+    // A Location an answer gives on another origin than the request's names a
+    // resource there, such as an upload session: a capability from the moment
+    // the answer arrives.
+    internal static void RegisterLocation(Context? ctx, string requested, object? headers)
+    {
+        var location = Response.HeaderValue(headers, "location");
+        if ("" == location || !Uri.TryCreate(requested, UriKind.Absolute, out var from) ||
+            !Uri.TryCreate(from, location, out var to))
+        {
+            return;
+        }
+        if (from.Scheme + "://" + from.Authority != to.Scheme + "://" + to.Authority)
+        {
+            RegisterCapability(ctx, to);
+        }
+    }
+
     private static bool IsLoopback(Uri url)
     {
         return Loopback.Contains(url.Host.ToLowerInvariant());

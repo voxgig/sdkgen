@@ -63,7 +63,7 @@ public partial class BinaryTest
         "fs" => Plugins.Any(p => p is IBinaryFsPlugin),
         "digest" => Plugins.Any(p => p is IBinaryDigestPlugin),
         "resume" => Plugins.Any(p => p is IBinaryResumePlugin),
-        _ => false,
+        _ => Plugins.Any(p => p is IBinarySessionDialect d && d.Name == plugin),
     };
 
     // A loopback origin serving a generated file per path, with the faults a case asks for.
@@ -384,12 +384,15 @@ public partial class BinaryTest
         var read = new List<Slot>();
         var write = new List<Slot>();
         var multipart = new List<Slot>();
-        var accessors = Accessors(new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" }));
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var accessors = Accessors(probe);
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            if (!accessors.TryGetValue(ename, out var accessor))
+            // An upload session's append is its driver's, not a slot.
+            if (!accessors.TryGetValue(ename, out var accessor) ||
+                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
             {
                 continue;
             }

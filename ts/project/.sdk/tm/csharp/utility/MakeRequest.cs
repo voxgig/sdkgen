@@ -95,6 +95,7 @@ public static partial class SdkUtility
         }
         else if (fetched is Dictionary<string, object?> fm)
         {
+            RegisterLocation(ctx, url, fm.GetValueOrDefault("headers"));
             response = new Response(fm);
         }
         else

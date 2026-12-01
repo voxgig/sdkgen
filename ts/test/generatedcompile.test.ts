@@ -14223,7 +14223,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14949,7 +14949,13 @@ const BINARY_LANES: BinaryLane[] = [
     // Its own probe, a test of the generated SDK: the script given is js.
     probe: (sdkroot) => {
       const dotnet = toolchain('dotnet')!
-      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP)
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP.replace(
+        '        var line = "BINARY-OFF',
+        '        if (client.GetType().GetMethod("Upload")?.Invoke(client, new object?[] { null }) is IBinarySession up)\n' +
+        '        {\n' +
+        '            Try(() => up.Send(new byte[] { 1 }));\n' +
+        '        }\n' +
+        '        var line = "BINARY-OFF'))
       return run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=detailed',
         '--filter', 'FullyQualifiedName~BinaryOffProbe', 'test'], sdkroot, undefined, 30 * 60 * 1000)
     },
