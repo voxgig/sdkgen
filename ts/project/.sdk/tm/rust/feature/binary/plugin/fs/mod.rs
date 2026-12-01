@@ -85,8 +85,13 @@ impl SourceContent for PathContent {
         true
     }
 
-    // Opened without blocking, and the open file is what is checked.
-    fn open(&self, _ctx: &Context) -> Res<Box<dyn Read>> {
+    fn open(&self, ctx: &Context) -> Res<Box<dyn Read>> {
+        self.open_at(ctx, 0)
+    }
+
+    // Opened without blocking, and the open file is what is checked; read
+    // from `offset` by a seek.
+    fn open_at(&self, _ctx: &Context, offset: u64) -> Res<Box<dyn Read>> {
         let gone = || err("binary_source_refused", "The path given to binary.path() is no longer the file it named.");
         if !fs::metadata(&self.path).map(|m| m.is_file()).unwrap_or(true) {
             return Err(gone());
@@ -110,7 +115,11 @@ impl SourceContent for PathContent {
         if meta.len() != self.size {
             return Err(changed());
         }
-        Ok(Box::new(Exact { file, left: self.size }))
+        let mut file = file;
+        let offset = offset.min(self.size);
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| failed("binary_source_refused", "The file given to binary.path() cannot be read", e))?;
+        Ok(Box::new(Exact { file, left: self.size - offset }))
     }
 }
 
@@ -122,7 +131,7 @@ struct Exact {
 
 impl Read for Exact {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if 0 == self.left {
+        if 0 == self.left || buf.is_empty() {
             return Ok(0);
         }
         let want = buf.len().min(self.left.min(65536) as usize);

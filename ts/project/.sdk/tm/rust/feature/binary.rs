@@ -5,6 +5,7 @@
 // through the generated table in `plugin`, so a trimmed one leaves nothing.
 
 pub mod plugin;
+mod session;
 
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::control::{
-    tick, BinaryCtrl, ByteRange, DigestInfo, Progress, RangeInfo, ResumeToken, Transfer, TransferInfo,
+    tick, BinaryCtrl, ByteRange, DigestInfo, Progress, RangeInfo, ResumeToken, SessionState, SessionToken,
+    Transfer, TransferInfo,
 };
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, setp};
@@ -22,7 +24,7 @@ use crate::core::types::{Feature, OpWith, OutVal};
 use crate::feature::support::fopt_bool;
 use crate::utility::binary::{
     aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
-    BinaryExt, BinaryReadStream, BinarySource, Sink, SlotInfos,
+    BinaryExt, BinaryReadStream, BinarySource, SessionCall, Sink, SlotInfos,
 };
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::transfer::{
@@ -145,12 +147,37 @@ impl ResumeEnv {
     }
 }
 
+// An upload session's dialect, over an answer's headers by lowercased name.
+pub trait SessionPlugin {
+    fn name(&self) -> &'static str;
+    fn dialect(&self) -> &'static str;
+    fn revision(&self) -> &'static str;
+    fn offset_headers(&self) -> Vec<(String, String)>;
+    fn append_headers(&self, offset: u64, length: u64, last: bool) -> Vec<(String, String)>;
+    fn offset_of(&self, headers: &SessionAnswer) -> HeaderInt;
+    fn size_of(&self, headers: &SessionAnswer) -> HeaderInt;
+    fn limit_of(&self, _headers: &SessionAnswer) -> Option<u64> {
+        None
+    }
+    // Whether the dialect says when an upload is complete, and what it says.
+    fn signals(&self) -> bool {
+        false
+    }
+    fn complete_of(&self, _headers: &SessionAnswer) -> Option<bool> {
+        None
+    }
+}
+
+pub type SessionAnswer = std::collections::BTreeMap<String, String>;
+
 #[derive(Clone, Default)]
 pub struct Plugins {
     pub stream: Option<Rc<dyn StreamPlugin>>,
     pub fs: Option<Rc<dyn FsPlugin>>,
     pub digest: Option<Rc<dyn DigestPlugin>>,
     pub resume: Option<Rc<dyn ResumePlugin>>,
+    pub session_tus: Option<Rc<dyn SessionPlugin>>,
+    pub session_rufh: Option<Rc<dyn SessionPlugin>>,
 }
 
 // Unicode's format characters (category Cf), the bidirectional and
@@ -436,6 +463,11 @@ impl Feature for BinaryFeature {
             return;
         }
         let headers = spec.borrow().headers.clone();
+        if let Some(run) = &t.session {
+            for (name, value) in &run.headers {
+                set_header(&headers, name, value);
+            }
+        }
         if "read" == t.direction {
             if let Some(range) = &t.range {
                 set_header(&headers, "range", &range_header(range));
@@ -459,9 +491,11 @@ impl Feature for BinaryFeature {
 
     // What an upload's answer says of the stored version.
     fn pre_done(&mut self, ctx: &Rc<Context>) {
+        session::done(ctx);
         let Some(transfer) = ctx.transfer() else {
             return;
         };
+        session::answer(ctx, &transfer);
         if transfer.borrow().tick.is_none() || "write" != transfer.borrow().direction {
             return;
         }
@@ -1222,6 +1256,23 @@ impl BinaryExt for BinaryCore {
         Ok(())
     }
 
+    fn session_send(
+        self: Rc<Self>,
+        call: &SessionCall,
+        source: BinarySource,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Res<()> {
+        session::send(&self, call, source, opts, ctrl)
+    }
+
+    fn session_token(&self, call: &SessionCall) -> Res<SessionToken> {
+        Ok(session::token(call))
+    }
+
+    fn session_resume(&self, call: &SessionCall, token: &SessionToken) -> Res<SessionState> {
+        session::resume(call, token)
+    }
 }
 
 impl BinaryCore {

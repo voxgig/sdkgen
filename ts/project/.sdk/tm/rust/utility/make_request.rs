@@ -76,7 +76,12 @@ pub fn make_request_util(
             response.borrow_mut().err = Some(fetch_err);
             response
         }
-        Ok(Value::Map(fm)) => Rc::new(RefCell::new(Response::new(&Value::Map(fm)))),
+        Ok(Value::Map(fm)) => {
+            let fetched = Value::Map(fm);
+            crate::utility::transfer::register_location(
+                ctx, &url, &crate::core::helpers::getp(&fetched, "headers"));
+            Rc::new(RefCell::new(Response::new(&fetched)))
+        }
         Ok(Value::Noval) | Ok(Value::Null) => {
             let r = Rc::new(RefCell::new(Response::new(&Value::empty_map())));
             r.borrow_mut().err =

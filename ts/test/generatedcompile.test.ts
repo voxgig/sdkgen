@@ -13687,6 +13687,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'rust',
     runner: 'tests/codec_test.rs',
     needs: 'cargo',
+    // A session entity's source is entity/<name>.rs.
+    session: /(^|\/)entity\/(upload|part)\.rs$/,
     // cargo hides a passing test's stdout; the case line must reach the lane.
     command: () => cargoTest(['--test', 'codec_test', '--', '--nocapture']),
   },
@@ -14223,7 +14225,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14499,7 +14501,7 @@ use SDKCRATE::Value;
 fn probe() {
     let client = SDKCRATE::new().expect("a client");
     let ent = client.episode(Value::Noval);
-    let codes: Vec<String> = vec![
+    let mut codes: Vec<String> = vec![
         ent.binary("audio").save("x", Value::Noval, Value::Noval).err().map(|e| e.code),
         ent.binary("audio").stream(Value::Noval, Value::Noval).err().map(|e| e.code),
         client.binary().path("x", None, None).err().map(|e| e.code),
@@ -14508,6 +14510,7 @@ fn probe() {
     .into_iter()
     .map(|c| c.unwrap_or_else(|| "none".to_string()))
     .collect();
+    // SESSION-SEND
     println!("BINARY-OFF {}", codes.join(","));
 }
 `
@@ -15064,8 +15067,13 @@ const BINARY_LANES: BinaryLane[] = [
     probe: (sdkroot, _script) => {
       const lib = /\[lib\][^[]*name\s*=\s*"([^"]+)"/.exec(
         Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1] ?? ''
+      // An upload session's send(), where the SDK has the session entity.
+      const upload = Path.join(sdkroot, 'entity', 'upload.rs')
+      const session = Fs.existsSync(upload) && /pub fn send\(/.test(Fs.readFileSync(upload, 'utf8')) ?
+        'codes.push(client.upload(Value::Noval).send(SDKCRATE::BinarySource::bytes(b"x".to_vec(), None, None), ' +
+        'Value::Noval, Value::Noval).err().map(|e| e.code).unwrap_or_else(|| "none".to_string()));' : ''
       Fs.writeFileSync(Path.join(sdkroot, 'tests', 'binary_off_probe.rs'),
-        BINARY_OFF_PROBE_RUST.replace(/SDKCRATE/g, lib))
+        BINARY_OFF_PROBE_RUST.replace('// SESSION-SEND', session).replace(/SDKCRATE/g, lib))
       const cmd = cargoTest(['--test', 'binary_off_probe', '--', '--nocapture'])!
       return run(cmd.bin, cmd.args, sdkroot, cmd.env)
     },
@@ -15525,7 +15533,9 @@ describe('the binary feature runs from a generated SDK', () => {
         const files = await generateTo(lane.target, root,
           binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
           ['test', 'log', 'binary'])
-        deepStrictEqual(Object.keys(files).filter((f) => f.includes('feature/binary/plugin/' + without + '/')),
+        // A plugin's folder takes an underscore where a module name takes no hyphen.
+        const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
+        deepStrictEqual(Object.keys(files).filter((f) => folders.some((d) => f.includes(d))),
           [], lane.target + ': the ' + without + ' plugin shipped while off')
         ok(Object.keys(files).some((f) => binaryFeatureFile(lane, f)),
           lane.target + ': the feature itself was trimmed with its ' + without + ' plugin')

@@ -1,6 +1,6 @@
 import {
   cmp, each, Folder, File, Content,
-  codecsUsed, entityClassName, entityCollection, entitySlots, targetFeatures,
+  codecsUsed, entityClassName, entityCollection, entitySlots, entitySession, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { rustMethodName } from './utility_rust'
@@ -89,6 +89,7 @@ ${CODEC_OPS.map((op) => `                        "${op}" => e.${op}_with(args, c
             }),
 ${handle}
 ${adapter}
+            session: ${null == entitySession(e) ? 'None' : `Some(Box::new(S${cls}(e.clone())))`},
         })
         }`
   })
@@ -135,6 +136,33 @@ impl Handle for H${cls} {
 `
   })
 
+  const sessions = entities.filter((e: any) => null != entitySession(e)).map((e: any) => {
+    const cls = entityClassName(e, coll)
+    return `struct S${cls}(Rc<${rustcrate}::entity::${cls}>);
+
+impl Session for S${cls} {
+    fn dialect(&self) -> &'static str {
+        ${JSON.stringify(entitySession(e)!.dialect)}
+    }
+    fn create(&self, data: Value, opwith: OpWith) -> R<Value> {
+        self.0.create_with(data, Value::Noval, opwith).map(|got| got.data(None))
+    }
+    fn send(&self, src: BinarySource, opts: Value, ctrl: BinaryCtrl) -> R<bool> {
+        self.0.send(src, opts, ctrl).map(|got| Rc::ptr_eq(&got, &self.0))
+    }
+    fn token(&self) -> R<SessionToken> {
+        self.0.token()
+    }
+    fn resume(&self, token: &SessionToken) -> R<Box<dyn Session>> {
+        self.0.resume(token).map(|next| Box::new(S${cls}(next)) as Box<dyn Session>)
+    }
+    fn data(&self) -> Value {
+        self.0.data(None)
+    }
+}
+`
+  })
+
   Folder({ name: 'codec_entities' }, () => {
     File({ name: 'mod.' + target.ext }, () => {
       Content(`// The entities the codec suite drives, generated per model (see TestCodec_rust).
@@ -144,7 +172,7 @@ impl Handle for H${cls} {
 use std::rc::Rc;
 
 use ${rustcrate}::{BinarySource, Entity, OpWith, ${Name}EntityBase, ${Name}Error, ${Name}SDK, Value};
-use ${rustcrate}::core::control::{BinaryCtrl, ResumeToken, TransferInfo};
+use ${rustcrate}::core::control::{BinaryCtrl, ResumeToken, SessionToken, TransferInfo};
 use ${rustcrate}::utility::binary::{BinaryReadStream, Sink};
 
 type R<T> = Result<T, ${Name}Error>;
@@ -165,6 +193,16 @@ pub trait Handle {
     fn token(&self) -> R<Option<ResumeToken>>;
 }
 
+// An upload session entity, for a suite that cannot name one.
+pub trait Session {
+    fn dialect(&self) -> &'static str;
+    fn create(&self, data: Value, opwith: OpWith) -> R<Value>;
+    fn send(&self, src: BinarySource, opts: Value, ctrl: BinaryCtrl) -> R<bool>;
+    fn token(&self) -> R<SessionToken>;
+    fn resume(&self, token: &SessionToken) -> R<Box<dyn Session>>;
+    fn data(&self) -> Value;
+}
+
 pub type OpFn = Box<dyn Fn(&str, Value, Value, OpWith) -> Result<Value, ${Name}Error>>;
 pub type BytesFn = Box<dyn Fn(&str, Value, Value) -> Result<Vec<u8>, ${Name}Error>>;
 pub type PutFn = Box<dyn Fn(&str, BinarySource, Value) -> Result<bool, ${Name}Error>>;
@@ -181,6 +219,8 @@ pub struct CodecEntity {
     pub put: Option<PutFn>,
     pub inactive: Option<InactiveFn>,
     pub handle: Option<Box<dyn Fn(&str) -> Box<dyn Handle>>>,
+    // An upload session's send(), token() and resume(); its append is no slot.
+    pub session: Option<Box<dyn Session>>,
 }
 
 pub type Client = Rc<${Name}SDK>;
@@ -190,6 +230,7 @@ pub fn new_client(options: Value) -> Client {
 }
 
 ${adapters.join('\n')}
+${sessions.join('\n')}
 pub fn entity(client: &Client, name: &str) -> Option<CodecEntity> {
     match name {
 ${arms.join('\n')}

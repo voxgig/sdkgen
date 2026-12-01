@@ -23,6 +23,20 @@ pub trait SourceContent {
         false
     }
     fn open(&self, ctx: &Context) -> Result<Box<dyn Read>, ProjectNameError>;
+    // A reader from `offset`, for one attempt. A source that cannot seek
+    // reads the bytes before it and drops them, and is read once either way.
+    fn open_at(&self, ctx: &Context, offset: u64) -> Result<Box<dyn Read>, ProjectNameError> {
+        let mut reader = self.open(ctx)?;
+        let skipped = std::io::copy(&mut (&mut reader).take(offset), &mut std::io::sink())
+            .map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
+        if skipped < offset {
+            return Err(ProjectNameError::new(
+                "binary_source_refused",
+                &format!("The source ended {} bytes before the offset it was opened at.", offset - skipped),
+            ));
+        }
+        Ok(reader)
+    }
     // Lets go of what the source holds once its request has ended, read or not.
     fn release(&self) {}
 }
@@ -101,6 +115,16 @@ impl BinarySource {
         match &self.content {
             Some(c) => c.open(ctx),
             None => Ok(Box::new(std::io::Cursor::new(self.data.clone()))),
+        }
+    }
+
+    pub fn open_at(&self, ctx: &Context, offset: u64) -> Result<Box<dyn Read>, ProjectNameError> {
+        match &self.content {
+            Some(c) => c.open_at(ctx, offset),
+            None => {
+                let from = (offset as usize).min(self.data.len());
+                Ok(Box::new(std::io::Cursor::new(self.data[from..].to_vec())))
+            }
         }
     }
 
@@ -469,6 +493,39 @@ pub trait BinaryExt {
     ) -> Result<(), ProjectNameError>;
     fn save_into(self: Rc<Self>, call: &BinaryCall, dir: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
     fn put(self: Rc<Self>, call: &BinaryCall, source: BinarySource, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
+    fn session_send(
+        self: Rc<Self>,
+        call: &SessionCall,
+        source: BinarySource,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Result<(), ProjectNameError>;
+    fn session_token(&self, call: &SessionCall) -> Result<crate::core::control::SessionToken, ProjectNameError>;
+    fn session_resume(
+        &self,
+        call: &SessionCall,
+        token: &crate::core::control::SessionToken,
+    ) -> Result<crate::core::control::SessionState, ProjectNameError>;
+}
+
+// An upload session's entity, as the generator read its session: the
+// dialect, and the operations that append and read the offset.
+pub struct SessionDef {
+    pub dialect: &'static str,
+    pub append: &'static str,
+    pub offset: &'static str,
+}
+
+// What a session entity hands the feature: its record of the session, its
+// context, its data and match, and one run of one of its own operations.
+pub struct SessionCall<'a> {
+    pub entity_name: String,
+    pub def: &'static SessionDef,
+    pub state: crate::core::control::SessionCell,
+    pub ctx: Rc<Context>,
+    pub data: &'a dyn Fn() -> Value,
+    pub matched: &'a dyn Fn() -> Value,
+    pub run: &'a dyn Fn(&str, Value, Value, crate::core::types::OpWith) -> Result<(), ProjectNameError>,
 }
 
 // The request data is a closed value union with no variant for a source, so

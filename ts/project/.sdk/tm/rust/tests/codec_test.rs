@@ -324,6 +324,10 @@ fn ent(base: &str, ename: &str) -> CodecEntity {
     entity(&client, ename).expect("the generated codec table names the entity")
 }
 
+fn session_entity(ename: &str) -> bool {
+    entity(&new_client(Value::Noval), ename).map_or(false, |e| e.session.is_some())
+}
+
 fn cases() -> Vec<Case> {
     let config = make_config();
     let mut out: Vec<Case> = Vec::new();
@@ -373,7 +377,8 @@ fn cases() -> Vec<Case> {
                     });
                 }
 
-                if "raw" == rbkind && writes {
+                // An upload session's append is its driver's, not a slot.
+                if "raw" == rbkind && writes && !session_entity(&ename) {
                     let binary = getp(&rb, "binary") == Value::Bool(true);
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
@@ -759,6 +764,9 @@ fn binary_origins_through_the_handle() {
     let config = make_config();
     let (mut refused, mut followed, mut leaks) = (0, 0, 0);
     for ename in keys(&getp(&config, "entity")) {
+        if session_entity(&ename) {
+            continue;
+        }
         let ops = getp(&getp(&getp(&config, "entity"), &ename), "op");
         for opname in ["load", "update", "patch", "create"] {
             for point in strs(&getp(&getp(&ops, opname), "points")) {
@@ -1182,6 +1190,9 @@ fn codec_core_read() {
     let entmap = getp(&config, "entity");
     let mut read: Option<(String, String, Value)> = None;
     for ename in keys(&entmap) {
+        if session_entity(&ename) {
+            continue;
+        }
         for point in strs(&getp(&getp(&getp(&getp(&entmap, &ename), "op"), "load"), "points")) {
             let res = getp(&point, "response");
             if read.is_none() && get_str(&res, "kind").as_deref() == Some("raw") && getp(&res, "binary") == Value::Bool(true) {

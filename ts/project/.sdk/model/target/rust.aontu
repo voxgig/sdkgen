@@ -13,7 +13,7 @@ main: kit: target: rust: {
   # a feature that resolves secrets through sekreto can apply here.
   provides: { sekreto: true, schema: true, binary: true }
 
-  codec: tier: 'streamed'
+  codec: tier: 'resumable'
 
   superseded: [
     'tests/struct_runner/mod.rs'

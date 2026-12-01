@@ -60,6 +60,137 @@ pub struct Transfer {
     pub keep_partial: bool,
     pub restarted: Option<bool>,
     pub resume_from: Option<ResumeToken>,
+    // An upload session's run: the dialect's headers, and the answer's.
+    pub session: Option<SessionRun>,
+}
+
+// The headers ride here as strings: the request data is a closed value union.
+#[derive(Clone, Debug, Default)]
+pub struct SessionRun {
+    pub dialect: String,
+    pub phase: String,
+    pub headers: Vec<(String, String)>,
+    // The answer's headers, lowercased.
+    pub answer: Option<std::collections::BTreeMap<String, String>>,
+}
+
+// What the SDK knows of one upload session, kept on its entity instance:
+// where the create said it is, and how far it has gone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionState {
+    pub location: Option<String>,
+    pub origin: Option<String>,
+    pub size: Option<u64>,
+    pub offset: Option<u64>,
+    pub sha256: Option<String>,
+    pub resumed: bool,
+}
+
+pub type SessionCell = Rc<RefCell<SessionState>>;
+
+// What resumes an upload session in another process: plain data, and a
+// capability. A record of its own, as the request data is a closed value
+// union; its JSON form a helper.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionToken {
+    pub entity: String,
+    pub dialect: String,
+    // The record's scalars as text, as a resume token holds its match.
+    pub matched: std::collections::BTreeMap<String, String>,
+    pub offset: u64,
+    pub size: Option<u64>,
+    pub url: Option<String>,
+    pub sha256: Option<String>,
+}
+
+impl SessionToken {
+    pub fn match_value(&self) -> Value {
+        let matched = Value::empty_map();
+        for (k, v) in &self.matched {
+            crate::core::helpers::setp(&matched, k, Value::str(v.clone()));
+        }
+        matched
+    }
+
+    pub fn to_value(&self) -> Value {
+        let out = crate::core::helpers::jo(vec![
+            ("binary$", Value::str("session")),
+            ("entity", Value::str(self.entity.clone())),
+            ("dialect", Value::str(self.dialect.clone())),
+            ("match", self.match_value()),
+            ("offset", Value::Num(self.offset as f64)),
+        ]);
+        let set = |k: &str, v: Value| crate::core::helpers::setp(&out, k, v);
+        if let Some(size) = self.size {
+            set("size", Value::Num(size as f64));
+        }
+        if let Some(url) = &self.url {
+            set("url", Value::str(url.clone()));
+        }
+        if let Some(sha) = &self.sha256 {
+            set("sha256", Value::str(sha.clone()));
+        }
+        out
+    }
+
+    pub fn to_json(&self) -> String {
+        crate::utility::voxgigstruct::jsonify(
+            &self.to_value(),
+            Some(&crate::utility::voxgigstruct::JsonFlags { indent: 0, offset: 0 }),
+        )
+    }
+
+    // A token read back from its JSON form; anything else is refused as
+    // resume() refuses it.
+    pub fn from_json(text: &str) -> Result<SessionToken, ProjectNameError> {
+        use crate::core::helpers::{get_str, getp};
+        let invalid = |why: &str| {
+            ProjectNameError::new("binary_resume_invalid", &format!("The resume token {}.", why))
+        };
+        let v = crate::utility::jsonparse::json_parse(text).unwrap_or(Value::Noval);
+        if get_str(&v, "binary$").as_deref() != Some("session") {
+            return Err(invalid("is not an upload session's"));
+        }
+        let mut matched = std::collections::BTreeMap::new();
+        match getp(&v, "match") {
+            Value::Map(m) => {
+                for (k, val) in m.borrow().iter() {
+                    match val {
+                        Value::Map(_) | Value::List(_) | Value::Func(_) => return Err(invalid("names no record")),
+                        Value::Noval | Value::Null => {}
+                        other => {
+                            matched.insert(k.clone(), crate::utility::binary::item_text(other));
+                        }
+                    }
+                }
+            }
+            _ => return Err(invalid("names no record")),
+        }
+        let whole = |k: &str| match getp(&v, k) {
+            Value::Num(n) if n.is_finite() && 0.0 == n.fract() && 0.0 <= n && n < 18446744073709551616.0 => {
+                Some(Some(n as u64))
+            }
+            Value::Noval | Value::Null => Some(None),
+            _ => None,
+        };
+        let (Some(Some(offset)), Some(size)) = (whole("offset"), whole("size")) else {
+            return Err(invalid("holds no whole offset and size"));
+        };
+        let text_of = |k: &str, why: &str| match getp(&v, k) {
+            Value::Noval | Value::Null => Ok(None),
+            Value::Str(s) => Ok(Some(s)),
+            _ => Err(invalid(why)),
+        };
+        Ok(SessionToken {
+            entity: get_str(&v, "entity").unwrap_or_default(),
+            dialect: get_str(&v, "dialect").unwrap_or_default(),
+            matched,
+            offset,
+            size,
+            url: text_of("url", "holds a session URL that is not http or https")?,
+            sha256: text_of("sha256", "holds a digest that is not a SHA-256 value")?,
+        })
+    }
 }
 
 // The token of a kept partial download: plain data, never bytes or a path.

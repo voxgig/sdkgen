@@ -27,6 +27,7 @@ pub struct EntyClass {
     // Set when a remove marks this instance deleted.
     deleted: RefCell<bool>,
     binary_info: crate::utility::binary::SlotInfos,
+    // #SessionField
 }
 
 impl EntyClass {
@@ -51,6 +52,7 @@ impl EntyClass {
             entctx: RefCell::new(None),
             deleted: RefCell::new(false),
             binary_info: Default::default(),
+            // #SessionInit
         });
 
         let entctx = e.utility.make_context(
@@ -268,6 +270,8 @@ impl Entity for EntyClass {
     fn binary_info(&self) -> Option<crate::utility::binary::SlotInfos> {
         Some(self.binary_info.clone())
     }
+
+    // #SessionEntity
 
     fn get_name(&self) -> String {
         self.name.clone()

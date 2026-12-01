@@ -85,6 +85,11 @@ pub trait Entity {
     fn binary_info(&self) -> Option<crate::utility::binary::SlotInfos> {
         None
     }
+
+    // An upload session entity's record of its session.
+    fn binary_session(&self) -> Option<crate::core::control::SessionCell> {
+        None
+    }
 }
 
 /// ProjectNameEntityBase: the full CRUD contract every generated entity

@@ -306,7 +306,12 @@ fn slots() -> Found {
     let config = make_config();
     let entmap = getp(&config, "entity");
     let mut out = Found { read: Vec::new(), write: Vec::new(), multipart: Vec::new() };
+    let probe = new_client(Value::Noval);
     for ename in keys(&entmap) {
+        // An upload session's append is its driver's, not a slot.
+        if entity(&probe, &ename).map_or(false, |e| e.session.is_some()) {
+            continue;
+        }
         let ops = getp(&getp(&entmap, &ename), "op");
         for opname in keys(&ops) {
             for point in strs(&getp(&getp(&ops, &opname), "points")) {
@@ -340,6 +345,8 @@ fn has(plugin: &str) -> bool {
         "stream" => p.stream.is_some(),
         "fs" => p.fs.is_some(),
         "resume" => p.resume.is_some(),
+        "session-tus" => p.session_tus.is_some(),
+        "session-rufh" => p.session_rufh.is_some(),
         _ => p.digest.is_some(),
     }
 }
@@ -3217,4 +3224,1165 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         eq(listing(&dir), vec!["a.bin".to_string(), "b.bin".to_string()], "listing")
     }));
     out
+}
+
+
+// --- upload sessions -----------------------------------------------------------
+
+// The listener serves every session entity of the SDK, each dialect by its
+// path. Each request takes what its case planned (the fault) under the
+// lock, as it arrives and before it answers a byte.
+
+const SESSION_SIZE: usize = 5000;
+
+fn session_content(seed: usize) -> Vec<u8> {
+    (0..SESSION_SIZE).map(|i| ((i * 13 + seed) & 255) as u8).collect()
+}
+
+#[derive(Clone)]
+struct SessionRef {
+    entity: String,
+    dialect: String,
+    path: String,
+}
+
+fn sessions() -> Vec<SessionRef> {
+    let config = make_config();
+    let entmap = getp(&config, "entity");
+    let probe = new_client(Value::Noval);
+    let mut out = Vec::new();
+    for ename in keys(&entmap) {
+        let Some(e) = entity(&probe, &ename) else { continue };
+        let Some(session) = &e.session else { continue };
+        let create = strs(&getp(&getp(&getp(&getp(&entmap, &ename), "op"), "create"), "points"));
+        let Some(point) = create.first() else { continue };
+        let parts: Vec<String> = strs(&getp(point, "parts")).iter().filter_map(|p| p.as_str().map(String::from)).collect();
+        out.push(SessionRef { entity: ename.clone(), dialect: session.dialect().to_string(), path: format!("/{}", parts.join("/")) });
+    }
+    out
+}
+
+fn session_plugin(r: &SessionRef) -> &'static str {
+    if "tus" == r.dialect { "session-tus" } else { "session-rufh" }
+}
+
+#[derive(Default, Clone)]
+struct SessKept {
+    size: usize,
+    bytes: Vec<u8>,
+    dialect: String,
+    location: String,
+}
+
+#[derive(Default)]
+struct SessState {
+    fault: String,
+    kept: Vec<(String, SessKept)>,
+    patches: Vec<(Vec<(String, String)>, usize)>,
+    reads: usize,
+    paths: Vec<(String, String)>,
+    other: String,
+}
+
+impl SessState {
+    fn kept(&mut self, id: &str) -> Option<&mut SessKept> {
+        self.kept.iter_mut().find(|(k, _)| k == id).map(|(_, v)| v)
+    }
+}
+
+#[derive(Clone)]
+struct SessNet {
+    base: String,
+    state: Arc<Mutex<SessState>>,
+}
+
+impl SessNet {
+    fn fault(&self, fault: &str) {
+        self.state.lock().unwrap().fault = fault.to_string();
+    }
+    fn stored(&self, id: &str) -> Vec<u8> {
+        self.state.lock().unwrap().kept(id).map(|k| k.bytes.clone()).unwrap_or_default()
+    }
+    fn patches(&self) -> Vec<(Vec<(String, String)>, usize)> {
+        self.state.lock().unwrap().patches.clone()
+    }
+    fn reads(&self) -> usize {
+        self.state.lock().unwrap().reads
+    }
+}
+
+fn read_head(reader: &mut BufReader<TcpStream>) -> std::io::Result<(String, String, Vec<(String, String)>)> {
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut words = line.split(' ');
+    let method = words.next().unwrap_or("").to_string();
+    let url = words.next().unwrap_or("").split('?').next().unwrap_or("").to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h)?;
+        let h = h.trim_end().to_string();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.trim().to_lowercase(), v.trim().to_string()));
+        }
+    }
+    Ok((method, url, headers))
+}
+
+// The body as it arrives; with `stop`, no more once that many bytes are in.
+fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)], stop: Option<usize>) -> std::io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let chunked = headers.iter().any(|(k, v)| k == "transfer-encoding" && v.contains("chunked"));
+    let full = |b: &Vec<u8>| stop.map_or(false, |s| s <= b.len());
+    if chunked {
+        loop {
+            let mut size = String::new();
+            reader.read_line(&mut size)?;
+            let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
+            if 0 == n {
+                let mut end = String::new();
+                reader.read_line(&mut end)?;
+                break;
+            }
+            let mut chunk = vec![0u8; n];
+            reader.read_exact(&mut chunk)?;
+            body.extend_from_slice(&chunk);
+            if full(&body) {
+                return Ok(body);
+            }
+            let mut crlf = [0u8; 2];
+            reader.read_exact(&mut crlf)?;
+        }
+    } else if let Some((_, v)) = headers.iter().find(|(k, _)| k == "content-length") {
+        let mut left: usize = v.parse().unwrap_or(0);
+        let mut buf = [0u8; 256];
+        while 0 < left {
+            let n = reader.read(&mut buf[..left.min(256)])?;
+            if 0 == n {
+                break;
+            }
+            body.extend_from_slice(&buf[..n]);
+            left -= n;
+            if full(&body) {
+                return Ok(body);
+            }
+        }
+    }
+    Ok(body)
+}
+
+fn session_respond(out: &mut TcpStream, status: u16, headers: Vec<(String, String)>, body: Option<String>) -> std::io::Result<()> {
+    let body = body.unwrap_or_default();
+    let mut all = headers;
+    all.push(("content-length".to_string(), body.len().to_string()));
+    let text = match status {
+        200 => "200 OK", 201 => "201 Created", 204 => "204 No Content", 400 => "400 Bad Request",
+        404 => "404 Not Found", 409 => "409 Conflict", 412 => "412 Precondition Failed", _ => "500 Server Error",
+    };
+    respond(out, text, &all, body.as_bytes())
+}
+
+fn session_serve(stream: TcpStream, net: &SessNet) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let (method, url, headers) = read_head(&mut reader)?;
+    let mut out = stream;
+    let h = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default();
+    let id = url.rsplit('/').next().unwrap_or("").to_string();
+    let (dialect, fault, drop, advance, other) = {
+        let mut s = net.state.lock().unwrap();
+        let dialect = s.paths.iter().find(|(p, _)| url.starts_with(p.as_str())).map(|(_, d)| d.clone()).unwrap_or_default();
+        let fault = s.fault.clone();
+        let patch = "PATCH" == method;
+        let drop = patch && "drop" == fault;
+        let advance = patch && "advance" == fault;
+        if drop || advance {
+            s.fault.clear();
+        }
+        (dialect, fault, drop, advance, s.other.clone())
+    };
+    let json = h("content-type", "application/json");
+    let own: Vec<(String, String)> = if "tus" == dialect { vec![h("tus-resumable", "1.0.0")] } else { vec![] };
+
+    if drop {
+        let body = read_body(&mut reader, &headers, Some(1000))?;
+        if let Some(k) = net.state.lock().unwrap().kept(&id) {
+            k.bytes.extend_from_slice(&body[..600.min(body.len())]);
+        }
+        return out.shutdown(std::net::Shutdown::Both);
+    }
+    let body = read_body(&mut reader, &headers, None)?;
+
+    if "POST" == method {
+        let spec = RUSTCRATE::utility::jsonparse::json_parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Noval);
+        let size = match getp(&spec, "size") { Value::Num(n) => n as usize, _ => 0 };
+        let mut s = net.state.lock().unwrap();
+        let id = format!("s{}", s.kept.len());
+        let location = if "elsewhere" == fault { format!("{}{}/{}", other, url, id) } else { format!("{}/{}", url, id) };
+        s.kept.push((id.clone(), SessKept { size, bytes: Vec::new(), dialect: dialect.clone(), location: location.clone() }));
+        drop_lock(s);
+        let mut hs = vec![json.clone(), h("location", &location)];
+        hs.extend(own.clone());
+        return session_respond(&mut out, 201, hs, Some(format!("{{\"id\":\"{}\",\"size\":{},\"offset\":0}}", id, size)));
+    }
+
+    let mut s = net.state.lock().unwrap();
+    let missing = s.kept(&id).is_none();
+    if missing || "expire" == fault || ("lapse" == fault && "PATCH" == method) {
+        drop_lock(s);
+        return session_respond(&mut out, 404, vec![json], Some("{\"error\":\"gone\"}".to_string()));
+    }
+    if "GET" == method {
+        s.reads += 1;
+        let k = s.kept(&id).unwrap().clone();
+        drop_lock(s);
+        let mut hs = vec![json];
+        hs.extend(own);
+        if "ietf" == k.dialect {
+            hs.push(h("upload-offset", &k.bytes.len().to_string()));
+        }
+        if "limit" == fault {
+            hs.push(h("upload-limit", "max-append-size=1024"));
+        }
+        return session_respond(&mut out, 200, hs,
+            Some(format!("{{\"id\":\"{}\",\"size\":{},\"offset\":{}}}", id, k.size, k.bytes.len())));
+    }
+    s.patches.push((headers.clone(), body.len()));
+    let k = s.kept(&id).unwrap();
+    let ty = header("content-type");
+    let offset: usize = header("upload-offset").parse().unwrap_or(usize::MAX);
+    if "tus" == k.dialect && ("1.0.0" != header("tus-resumable") || "application/offset+octet-stream" != ty) {
+        drop_lock(s);
+        return session_respond(&mut out, 412, own, None);
+    }
+    if "ietf" == k.dialect && ("10" != header("upload-draft-interop-version") || "application/partial-upload" != ty) {
+        drop_lock(s);
+        return session_respond(&mut out, 400, vec![], None);
+    }
+    if advance {
+        k.bytes.extend_from_slice(&body[..100.min(body.len())]);
+    }
+    let ietf = "ietf" == k.dialect;
+    if offset != k.bytes.len() {
+        let mut hs = own;
+        hs.push(h("upload-offset", &k.bytes.len().to_string()));
+        if ietf {
+            hs.push(h("upload-complete", "?0"));
+        }
+        drop_lock(s);
+        return session_respond(&mut out, 409, hs, None);
+    }
+    k.bytes.extend_from_slice(&body);
+    let complete = k.bytes.len() == k.size;
+    if ietf && complete != ("?1" == header("upload-complete")) {
+        drop_lock(s);
+        return session_respond(&mut out, 400, vec![], None);
+    }
+    let mut hs = own;
+    hs.push(h("upload-offset", &k.bytes.len().to_string()));
+    if ietf {
+        hs.push(h("upload-complete", if complete { "?1" } else { "?0" }));
+    }
+    drop_lock(s);
+    session_respond(&mut out, 204, hs, None)
+}
+
+fn drop_lock<T>(_guard: T) {}
+
+fn session_listener(found: &[SessionRef]) -> SessNet {
+    let bind = |host: &str| {
+        let l = TcpListener::bind(format!("{}:0", host)).expect("a local listener");
+        let port = l.local_addr().unwrap().port();
+        (l, port)
+    };
+    let (listener, port) = bind("127.0.0.1");
+    let (elsewhere, other) = bind("localhost");
+    let net = SessNet {
+        base: format!("http://127.0.0.1:{}", port),
+        state: Arc::new(Mutex::new(SessState {
+            paths: found.iter().map(|f| (f.path.clone(), f.dialect.clone())).collect(),
+            other: format!("http://localhost:{}", other),
+            ..Default::default()
+        })),
+    };
+    let served = net.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let net = served.clone();
+            std::thread::spawn(move || {
+                let _ = session_serve(stream, &net);
+            });
+        }
+    });
+    std::thread::spawn(move || {
+        for mut stream in elsewhere.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if read_head(&mut reader).is_ok() {
+                let _ = session_respond(&mut stream, 500, vec![], None);
+            }
+        }
+    });
+    net
+}
+
+fn chunked(chunk: u64, attempts: Option<u64>) -> Value {
+    let session = o(vec![("chunk", n(chunk))]);
+    if let Some(a) = attempts {
+        setp(&session, "attempts", n(a));
+    }
+    o(vec![("session", session)])
+}
+
+fn session_of(cl: &codec_entities::Client, r: &SessionRef) -> Box<dyn codec_entities::Session> {
+    entity(cl, &r.entity).and_then(|e| e.session).expect("a session entity")
+}
+
+fn opened(cl: &codec_entities::Client, r: &SessionRef, size: usize) -> Result<Box<dyn codec_entities::Session>, String> {
+    let s = session_of(cl, r);
+    s.create(o(vec![("size", n(size as u64))]), OpWith::default()).map_err(|e| format!("create: {}", e.msg))?;
+    Ok(s)
+}
+
+fn id_of(s: &dyn codec_entities::Session) -> String {
+    get_str(&s.data(), "id").unwrap_or_default()
+}
+
+fn conflicted<T>(res: Result<T, ProjectNameError>, why: &str) -> Result<ProjectNameError, String> {
+    let e = refused(res)?;
+    eq(e.code.as_str(), "binary_session_conflict", &format!("{}: {}", why, e.msg))?;
+    eq(e.status, 409, why)?;
+    Ok(e)
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    base64_encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+fn bytes_src(bytes: Vec<u8>) -> RUSTCRATE::BinarySource {
+    RUSTCRATE::BinarySource::bytes(bytes, None, None)
+}
+
+// What a scripted session server holds, and what a case may answer first.
+#[derive(Default)]
+struct Script {
+    size: usize,
+    bytes: Vec<u8>,
+    patches: usize,
+    reads: usize,
+    puts: Vec<String>,
+    complete: bool,
+}
+
+struct Said {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Option<String>,
+}
+
+fn said(status: u16, headers: Vec<(&'static str, String)>, body: Option<&str>) -> Said {
+    Said { status, headers, body: body.map(String::from) }
+}
+
+type ReadScript = Box<dyn Fn(&Script) -> Option<Said>>;
+type AppendScript = Box<dyn Fn(&mut Script, usize, &[u8], bool) -> Option<Said>>;
+
+fn ietf_done(r: &SessionRef, done: bool) -> Vec<(&'static str, String)> {
+    if "ietf" == r.dialect { vec![("upload-complete", (if done { "?1" } else { "?0" }).to_string())] } else { vec![] }
+}
+
+fn header_of(headers: &Value, name: &str) -> String {
+    match headers {
+        Value::Map(m) => m
+            .borrow()
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .and_then(|(_, v)| v.as_str().map(String::from))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn sent_body(ctx: &Rc<RUSTCRATE::Context>, def: &Value) -> Result<Vec<u8>, ProjectNameError> {
+    let plan = ctx.plan.borrow().clone();
+    if let Some(plan) = plan {
+        let mut all = Vec::new();
+        plan.open(ctx).read_to_end(&mut all).map_err(|e| {
+            RUSTCRATE::utility::binary::sdk_error(&e).unwrap_or_else(|| ProjectNameError::new("fetch_body", "the body failed"))
+        })?;
+        return Ok(all);
+    }
+    Ok(match getp(def, "body") {
+        Value::Str(s) => s.into_bytes(),
+        other => RUSTCRATE::utility::media::body_bytes(&other).unwrap_or_default(),
+    })
+}
+
+fn reply(r: &SessionRef, said: Said) -> Value {
+    let hs = jo(vec![("content-type", Value::str("application/json"))]);
+    if "tus" == r.dialect {
+        setp(&hs, "tus-resumable", Value::str("1.0.0"));
+    }
+    for (k, v) in said.headers {
+        setp(&hs, k, Value::str(v));
+    }
+    let out = jo(vec![("status", Value::Num(said.status as f64)), ("statusText", Value::str("x")), ("headers", hs)]);
+    if let Some(body) = said.body {
+        let parsed = RUSTCRATE::utility::jsonparse::json_parse(&body).unwrap_or(Value::Noval);
+        setp(&out, "json", RUSTCRATE::core::helpers::json_thunk(parsed));
+        setp(&out, "body", Value::str(body));
+    }
+    out
+}
+
+// A client whose transport is a session server of a single upload: it answers as
+// its dialect does, unless the case's script answers first. The transport
+// reads the request body as a transport would.
+fn scripted_client(
+    r: &SessionRef,
+    script: &Rc<RefCell<Script>>,
+    read: Option<Rc<ReadScript>>,
+    append: Option<Rc<AppendScript>>,
+    opts: Value,
+) -> codec_entities::Client {
+    let cl = client_at("http://api.test", opts, Value::Noval);
+    let (r, s) = (r.clone(), script.clone());
+    let util = cl.get_root_ctx().util();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, url, def| {
+        let method = get_str(def, "method").unwrap_or_else(|| "GET".to_string()).to_uppercase();
+        let body = sent_body(ctx, def)?;
+        let headers = getp(def, "headers");
+        let mut s = s.borrow_mut();
+        let path = url.split_once("://").map(|(_, rest)| &rest[rest.find('/').unwrap_or(rest.len())..]).unwrap_or(url);
+        if "POST" == method {
+            let spec = RUSTCRATE::utility::jsonparse::json_parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Noval);
+            s.size = match getp(&spec, "size") { Value::Num(n) => n as usize, _ => 0 };
+            s.complete = "tus" == r.dialect && 0 == s.size;
+            return Ok(reply(&r, said(201, vec![("location", format!("{}/s1", path))],
+                Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":0}}", s.size)))));
+        }
+        if "GET" == method {
+            s.reads += 1;
+            let given = read.as_ref().and_then(|f| f(&s));
+            let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+            hs.extend(ietf_done(&r, s.complete));
+            let default = said(200, hs, Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":{}}}", s.size, s.bytes.len())));
+            return Ok(reply(&r, given.unwrap_or(default)));
+        }
+        s.patches += 1;
+        let complete = header_of(&headers, "upload-complete");
+        s.puts.push(complete.clone());
+        let offset: usize = header_of(&headers, "upload-offset").parse().unwrap_or(usize::MAX);
+        let last = "?1" == complete;
+        if let Some(given) = append.as_ref().and_then(|f| f(&mut s, offset, &body, last)) {
+            return Ok(reply(&r, given));
+        }
+        if offset != s.bytes.len() {
+            return Ok(reply(&r, said(409, vec![("upload-offset", s.bytes.len().to_string())], None)));
+        }
+        s.bytes.extend_from_slice(&body);
+        s.complete = s.bytes.len() == s.size && ("tus" == r.dialect || last);
+        let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+        hs.extend(ietf_done(&r, s.complete));
+        Ok(reply(&r, said(204, hs, None)))
+    });
+    cl
+}
+
+type SessionCase = (String, Rc<dyn Fn(&SessionRef) -> R>);
+
+// A caller's reader that says whether it was let go.
+struct Watched {
+    inner: std::io::Cursor<Vec<u8>>,
+    gone: Rc<std::cell::Cell<bool>>,
+}
+
+impl Read for Watched {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(500);
+        self.inner.read(&mut buf[..n])
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.gone.set(true);
+    }
+}
+
+fn watched(bytes: Vec<u8>) -> (Watched, Rc<std::cell::Cell<bool>>) {
+    let gone = Rc::new(std::cell::Cell::new(false));
+    (Watched { inner: std::io::Cursor::new(bytes), gone: gone.clone() }, gone)
+}
+
+fn session_cases(net: &SessNet, found: &[SessionRef]) -> Vec<SessionCase> {
+    let mut out: Vec<SessionCase> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn(&SessionRef) -> R>| out.push((name.to_string(), Rc::from(run)));
+    let first = found.first().map(|f| f.entity.clone()).unwrap_or_default();
+
+    let nt = net.clone();
+    add("send() moves the whole source in chunks, with the dialect's own headers", Box::new(move |r| {
+        let cl = client_at(&nt.base, chunked(1000, None), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let same = ent.send(bytes_src(session_content(1)), Value::Noval, ctrl_progress(seen.clone())).map_err(|e| e.msg)?;
+        check(same, "send() resolves to the entity")?;
+        eq(nt.stored(&id_of(&*ent)) == session_content(1), true, "stored")?;
+        let patches = nt.patches();
+        eq(patches.len(), 5, "appends")?;
+        let header = |i: usize, k: &str| patches[i].0.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        if "tus" == r.dialect {
+            eq(header(4, "tus-resumable").as_str(), "1.0.0", "tus header")?;
+        } else {
+            eq(header(4, "upload-complete").as_str(), "?1", "last")?;
+            eq(header(0, "upload-complete").as_str(), "?0", "first")?;
+        }
+        let out = eq(seen.borrow().last().map(|p| p.count), Some(SESSION_SIZE as u64), "last progress");
+        out
+    }));
+
+    let nt = net.clone();
+    add("a dropped append resumes from the offset the server holds", Box::new(move |r| {
+        if !has("fs") {
+            return Ok(());
+        }
+        let file = tmpdir().join("up.bin");
+        std::fs::write(&file, session_content(2)).unwrap();
+        let cl = client_at(&nt.base, chunked(2000, None), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("drop");
+        let src = cl.binary().path(&file.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+        ent.send(src, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(nt.stored(&id_of(&*ent)) == session_content(2), true, "stored")
+    }));
+
+    let nt = net.clone();
+    add("a stream source that failed after bytes left is spent, never buffered", Box::new(move |r| {
+        if !has("stream") {
+            return Ok(());
+        }
+        let cl = client_at(&nt.base, chunked(2000, None), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("drop");
+        let (reader, _) = watched(session_content(3));
+        let src = cl.binary().stream(reader, Some(SESSION_SIZE as u64), None, None).map_err(|e| e.msg)?;
+        eq(code(ent.send(src, Value::Noval, BinaryCtrl::default())).as_str(), "binary_source_spent", "code")?;
+        eq(nt.reads(), 1, "offset reads")
+    }));
+
+    let nt = net.clone();
+    add("a 409 moves the append to the offset read after it", Box::new(move |r| {
+        let cl = client_at(&nt.base, chunked(1000, None), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("advance");
+        ent.send(bytes_src(session_content(4)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(nt.stored(&id_of(&*ent)) == session_content(4), true, "stored")?;
+        eq(nt.reads(), 2, "offset reads")
+    }));
+
+    let nt = net.clone();
+    add("an expired session is final, with its status", Box::new(move |r| {
+        for lapse in ["expire", "lapse"] {
+            let cl = client_at(&nt.base, Value::Noval, Value::Noval);
+            let ent = opened(&cl, r, SESSION_SIZE)?;
+            nt.fault(lapse);
+            let e = refused(ent.send(bytes_src(session_content(5)), Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_session_expired", lapse)?;
+            eq(e.status, 404, lapse)?;
+        }
+        Ok(())
+    }));
+
+    let nt = net.clone();
+    add("a token resumes the session in another client", Box::new(move |r| {
+        let cl = client_at(&nt.base, chunked(2000, Some(1)), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("drop");
+        refused(ent.send(bytes_src(session_content(6)), Value::Noval, BinaryCtrl::default()))?;
+        let text = ent.token().map_err(|e| e.msg)?.to_json();
+        let token = RUSTCRATE::core::control::SessionToken::from_json(&text).map_err(|e| e.msg)?;
+        check(text.contains("\"binary$\":\"session\""), "the token's JSON names itself")?;
+        eq(token.entity.as_str(), r.entity.as_str(), "entity")?;
+        let again = client_at(&nt.base, chunked(2000, None), Value::Noval);
+        let resumed = session_of(&again, r).resume(&token).map_err(|e| e.msg)?;
+        resumed.send(bytes_src(session_content(6)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(nt.stored(token.matched.get("id").map(|s| s.as_str()).unwrap_or("")) == session_content(6), true, "stored")
+    }));
+
+    // The token is a record of its own: what it cannot hold (no token, a
+    // record that is not scalars, a negative offset) its JSON reading refuses.
+    let nt = net.clone();
+    add("a token for another entity, or none, is refused", Box::new(move |r| {
+        let ent = session_of(&client_at(&nt.base, Value::Noval, Value::Noval), r);
+        let other = RUSTCRATE::core::control::SessionToken {
+            entity: "other".to_string(),
+            dialect: r.dialect.clone(),
+            ..Default::default()
+        };
+        eq(code(ent.resume(&other)).as_str(), "binary_resume_invalid", "another entity")?;
+        let json = |extra: &str| format!(
+            "{{\"binary$\":\"session\",\"entity\":\"{}\",\"dialect\":\"{}\",{}}}", r.entity, r.dialect, extra);
+        for text in ["null".to_string(), json("\"match\":{\"id\":{}},\"offset\":0"), json("\"match\":{},\"offset\":-1")] {
+            eq(code(RUSTCRATE::core::control::SessionToken::from_json(&text)).as_str(), "binary_resume_invalid", &text)?;
+        }
+        Ok(())
+    }));
+
+    let nt = net.clone();
+    add("a session on another origin is refused, and its URL is a secret", Box::new(move |r| {
+        let cl = client_at(&nt.base, Value::Noval, Value::Noval);
+        nt.fault("elsewhere");
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("");
+        let told = nt.state.lock().unwrap().kept(&id_of(&*ent)).map(|k| k.location.clone()).unwrap_or_default();
+        let ctx = cl.get_root_ctx();
+        let cleaned = |v: &str| RUSTCRATE::utility::voxgigstruct::jsonify(
+            &cl.get_utility().clean(&ctx, &jo(vec![("v", Value::str(v))])), None);
+        check(!told.is_empty() && !cleaned(&told).contains(&told), "the create's Location was not masked")?;
+        eq(code(ent.send(bytes_src(session_content(7)), Value::Noval, BinaryCtrl::default())).as_str(),
+            "binary_redirect_refused", "send")?;
+        let url = ent.token().map_err(|e| e.msg)?.url.unwrap_or_default();
+        check(url.starts_with(&nt.state.lock().unwrap().other), &url)?;
+        check(!cleaned(&url).contains(&url), "the token's URL was not masked")
+    }));
+
+    let nt = net.clone();
+    add("write: false refuses before any request", Box::new(move |r| {
+        let cl = client_at(&nt.base, o(vec![("write", Value::Bool(false))]), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.state.lock().unwrap().patches.clear();
+        eq(code(ent.send(bytes_src(session_content(8)), Value::Noval, BinaryCtrl::default())).as_str(), "binary_denied", "code")?;
+        eq(nt.patches().len(), 0, "appends")
+    }));
+
+    let nt = net.clone();
+    add("a server's max-append-size bounds each append", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        let cl = client_at(&nt.base, chunked(4000, None), Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        nt.fault("limit");
+        ent.send(bytes_src(session_content(9)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        let lengths: Vec<usize> = nt.patches().iter().map(|p| p.1).collect();
+        check(lengths.iter().all(|l| *l <= 1024), &format!("{:?}", lengths))?;
+        eq(nt.stored(&id_of(&*ent)) == session_content(9), true, "stored")
+    }));
+
+    let nt = net.clone();
+    add("send() names the dialect's plugin when the SDK lacks it", Box::new(move |r| {
+        if has(session_plugin(r)) {
+            return Ok(());
+        }
+        let cl = client_at(&nt.base, Value::Noval, Value::Noval);
+        let ent = opened(&cl, r, SESSION_SIZE)?;
+        let e = refused(ent.send(bytes_src(session_content(10)), Value::Noval, BinaryCtrl::default()))?;
+        eq(e.code.as_str(), "binary_feature_inactive", "code")?;
+        check(e.msg.contains(&format!("{} plugin", session_plugin(r))), &e.msg)
+    }));
+
+    // What a session server, a token or the caller's own code may not do to a
+    // send(): each case scripts the server on the transport, so none depends
+    // on the listener above or on a clock.
+
+    let script = |r: &SessionRef, read: Option<ReadScript>, append: Option<AppendScript>, opts: Value, size: usize|
+        -> Result<(codec_entities::Client, Box<dyn codec_entities::Session>, Rc<RefCell<Script>>), String> {
+        let s = Rc::new(RefCell::new(Script::default()));
+        let cl = scripted_client(r, &s, read.map(Rc::new), append.map(Rc::new), opts);
+        let ent = opened(&cl, r, size)?;
+        Ok((cl, ent, s))
+    };
+    let script = Rc::new(script);
+
+    let sc = script.clone();
+    add("H32: an append answered with an offset past what it sent is refused for good", Box::new(move |r| {
+        let (_, ent, s) = sc(r, None, Some(Box::new(|s, _, body, _| {
+            s.bytes.extend_from_slice(body);
+            Some(said(204, vec![("upload-offset", SESSION_SIZE.to_string())], None))
+        })), chunked(1000, None), SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(11)), Value::Noval, BinaryCtrl::default()), "offset past the bytes sent")?;
+        eq(s.borrow().patches, 1, "appends")?;
+        let out = eq(s.borrow().bytes.len(), 1000, "held");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: an offset read past the size is refused before any append", Box::new(move |r| {
+        let (_, ent, s) = sc(r, Some(Box::new(|s| Some(said(200, vec![("upload-offset", "999999".to_string())],
+            Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":999999}}", s.size)))))), None,
+            chunked(1000, None), SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(12)), Value::Noval, BinaryCtrl::default()), "read past the size")?;
+        let out = eq(s.borrow().patches, 0, "appends");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: an offset that does not fit a safe integer is refused, read or answered", Box::new(move |r| {
+        const HUGE: &str = "99999999999999999999";
+        let (_, ent, s) = sc(r, Some(Box::new(|s| Some(said(200, vec![("upload-offset", HUGE.to_string())],
+            Some(&format!("{{\"id\":\"s1\",\"size\":{}}}", s.size)))))), None, Value::Noval, SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(13)), Value::Noval, BinaryCtrl::default()), "read")?;
+        eq(s.borrow().patches, 0, "appends")?;
+        let (_, ent, s) = sc(r, None, Some(Box::new(|_, _, _, _| Some(said(204, vec![("upload-offset", HUGE.to_string())], None)))),
+            chunked(1000, None), SESSION_SIZE)?;
+        let e = conflicted(ent.send(bytes_src(session_content(13)), Value::Noval, BinaryCtrl::default()), "answered")?;
+        check(e.msg.contains("safe integer"), &e.msg)?;
+        let out = eq(s.borrow().patches, 1, "appends");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: a 409 is judged by the offset read after it, never by its own header", Box::new(move |r| {
+        let (_, ent, s) = sc(r, None, Some(Box::new(|_, _, _, _| Some(said(409, vec![("upload-offset", SESSION_SIZE.to_string())], None)))),
+            chunked(1000, Some(3)), SESSION_SIZE)?;
+        refused(ent.send(bytes_src(session_content(14)), Value::Noval, BinaryCtrl::default()))?;
+        let s = s.borrow();
+        eq((s.bytes.len(), s.patches, s.reads), (0, 3, 3), "held, appends, reads")
+    }));
+
+    let sc = script.clone();
+    add("H32: an append answered without the offset it reached is refused", Box::new(move |r| {
+        let (_, ent, s) = sc(r, None, Some(Box::new(|s, _, body, _| {
+            s.bytes.extend_from_slice(body);
+            Some(said(204, vec![], None))
+        })), chunked(1000, None), SESSION_SIZE)?;
+        let e = conflicted(ent.send(bytes_src(session_content(15)), Value::Noval, BinaryCtrl::default()), "no offset")?;
+        check(e.msg.contains("without the offset"), &e.msg)?;
+        let out = eq(s.borrow().patches, 1, "appends");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: an offset short of what was sent is continued from", Box::new(move |r| {
+        let tus = "tus" == r.dialect;
+        let rr = r.clone();
+        let (_, ent, s) = sc(r, None, Some(Box::new(move |s, offset, body, last| {
+            if offset != s.bytes.len() {
+                return None;
+            }
+            let taken = if body.len() <= 100 { body } else { &body[..body.len() - 100] };
+            s.bytes.extend_from_slice(taken);
+            s.complete = s.bytes.len() == s.size && (tus || last);
+            let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+            hs.extend(ietf_done(&rr, s.complete));
+            Some(said(204, hs, None))
+        })), chunked(1000, None), SESSION_SIZE)?;
+        ent.send(bytes_src(session_content(16)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        let out = eq(s.borrow().bytes == session_content(16), true, "held");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: an append the server takes no bytes of is a failure", Box::new(move |r| {
+        let rr = r.clone();
+        let (_, ent, s) = sc(r, None, Some(Box::new(move |s, _, _, _| Some(if 20 < s.patches {
+            said(410, vec![], Some("{}"))
+        } else {
+            let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+            hs.extend(ietf_done(&rr, false));
+            said(204, hs, None)
+        }))), chunked(1000, Some(3)), SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(17)), Value::Noval, BinaryCtrl::default()), "no advance")?;
+        let out = eq(s.borrow().patches, 3, "appends");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: an empty source completes the session the dialect's way", Box::new(move |r| {
+        let (_, ent, s) = sc(r, None, None, Value::Noval, 0)?;
+        check(ent.send(bytes_src(Vec::new()), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        let want: Vec<String> = if "ietf" == r.dialect { vec!["?1".to_string()] } else { vec![] };
+        eq(s.borrow().puts.clone(), want, "appends")?;
+        let out = check(s.borrow().complete, "the server does not hold the upload complete");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H32: the IETF upload ends only when the server says it is complete", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        let (_, ent, s) = sc(r, None, Some(Box::new(|s, offset, body, last| {
+            if offset != s.bytes.len() {
+                return None;
+            }
+            s.bytes.extend_from_slice(body);
+            let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+            if last {
+                hs.push(("upload-complete", "?0".to_string()));
+            }
+            Some(said(204, hs, None))
+        })), chunked(1000, None), SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()), "unconfirmed")?;
+        eq(s.borrow().reads, 2, "offset reads")?;
+
+        let (_, ent, s) = sc(r, None, Some(Box::new(|s, offset, body, last| {
+            if offset != s.bytes.len() {
+                return None;
+            }
+            s.bytes.extend_from_slice(body);
+            s.complete = last;
+            Some(if last {
+                said(200, vec![("upload-complete", "?1".to_string())], Some("{\"id\":\"s1\"}"))
+            } else {
+                said(204, vec![("upload-offset", s.bytes.len().to_string())], None)
+            })
+        })), chunked(1000, None), SESSION_SIZE)?;
+        check(ent.send(bytes_src(session_content(18)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        let out = eq(s.borrow().bytes == session_content(18), true, "held");
+        out
+    }));
+
+    let sc = script.clone();
+    add("H33: a server that rewinds after every success fails within attempts", Box::new(move |r| {
+        let rr = r.clone();
+        let (_, ent, s) = sc(r, None, Some(Box::new(move |s, offset, body, _| {
+            if 50 < s.patches {
+                return None;
+            }
+            if 0 != offset {
+                s.bytes.clear();
+                return Some(said(409, vec![("upload-offset", "0".to_string())], None));
+            }
+            s.bytes = body.to_vec();
+            let mut hs = vec![("upload-offset", s.bytes.len().to_string())];
+            hs.extend(ietf_done(&rr, false));
+            Some(said(204, hs, None))
+        })), chunked(1000, Some(3)), SESSION_SIZE)?;
+        conflicted(ent.send(bytes_src(session_content(19)), Value::Noval, BinaryCtrl::default()), "rewinds")?;
+        let patches = s.borrow().patches;
+        check(patches <= 6, &format!("appends sent: {}", patches))
+    }));
+
+    // Rust's failing callback is a panic: caught and dropped where it is
+    // called, while the panic hook still reports it.
+    let sc = script.clone();
+    add("H22: a progress callback that throws, or rejects, changes nothing in send()", Box::new(move |r| {
+        let mut kinds = vec!["bytes"];
+        if has("stream") {
+            kinds.push("stream");
+        }
+        for kind in kinds {
+            let (cl, ent, s) = sc(r, None, None, chunked(1000, None), SESSION_SIZE)?;
+            let src = if "bytes" == kind {
+                bytes_src(session_content(20))
+            } else {
+                cl.binary().stream(std::io::Cursor::new(session_content(20)), Some(SESSION_SIZE as u64), None, None)
+                    .map_err(|e| e.msg)?
+            };
+            let calls = Rc::new(std::cell::Cell::new(0));
+            let counted = calls.clone();
+            let ctrl = BinaryCtrl {
+                progress: Some(Rc::new(move |_p: &Progress| {
+                    counted.set(counted.get() + 1);
+                    panic!("caller bug");
+                })),
+                ..Default::default()
+            };
+            check(ent.send(src, Value::Noval, ctrl).map_err(|e| e.msg)?, kind)?;
+            eq(s.borrow().bytes == session_content(20), true, kind)?;
+            eq(s.borrow().reads, 1, kind)?;
+            check(0 < calls.get(), kind)?;
+        }
+        Ok(())
+    }));
+
+    let fe = first.clone();
+    add("H22: a progress callback that throws does not cut a put()'s body", Box::new(move |r| {
+        let found = slots();
+        let Some(write) = found.write.first() else { return Ok(()) };
+        if r.entity != fe {
+            return Ok(());
+        }
+        let content = vec![7u8; 70000];
+        let file = tmpdir().join("up.bin");
+        std::fs::write(&file, &content).unwrap();
+        let mut kinds = Vec::new();
+        if has("stream") {
+            kinds.push("stream");
+        }
+        if has("fs") {
+            kinds.push("path");
+        }
+        for kind in kinds {
+            let (cl, arrived) = plan_client();
+            let src = if "stream" == kind {
+                cl.binary().stream(std::io::Cursor::new(content.clone()), Some(content.len() as u64), None, None)
+            } else {
+                cl.binary().path(&file.to_string_lossy(), None, None)
+            }
+            .map_err(|e| e.msg)?;
+            let ctrl = BinaryCtrl { progress: Some(Rc::new(|_p: &Progress| panic!("caller bug"))), ..Default::default() };
+            check(handle(&cl, write).put(src, Value::Noval, ctrl).map_err(|e| e.msg)?, kind)?;
+            eq(arrived.borrow().clone(), vec![content.len()], kind)?;
+        }
+        Ok(())
+    }));
+
+    let sc = script.clone();
+    add("H35: send() lets the caller's stream go, whatever the end", Box::new(move |r| {
+        if !has("stream") {
+            return Ok(());
+        }
+        for status in [410u16, 413] {
+            let (cl, ent, _) = sc(r, None, Some(Box::new(move |_, _, _, _| Some(said(status, vec![], Some("{}"))))),
+                chunked(1000, None), SESSION_SIZE)?;
+            let (reader, gone) = watched(session_content(0));
+            let src = cl.binary().stream(reader, Some(SESSION_SIZE as u64), None, None).map_err(|e| e.msg)?;
+            refused(ent.send(src, Value::Noval, BinaryCtrl::default()))?;
+            check(gone.get(), &format!("{}: the caller's stream was kept", status))?;
+        }
+        let (cl, ent, _) = sc(r, Some(Box::new(|_| Some(said(410, vec![], Some("{}"))))), None, Value::Noval, SESSION_SIZE)?;
+        let (reader, gone) = watched(session_content(0));
+        let src = cl.binary().stream(reader, Some(SESSION_SIZE as u64), None, None).map_err(|e| e.msg)?;
+        eq(code(ent.send(src, Value::Noval, BinaryCtrl::default())).as_str(), "binary_session_expired", "code")?;
+        check(gone.get(), "the unread stream was kept")?;
+
+        let (cl, ent, s) = sc(r, None, None, chunked(1000, None), 3000)?;
+        let (reader, gone) = watched(session_content(0));
+        let src = cl.binary().stream(reader, None, None, None).map_err(|e| e.msg)?;
+        check(ent.send(src, o(vec![("size", n(3000))]), BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        eq(s.borrow().bytes.len(), 3000, "held")?;
+        check(gone.get(), "the longer stream was kept after the send")
+    }));
+
+    // A session the server dropped after its first append, and its token.
+    let dropped = {
+        let sc = script.clone();
+        move |r: &SessionRef, content: Vec<u8>|
+            -> Result<(Rc<RefCell<Script>>, RUSTCRATE::core::control::SessionToken), String> {
+            let (_, ent, s) = sc(r, None, Some(Box::new(|s, _, _, _| if 2 == s.patches { Some(said(500, vec![], Some("{}"))) } else { None })),
+                chunked(1000, Some(1)), SESSION_SIZE)?;
+            refused(ent.send(bytes_src(content), Value::Noval, BinaryCtrl::default()))?;
+            let token = RUSTCRATE::core::control::SessionToken::from_json(&ent.token().map_err(|e| e.msg)?.to_json())
+                .map_err(|e| e.msg)?;
+            Ok((s, token))
+        }
+    };
+    let dropped = Rc::new(dropped);
+
+    let (sc, dr) = (script.clone(), dropped.clone());
+    add("H36: a resumed session refuses a source of another size", Box::new(move |r| {
+        let (s, token) = dr(r, session_content(21))?;
+        eq(token.offset, 1000, "offset")?;
+        let again = session_of(&scripted_client(r, &s, None, None, Value::Noval), r);
+        let patches = s.borrow().patches;
+        let bigger = [session_content(21), session_content(21)].concat();
+        let resumed = again.resume(&token).map_err(|e| e.msg)?;
+        eq(code(resumed.send(bytes_src(bigger), Value::Noval, BinaryCtrl::default())).as_str(), "binary_resume_invalid", "bigger")?;
+        let resumed = again.resume(&token).map_err(|e| e.msg)?;
+        eq(code(resumed.send(bytes_src(session_content(21)), o(vec![("size", n(6000))]), BinaryCtrl::default())).as_str(),
+            "binary_resume_invalid", "size option")?;
+        eq(s.borrow().patches, patches, "appends")?;
+
+        let (_, ent, fresh) = sc(r, None, None, Value::Noval, SESSION_SIZE)?;
+        eq(code(ent.send(bytes_src(session_content(21)), o(vec![("size", n(6000))]), BinaryCtrl::default())).as_str(),
+            "binary_source_refused", "fresh")?;
+        let (_, ent, told) = sc(r, Some(Box::new(|s| Some(said(200,
+            vec![("upload-offset", "0".to_string()), ("upload-length", "6000".to_string())],
+            Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":0}}", s.size)))))), None, Value::Noval, SESSION_SIZE)?;
+        eq(code(ent.send(bytes_src(session_content(21)), Value::Noval, BinaryCtrl::default())).as_str(),
+            "binary_source_refused", "told")?;
+        let out = eq(fresh.borrow().patches + told.borrow().patches, 0, "appends");
+        out
+    }));
+
+    let dr = dropped.clone();
+    add("H36: a resumed session refuses a source of other content, and takes its own", Box::new(move |r| {
+        let (s, token) = dr(r, session_content(22))?;
+        eq(token.sha256.clone(), Some(sha256_of(&session_content(22)[..1000])), "digest")?;
+        let again = session_of(&scripted_client(r, &s, None, None, chunked(1000, None)), r);
+        let patches = s.borrow().patches;
+        let other = again.resume(&token).map_err(|e| e.msg)?;
+        eq(code(other.send(bytes_src(session_content(23)), Value::Noval, BinaryCtrl::default())).as_str(),
+            "binary_resume_invalid", "other content")?;
+        eq(s.borrow().patches, patches, "appends")?;
+        let resumed = again.resume(&token).map_err(|e| e.msg)?;
+        check(resumed.send(bytes_src(session_content(22)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, "the entity")?;
+        eq(s.borrow().bytes == session_content(22), true, "held")?;
+        eq(resumed.token().map_err(|e| e.msg)?.sha256, Some(sha256_of(&session_content(22))), "the whole file's digest")
+    }));
+
+    add("H39: a token naming credentials, another scheme or an unlisted origin is refused", Box::new(move |r| {
+        let token = |url: Option<&str>, offset: u64, sha: Option<&str>| RUSTCRATE::core::control::SessionToken {
+            entity: r.entity.clone(),
+            dialect: r.dialect.clone(),
+            matched: [("id".to_string(), "s1".to_string())].into_iter().collect(),
+            offset,
+            size: Some(10),
+            url: url.map(String::from),
+            sha256: sha.map(String::from),
+        };
+        let cl = client_at("http://api.test", o(vec![("hosts", Value::list(vec![Value::str("cdn.test")]))]), Value::Noval);
+        let ent = session_of(&cl, r);
+        for (what, t) in [
+            ("userinfo", token(Some("http://user:pw@api.test/upload/s1"), 0, None)),
+            ("ftp", token(Some("ftp://api.test/upload/s1"), 0, None)),
+            ("ftp listed", token(Some("ftp://cdn.test/upload/s1"), 0, None)),
+            ("javascript", token(Some("javascript:alert(1)"), 0, None)),
+            ("unlisted", token(Some("http://elsewhere.test/upload/s1"), 0, None)),
+            ("offset", token(None, 11, None)),
+            ("digest", token(None, 0, Some("not a digest"))),
+        ] {
+            eq(code(ent.resume(&t)).as_str(), "binary_resume_invalid", what)?;
+        }
+        for url in ["http://api.test/upload/s1", "https://cdn.test/upload/s1"] {
+            let resumed = ent.resume(&token(Some(url), 0, None)).map_err(|e| e.msg)?;
+            eq(resumed.token().map_err(|e| e.msg)?.url, Some(url.to_string()), url)?;
+        }
+        Ok(())
+    }));
+
+    add("H39: resume() makes the token's URL and record a secret of the client", Box::new(move |r| {
+        let cl = client_at("http://api.test", Value::Noval, Value::Noval);
+        let url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9";
+        let id = "CAPID-o9i8u7y6t5";
+        session_of(&cl, r)
+            .resume(&RUSTCRATE::core::control::SessionToken {
+                entity: r.entity.clone(),
+                dialect: r.dialect.clone(),
+                matched: [("id".to_string(), id.to_string())].into_iter().collect(),
+                url: Some(url.to_string()),
+                ..Default::default()
+            })
+            .map_err(|e| e.msg)?;
+        let seen = RUSTCRATE::utility::voxgigstruct::jsonify(
+            &cl.get_utility().clean(&cl.get_root_ctx(), &jo(vec![("url", Value::str(url)), ("id", Value::str(id))])), None);
+        check(!seen.contains("CAPSIG") && !seen.contains(id), &seen)
+    }));
+
+    let sc = script.clone();
+    add("H39: an append limit below the floor is refused; a limit of zero is none", Box::new(move |r| {
+        if "ietf" != r.dialect {
+            return Ok(());
+        }
+        for (limit, patches) in [("500", 0), ("0", 5)] {
+            let rr = r.clone();
+            let (_, ent, s) = sc(r, Some(Box::new(move |s| {
+                let mut hs = vec![("upload-offset", s.bytes.len().to_string()),
+                    ("upload-limit", format!("max-append-size={}", limit))];
+                hs.extend(ietf_done(&rr, s.complete));
+                Some(said(200, hs, Some(&format!("{{\"id\":\"s1\",\"size\":{},\"offset\":{}}}", s.size, s.bytes.len()))))
+            })), None, chunked(1000, None), SESSION_SIZE)?;
+            let sent = ent.send(bytes_src(session_content(24)), Value::Noval, BinaryCtrl::default());
+            if "500" == limit {
+                let e = conflicted(sent, "limit")?;
+                check(e.msg.contains("500"), &e.msg)?;
+            } else {
+                sent.map_err(|e| e.msg)?;
+            }
+            eq(s.borrow().patches, patches, &format!("max-append-size={}", limit))?;
+        }
+        Ok(())
+    }));
+
+    let sc = script.clone();
+    add("a chunk option of 0 takes the default chunk", Box::new(move |r| {
+        let (_, ent, s) = sc(r, None, None, chunked(0, None), SESSION_SIZE)?;
+        ent.send(bytes_src(session_content(25)), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(s.borrow().patches, 1, "appends")?;
+        let out = eq(s.borrow().bytes == session_content(25), true, "held");
+        out
+    }));
+
+    add("a source in a field the operation does not declare binary is refused, unsent", Box::new(move |r| {
+        let s = Rc::new(RefCell::new(Script::default()));
+        let cl = scripted_client(r, &s, None, None, Value::Noval);
+        let made = session_of(&cl, r).create(
+            o(vec![("size", n(5))]),
+            OpWith::sources(vec![("note".to_string(), bytes_src(b"x".to_vec()))]),
+        );
+        eq(code(made).as_str(), "binary_source_refused", "code")?;
+        let out = eq(s.borrow().size, 0, "the create was sent");
+        out
+    }));
+
+    let fe = first.clone();
+    add("a source that changes, says more than it has, or is spent is refused", Box::new(move |r| {
+        let found = slots();
+        let Some(write) = found.write.first() else { return Ok(()) };
+        if r.entity != fe {
+            return Ok(());
+        }
+        let (cl, arrived) = plan_client();
+        if has("stream") {
+            let more = cl.binary().stream(std::io::Cursor::new(vec![0u8; 4000]), Some(3000), None, None).map_err(|e| e.msg)?;
+            let e = refused(handle(&cl, write).put(more, Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_source_refused", "more")?;
+            check(e.msg.contains("more than the 3000 bytes"), &e.msg)?;
+
+            arrived.borrow_mut().clear();
+            let once = cl.binary().stream(std::io::Cursor::new(vec![0u8; 100]), Some(100), None, None).map_err(|e| e.msg)?;
+            handle(&cl, write).put(once.clone(), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(code(handle(&cl, write).put(once, Value::Noval, BinaryCtrl::default())).as_str(), "binary_source_spent", "once")?;
+            eq(arrived.borrow().clone(), vec![100], "arrived")?;
+        }
+        if has("fs") {
+            let file = tmpdir().join("grows.bin");
+            std::fs::write(&file, vec![1u8; 3000]).unwrap();
+            let named = cl.binary().path(&file.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+            f.write_all(&[2u8; 10]).unwrap();
+            drop(f);
+            let e = refused(handle(&cl, write).put(named, Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_source_refused", "changed")?;
+            check(e.msg.contains("changed size"), &e.msg)?;
+        }
+        Ok(())
+    }));
+
+    out
+}
+
+// A client whose transport reads each body as a transport would and keeps its
+// length.
+fn plan_client() -> (codec_entities::Client, Rc<RefCell<Vec<usize>>>) {
+    let cl = client_at("http://api.test", Value::Noval, Value::Noval);
+    let arrived = Rc::new(RefCell::new(Vec::new()));
+    let seen = arrived.clone();
+    let util = cl.get_root_ctx().util();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, _url, def| {
+        let at = {
+            let mut a = seen.borrow_mut();
+            a.push(usize::MAX);
+            a.len() - 1
+        };
+        let body = sent_body(ctx, def)?;
+        seen.borrow_mut()[at] = body.len();
+        Ok(json_ok())
+    });
+    (cl, arrived)
+}
+
+#[test]
+fn binary_session() {
+    let _cleanup = Cleanup;
+    let found = sessions();
+    if found.is_empty() {
+        return;
+    }
+    let net = session_listener(&found);
+    let cases = session_cases(&net, &found);
+    let mut run: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    for f in &found {
+        for (name, case) in &cases {
+            let named = name.starts_with("send() names");
+            if named == has(session_plugin(f)) {
+                continue;
+            }
+            let (f, net, case) = (f.clone(), net.clone(), case.clone());
+            run.push((format!("{} ({}): {}", f.entity, f.dialect, name), Box::new(move || {
+                {
+                    let mut s = net.state.lock().unwrap();
+                    s.fault.clear();
+                    s.patches.clear();
+                    s.reads = 0;
+                }
+                case(&f)
+            })));
+        }
+    }
+    run_block("session", run);
 }

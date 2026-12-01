@@ -191,6 +191,7 @@ main: kit: feature: binary: {
       def: kotlin: { binarySessionTus: 'feature/binary/plugin/session-tus/TusPlugin.kt' }
       def: lua: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.lua' }
       def: csharp: { 'BinarySessionTusPlugin.Instance': 'feature/binary/plugin/session-tus/TusPlugin.cs' }
+      def: rust: { 'session_tus::plugin': 'feature/binary/plugin/session_tus/mod.rs' }
     }
 
     'session-rufh': {
@@ -213,6 +214,7 @@ main: kit: feature: binary: {
       def: kotlin: { binarySessionRufh: 'feature/binary/plugin/session-rufh/RufhPlugin.kt' }
       def: lua: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.lua' }
       def: csharp: { 'BinarySessionRufhPlugin.Instance': 'feature/binary/plugin/session-rufh/RufhPlugin.cs' }
+      def: rust: { 'session_rufh::plugin': 'feature/binary/plugin/session_rufh/mod.rs' }
     }
   }
 

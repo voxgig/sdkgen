@@ -67,7 +67,10 @@ pub enum HeaderInt {
 // A numeric header, digits only: absent when missing or not all digits,
 // unfit when it does not fit the integer.
 pub fn header_integer(headers: &Value, name: &str) -> HeaderInt {
-    let text = header_value(headers, name);
+    integer_text(&header_value(headers, name))
+}
+
+pub fn integer_text(text: &str) -> HeaderInt {
     let text = text.trim();
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return HeaderInt::Absent;
@@ -446,6 +449,59 @@ pub fn register_capability(ctx: &Rc<Context>, url: &str) {
             let value = pair.split_once('=').map(|(_, v)| v).unwrap_or("");
             add(value);
             add(&percent_decode(value));
+        }
+    }
+}
+
+// A URL as its parts: what an origin check reads.
+pub struct UrlParts {
+    pub href: String,
+    pub scheme: String,
+    pub hostname: String,
+    pub host: String,
+    pub credentials: bool,
+}
+
+impl UrlParts {
+    pub fn origin(&self) -> String {
+        format!("{}://{}", self.scheme, self.host)
+    }
+}
+
+pub fn url_parts(text: &str) -> Option<UrlParts> {
+    let parsed = ureq::request("GET", text).request_url().ok()?;
+    let url = parsed.as_url();
+    let hostname = url.host_str()?.to_ascii_lowercase();
+    let host = match url.port() {
+        Some(port) => format!("{}:{}", hostname, port),
+        None => hostname.clone(),
+    };
+    Some(UrlParts {
+        href: url.to_string(),
+        scheme: url.scheme().to_string(),
+        hostname,
+        host,
+        credentials: !url.username().is_empty() || url.password().is_some(),
+    })
+}
+
+// Where a Location leads from the URL that answered with it.
+pub fn join_url(base: &str, location: &str) -> Option<String> {
+    let from = ureq::request("GET", base).request_url().ok()?;
+    from.as_url().join(location).ok().map(|u| u.to_string())
+}
+
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+pub fn register_location(ctx: &Rc<Context>, requested: &str, headers: &Value) {
+    let location = header_value(headers, "location");
+    if location.is_empty() {
+        return;
+    }
+    if let Some(to) = join_url(requested, &location) {
+        if cross_origin(requested, &to) {
+            register_capability(ctx, &to);
         }
     }
 }

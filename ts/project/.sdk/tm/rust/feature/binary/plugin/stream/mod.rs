@@ -60,6 +60,9 @@ struct Declared {
 
 impl Read for Declared {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let n = self.inner.read(buf)?;
         self.count += n as u64;
         if let Some(size) = self.size {
