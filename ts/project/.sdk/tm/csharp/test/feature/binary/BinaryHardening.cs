@@ -328,6 +328,8 @@ public partial class BinaryTest
     // Windows, nor where the runtime's status layout fails its own check.
     private static bool Identity() => Plugins.OfType<IBinaryFsPlugin>().Any(p => p.FileIdentity);
 
+    private static bool Links() => Plugins.OfType<IBinaryFsPlugin>().Any(p => p.FileLinks);
+
     // A second name for a file, where the platform makes one; .NET has no call
     // for it.
     private static bool HardLink(string path, string link)
@@ -1193,7 +1195,7 @@ public partial class BinaryTest
                     File.Delete(k.Part);
                     File.Move(k.Part + ".away", k.Part);
 
-                    if (!Identity() || !HardLink(k.Part, victim + ".hard"))
+                    if (!Links() || !HardLink(k.Part, victim + ".hard"))
                     {
                         Console.WriteLine("binary: hardening: this platform reports no link count here; the second link row is not run");
                     }
@@ -1223,20 +1225,46 @@ public partial class BinaryTest
                     var victim = Path.Combine(Tmpdir(), "victim.bin");
                     File.WriteAllText(victim, "VICTIM");
                     var swapped = false;
+                    var held = false;
                     var s = new Script((_, _, _) => Rest(5000));
-                    var err = Refused(() => HandleOf(Via(s), read).H.Save(k.File, Map(("resume", k.Token)), Progress(_ =>
+                    ProjectNameError? err = null;
+                    try
                     {
-                        if (swapped)
+                        HandleOf(Via(s), read).H.Save(k.File, Map(("resume", k.Token)), Progress(_ =>
                         {
-                            return;
-                        }
-                        swapped = true;
-                        File.Move(k.Part, k.Part + ".away");
-                        File.CreateSymbolicLink(k.Part, victim);
-                    })));
+                            if (swapped)
+                            {
+                                return;
+                            }
+                            swapped = true;
+                            // Windows renames no file a handle holds without sharing delete.
+                            try
+                            {
+                                File.Move(k.Part, k.Part + ".away");
+                            }
+                            catch (IOException)
+                            {
+                                held = true;
+                                return;
+                            }
+                            File.CreateSymbolicLink(k.Part, victim);
+                        }));
+                    }
+                    catch (Exception e) when (Unwrapped(e) is ProjectNameError sdkErr)
+                    {
+                        err = sdkErr;
+                    }
                     Check(swapped, "no progress was reported");
-                    Check("binary_resume_invalid" == err.Code, err.Code + " " + err.Message);
                     Check("VICTIM" == File.ReadAllText(victim), "the victim changed");
+                    if (held)
+                    {
+                        Console.WriteLine("binary: hardening: this platform refuses to rename a partial the save holds open; the swap while written is not run");
+                        Check(err == null, "a save whose partial could not be swapped failed: " + err?.Code + " " + err?.Message);
+                        Check(File.ReadAllBytes(k.File).SequenceEqual(full), "the destination is not the whole file");
+                        return;
+                    }
+                    Check(err != null, "expected a refusal");
+                    Check("binary_resume_invalid" == err!.Code, err.Code + " " + err.Message);
                     Check(!File.Exists(k.File), "the destination was written");
                 });
 

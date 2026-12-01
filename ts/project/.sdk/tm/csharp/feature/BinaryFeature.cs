@@ -65,6 +65,10 @@ public interface IBinaryFsPlugin
     // Whether this platform reports a file's type and identity, so that a
     // FIFO, a special file or a replaced file is told apart by them.
     bool FileIdentity { get; }
+
+    // Whether this platform reports an open file's link count and owner, so
+    // that a partial with a second name is refused.
+    bool FileLinks { get; }
 }
 
 public interface IBinaryDigestPlugin

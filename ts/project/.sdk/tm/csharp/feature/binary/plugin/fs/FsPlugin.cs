@@ -19,6 +19,8 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
 
     public bool FileIdentity => FileStat.Reads;
 
+    public bool FileLinks => FileStat.Counts;
+
     public BinarySourceBase Source(Context ctx, object? path, string? name, string? type)
     {
         return new BinaryPathSource(ctx, path, name, type);
@@ -200,6 +202,8 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
             {
                 throw Refused("its partial file is not a file of this download alone");
             }
+            // Where no link count is read, a second name is not seen: the
+            // content hash is what binds the partial there.
             if (FileStat.OwnerOf(handle.SafeFileHandle) is { } owner &&
                 (1 != owner.Links || FileStat.Euid() != owner.Uid))
             {
@@ -517,6 +521,8 @@ internal static class FileStat
 
     internal static bool Reads => !OperatingSystem.IsWindows() && Trusted.Value;
 
+    internal static bool Counts => Reads && _counts;
+
     private static Status? Call(Func<byte[], int> stat)
     {
         if (!Reads)
@@ -615,7 +621,7 @@ internal static class FileStat
     // not trusted.
     internal static Owner? OwnerOf(SafeFileHandle handle)
     {
-        return Reads && _counts ? RawOwner(handle) : null;
+        return Counts ? RawOwner(handle) : null;
     }
 
     private static Owner? RawOwner(SafeFileHandle handle)
