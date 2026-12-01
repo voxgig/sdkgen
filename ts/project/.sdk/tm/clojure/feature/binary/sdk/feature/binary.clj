@@ -12,11 +12,14 @@
   (:require [clojure.string :as str]
             [sdk.core :as core]
             [sdk.binary-source :as binary]
-            [sdk.codec.handle :as handle]
             [sdk.feature.binary.BinaryFeature :as engine]
             [voxgig.struct :as vs]))
 
 (def ^:private PROGRESS-INTERVAL 100)
+
+;; The handle codec ships only with a model that declares a slot, and the
+;; feature ships whatever the model, so the codec is found when first used.
+(defn- run-handle [c arg ctrl t] ((requiring-resolve 'sdk.codec.handle/run) c arg ctrl t))
 
 (def ^:private DIGESTS #{"sha-256" "sha-512"})
 
@@ -100,13 +103,19 @@
               (when (and (fn? progress) (or final (nil? @last) (>= (- now @last) PROGRESS-INTERVAL)))
                 (reset! last now)
                 (let [attempt (get t "attempt")]
-                  (progress {"slot" (get t "slot") "direction" (get t "direction") "count" (get t "count")
-                             "total" (get t "total") "attempt" attempt "restarted" (> attempt 1)}))))))
+                  ;; A report to the caller never changes the transfer it reports on.
+                  (try
+                    (progress {"slot" (get t "slot") "direction" (get t "direction") "count" (get t "count")
+                               "total" (get t "total") "attempt" attempt "restarted" (> attempt 1)})
+                    (catch Throwable _ nil)))))))
     t))
 
-(defn- record [fa c t]
+;; A slot's info lives on its entity's context, so it goes when the entity
+;; does; a transfer record is the call's own, marked as this feature's, and is
+;; kept by nothing here.
+(defn- record [_fa c t]
   (when-let [info (get t "info")]
-    (swap! fa update :infos assoc [(:entity c) (:slot c)] info)))
+    (core/oupd! (:_entctx (:entity c)) :binary-info assoc (:slot c) info)))
 
 (defn- finish [fa c t]
   ((get t "tick") true)
@@ -122,7 +131,7 @@
       (when (some? r) (.put t "range" r))
       (.put t "acceptWhole" (true? (get opts "acceptWhole")))
       (.put t "receive" (fn [ctx response] (engine/receive-body fa ctx response t sink mode)))
-      (handle/run c (:select c) ctrl t)
+      (run-handle c (:select c) ctrl t)
       (when-not (= "defer" mode) (finish fa c t))
       t)))
 
@@ -192,7 +201,7 @@
     (when-let [d (get opts "digest")] (.put t "reprDigest" (upload-digest fa c source d)))
     (let [arg (vs/clone (:select c))]
       (.put ^java.util.Map arg "$body" source)
-      (handle/run c arg ctrl t))
+      (run-handle c arg ctrl t))
     (when (zero? (long (get t "attempt")))
       (.put t "attempt" 1)
       (.put t "count" (or (get t "total") 0)))
@@ -211,7 +220,7 @@
   ([] (binary-feature nil))
   ([plugins]
    (let [fa (atom {:name "binary" :active false :version "0.1.0" :_options nil :client nil
-                   :options (vs/jm) :infos {}
+                   :options (vs/jm)
                    :plugins (into {} (map (fn [p] [(:name p) p]) plugins))})]
      (swap! fa assoc
             "init" (fn [ctx options] (init! fa ctx options))
@@ -219,7 +228,7 @@
                                   "stream" (:source (get (:plugins @fa) "stream"))
                                   "path" (:source (get (:plugins @fa) "fs"))
                                   nil))
-            "info" (fn [ent slot] (get (:infos @fa) [ent slot]))
+            "info" (fn [ent slot] (get (core/oget (:_entctx ent) :binary-info) slot))
             "bytes" (fn [c opts ctrl] (bytes* fa c opts ctrl))
             "stream" (fn [c opts ctrl] (stream* fa c opts ctrl))
             "pipe" (fn [c sink opts ctrl] (pipe* fa c sink opts ctrl))

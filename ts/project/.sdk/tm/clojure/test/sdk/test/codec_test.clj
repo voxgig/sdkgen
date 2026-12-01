@@ -10,10 +10,14 @@
             [sdk.config :as config]
             [sdk.client :as client]
             [sdk.binary-source :as binary]
-            [sdk.codec.handle :as handle]
             [sdk.testutil :as t])
   (:import [com.sun.net.httpserver HttpServer HttpHandler HttpExchange]
            [java.net InetSocketAddress]))
+
+;; The handle codec ships only with a model that declares a slot; this suite
+;; ships with any codec, so it finds the handle's functions when a case uses them.
+(defn- handle-bytes [& args] (apply (requiring-resolve 'sdk.codec.handle/bytes) args))
+(defn- handle-put [& args] (apply (requiring-resolve 'sdk.codec.handle/put) args))
 
 (def ^:private WRITES #{"create" "update" "patch"})
 
@@ -28,15 +32,42 @@
   (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
              point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
-             [kind side] [[:encoded "body"] [:rawsend "body"] [:rawread "response"]]
+             [kind side] [[:encoded "body"] [:rawsend "body"] [:bare "body"] [:rawread "response"]]
              :let [code (vs/getprop (vs/getprop point side) "kind")
                    action (vs/getprop (vs/getprop point "select") "$action")]
              :when (case kind
                      :encoded (and (#{"form" "multipart"} code) (WRITES opname))
-                     :rawsend (and (= "raw" code) (WRITES opname))
+                     (:rawsend :bare) (and (= "raw" code) (WRITES opname))
                      :rawread (and (= "raw" code) (= "load" opname)))]
          {:label (str ename "." opname (when action (str ":" action)) " " (name kind))
           :kind kind :entity ename :op opname :action action :point point})))
+
+;; The test feature's byte store, offline: each slot that answers bytes, each
+;; write to such a slot, and each multipart field that fills one.
+(defn- store-cases []
+  (let [pts (fn [ent opname] (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) [])))
+        bin? (fn [node] (and (= "raw" (vs/getprop node "kind")) (true? (vs/getprop node "binary"))))
+        slot (fn [point] (or (vs/getprop (vs/getprop point "select") "$action") ""))]
+    (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+               :let [reads (distinct (for [p (pts ent "load") :when (bin? (vs/getprop p "response"))] (slot p)))]
+               c (concat
+                  (when (seq reads) [{:label (str ename ": data-set refuses a binary source") :kind :refuse :entity ename}])
+                  (for [sl reads]
+                    {:label (str ename ": slot \"" sl "\" answers 404 until seeded") :kind :store-read :entity ename
+                     :action (when (not= "" sl) sl)
+                     :point (some #(when (and (bin? (vs/getprop % "response")) (= sl (slot %))) %) (pts ent "load"))})
+                  (for [opname ["create" "update" "patch"] p (pts ent opname)
+                        :when (and (bin? (vs/getprop p "body")) (some #{(slot p)} reads))]
+                    {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
+                     :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p})
+                  (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
+                        field (let [f (vs/getprop (vs/getprop p "body") "fields")] (if (vs/islist f) (vec f) []))
+                        :when (and (true? (vs/getprop field "binary")) (some #{(vs/getprop field "name")} reads))]
+                    {:label (str ename ".create: multipart field \"" (vs/getprop field "name") "\" fills its slot offline")
+                     :kind :store-parts :entity ename :op "create" :action (vs/getprop field "name") :point p
+                     :media (vs/getprop field "media")
+                     :read (some #(when (= (vs/getprop field "name") (slot %)) %) (pts ent "load"))}))]
+           c))))
 
 (defn- ens [ename sym] (requiring-resolve (symbol (str "sdk.entity." ename) sym)))
 
@@ -98,10 +129,25 @@
                :let [[k v] (str/split pair #"=" 2)]]
            [(java.net.URLDecoder/decode ^String k "ISO-8859-1") (java.net.URLDecoder/decode ^String (or v "") "ISO-8859-1")]))))
 
-(defn- run-case [{:keys [kind entity op action point]} net base]
+(defn- offline
+  ([ename point] (offline ename point nil))
+  ([ename point binary]
+   (let [ids (jmap (params point))
+         opts (vs/jm "entity" (vs/jm ename (vs/jm "p1" ids)))
+         _ (when binary (.put ^java.util.Map opts "binary" binary))
+         sdk (client/test-sdk opts nil)
+         ent ((ens ename "make") sdk nil)]
+     ((:data-set ent) (jmap (params point)))
+     ((:match-set ent) (jmap (params point)))
+     [sdk ent])))
+
+(defn- test-feature [sdk]
+  (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk)))
+
+(defn- run-case [{:keys [kind entity op action point] :as c} net base]
   (let [sdk (client/make-sdk (vs/jm "base" base))
         ent ((ens entity "make") sdk nil)
-        opfn (ens entity op)
+        opfn (when op (ens entity op))
         answer (fn [type body] (reset! (:answer net) {:type type :body body}))
         arrived (fn [] (or (last @(:arrivals net)) (t/fail! "nothing arrived")))]
     (case kind
@@ -123,7 +169,7 @@
         ((:data-set ent) (jmap (params point)))
         ((:match-set ent) (jmap (params point)))
         (if (true? (vs/getprop rb "binary"))
-          (let [got (handle/put (handle-of entity ent action)
+          (let [got (handle-put (handle-of entity ent action)
                                 (binary/bytes (content op) {:type (vs/getprop rb "media")}))]
             (t/is-true (identical? got ent) "put resolves to the entity")
             (t/is-eq (vec (:body (arrived))) (vec (content op)) "the bytes that arrived"))
@@ -132,6 +178,71 @@
             (t/is-eq (String. ^bytes (:body (arrived)) "UTF-8") text "the text that arrived")))
         (t/is-eq (get-in (arrived) [:headers "content-type"]) (vs/getprop rb "media") "content type"))
 
+      :bare
+      (let [small (client/make-sdk (vs/jm "base" base "maxBuffer" 1024))
+            ent ((ens entity "make") small nil)
+            pulled (atom 0)
+            stream (proxy [java.io.InputStream] []
+                     (read
+                       ([] (throw (UnsupportedOperationException.)))
+                       ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+                       ([b off len] (if (>= @pulled 64) -1 (do (swap! pulled inc) (min (int len) 512))))))
+            call #(opfn ent (jmap (concat (params point) (select action) [["$body" %]])) nil)]
+        ((:data-set ent) (jmap (params point)))
+        ((:match-set ent) (jmap (params point)))
+        (let [e (try (call stream) nil (catch clojure.lang.ExceptionInfo e (core/ex->sdk e)))]
+          (t/is-eq (:code e) "binary_too_large" "refused")
+          (t/is-true (str/includes? (:msg e) "binary-stream") (:msg e))
+          (t/is-true (<= @pulled 4) (str "the stream was read on to chunk " @pulled))
+          (t/is-eq @(:arrivals net) [] "nothing arrived"))
+        (answer "application/json" (bytes-of "{\"id\":\"p1\"}"))
+        (call (java.io.ByteArrayInputStream. (byte-array 1024)))
+        (t/is-eq (alength ^bytes (:body (arrived))) 1024 "sent whole"))
+
+      :refuse
+      (let [lost (vs/jm "title" "lost" "meta" (vs/jm "file" (binary/bytes (bytes-of "x"))))]
+        ((:data-set ent) (vs/jm "title" "kept"))
+        (let [e (try ((:data-set ent) lost) nil (catch clojure.lang.ExceptionInfo e (core/ex->sdk e)))]
+          (t/is-eq (:code e) "binary_source_refused" "refused")
+          (t/is-true (str/includes? (:msg e) "meta.file") (:msg e))
+          (t/is-deep ((:data-get ent)) (vs/jm "title" "kept") "the record it had")))
+
+      :store-read
+      (let [sl (or action "")
+            [_ ent] (offline entity point)
+            e (try (handle-bytes (handle-of entity ent action)) nil (catch clojure.lang.ExceptionInfo e (core/ex->sdk e)))
+            seed (bytes-of (str "seed\u0000" sl))
+            [_ seeded] (offline entity point (vs/jm entity (vs/jm "p1" (vs/jm (if (= "" sl) "$body" sl)
+                                                                                (vs/jm "data" seed "type" (vs/getprop (vs/getprop point "response") "media"))))))]
+        (t/is-eq (core/err-status e) 404 "never written")
+        (t/is-eq (vec (handle-bytes (handle-of entity seeded action))) (vec seed) "the seed"))
+
+      :store-write
+      (let [sl (or action "")
+            [sdk ent] (offline entity point)
+            bytes (content (str "offline " sl))
+            h (handle-of entity ent action)]
+        (t/is-true (identical? ent (handle-put h (binary/bytes bytes {:type (vs/getprop (vs/getprop point "body") "media")})))
+                   "put resolves to the entity")
+        (t/is-eq (vec (handle-bytes h)) (vec bytes) "read back")
+        (t/is-false (str/includes? (vs/jsonify ((:data-get ent))) "offline") "the bytes reached the record")
+        (let [store (-> ((get @(test-feature sdk) "slots")) (vs/getprop entity) (vs/getprop "p1") (vs/getprop (if (= "" sl) "$body" sl)))]
+          (t/is-eq (sort (vs/keysof store)) ["etag" "size" "type"] "slots")
+          (t/is-eq (vs/getprop store "size") (alength bytes) "size")))
+
+      :store-parts
+      (let [sdk (client/test-sdk (vs/jm "entity" (vs/jm entity (vs/jm))) nil)
+            ent ((ens entity "make") sdk nil)
+            bytes (content (str "part " action))]
+        (opfn ent (jmap (concat (params point) [[action (binary/bytes bytes {:type (:media c)})]])) nil)
+        (let [made ((:data-get ent))]
+          (t/is-false (str/includes? (vs/jsonify made) "part ") "the bytes reached the record")
+          ((:match-set ent) (jmap (for [[n _] (params (:read c))] [n (or (vs/getprop made n) (vs/getprop made "id"))])))
+          (t/is-eq (vec (handle-bytes (handle-of entity ent action))) (vec bytes) "the part read back")
+          ;; A record created where nothing was seeded is found again.
+          (let [loaded ((ens entity "load") ent (vs/jm "id" (vs/getprop made "id")) nil)]
+            (t/is-eq (vs/getprop ((:data-get loaded)) "id") (vs/getprop made "id") "load finds it"))))
+
       :rawread
       (let [rs (vs/getprop point "response")
             reqmatch (jmap (concat (params point) (select action)))]
@@ -139,7 +250,7 @@
         ((:match-set ent) (jmap (params point)))
         (if (true? (vs/getprop rs "binary"))
           (do (answer (vs/getprop rs "media") (content op))
-              (t/is-eq (vec (handle/bytes (handle-of entity ent action))) (vec (content op)) "the bytes read")
+              (t/is-eq (vec (handle-bytes (handle-of entity ent action))) (vec (content op)) "the bytes read")
               (t/is-throws #(opfn ent reqmatch nil) "binary_sink_required" "the plain op is refused"))
           (let [text (str "café " op)]
             (answer (vs/getprop rs "media") (.getBytes text "UTF-8"))
@@ -162,8 +273,10 @@
     (.start server)
     server))
 
+(declare run-origins run-limits)
+
 (defn run [rec]
-  (let [all (cases)
+  (let [all (into (cases) (store-cases))
         net {:answer (atom {}) :arrivals (atom [])}
         server (listen net)
         base (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer server)))
@@ -180,4 +293,304 @@
                      (str "codec: " (:label c))
                      #(run-case c net base)))
       (finally (.stop ^HttpServer server 0)))
-    (println (str "codec: ran " @ran " case(s), " @failed " failed"))))
+    (println (str "codec: ran " @ran " case(s), " @failed " failed"))
+    (run-origins rec)
+    (run-limits rec)))
+
+
+;; ---- other origins -------------------------------------------------------------
+;;
+;; A slot's transfer and other origins, through the client's own handle and
+;; its fetcher: the API redirects, a second origin records what reaches it. A
+;; download follows bare of every credential, an upload is refused, and the
+;; Location's query never reaches a diagnostic.
+
+(def ^:private SECRET "ORIGIN-SECRET-w2e3r4t5")
+(def ^:private CAPABILITY "CAPSIG-q1w2e3r4t5")
+
+(defn- origin-slots []
+  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+             opname ["load" "update" "patch" "create"]
+             point (let [p (vs/getpath ent (str "op." opname ".points"))] (if (vs/islist p) (vec p) []))
+             :let [rs (vs/getprop point "response") rb (vs/getprop point "body")
+                   way (cond
+                         (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))) :read
+                         (and (not= "load" opname) (= "raw" (vs/getprop rb "kind")) (true? (vs/getprop rb "binary"))) :write)]
+             :when way]
+         {:entity ename :way way :point point :action (vs/getprop (vs/getprop point "select") "$action")
+          :media (vs/getprop (if (= :read way) rs rb) "media")})))
+
+(defn- origin-listener [where net]
+  (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+    (.createContext server "/"
+                    (reify HttpHandler
+                      (handle [_ ex]
+                        (let [^HttpExchange ex ex
+                              sent (.readAllBytes (.getRequestBody ex))
+                              headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
+                              method (.getRequestMethod ex)
+                              path (.getPath (.getRequestURI ex))
+                              other @(:other net)
+                              reply (fn [status hs ^bytes body]
+                                      (doseq [[k v] hs] (.add (.getResponseHeaders ex) k v))
+                                      (.sendResponseHeaders ex status (if (zero? (alength body)) -1 (alength body)))
+                                      (when (pos? (alength body)) (with-open [out (.getResponseBody ex)] (.write out body)))
+                                      (.close ex))]
+                          (swap! (:arrivals net) conj {:where where :method method :path path :headers headers :body sent})
+                          (cond
+                            (= "other" where)
+                            (reply 200 [["Content-Type" (get headers "x-want" "application/octet-stream")]]
+                                   (bytes-of (if (= "GET" method) "FAR-BYTES" "{}")))
+                            (= "/up-landed" path) (reply 200 [["Content-Type" "application/json"]] (bytes-of "{}"))
+                            (= "/up-in" path) (reply 307 [["Location" "/up-landed"]] (byte-array 0))
+                            (= "/dl-out" path) (reply 302 [["Location" (str other "/file?sig=" CAPABILITY "&x=1")]] (byte-array 0))
+                            (= "/up-out" path) (reply 307 [["Location" (str other "/up")]] (byte-array 0))
+                            :else (reply (if (= "GET" method) 302 307) [["Location" (str other "/far?sig=" CAPABILITY)]]
+                                         (byte-array 0)))))))
+    (.start server)
+    server))
+
+(defn- origin-sdk
+  ([api] (origin-sdk api nil nil))
+  ([api want hosts]
+   (client/make-sdk (vs/jm "base" api "clean" (vs/jm "values" SECRET)
+                           "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
+                                       want (doto (.put "x-want" want)))
+                           "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm))))))
+
+(defn- fetch-ctx [sdk] (core/make-context (vs/jm) (core/client-root-ctx sdk)))
+
+(defn- fetch [ctx url fd] ((core/uget ctx :fetcher) ctx url fd))
+
+(defn- transfer-def
+  ([method direction] (transfer-def method direction nil))
+  ([method direction body]
+   (cond-> (vs/jm "method" method "headers" (vs/jm "authorization" (str "Bearer " SECRET))
+                  "transfer" (vs/jm "slot" "file" "direction" direction))
+     (some? body) (doto (.put "body" body))
+     (instance? java.io.InputStream body) (doto (.put "duplex" "half")))))
+
+(declare origins-cases)
+
+;; Without a binary slot there is nothing to send to another origin.
+(defn- run-origins [rec]
+  (when (seq (origin-slots))
+    (origins-cases rec)))
+
+(defn- origins-cases [rec]
+  (let [net {:arrivals (atom []) :other (atom nil)}
+        api (origin-listener "api" net)
+        other (origin-listener "other" net)
+        apibase (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer api)))
+        tally (atom {:refused 0 :followed 0 :leaked 0})
+        wheres (fn [] (mapv :where @(:arrivals net)))
+        bare (fn []
+               (t/is-true (some #(and (= "api" (:where %)) (str/includes? (str (get-in % [:headers "authorization"])) SECRET))
+                                @(:arrivals net)) "the API itself was not sent the credential")
+               (let [leaked (count (filter #(and (= "other" (:where %)) (str/includes? (pr-str (:headers %)) SECRET))
+                                           @(:arrivals net)))]
+                 (swap! tally update :leaked + leaked)
+                 (t/is-eq leaked 0 "a credential reached another origin")))
+        check (fn [name thunk] (reset! (:arrivals net) []) (t/run-check rec (str "binary: origins: " name) thunk))
+        refused (fn [thunk] (try (thunk) nil (catch clojure.lang.ExceptionInfo e (core/ex->sdk e))))]
+    (reset! (:other net) (str "http://localhost:" (.getPort (.getAddress ^HttpServer other))))
+    (try
+      (check "this SDK has a slot to send to another origin" #(t/is-true (seq (origin-slots)) "no binary slot was found"))
+      (doseq [{:keys [entity way point action media]} (origin-slots)]
+        (check (str entity " slot \"" (or action "") "\": "
+                    (if (= :read way) "a download follows to another origin, bare" "an upload never follows to another origin"))
+               (fn []
+                 (let [sdk (origin-sdk apibase (if (= :read way) media "application/json") nil)
+                       ent ((ens entity "make") sdk nil)
+                       h (do ((:data-set ent) (jmap (params point))) ((:match-set ent) (jmap (params point)))
+                             (handle-of entity ent action))
+                       explain (vs/jm)]
+                   (if (= :read way)
+                     (do (t/is-eq (String. ^bytes (handle-bytes h nil (vs/jm "explain" explain)) "UTF-8") "FAR-BYTES" "bytes")
+                         (t/is-eq (wheres) ["api" "other"] "arrivals")
+                         (bare)
+                         (t/is-false (str/includes? (vs/jsonify explain) CAPABILITY) "the Location reached a diagnostic")
+                         (swap! tally update :followed inc))
+                     (let [e (refused #(handle-put h (binary/bytes (bytes-of "UP") {:type media}) nil (vs/jm "explain" explain)))]
+                       (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                       (t/is-eq (wheres) ["api"] "arrivals")
+                       (t/is-true (pos? (vs/size explain)) "the explain record is empty")
+                       (t/is-false (str/includes? (str (:msg e) (vs/jsonify explain)) CAPABILITY) "the Location reached a diagnostic")
+                       (swap! tally update :refused inc)))))))
+
+      (check "a request that is not a transfer follows as before, and registers nothing"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase))
+                     [res _] (fetch ctx (str apibase "/dl-out") (vs/jm "method" "GET" "headers" (vs/jm "authorization" (str "Bearer " SECRET))))]
+                 (t/is-eq (vs/getprop res "status") 200 "followed")
+                 (t/is-eq (wheres) ["api" "other"] "arrivals")
+                 (t/is-eq (core/u-clean ctx CAPABILITY) CAPABILITY "nothing registered")
+                 (let [[res _] (fetch ctx (str apibase "/up-out")
+                                      (vs/jm "method" "PUT" "headers" (vs/jm) "body" (bytes-of "UP")))]
+                   (t/is-eq (vs/getprop res "status") 307 "a body is not sent on")))))
+
+      (check "a download takes another origin's Location as a secret"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase))
+                     [res _] (fetch ctx (str apibase "/dl-out") (transfer-def "GET" "read"))]
+                 (t/is-eq (vs/getprop res "status") 200 "followed")
+                 (t/is-eq (wheres) ["api" "other"] "arrivals")
+                 (bare)
+                 (t/is-false (str/includes? (str (core/u-clean ctx (str "at " @(:other net) "/file?sig=" CAPABILITY))) CAPABILITY)
+                             "the capability is masked"))))
+
+      (check "an upload to another origin is refused, whatever its body or direction"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase))]
+                 (doseq [fd [(transfer-def "PUT" "write" (bytes-of "UP"))
+                             (transfer-def "PUT" "write" (java.io.ByteArrayInputStream. (bytes-of "UP")))
+                             (transfer-def "PUT" "read" (bytes-of "UP"))]]
+                   (reset! (:arrivals net) [])
+                   (let [[_ e] (fetch ctx (str apibase "/up-out") fd)]
+                     (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                     (t/is-true (str/includes? (:msg e) "an upload never follows a redirect to another origin") (:msg e))
+                     (t/is-eq (wheres) ["api"] "arrivals")
+                     (swap! tally update :refused inc))))))
+
+      (check "an upload follows to a host the hosts option names, bare"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase nil ["localhost"]))
+                     [res _] (fetch ctx (str apibase "/up-out") (transfer-def "PUT" "write" (bytes-of "UP")))]
+                 (t/is-eq (vs/getprop res "status") 200 "followed")
+                 (t/is-eq (wheres) ["api" "other"] "arrivals")
+                 (t/is-eq (String. ^bytes (:body (last @(:arrivals net))) "UTF-8") "UP" "the body")
+                 (bare))))
+
+      (check "a stream is sent again on a same-origin hop only from its reopen"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase))
+                     body #(java.io.ByteArrayInputStream. (bytes-of "stream"))
+                     [_ e] (fetch ctx (str apibase "/up-in") (transfer-def "PUT" "write" (body)))]
+                 (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                 (t/is-true (str/includes? (:msg e) "cannot be sent again") (:msg e))
+                 (t/is-eq (wheres) ["api"] "one arrival")
+                 (reset! (:arrivals net) [])
+                 (let [opened (atom 0)
+                       fd (doto (transfer-def "PUT" "write" (body)) (.put "reopen" (fn [] (swap! opened inc) (body))))
+                       [res _] (fetch ctx (str apibase "/up-in") fd)]
+                   (t/is-eq (vs/getprop res "status") 200 "followed")
+                   (t/is-eq @opened 1 "reopened once")
+                   (t/is-eq (mapv :path @(:arrivals net)) ["/up-in" "/up-landed"] "arrivals")
+                   (t/is-true (every? #(= "stream" (String. ^bytes (:body %) "UTF-8")) @(:arrivals net)) "both carry the body")
+                   (t/is-true (every? #(= (str "Bearer " SECRET) (get-in % [:headers "authorization"])) @(:arrivals net))
+                              "the same origin keeps its credential")))))
+
+      (check "a download to a host the hosts option does not name is refused"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase nil ["cdn.example.com"]))
+                     [_ e] (fetch ctx (str apibase "/dl-out") (transfer-def "GET" "read"))]
+                 (t/is-eq (:code e) "binary_redirect_refused" "refused")
+                 (t/is-false (str/includes? (:msg e) CAPABILITY) "no capability")
+                 (t/is-eq (wheres) ["api"] "arrivals")
+                 (swap! tally update :refused inc))))
+
+      (check "the hop rule"
+             (fn []
+               (let [ctx (fetch-ctx (origin-sdk apibase))
+                     listed (fetch-ctx (origin-sdk apibase nil ["plain.example"]))
+                     read (vs/jm "direction" "read")
+                     write (vs/jm "direction" "write")
+                     hop (fn [t from to] (core/transfer-hop-refusal (if (str/includes? to "plain") listed ctx) t (vs/jm) from to))
+                     has (fn [v frag] (and (string? v) (str/includes? v frag)))]
+                 (t/is-nil (hop read "https://a.example/x" "https://b.example/y") "https other origin")
+                 (t/is-true (has (hop read "https://a.example/x" "http://b.example/y") "https for http") "https->http")
+                 (t/is-true (has (hop read "https://a.example/x" "http://a.example/y") "https for http") "https->http same host")
+                 (t/is-true (has (hop read "https://127.0.0.1/x" "http://localhost/y") "https for http") "loopback https->http")
+                 (t/is-true (has (hop read "http://a.example/x" "http://b.example/y") "only over https") "http other")
+                 (t/is-true (has (hop read "http://a.example/x" "ftp://b.example/y") "leaves http") "ftp")
+                 (t/is-nil (hop read "http://127.0.0.1:1/x" "http://localhost:2/y") "loopback http")
+                 (t/is-nil (hop read "http://a.example/x" "http://plain.example/y") "listed http")
+                 (t/is-true (has (hop read "https://a.example/x" "http://plain.example/y") "https for http") "listed from https")
+                 (t/is-true (has (hop write "https://a.example/x" "https://b.example/y") "an upload never follows") "upload"))))
+      (finally
+        (.stop ^HttpServer api 0)
+        (.stop ^HttpServer other 0)
+        (let [{:keys [refused followed leaked]} @tally]
+          (println (str "binary: origins refused " refused " redirect(s), followed " followed ", leaked " leaked
+                        " credential(s)")))))))
+
+;; ---- connect and idle limits ---------------------------------------------------
+;;
+;; A file transfer's limits, at the client's own fetcher against a listener
+;; that stalls each way. A record request keeps its own behaviour.
+
+(defn- limits-listener []
+  (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+        pool (java.util.concurrent.Executors/newCachedThreadPool)
+        forever #(Thread/sleep 600000)]
+    (.setExecutor server pool)
+    (.createContext server "/"
+                    (reify HttpHandler
+                      (handle [_ ex]
+                        (let [^HttpExchange ex ex
+                              path (.getPath (.getRequestURI ex))
+                              head (fn [n] (.add (.getResponseHeaders ex) "Content-Type" "application/octet-stream")
+                                     (.sendResponseHeaders ex 200 n)
+                                     (.getResponseBody ex))]
+                          (try
+                            (case path
+                              "/silent" (forever)
+                              "/stall-upload" (forever)
+                              "/stall-headers" (do (.flush (head 10)) (forever))
+                              "/stall-body" (let [out (head 10)] (.flush out) (Thread/sleep 100) (.write out (bytes-of "abc")) (.flush out) (forever))
+                              "/trickle" (with-open [out (head 8)]
+                                           (dotimes [_ 8] (Thread/sleep 25) (.write out (bytes-of "x")) (.flush out))))
+                            (catch InterruptedException _ nil)
+                            (catch java.io.IOException _ nil))))))
+    (.start server)
+    [server pool]))
+
+(defn- limits-sdk [base limits]
+  (client/make-sdk (vs/jm "base" base "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))))))
+
+(defn- run-limits [rec]
+  (let [[server ^java.util.concurrent.ExecutorService pool] (limits-listener)
+        base (str "http://127.0.0.1:" (.getPort (.getAddress ^HttpServer server)))
+        get-transfer (fn [path limits]
+                       (fetch (fetch-ctx (limits-sdk base limits)) (str base path)
+                              (vs/jm "method" "GET" "headers" (vs/jm) "transfer" (vs/jm "slot" "file" "direction" "read"))))
+        timed-out (fn [e kind ms]
+                    (t/is-eq (:code e) "timeout" "code")
+                    (t/is-eq (:timeout e) {"kind" kind "ms" ms} "kind")
+                    (t/is-eq (:msg e) (if (= "connect" kind)
+                                        (str "File transfer did not start within its connect timeout of " ms "ms")
+                                        (str "File transfer moved no byte within its idle timeout of " ms "ms")) "message"))
+        check (fn [name thunk] (t/run-check rec (str "binary: limits: " name) thunk))]
+    (try
+      (check "a download that never starts fails its connect limit"
+             #(timed-out (second (get-transfer "/silent" {"connect" 60})) "connect" 60))
+      (check "a download whose body stalls fails its idle limit as the body is read"
+             (fn []
+               (doseq [path ["/stall-headers" "/stall-body"]]
+                 (let [[res _] (get-transfer path {"idle" 60})
+                       e (try (.readAllBytes ^java.io.InputStream (vs/getprop res "stream")) nil
+                              (catch clojure.lang.ExceptionInfo e (core/ex->sdk e)))]
+                   (t/is-eq (vs/getprop res "status") 200 "the headers arrive")
+                   (timed-out e "idle" 60)))))
+      (check "an upload the server never reads fails its idle limit, and is not drained"
+             (fn []
+               (let [endless (proxy [java.io.InputStream] []
+                               (read ([] 120) ([b] (alength ^bytes b)) ([b off len] (int len))))
+                     started (System/currentTimeMillis)
+                     [_ e] (fetch (fetch-ctx (limits-sdk base {"idle" 100})) (str base "/stall-upload")
+                                  (vs/jm "method" "PUT" "headers" (vs/jm) "body" endless "duplex" "half"
+                                         "transfer" (vs/jm "slot" "file" "direction" "write")))]
+                 (timed-out e "idle" 100)
+                 (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at once"))))
+      (check "a download that trickles within its idle limit arrives whole"
+             (fn []
+               (let [[res _] (get-transfer "/trickle" {"idle" 80})]
+                 (t/is-eq (String. (.readAllBytes ^java.io.InputStream (vs/getprop res "stream")) "UTF-8") "xxxxxxxx" "body"))))
+      (check "a record request is not held to a transfer's limits"
+             (fn []
+               (let [[res _] (fetch (fetch-ctx (limits-sdk base {"connect" 1 "idle" 1})) (str base "/trickle")
+                                    (vs/jm "method" "GET" "headers" (vs/jm)))]
+                 (t/is-eq (String. ^bytes ((vs/getprop res "bytes")) "UTF-8") "xxxxxxxx" "body"))))
+      (finally
+        (.stop ^HttpServer server 0)
+        (.shutdownNow pool)))))

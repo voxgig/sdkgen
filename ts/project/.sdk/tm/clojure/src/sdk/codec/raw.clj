@@ -5,12 +5,7 @@
             [clojure.string :as str]
             [sdk.core :as core]))
 
-(def ^:private DEFAULT-MAX 16777216)
-
-(defn max-buffer [ctx]
-  (long (or (some #(when (and (number? %) (<= 0 %)) %)
-                  [(vs/getprop (core/oget ctx :options) "maxBuffer") (vs/getprop (core/optspec) "maxBuffer")])
-            DEFAULT-MAX)))
+(defn max-buffer [ctx] (core/buffer-max ctx))
 
 (defn- too-large [ctx code max declared]
   (core/ctx-error ctx code (str "response: body " (if (nil? declared) "is longer than"

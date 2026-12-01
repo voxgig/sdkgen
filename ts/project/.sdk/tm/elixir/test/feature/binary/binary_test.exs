@@ -62,6 +62,15 @@ defmodule ProjectName.BinaryFeatureTest do
 
   @plugins @found.plugins
 
+  # Whether the temporary directory holds a 255-byte name at all.
+  @long_names (fn ->
+                 dir = Path.join(System.tmp_dir!(), "binary-names-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+                 File.mkdir_p!(dir)
+                 held = File.write(Path.join(dir, String.duplicate("n", 255)), "") == :ok
+                 File.rm_rf!(dir)
+                 held
+               end).()
+
   @read_cases [
                 "bytes reads the whole file, verified",
                 "bytes reads a range start length",
@@ -78,7 +87,8 @@ defmodule ProjectName.BinaryFeatureTest do
                 "a SHA-512 Content-Digest is verified",
                 "requireDigest refuses a file with no digest",
                 "read false refuses before any request",
-                "progress reports the count, and once at the end"
+                "progress reports the count, and once at the end",
+                "a progress callback that raises, throws or exits is ignored"
               ] ++
                 if("stream" in @plugins,
                   do: ["stream yields the file a chunk at a time", "stream fails on its last read when bytes are missing",
@@ -88,6 +98,7 @@ defmodule ProjectName.BinaryFeatureTest do
                   do: ["save writes the file whole, owner-only, and never over one", "save never writes through a link",
                     "a failed save leaves no partial file", "an undeclared length past maxBytes fails, and leaves no partial file",
                     "a cancelled save leaves no partial file"] ++
+                    if(@long_names, do: ["a destination name of 255 bytes is saved, and leaves no partial"], else: []) ++
                     Enum.map(["../../etc/passwd", "/abs/x.wav", "C:\\dir\\y.wav", "CON.wav", "a\x01b\r\n.wav", ".."],
                       &("save_into makes the name " <> inspect(&1) <> " safe")),
                   else: ["save and save_into name the fs plugin"])
@@ -100,16 +111,25 @@ defmodule ProjectName.BinaryFeatureTest do
                ] ++
                  if("digest" in @plugins, do: ["put sends a digest of the content"], else: []) ++
                  if("fs" in @plugins,
-                   do: ["put streams a file named in code", "a failed upload of a file carries neither its bytes nor its path"],
+                   do: ["put streams a file named in code", "a failed upload of a file carries neither its bytes nor its path",
+                     "a file is sent again from its reopen"],
                    else: ["Binary.path names the fs plugin"]) ++
                  if("stream" in @plugins,
-                   do: ["put streams a source once, and refuses it spent"],
+                   do: ["put streams a source once, and refuses it spent", "a stream reaches the transport as a write, with no reopen",
+                     "a source that breaks mid-send fails the put with its own error", "a stream moves past maxBuffer"],
                    else: ["Binary.stream names the stream plugin"])
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
            (for s <- @found.write, c <- @write_cases, do: {:write, c, s}) ++
            (for s <- @found.multipart, "fs" in @plugins or "stream" in @plugins,
               do: {:multipart, "a multipart body streams its file part", s})
+
+  # An SDK built with every feature need not declare a binary slot: its tests
+  # skip, and the binary lane, which requires the counted line, still fails.
+  if @found.read == [] and @found.write == [] and @found.multipart == [] do
+    @moduletag skip: "this SDK declares no binary slot"
+    IO.puts("binary: skipped, this SDK declares no binary slot")
+  end
 
   setup_all do
     {:ok, net} = Agent.start(fn -> %{fault: nil, name: "take.bin", arrivals: [], ran: 0, passed: 0} end)
@@ -129,6 +149,11 @@ defmodule ProjectName.BinaryFeatureTest do
 
   test "this SDK has a binary slot to drive" do
     assert @cases != [], "no binary slot was found"
+  end
+
+  if "fs" in @plugins and not @long_names do
+    @tag skip: "the temporary directory holds no 255-byte name"
+    test "a destination name of 255 bytes is saved, and leaves no partial", do: :ok
   end
 
   for {kind, name, slot} <- @cases do
@@ -330,6 +355,22 @@ defmodule ProjectName.BinaryFeatureTest do
              "total" => @size, "attempt" => 1, "restarted" => false}
   end
 
+  defp run(:read, "a progress callback that raises, throws or exits is ignored", slot, _net, base) do
+    {_, _, h} = handle(client(base), slot)
+
+    for fail <- [fn _ -> raise "the callback broke" end, fn _ -> throw(:the_callback) end, fn _ -> exit(:the_callback) end] do
+      assert BinaryHandle.bytes(h, nil, progress: fail) == file(slot.url)
+
+      if has("fs") do
+        dir = tmpdir()
+        path = Path.join(dir, "x.bin")
+        BinaryHandle.save(h, path, nil, progress: fail)
+        assert File.read!(path) == file(slot.url)
+        assert File.ls!(dir) == ["x.bin"]
+      end
+    end
+  end
+
   defp run(:read, "stream yields the file a chunk at a time", slot, _net, base) do
     {_, _, h} = handle(client(base), slot)
     reader = BinaryHandle.stream(h)
@@ -406,6 +447,19 @@ defmodule ProjectName.BinaryFeatureTest do
     {_, _, h} = handle(client(base, [{"maxBytes", 100}]), slot)
     assert refused(fn -> BinaryHandle.save(h, Path.join(dir, "x.bin")) end).code == "binary_too_large"
     assert File.ls!(dir) == []
+  end
+
+  defp run(:read, "a destination name of 255 bytes is saved, and leaves no partial", slot, _net, base) do
+    {_, _, h} = handle(client(base), slot)
+
+    for name <- [String.duplicate("a", 251) <> ".bin", String.duplicate("\u20ac", 85)] do
+      dir = tmpdir()
+      assert byte_size(name) == 255
+      BinaryHandle.save(h, Path.join(dir, name))
+      assert File.read!(Path.join(dir, name)) == file(slot.url)
+      # Listed by count: a runtime whose file names are latin1 lists the name re-encoded.
+      assert length(File.ls!(dir)) == 1
+    end
   end
 
   defp run(:read, "a cancelled save leaves no partial file", slot, net, base) do
@@ -557,6 +611,65 @@ defmodule ProjectName.BinaryFeatureTest do
     BinaryHandle.put(h, src)
     assert hd(arrivals(net)).body == content
     assert refused(fn -> BinaryHandle.put(h, src) end).code == "binary_source_spent"
+  end
+
+  defp write("a stream reaches the transport as a write, with no reopen", slot, _net, base, content) do
+    {:ok, seen} = Agent.start_link(fn -> nil end)
+
+    fetch = fn _url, fetchdef ->
+      Agent.update(seen, fn _ -> {S.getprop(fetchdef, "transfer"), S.getprop(fetchdef, "reopen")} end)
+      Enum.to_list(S.getprop(fetchdef, "body"))
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> S.jm(["id", "p1"]) end]), nil}
+    end
+
+    sdk = client(base, [], [{"system", jmap([{"fetch", fetch}])}])
+    {_, _, h} = handle(sdk, slot)
+    BinaryHandle.put(h, Binary.stream(sdk, [content]))
+    {transfer, reopen} = Agent.get(seen, & &1)
+    assert S.getprop(transfer, "direction") == "write"
+    assert S.getprop(transfer, "slot") == slot.slot
+    assert reopen == nil
+  end
+
+  defp write("a file is sent again from its reopen", slot, _net, base, content) do
+    path = Path.join(tmpdir(), "again.bin")
+    File.write!(path, content)
+    {:ok, seen} = Agent.start_link(fn -> nil end)
+
+    fetch = fn _url, fetchdef ->
+      Enum.to_list(S.getprop(fetchdef, "body"))
+      reopen = S.getprop(fetchdef, "reopen")
+      Agent.update(seen, fn _ -> if is_function(reopen, 0), do: IO.iodata_to_binary(Enum.to_list(reopen.())) end)
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> S.jm(["id", "p1"]) end]), nil}
+    end
+
+    sdk = client(base, [], [{"system", jmap([{"fetch", fetch}])}])
+    {_, _, h} = handle(sdk, slot)
+    BinaryHandle.put(h, Binary.path(sdk, path))
+    assert Agent.get(seen, & &1) == content
+  end
+
+  defp write("a source that breaks mid-send fails the put with its own error", slot, _net, base, _content) do
+    sdk = client(base, [{"idle", 5000}, {"connect", 5000}])
+    {_, _, h} = handle(sdk, slot)
+
+    broken =
+      Stream.map([1, 2], fn
+        1 -> :binary.copy("x", 65536)
+        2 -> raise "the source broke mid-send"
+      end)
+
+    err = refused(fn -> BinaryHandle.put(h, Binary.stream(sdk, broken)) end)
+    assert err.msg =~ "the source broke mid-send", err.msg
+  end
+
+  defp write("a stream moves past maxBuffer", slot, net, base, _content) do
+    sdk = client(base, [], [{"maxBuffer", 1024}])
+    {_, _, h} = handle(sdk, slot)
+    BinaryHandle.put(h, Binary.stream(sdk, Stream.map(1..64, fn _ -> :binary.copy(<<7>>, 512) end)))
+    assert byte_size(hd(arrivals(net)).body) == 32768
   end
 
   defp write("Binary.stream names the stream plugin", _slot, _net, base, _content) do
@@ -723,6 +836,237 @@ defmodule ProjectName.BinaryFeatureTest do
           {:ok, data} -> read_chunked(buf <> data, sock, out)
           _ -> out
         end
+    end
+  end
+end
+
+# The binary feature against the test feature's byte store, offline: each
+# slot that answers bytes is seeded, and each write to such a slot is read
+# back. No listener.
+defmodule ProjectName.BinaryStoreTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, BinaryHandle}
+
+  @found (fn ->
+            alias ProjectName.Helpers, as: H
+            ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
+            sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
+            bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
+
+            slots =
+              for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+                  opname <- ["load", "update", "patch", "create"],
+                  {_, point} <- ents.(S.getpath(ent, "op." <> opname <> ".points")),
+                  way <- [cond do
+                    opname == "load" and bin?.(S.getprop(point, "response")) -> :read
+                    opname != "load" and bin?.(S.getprop(point, "body")) -> :write
+                    true -> nil
+                  end],
+                  way != nil do
+                action = S.getprop(S.getprop(point, "select"), "$action")
+
+                %{entity: ename, way: way, action: action, slot: action || "",
+                  params: for({_, p} <- ents.(S.getprop(point, "parts")), m <- [Regex.run(~r/^\{(.+)\}$/, to_string(p))],
+                    m != nil, do: Enum.at(m, 1)),
+                  media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media")}
+              end
+
+            reads = Enum.filter(slots, &(&1.way == :read))
+            readable = fn s -> Enum.find(reads, &(&1.entity == s.entity and &1.slot == s.slot)) end
+
+            writes =
+              slots
+              |> Enum.filter(&(&1.way == :write and readable.(&1) != nil))
+              |> Enum.uniq_by(&{&1.entity, &1.slot})
+              |> Enum.map(&Map.put(&1, :read, readable.(&1)))
+
+            plugins =
+              if function_exported?(ProjectName.Config, :feature_plugins, 1),
+                do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
+                else: []
+
+            %{reads: reads, writes: writes, plugins: plugins}
+          end).()
+
+  @plugins @found.plugins
+
+  @cases (for s <- @found.reads,
+              c <- ["bytes reads the seed", "bytes reads a range", "bytes is conditional",
+                    "a seeded digest that does not match", "a seed with no type is answered as the declared type"] ++
+                     if("stream" in @plugins, do: ["stream and pipe read the seed"], else: []) ++
+                     if("fs" in @plugins, do: ["save writes the seed"], else: []),
+              do: {c, s}) ++
+           (for s <- @found.writes,
+                c <- ["put is conditional, and read back"] ++
+                       if("digest" in @plugins, do: ["put with a digest is accepted"], else: []) ++
+                       if("stream" in @plugins, do: ["put of a stream is read back whole"], else: []),
+                do: {c, s})
+
+  if @found.reads == [] and @found.writes == [] do
+    @moduletag skip: "this SDK declares no binary slot"
+  end
+
+  setup_all do
+    {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0} end)
+
+    on_exit(fn ->
+      %{ran: ran, passed: passed} = Agent.get(tally, & &1)
+      IO.puts("binary: store ran #{ran} case(s), #{ran - passed} failed")
+      Agent.stop(tally)
+    end)
+
+    %{tally: tally}
+  end
+
+  test "this SDK has a slot to seed" do
+    assert @found.reads != [], "no slot answers bytes"
+  end
+
+  for {name, slot} <- @cases do
+    test "#{slot.entity}:#{slot.slot}: #{name}", %{tally: tally} do
+      Agent.update(tally, &%{&1 | ran: &1.ran + 1})
+      run(unquote(name), unquote(Macro.escape(slot)))
+      Agent.update(tally, &%{&1 | passed: &1.passed + 1})
+    end
+  end
+
+  test "a slot's info lives on its entity, and the feature keeps nothing per transfer" do
+    if (slot = List.first(@found.reads)) != nil do
+      {client, ent, _, h} = offline(slot)
+      f = S.getprop(client, "_binary")
+      before = S.keysof(f)
+      BinaryHandle.bytes(h)
+      {_, ent2, _, h2} = offline(slot, client)
+      BinaryHandle.bytes(h2)
+      :erlang.garbage_collect()
+      assert BinaryHandle.info(h)["size"] == 1000
+      assert BinaryHandle.info(h2)["size"] == 1000
+      assert S.keysof(f) == before
+      assert S.getprop(ent, "_binary_info") != nil and S.getprop(ent2, "_binary_info") != nil
+    end
+  end
+
+  # ---- cases ------------------------------------------------------------------
+
+  defp run("bytes reads the seed", slot) do
+    {_, _, _, h} = offline(slot)
+    assert BinaryHandle.bytes(h) == seed(slot)
+    info = BinaryHandle.info(h)
+    assert info["size"] == 1000
+    assert byte_size(info["etag"]) == 34
+    assert info["digest"]["verified"] == ("digest" in @plugins)
+  end
+
+  defp run("bytes reads a range", slot) do
+    {_, _, _, h} = offline(slot)
+    assert BinaryHandle.bytes(h, range: [start: 10, length: 5]) == binary_part(seed(slot), 10, 5)
+    assert BinaryHandle.info(h)["range"] == %{"start" => 10, "end" => 14, "total" => 1000}
+    assert BinaryHandle.bytes(h, range: [last: 4]) == binary_part(seed(slot), 996, 4)
+  end
+
+  defp run("bytes is conditional", slot) do
+    {_, _, _, h} = offline(slot)
+    BinaryHandle.bytes(h)
+    etag = BinaryHandle.info(h)["etag"]
+    assert BinaryHandle.bytes(h, ifMatch: etag) == seed(slot)
+    assert ProjectName.Error.status(refused(fn -> BinaryHandle.bytes(h, ifMatch: "\"other\"") end)) == 412
+  end
+
+  defp run("a seeded digest that does not match", slot) do
+    wrong = "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, "not the content")) <> ":"
+    {_, _, _, h} = offline(slot, nil, wrong)
+
+    if "digest" in @plugins do
+      assert refused(fn -> BinaryHandle.bytes(h) end).code == "binary_digest_mismatch"
+    else
+      assert BinaryHandle.bytes(h) == seed(slot)
+      assert BinaryHandle.info(h)["digest"]["verified"] == false
+    end
+  end
+
+  defp run("a seed with no type is answered as the declared type", slot) do
+    {_, _, _, h} = offline(slot, nil, nil, false)
+    assert BinaryHandle.bytes(h) == seed(slot)
+    assert BinaryHandle.info(h)["type"] == slot.media
+  end
+
+  defp run("stream and pipe read the seed", slot) do
+    {_, _, _, h} = offline(slot)
+    assert IO.iodata_to_binary(Enum.to_list(BinaryHandle.stream(h))) == seed(slot)
+    {:ok, got} = Agent.start_link(fn -> [] end)
+    BinaryHandle.pipe(h, fn chunk -> Agent.update(got, &[&1, chunk]) end)
+    assert IO.iodata_to_binary(Agent.get(got, & &1)) == seed(slot)
+  end
+
+  defp run("save writes the seed", slot) do
+    {_, ent, _, h} = offline(slot)
+    dir = Path.join(System.tmp_dir!(), "binary-store-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "seed.bin")
+    assert BinaryHandle.save(h, path) == ent
+    assert File.read!(path) == seed(slot)
+    File.rm_rf!(dir)
+  end
+
+  defp run("put is conditional, and read back", slot) do
+    {_, _, _, h} = offline(slot.read)
+    BinaryHandle.bytes(h)
+    etag = BinaryHandle.info(h)["etag"]
+    content = "put " <> slot.slot <> <<0, 255>>
+    assert ProjectName.Error.status(refused(fn -> BinaryHandle.put(h, Binary.bytes(content), ifMatch: "\"other\"") end)) == 412
+    assert ProjectName.Error.status(refused(fn -> BinaryHandle.put(h, Binary.bytes(content), ifNoneMatch: "*") end)) == 412
+    BinaryHandle.put(h, Binary.bytes(content, type: slot.media), ifMatch: etag)
+    assert BinaryHandle.bytes(h) == content
+    assert BinaryHandle.info(h)["etag"] != etag
+  end
+
+  defp run("put with a digest is accepted", slot) do
+    {_, _, _, h} = offline(slot.read)
+    content = "digest " <> slot.slot
+    BinaryHandle.put(h, Binary.bytes(content, type: slot.media), digest: "sha-256")
+    assert BinaryHandle.bytes(h) == content
+  end
+
+  defp run("put of a stream is read back whole", slot) do
+    {client, _, _, h} = offline(slot.read)
+    BinaryHandle.put(h, Binary.stream(client, Stream.map(["two ", "chunks"], & &1), type: slot.media))
+    assert BinaryHandle.bytes(h) == "two chunks"
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp seed(slot), do: for(i <- 0..999, into: <<>>, do: <<rem(i * 13 + byte_size(slot.slot), 256)>>)
+
+  # A test-mode client with the binary feature on, holding record p1 and the
+  # slot's seed; another entity on the same client when one is given.
+  defp offline(slot, client \\ nil, digest \\ nil, typed \\ true) do
+    ids = Map.new(slot.params, &{&1, "p1"})
+    content = if typed, do: %{"data" => seed(slot), "type" => slot.media}, else: %{"data" => seed(slot)}
+    content = if digest, do: Map.put(content, "digest", digest), else: content
+    key = if slot.slot == "", do: "$body", else: slot.slot
+
+    client =
+      client ||
+        ProjectName.test(
+          ProjectName.Helpers.deep(%{"entity" => %{slot.entity => %{"p1" => ids}},
+            "binary" => %{slot.entity => %{"p1" => %{key => content}}}}),
+          S.jm(["feature", S.jm(["binary", S.jm(["active", true])])]))
+
+    ent = apply(ProjectName, String.to_atom(slot.entity), [client, nil])
+    mod = S.getprop(ent, "_module")
+    mod.data_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
+    mod.match_set(ent, S.jm(Enum.flat_map(ids, fn {k, v} -> [k, v] end)))
+    {client, ent, mod, if(slot.action == nil, do: mod.binary(ent), else: mod.binary(ent, slot.action))}
+  end
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
     end
   end
 end

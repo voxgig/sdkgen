@@ -73,7 +73,16 @@ defmodule ProjectName.EntityBase do
     apply(module, :new, [client, opts])
   end
 
+  # A record never holds a binary source: refused, and the record kept.
   def data_set(ent, args) do
+    stray = ProjectName.Binary.source_in(args)
+
+    if stray != nil do
+      raise ProjectName.Context.make_error(S.getprop(ent, "_entctx"), "binary_source_refused",
+        "A binary source was passed to data_set() in \"" <> stray <> "\": a record never holds one. " <>
+          "Send it with the operation that declares the field, or with binary(entity, slot) |> put().")
+    end
+
     if args != nil do
       S.setprop(ent, "_data", S.clone(args))
       Utility.feature_hook(S.getprop(ent, "_entctx"), "SetData")

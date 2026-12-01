@@ -1282,6 +1282,31 @@
             (.put ^java.util.Map headers "content-type" (get encoded "type")))
           (get encoded "body")))))
 
+;; A caller's bare stream as the body is read into memory before the first
+;; attempt, so a retry sends the same bytes; past maxBuffer the read stops
+;; there and the call fails before any request.
+;; The maxBuffer option, read by one rule for every bound it sets.
+(defn buffer-max [ctx]
+  (long (or (some #(when (and (number? %) (<= 0 %)) %)
+                  [(vs/getprop (oget ctx :options) "maxBuffer") (vs/getprop (optspec) "maxBuffer")])
+            16777216)))
+
+(defn- read-within [ctx ^java.io.InputStream in]
+  (let [max (buffer-max ctx)
+        out (java.io.ByteArrayOutputStream.)
+        buf (byte-array 65536)]
+    (loop []
+      (let [n (.read in buf)]
+        (cond
+          (neg? n) (.toByteArray out)
+          (> (+ (.size out) n) max)
+          (do (try (.close in) (catch Throwable _ nil))
+              (ctx-error ctx "binary_too_large"
+                         (str "A stream given as the body is read into memory before it is sent, and this one is "
+                              "longer than maxBuffer (" max " bytes): send it as (sdk.client/binary-stream client "
+                              "stream), which the binary feature streams.")))
+          :else (do (.write out buf 0 n) (recur)))))))
+
 (defn u-prepare-body [ctx]
   (if (not= "data" (op-input (oget ctx :op)))
     (match-body ctx)
@@ -1293,7 +1318,7 @@
                          (cond
                            (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary_source.BinarySource raw)
                            (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary_source.BinarySource raw))
-                           (instance? java.io.InputStream raw) (.readAllBytes ^java.io.InputStream raw)
+                           (instance? java.io.InputStream raw) (read-within ctx raw)
                            :else raw))
         (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
         :else (ucall ctx :transform-request)))))
@@ -2200,6 +2225,215 @@
         opts))))
 
 ;; ---------------------------------------------------------------------------
+;; File transfers: what a request that moves a slot's bytes is held to beyond
+;; a record request: the redirect rule for other origins, connect and idle
+;; limits, a resend only from a reopen, and the bytes moved.
+;; ---------------------------------------------------------------------------
+
+(def ^:private TRANSFER-CONNECT 10000)
+(def ^:private TRANSFER-IDLE 30000)
+(def ^:private LOOPBACK #{"127.0.0.1" "[::1]" "localhost"})
+(def ^:private IDEMPOTENT #{"GET" "HEAD" "OPTIONS" "PUT" "DELETE" "TRACE"})
+
+(defn- deref-of [x] (if (instance? clojure.lang.IDeref x) @x x))
+
+(defn- ctx-options [ctx]
+  (let [client (when (instance? clojure.lang.IDeref ctx) (oget ctx :client))]
+    (deref-of (:options client))))
+
+;; The transfer record a request carries: the fetch definition's mark, else
+;; the call's own.
+(defn transfer-of
+  ([ctx] (transfer-of ctx nil))
+  ([ctx fetchdef]
+   (let [c (when (instance? clojure.lang.IDeref ctx) ctx)]
+     (some #(when (instance? java.util.Map %) %)
+           [(vs/getprop fetchdef "transfer") (when c (oget c :transfer))
+            (when c (some-> (oget c :ctrl) deref-of :transfer))]))))
+
+(defn- transfer-limit [v d] (if (and (integer? v) (<= 0 v 9007199254740991)) (long v) d))
+
+;; Zero switches a limit off.
+(defn transfer-limits [ctx]
+  (let [o (vs/getpath (ctx-options ctx) "feature.binary")]
+    {:connect (transfer-limit (vs/getprop o "connect") TRANSFER-CONNECT)
+     :idle (transfer-limit (vs/getprop o "idle") TRANSFER-IDLE)}))
+
+(defn transfer-hosts [ctx]
+  (let [l (vs/getpath (ctx-options ctx) "feature.binary.hosts")]
+    (if (vs/islist l)
+      (vec (for [h l :when (and (string? h) (not= "" h))] (str/lower-case (str/trim h))))
+      [])))
+
+(defn transfer-streamed? [fetchdef]
+  (and (some? (vs/getprop fetchdef "body")) (= "half" (vs/getprop fetchdef "duplex"))))
+
+(defn- transfer-upload? [transfer fetchdef]
+  (or (= "write" (vs/getprop transfer "direction")) (some? (vs/getprop fetchdef "body"))))
+
+;; A method whose request may be sent again with the same effect, or one the
+;; idempotency feature keyed.
+(defn transfer-idempotent? [ctx fetchdef]
+  (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))
+        key (vs/getpath (ctx-options ctx) "feature.idempotency.header")
+        key (str/lower-case (if (and (string? key) (not= "" key)) key "idempotency-key"))]
+    (boolean (or (contains? IDEMPOTENT method)
+                 (some #(= key (str/lower-case (str (vs/getprop % 0))))
+                       (or (vs/items (vs/getprop fetchdef "headers")) []))))))
+
+(defn- byte-count [v]
+  (cond
+    (bytes? v) (alength ^bytes v)
+    (string? v) (alength (.getBytes ^String v "UTF-8"))
+    (binary/plan? v) (or (binary/plan-size v) 0)
+    :else 0))
+
+;; The bytes a transfer moved, for a record of it; never the bytes themselves.
+(defn transfer-moved [ctx]
+  (when-let [t (transfer-of ctx)]
+    (let [n (vs/getprop t "count")
+          body (if (= "read" (vs/getprop t "direction"))
+                 (vs/getprop t "bytes")
+                 (some-> (oget ctx :spec) (oget :body)))]
+      {"slot" (str (or (vs/getprop t "slot") "")) "direction" (str (or (vs/getprop t "direction") ""))
+       "bytes" (if (number? n) (long n) (byte-count body))})))
+
+(defn- port-part [^URI uri]
+  (let [port (.getPort uri) scheme (str/lower-case (str (.getScheme uri)))]
+    (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port))))
+
+(declare u-clean-add)
+
+;; A capability URL on another origin is a secret from the moment it is
+;; seen: the whole of it, and what its query carries.
+(defn transfer-register-capability [ctx ^String url]
+  (let [uri (URI/create url)
+        q (or (.getRawQuery uri) "")
+        add (fn [v] (when (and (string? v) (not= "" v))
+                      (if (some? (oget ctx :utility)) (ucall ctx :clean-add v) (u-clean-add ctx v))))]
+    (add url)
+    (add (str (.getHost uri) (port-part uri) (.getRawPath uri) (if (= "" q) "" (str "?" q))))
+    (add q)
+    (doseq [pair (str/split q #"&") :let [[_ v] (str/split pair #"=" 2)] :when (some? v)]
+      (add v)
+      (add (try (java.net.URLDecoder/decode ^String v "UTF-8") (catch Exception _ v))))))
+
+(defn- loopback? [^URI uri] (contains? LOOPBACK (str/lower-case (str (.getHost uri)))))
+
+(defn- transfer-origin [^URI uri]
+  [(str/lower-case (str (.getScheme uri))) (str/lower-case (str (.getHost uri))) (str (port-part uri))])
+
+;; Why a file transfer may not take a redirect hop, or nil.
+(defn transfer-hop-refusal [ctx transfer fetchdef from-url to-url]
+  (let [from (URI/create from-url)
+        to (URI/create to-url)
+        hosts (transfer-hosts ctx)
+        host (str/lower-case (str (.getHost to)))
+        listed (boolean (some (hash-set host (str host (port-part to)) (str host ":" (.getPort to))) hosts))
+        scheme (str/lower-case (str (.getScheme to)))]
+    (cond
+      (not (#{"http" "https"} scheme)) "it leaves http and https"
+      (and (= "https" (str/lower-case (str (.getScheme from)))) (= "http" scheme)) "it leaves https for http"
+      (= (transfer-origin from) (transfer-origin to)) nil
+      (and (transfer-upload? transfer fetchdef) (not listed)) "an upload never follows a redirect to another origin"
+      (and (seq hosts) (not listed)) "its host is not one the binary feature's hosts option names"
+      (and (= "http" scheme) (not listed) (not (and (loopback? from) (loopback? to))))
+      "another origin is reached only over https"
+      :else nil)))
+
+(defn transfer-redirect-refused [ctx status why]
+  (ctx-error ctx "binary_redirect_refused"
+             (str "The file transfer was answered by a redirect (" status ") that it does not follow: " why ".")))
+
+(defn transfer-timeout-error [ctx kind ms]
+  (assoc (ctx-error ctx "timeout"
+                    (str "File transfer "
+                         (if (= "connect" kind) "did not start within its connect timeout"
+                             "moved no byte within its idle timeout")
+                         " of " ms "ms"))
+         :timeout {"kind" kind "ms" ms}))
+
+;; A transfer's clock: java.net.http shows no connection, so "connect" ends
+;; at the first request-body read or the response headers, whichever comes
+;; first; `idle` runs between bytes moved either way. Times are kept from the
+;; start, plus one, so zero means nothing has moved.
+(defn- transfer-clock [ctx]
+  (let [l (transfer-limits ctx)]
+    (when (or (pos? (:connect l)) (pos? (:idle l)))
+      {:limits l :start (System/nanoTime) :last (java.util.concurrent.atomic.AtomicLong. 0)})))
+
+(defn- clock-now [clock] (inc (quot (- (System/nanoTime) (:start clock)) 1000000)))
+
+(defn- clock-moved [clock] (when clock (.set ^java.util.concurrent.atomic.AtomicLong (:last clock) (clock-now clock))))
+
+(defn- clock-expired [ctx clock]
+  (when clock
+    (let [last (.get ^java.util.concurrent.atomic.AtomicLong (:last clock))
+          now (clock-now clock)
+          {:keys [connect idle]} (:limits clock)]
+      (cond
+        (and (zero? last) (pos? connect) (> now connect)) (transfer-timeout-error ctx "connect" connect)
+        (and (pos? last) (pos? idle) (> (- now last) idle)) (transfer-timeout-error ctx "idle" idle)
+        :else nil))))
+
+;; A request body read as it is sent, each read a move on the clock.
+(defn- clocked-input ^java.io.InputStream [^java.io.InputStream in clock]
+  (proxy [java.io.FilterInputStream] [in]
+    (read
+      ([] (let [b (.read in)] (when-not (neg? b) (clock-moved clock)) b))
+      ([b] (let [n (.read in ^bytes b)] (when (pos? n) (clock-moved clock)) n))
+      ([b off len] (let [n (.read in ^bytes b (int off) (int len))] (when (pos? n) (clock-moved clock)) n)))))
+
+;; A response body read by a thread of its own, so a chunk that does not come
+;; within `idle` fails the read waiting on it; once expired, it reads no more.
+(defn transfer-idle-stream ^java.io.InputStream [ctx ^java.io.InputStream in idle clock]
+  (if (or (nil? in) (not (pos? idle)))
+    in
+    (let [q (java.util.concurrent.ArrayBlockingQueue. 1)
+          failed (atom nil)
+          pending (atom nil)
+          pump (doto (Thread.
+                      ^Runnable
+                      (fn []
+                        (try
+                          (let [buf (byte-array 65536)]
+                            (loop []
+                              (let [n (.read in buf)]
+                                (if (neg? n)
+                                  (.put q ::end)
+                                  (do (.put q (java.util.Arrays/copyOf buf n)) (recur))))))
+                          (catch InterruptedException _ nil)
+                          (catch Throwable e (.offer q e)))))
+                 (.setDaemon true)
+                 (.start))
+          take (fn []
+                 (if-let [e @failed]
+                   (sdk-throw e)
+                   (let [item (.poll q (long idle) java.util.concurrent.TimeUnit/MILLISECONDS)]
+                     (cond
+                       (nil? item) (let [e (transfer-timeout-error ctx "idle" idle)]
+                                     (reset! failed e)
+                                     (.interrupt pump)
+                                     (try (.close in) (catch Throwable _ nil))
+                                     (sdk-throw e))
+                       (instance? Throwable item) (throw ^Throwable item)
+                       :else item))))]
+      (proxy [java.io.InputStream] []
+        (read
+          ([] (let [b (byte-array 1) n (.read ^java.io.InputStream this b 0 1)] (if (neg? n) -1 (bit-and (aget b 0) 0xff))))
+          ([b] (.read ^java.io.InputStream this ^bytes b 0 (alength ^bytes b)))
+          ([b off len]
+           (let [[^bytes chunk at] (or @pending (let [c (take)] (if (= ::end c) [nil 0] [c 0])))]
+             (if (nil? chunk)
+               (do (reset! pending [nil 0]) -1)
+               (let [n (min (int len) (- (alength chunk) at))]
+                 (System/arraycopy chunk at b off n)
+                 (clock-moved clock)
+                 (reset! pending (when (< (+ at n) (alength chunk)) [chunk (+ at n)]))
+                 n)))))
+        (close [] (.interrupt pump) (.close in))))))
+
+;; ---------------------------------------------------------------------------
 ;; Default transport + fetcher gate.
 ;; ---------------------------------------------------------------------------
 
@@ -2312,14 +2546,15 @@
 ;; sends them again.
 (declare plain-publisher)
 
-(defn- body-publisher [fetchdef]
+(defn- body-publisher [fetchdef clock]
   (let [given (vs/getprop fetchdef "body")
         streamed (and (instance? java.io.InputStream given) (= "half" (vs/getprop fetchdef "duplex")))
         length (some (fn [item] (when (= "content-length" (str/lower-case (str (vs/getprop item 0))))
                                   (Long/parseLong (str (vs/getprop item 1)))))
                      (or (vs/items (vs/getprop fetchdef "headers")) []))]
     (if streamed
-      (let [pub (HttpRequest$BodyPublishers/ofInputStream (reify java.util.function.Supplier (get [_] given)))]
+      (let [in (if clock (clocked-input given clock) given)
+            pub (HttpRequest$BodyPublishers/ofInputStream (reify java.util.function.Supplier (get [_] in)))]
         (if (some? length) (HttpRequest$BodyPublishers/fromPublisher pub (long length)) pub))
       (plain-publisher fetchdef given))))
 
@@ -2346,16 +2581,20 @@
 
 (declare RESTRICTED-HEADERS streamed-answer whole-answer)
 
-(defn default-http-fetch [fullurl fetchdef & [trust]]
+(declare timed-send)
+
+(defn default-http-fetch [fullurl fetchdef & [trust ctx]]
   (let [method-str (or (vs/getprop fetchdef "method") "GET")
-        headers (or (vs/getprop fetchdef "headers") (vs/jm))]
+        headers (or (vs/getprop fetchdef "headers") (vs/jm))
+        clock (when (some? (transfer-of ctx fetchdef)) (transfer-clock ctx))]
     (try
       (let [builder (HttpRequest/newBuilder (URI/create fullurl))
             has-ua (atom false)]
-        (.method builder (str/upper-case method-str) (body-publisher fetchdef))
-        ;; A bound in milliseconds, for a caller beneath the timeout feature.
+        (.method builder (str/upper-case method-str) (body-publisher fetchdef clock))
+        ;; A bound in milliseconds, for a caller beneath the timeout feature;
+        ;; a file transfer is timed by its clock instead.
         (let [bound (vs/getprop fetchdef "timeout")]
-          (when (and (number? bound) (pos? bound))
+          (when (and (nil? clock) (nil? (transfer-of ctx fetchdef)) (number? bound) (pos? bound))
             (.timeout builder (java.time.Duration/ofMillis (long bound)))))
         (doseq [item (or (vs/items headers) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1)]
@@ -2373,17 +2612,43 @@
                            (= "GET" (str/upper-case method-str)))
               ;; A streamed body is never sent twice by the client itself.
               client (client-for (or streamed (= "manual" (vs/getprop fetchdef "redirect"))) trust)
-              resp (if reading
-                     (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofInputStream))
-                     (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofByteArray)))]
-          (if (and reading (<= 200 (.statusCode resp) 299))
-            (streamed-answer resp)
-            (whole-answer resp (if reading (.readAllBytes ^java.io.InputStream (.body resp)) (.body resp))))))
+              handler (if reading (HttpResponse$BodyHandlers/ofInputStream) (HttpResponse$BodyHandlers/ofByteArray))
+              resp (if clock
+                     (timed-send ctx client (.build builder) handler clock (vs/getprop fetchdef "signal"))
+                     (.send ^HttpClient client (.build builder) handler))]
+          (cond
+            (sdk-error? resp) [nil resp]
+            (and reading (<= 200 (.statusCode ^java.net.http.HttpResponse resp) 299))
+            (streamed-answer (if clock
+                               (transfer-idle-stream ctx (.body ^java.net.http.HttpResponse resp)
+                                                     (:idle (:limits clock)) clock)
+                               (.body ^java.net.http.HttpResponse resp))
+                             resp)
+            :else
+            (whole-answer resp (if reading (.readAllBytes ^java.io.InputStream (.body ^java.net.http.HttpResponse resp))
+                                   (.body ^java.net.http.HttpResponse resp))))))
       ;; A request that got no answer fails the operation.
       (catch Throwable e
         (when (instance? InterruptedException e) (.interrupt (Thread/currentThread)))
-        [nil (make-error-obj "fetch_transport"
-                             (str (.getName (class e)) (when-let [m (.getMessage e)] (str ": " m))))]))))
+        [nil (or (ex->sdk e)
+                 (make-error-obj "fetch_transport"
+                                 (str (.getName (class e)) (when-let [m (.getMessage e)] (str ": " m)))))]))))
+
+;; A transfer's exchange, sent asynchronously so its clock can end it: the
+;; future is cancelled, which aborts the exchange, when a limit expires.
+(defn- timed-send [ctx ^HttpClient client req handler clock signal]
+  (let [fut (.sendAsync client req handler)]
+    (loop []
+      (let [resp (try (.get fut 50 java.util.concurrent.TimeUnit/MILLISECONDS)
+                      (catch java.util.concurrent.TimeoutException _ ::waiting)
+                      (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
+        (if (= ::waiting resp)
+          (cond
+            (cancelled? signal) (do (.cancel fut true) (ctx-error ctx "request_aborted" "request aborted"))
+            :else (if-let [late (clock-expired ctx clock)]
+                    (do (.cancel fut true) late)
+                    (recur)))
+          (do (clock-moved clock) resp))))))
 
 (def ^:private RESTRICTED-HEADERS #{"content-length" "host" "connection" "expect" "upgrade"})
 
@@ -2395,8 +2660,8 @@
 
 ;; A file's 2xx body as the caller takes it: the response's InputStream,
 ;; closed to release the connection unread.
-(defn- streamed-answer [resp]
-  (let [^java.io.InputStream in (.body ^java.net.http.HttpResponse resp)]
+(defn- streamed-answer [^java.io.InputStream in resp]
+  (do
     [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
             "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
 
@@ -2470,6 +2735,43 @@
             (if (nil? body) (.remove hop "body") (.put hop "body" body))
             [(str to) hop]))))))
 
+;; A file transfer's redirect: another origin's Location is a secret before
+;; anything records it, an upload never leaves its origin unless the hosts
+;; option names the host, and a streamed body is sent again only from its
+;; reopen. Nil where the response is the answer; [:refused err] on a refusal.
+(defn- transfer-hop [ctx url fetchdef res]
+  (let [status (to-int (vs/getprop res "status"))
+        location (mget (vs/getprop res "headers") "location")
+        from (URI/create url)
+        ^URI to (when (and (contains? REDIRECT-STATUS status) (string? location) (not= "" location))
+                  (try (resolve-location from location) (catch Exception _ nil)))]
+    (when to
+      (let [cross (not= (origin-of to) (origin-of from))
+            _ (when cross (transfer-register-capability ctx (str to)))
+            why (transfer-hop-refusal ctx (transfer-of ctx fetchdef) fetchdef (str from) (str to))
+            method (.toUpperCase (str (or (vs/getprop fetchdef "method") "GET")) java.util.Locale/ROOT)
+            toget (or (= 303 status) (and (= "POST" method) (contains? #{301 302} status)))
+            body (when-not toget (vs/getprop fetchdef "body"))
+            streamed (and (some? body) (= "half" (vs/getprop fetchdef "duplex")))
+            reopen (vs/getprop fetchdef "reopen")]
+        (cond
+          why [:refused (transfer-redirect-refused ctx status why)]
+          (and streamed (not (fn? reopen)))
+          [:refused (transfer-redirect-refused ctx status "its body, a stream, cannot be sent again")]
+          :else
+          (let [body (if streamed (reopen) body)
+                headers (vs/jm)
+                hop (java.util.LinkedHashMap. ^java.util.Map fetchdef)]
+            (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
+              (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+                (when-not (or (and toget (str/starts-with? (.toLowerCase (str k) java.util.Locale/ROOT) "content-"))
+                              (and cross (credential? ctx k v)))
+                  (.put ^java.util.Map headers k v))))
+            (.put hop "method" (if toget "GET" method))
+            (.put hop "headers" headers)
+            (if (nil? body) (.remove hop "body") (.put hop "body" body))
+            [(str to) hop]))))))
+
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
 ;; the 3xx is the answer.
@@ -2479,14 +2781,36 @@
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
-      (let [[res err :as answer] (default-http-fetch url fdef trust)
+      (let [[res err :as answer] (default-http-fetch url fdef trust ctx)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
-                                          (next-hop ctx url fdef res))
-            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
+                                          (if (some? (transfer-of ctx fdef))
+                                            (transfer-hop ctx url fdef res)
+                                            (next-hop ctx url fdef res)))
+            refused (cond
+                      (= :refused next-url) next-def
+                      hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
         (cond
           (nil? hop) answer
           refused [nil refused]
           :else (recur next-url next-def (inc hops)))))))
+
+;; A supplied fetch on a file transfer, under the transfer's limits: connect
+;; until it returns (the call is all of it this side can see), then idle
+;; between the reads of the response stream it answers.
+(defn- timed-supplied [ctx sys-fetch fullurl fetchdef]
+  (let [{:keys [connect idle]} (transfer-limits ctx)]
+    (if (or (nil? (transfer-of ctx fetchdef)) (and (zero? connect) (zero? idle)))
+      (sys-fetch fullurl fetchdef)
+      (let [fut (future (sys-fetch fullurl fetchdef))
+            got (try (if (pos? connect) (deref fut connect ::late) @fut)
+                     (catch java.util.concurrent.ExecutionException e (throw (or (.getCause e) e))))]
+        (if (= ::late got)
+          (do (future-cancel fut) [nil (transfer-timeout-error ctx "connect" connect)])
+          (let [[res err] got
+                in (when (vs/ismap res) (vs/getprop res "stream"))]
+            (when (instance? java.io.InputStream in)
+              (.put ^java.util.Map res "stream" (transfer-idle-stream ctx in idle nil)))
+            [res err]))))))
 
 (defn u-fetcher [ctx fullurl fetchdef]
   (let [client (oget ctx :client)]
@@ -2505,7 +2829,7 @@
                                    refused [nil refused]
                                    (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
                                    :else (follow-redirects ctx fullurl fetchdef trust)))
-              (vs/isfunc sys-fetch) (sys-fetch fullurl fetchdef)
+              (vs/isfunc sys-fetch) (timed-supplied ctx sys-fetch fullurl fetchdef)
               :else [nil (ctx-error ctx "fetch_invalid" "system.fetch is not a valid function")])))))))
 
 ;; ---------------------------------------------------------------------------

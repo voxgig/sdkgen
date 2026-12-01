@@ -115,9 +115,20 @@ function sha(alg, body) {
 }
 
 
+const TMPDIRS = []
+
 function tmpdir() {
-  return Fs.mkdtempSync(Path.join(Os.tmpdir(), 'binary-test-'))
+  const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'binary-test-'))
+  TMPDIRS.push(dir)
+  return dir
 }
+
+// Best effort: a directory the platform still holds open is left.
+after(() => {
+  for (const dir of TMPDIRS.splice(0)) {
+    try { Fs.rmSync(dir, { recursive: true, force: true }) } catch (_e) { }
+  }
+})
 
 
 function partials(dir) {

@@ -13497,7 +13497,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['csharp', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
+const ORIGINS_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -14026,6 +14026,24 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
     },
   },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    prepare: () => null,
+    command: () => mixTest([Path.join('test', 'episode_entity_test.exs'),
+      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'filecontent_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    prepare: () => null,
+    // The generated checks, the file flows and the content rule's rows among
+    // them, run within the SDK's own runner; --sdk-only skips the corpus.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -14104,7 +14122,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['csharp', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+const STORE_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

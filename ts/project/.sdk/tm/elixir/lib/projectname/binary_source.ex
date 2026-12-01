@@ -215,6 +215,9 @@ defmodule ProjectName.Binary do
       is_function(v, 2)
   end
 
+  # The dotted path of the first source in a value, or nil.
+  def source_in(value), do: source_at(value, "", 0, [])
+
   # The path of the first source in a value, or nil.
   defp source_at(value, path, depth, seen) do
     cond do

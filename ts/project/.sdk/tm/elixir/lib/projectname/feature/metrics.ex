@@ -97,8 +97,9 @@ defmodule ProjectName.Feature.Metrics do
           op_bucket
         end
 
-      bump(S.getprop(metrics, "total"), ok, dur)
-      bump(op_bucket, ok, dur)
+      moved = ProjectName.Transfer.moved(ctx)
+      bump(S.getprop(metrics, "total"), ok, dur, moved)
+      bump(op_bucket, ok, dur, moved)
 
       sink = S.getprop(F.opts(f), "sink")
 
@@ -116,7 +117,15 @@ defmodule ProjectName.Feature.Metrics do
     end
   end
 
-  defp bump(bucket, ok, dur) do
+  # A bucket gains `bytes` the first time a transfer is recorded in it.
+  defp bump(bucket, ok, dur, moved) do
+    if moved != nil do
+      bytes = S.getprop(bucket, "bytes") || S.jm(["read", 0, "written", 0])
+      way = if moved.direction == "read", do: "read", else: "written"
+      S.setprop(bytes, way, S.getprop(bytes, way) + moved.bytes)
+      S.setprop(bucket, "bytes", bytes)
+    end
+
     S.setprop(bucket, "count", S.getprop(bucket, "count") + 1)
 
     ok_key = if ok, do: "ok", else: "err"

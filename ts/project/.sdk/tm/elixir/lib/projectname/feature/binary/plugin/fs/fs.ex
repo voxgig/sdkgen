@@ -150,9 +150,20 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
     file
   end
 
+  # The base inside the partial's name is cut so the whole fits a 255-byte name.
   defp part_name(file) do
-    Path.join(Path.dirname(file), "." <> Path.basename(file) <> "." <>
+    Path.join(Path.dirname(file), "." <> cut_utf8(Path.basename(file), 232) <> "." <>
       Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".part")
+  end
+
+  defp cut_utf8(text, max) do
+    text
+    |> String.codepoints()
+    |> Enum.reduce_while({"", 0}, fn c, {out, n} ->
+      n = n + byte_size(c)
+      if n > max, do: {:halt, {out, n}}, else: {:cont, {out <> c, n}}
+    end)
+    |> elem(0)
   end
 
   # A temporary file beside the destination, created afresh and owner-only,

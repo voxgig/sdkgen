@@ -207,7 +207,19 @@
                (handle/bytes h nil {"progress" (fn [p] (swap! seen conj p))})
                (t/is-true (seq @seen) "progress was called")
                (t/is-eq (last @seen) {"slot" (:slot slot) "direction" "read" "count" SIZE "total" SIZE
-                                      "attempt" 1 "restarted" false} "the last progress"))))]
+                                      "attempt" 1 "restarted" false} "the last progress"))))
+      (add "a progress callback that throws is ignored"
+           (fn [_ base]
+             (let [[_ h] (handle-of (sdk base) slot)]
+               (doseq [fail [(fn [_] (throw (RuntimeException. "the callback broke")))
+                             (fn [_] (throw (AssertionError. "the callback broke")))
+                             (fn [_] (throw (ex-info "the callback broke" {})))]]
+                 (t/is-true (same? (handle/bytes h nil {"progress" fail}) file) "the bytes")
+                 (when (has "fs")
+                   (let [dir (tmpdir) f (str dir "/out.bin")]
+                     (handle/save h f nil {"progress" fail})
+                     (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) file) "the file")
+                     (t/is-eq (ls dir) ["out.bin"] "no partial")))))))]
      (if (has "stream")
        [(add "stream() yields the file a chunk at a time"
              (fn [_ base]
@@ -256,6 +268,21 @@
                   (handle/save h f {:overwrite true})
                   (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) file) "replaced")
                   (t/is-eq (filterv #(str/ends-with? % ".part") (ls dir)) [] "no partial"))))
+         (add "a destination name of 255 bytes is saved, and leaves no partial"
+              (fn [_ base]
+                (let [[_ h] (handle-of (sdk base) slot)
+                      ;; A platform that cannot hold the name itself (a shorter
+                      ;; limit, or names encoded as ASCII) cannot hold the case.
+                      held (fn [nm] (let [probe (tmpdir)]
+                                      (try (spit (str probe "/" nm) "") (= [nm] (ls probe))
+                                           (catch Throwable _ false))))]
+                  (doseq [nm [(str (apply str (repeat 251 "a")) ".bin") (apply str (repeat 85 "\u20ac"))]
+                          :when (held nm)]
+                    (let [dir (tmpdir) f (str dir "/" nm)]
+                      (t/is-eq (alength (.getBytes ^String nm "UTF-8")) 255 "a 255-byte name")
+                      (handle/save h f)
+                      (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) file) "the file")
+                      (t/is-eq (ls dir) [nm] "no partial"))))))
          (add "save() never writes through a link"
               (fn [net base]
                 (let [dir (tmpdir) aim (str dir "/aim.txt") link (str dir "/link.bin")]
@@ -365,8 +392,54 @@
                (let [e (refused #(client/binary-path (sdk base) "x"))]
                  (t/is-eq (:code e) "binary_feature_inactive" "code")
                  (t/is-true (str/includes? (:msg e) "fs plugin") (:msg e)))))])
+     (if (has "fs")
+       [(add "a file is sent again from its reopen"
+             (fn [_ base]
+               (let [f (str (tmpdir) "/again.bin")
+                     seen (atom nil)
+                     fetch (fn [_url fd]
+                             (.readAllBytes ^java.io.InputStream (vs/getprop fd "body"))
+                             (let [reopen (vs/getprop fd "reopen")]
+                               (reset! seen (when (fn? reopen) (.readAllBytes ^java.io.InputStream (reopen)))))
+                             [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm "content-type" "application/json")
+                                     "json" (fn [] (vs/jm "id" "p1"))) nil])
+                     c (sdk base [] [["system" (jmap [["fetch" fetch]])]])
+                     [_ h] (handle-of c slot)]
+                 (java.nio.file.Files/write (.toPath (io/file f)) content (make-array java.nio.file.OpenOption 0))
+                 (handle/put h (client/binary-path c f))
+                 (t/is-true (same? @seen content) "reopen gives the file"))))]
+       [])
      (if (has "stream")
-       [(add "put() streams a source once, and refuses it spent"
+       [(add "a stream reaches the transport as a write, with no reopen"
+             (fn [_ base]
+               (let [seen (atom nil)
+                     fetch (fn [_url fd]
+                             (reset! seen [(vs/getprop fd "transfer") (vs/getprop fd "reopen")])
+                             (.readAllBytes ^java.io.InputStream (vs/getprop fd "body"))
+                             [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm "content-type" "application/json")
+                                     "json" (fn [] (vs/jm "id" "p1"))) nil])
+                     c (sdk base [] [["system" (jmap [["fetch" fetch]])]])
+                     [_ h] (handle-of c slot)]
+                 (handle/put h (client/binary-stream c [content]))
+                 (let [[transfer reopen] @seen]
+                   (t/is-eq (vs/getprop transfer "direction") "write" "direction")
+                   (t/is-eq (vs/getprop transfer "slot") (:slot slot) "slot")
+                   (t/is-nil reopen "no reopen")))))
+        (add "a source that breaks mid-send fails the put with its own error"
+             (fn [_ base]
+               (let [c (sdk base [["idle" 5000] ["connect" 5000]])
+                     [_ h] (handle-of c slot)
+                     broken (map (fn [i] (if (= 1 i) (throw (RuntimeException. "the source broke mid-send")) (byte-array 65536)))
+                                 (range 2))
+                     e (refused #(handle/put h (client/binary-stream c broken)))]
+                 (t/is-true (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
+        (add "a stream moves past maxBuffer"
+             (fn [net base]
+               (let [c (sdk base [] [["maxBuffer" 1024]])
+                     [_ h] (handle-of c slot)]
+                 (handle/put h (client/binary-stream c (repeatedly 64 #(byte-array 512 (byte 7)))))
+                 (t/is-eq (alength ^bytes (body net 0)) 32768 "every byte arrives"))))
+        (add "put() streams a source once, and refuses it spent"
              (fn [net base]
                (let [c (sdk base) [_ h] (handle-of c slot)
                      src (client/binary-stream c [(java.util.Arrays/copyOfRange content 0 3)
@@ -469,9 +542,21 @@
     (.start server)
     server))
 
+(declare run-store)
+
+(declare run-cases)
+
+;; An SDK built with every feature need not declare a binary slot: the suite
+;; says so and runs nothing, and the binary lane, which requires the counted
+;; line, still fails.
 (defn run [rec]
-  (let [found (slots)
-        probe (client/make-sdk (jmap [["base" "http://127.0.0.1:1"]
+  (let [found (slots)]
+    (if (and (empty? (:read found)) (empty? (:write found)) (empty? (:multipart found)))
+      (do (println "binary: skipped, this SDK declares no binary slot") :skipped)
+      (run-cases rec found))))
+
+(defn- run-cases [rec found]
+  (let [probe (client/make-sdk (jmap [["base" "http://127.0.0.1:1"]
                                      ["feature" (jmap [["binary" (jmap [["active" true]])]])]]))
         plugins (set (keys (:plugins @(core/client-track probe :_binary))))
         has (fn [p] (contains? plugins p))
@@ -494,4 +579,134 @@
         (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))
                      (str "binary: " nm) #(f net base)))
       (finally (.stop ^HttpServer server 0)))
-    (println (str "binary: ran " @ran " case(s), " @failed " failed"))))
+    (println (str "binary: ran " @ran " case(s), " @failed " failed"))
+    (run-store rec has found)))
+
+
+;; ---- the store meets the feature, offline ----------------------------------------
+;;
+;; The binary feature against the test feature's byte store: each slot that
+;; answers bytes is seeded, and each write to such a slot is read back. No
+;; listener.
+
+(defn- seed-of ^bytes [slot]
+  (let [b (byte-array 1000)]
+    (dotimes [i 1000] (aset-byte b i (unchecked-byte (bit-and (+ (* i 13) (count (:slot slot))) 255))))
+    b))
+
+(defn- offline
+  ([slot] (offline slot nil nil true))
+  ([slot client digest] (offline slot client digest true))
+  ([slot client digest typed]
+   (let [ids (jmap (params slot))
+         content (cond-> (vs/jm "data" (seed-of slot)) typed (doto (.put "type" (:media slot))) digest (doto (.put "digest" digest)))
+         c (or client
+               (client/test-sdk (vs/jm "entity" (vs/jm (:entity slot) (vs/jm "p1" ids))
+                                       "binary" (vs/jm (:entity slot) (vs/jm "p1" (vs/jm (if (= "" (:slot slot)) "$body" (:slot slot)) content))))
+                                (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true)))))
+         [ent h] (handle-of c slot)]
+     [c ent h])))
+
+(defn- store-cases [has found]
+  (let [reads (:read found)
+        readable (fn [s] (some #(when (and (= (:entity %) (:entity s)) (= (:slot %) (:slot s))) %) reads))]
+    (concat
+     (for [slot reads
+           [nm f] (concat
+                   [["bytes() reads the seed"
+                     (fn [] (let [[_ _ h] (offline slot)]
+                              (t/is-true (same? (handle/bytes h) (seed-of slot)) "the seed")
+                              (let [info (handle/info h)]
+                                (t/is-eq (get info "size") 1000 "size")
+                                (t/is-eq (count (get info "etag")) 34 "etag")
+                                (t/is-eq (get-in info ["digest" "verified"]) (has "digest") "verified"))))]
+                    ["bytes() reads a range"
+                     (fn [] (let [[_ _ h] (offline slot)]
+                              (t/is-true (same? (handle/bytes h {:range {:start 10 :length 5}}) (slice (seed-of slot) 10 5)) "range")
+                              (t/is-eq (get (handle/info h) "range") {"start" 10 "end" 14 "total" 1000} "info range")
+                              (t/is-true (same? (handle/bytes h {:range {:last 4}}) (slice (seed-of slot) 996 4)) "last")))]
+                    ["bytes() is conditional"
+                     (fn [] (let [[_ _ h] (offline slot)]
+                              (handle/bytes h)
+                              (let [etag (get (handle/info h) "etag")]
+                                (t/is-true (same? (handle/bytes h {:ifMatch etag}) (seed-of slot)) "if-match")
+                                (t/is-eq (:status (refused #(handle/bytes h {:ifMatch "\"other\""}))) 412 "412"))))]
+                    ["a seed with no type is answered as the declared type"
+                     (fn [] (let [[_ _ h] (offline slot nil nil false)]
+                              (t/is-true (same? (handle/bytes h) (seed-of slot)) "the seed")
+                              (t/is-eq (get (handle/info h) "type") (:media slot) "the declared type")))]
+                    ["a seeded digest that does not match"
+                     (fn [] (let [wrong (sha "sha-256" (latin1 "not the content"))
+                                  [_ _ h] (offline slot nil wrong)]
+                              (if (has "digest")
+                                (t/is-eq (:code (refused #(handle/bytes h))) "binary_digest_mismatch" "mismatch")
+                                (do (t/is-true (same? (handle/bytes h) (seed-of slot)) "the seed")
+                                    (t/is-eq (get-in (handle/info h) ["digest" "verified"]) false "unverified")))))]]
+                   (when (has "stream")
+                     [["stream() and pipe() read the seed"
+                       (fn [] (let [[_ _ h] (offline slot)
+                                    out (java.io.ByteArrayOutputStream.)]
+                                (doseq [^bytes chunk (handle/stream h)] (.write out chunk))
+                                (t/is-true (same? (.toByteArray out) (seed-of slot)) "stream")
+                                (.reset out)
+                                (handle/pipe h (fn [^bytes chunk] (.write out chunk)))
+                                (t/is-true (same? (.toByteArray out) (seed-of slot)) "pipe")))]])
+                   (when (has "fs")
+                     [["save() writes the seed"
+                       (fn [] (let [[_ ent h] (offline slot)
+                                    f (str (tmpdir) "/seed.bin")]
+                                (t/is-true (identical? ent (handle/save h f)) "resolves to the entity")
+                                (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file f))) (seed-of slot)) "the file")))]]))]
+       [(str (label slot) ": " nm) f])
+     (for [slot (:write found)
+           :let [read (readable slot)]
+           :when read
+           [nm f] (concat
+                   [["put() is conditional, and read back"
+                     (fn [] (let [[_ _ h] (offline read)
+                                  content (latin1 (str "put " (:slot slot) "\u0000ÿ"))]
+                              (handle/bytes h)
+                              (let [etag (get (handle/info h) "etag")]
+                                (t/is-eq (:status (refused #(handle/put h (binary/bytes content) {:ifMatch "\"other\""}))) 412 "if-match")
+                                (t/is-eq (:status (refused #(handle/put h (binary/bytes content) {:ifNoneMatch "*"}))) 412 "if-none-match")
+                                (handle/put h (binary/bytes content {:type (:media read)}) {:ifMatch etag})
+                                (t/is-true (same? (handle/bytes h) content) "read back")
+                                (t/is-false (= etag (get (handle/info h) "etag")) "a new etag"))))]]
+                   (when (has "digest")
+                     [["put() with a digest is accepted"
+                       (fn [] (let [[_ _ h] (offline read)
+                                    content (latin1 (str "digest " (:slot slot)))]
+                                (handle/put h (binary/bytes content {:type (:media read)}) {:digest "sha-256"})
+                                (t/is-true (same? (handle/bytes h) content) "read back")))]])
+                   (when (has "stream")
+                     [["put() of a stream is read back whole"
+                       (fn [] (let [[c _ h] (offline read)]
+                                (handle/put h (client/binary-stream c [(latin1 "two ") (latin1 "chunks")] {:type (:media read)}))
+                                (t/is-eq (String. ^bytes (handle/bytes h) "ISO-8859-1") "two chunks" "read back")))]]))]
+       [(str (label slot) ": " nm) f]))))
+
+(defn- run-store [rec has found]
+  (let [cases (store-cases has found)
+        ran (atom 0)
+        failed (atom 0)
+        counted (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))]
+    (t/run-check rec "binary: store: this SDK has a slot to seed" #(t/is-true (seq (:read found)) "no slot answers bytes"))
+    (doseq [[nm f] cases]
+      (swap! ran inc)
+      (t/run-check counted (str "binary: store: " nm) f))
+    (t/run-check counted "binary: store: a slot's info lives on its entity, and the feature keeps nothing per transfer"
+                 (fn []
+                   (when-let [slot (first (:read found))]
+                     (let [[c ent h] (offline slot)
+                           f (core/client-track c :_binary)
+                           before (set (keys @f))]
+                       (handle/bytes h)
+                       (let [[_ ent2 h2] (offline slot c nil)]
+                         (handle/bytes h2)
+                         (System/gc)
+                         (t/is-eq (get (handle/info h) "size") 1000 "info")
+                         (t/is-eq (get (handle/info h2) "size") 1000 "info of another entity")
+                         (t/is-eq (set (keys @f)) before "the feature keeps nothing")
+                         (t/is-some (core/oget (:_entctx ent) :binary-info) "on the entity")
+                         (t/is-some (core/oget (:_entctx ent2) :binary-info) "on the other entity"))))))
+    (println (str "binary: store ran " @ran " case(s), " @failed " failed"))))

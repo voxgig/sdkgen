@@ -80,7 +80,8 @@ defmodule ProjectName.Feature.Validate do
       opspec = if S.ismap(ops), do: S.getprop(ops, opname), else: nil
 
       if opspec != nil do
-        errs = check(f, ctx, payload(ctx, opname), opspec, "request")
+        {checked, data, contenterrs} = lifted_content(ctx, opspec, payload(ctx, opname))
+        errs = contenterrs ++ check(f, ctx, data, checked, "request")
 
         if errs != [] and S.getprop(f, "mode") != "report" do
           err =
@@ -200,6 +201,60 @@ defmodule ProjectName.Feature.Validate do
     S.delprop(out, "$body")
 
     out
+  end
+
+  # A binary field's value was lifted out of the data before this hook: it is
+  # checked as file content and described in the payload, never typed as text.
+  defp lifted_content(ctx, opspec, data) do
+    sources = S.getprop(ctx, "sources") || %{}
+    names = sources |> Map.keys() |> Enum.reject(&(&1 == "$body")) |> Enum.sort()
+
+    if names == [] do
+      {opspec, data, []}
+    else
+      spec = S.clone(opspec)
+
+      errs =
+        Enum.flat_map(names, fn name ->
+          value = Map.get(sources, name)
+          desc = describe_content(value)
+          S.setprop(spec, name, <<96>> <> "$ANY" <> <<96>>)
+          S.setprop(data, name, desc)
+
+          if desc == :none,
+            do: ["Expected field " <> name <> " to be file content (a binary source, bytes or a string), " <>
+                   "but found " <> type_name(value) <> "."],
+            else: []
+        end)
+
+      Enum.each(names, fn name -> if S.getprop(data, name) == :none, do: S.setprop(data, name, nil) end)
+      {spec, data, errs}
+    end
+  end
+
+  defp describe_content(value) do
+    cond do
+      is_struct(value, ProjectName.BinarySource) -> ProjectName.BinarySource.to_data(value)
+      is_binary(value) -> S.jm(["binary$", "bytes", "size", byte_size(value)])
+      ProjectName.Binary.stream?(value) -> S.jm(["binary$", "stream"])
+      is_list(value) or S.islist(value) ->
+        items = if is_list(value), do: value, else: Enum.map(H.entries(value), &elem(&1, 1))
+        descs = items |> Enum.reject(&is_nil/1) |> Enum.map(&describe_content/1)
+        if :none in descs, do: :none, else: S.jt(descs)
+      true -> :none
+    end
+  end
+
+  defp type_name(value) do
+    cond do
+      is_list(value) or S.islist(value) -> "a list holding other values"
+      is_number(value) -> "number"
+      is_boolean(value) -> "boolean"
+      S.ismap(value) or is_map(value) -> "object"
+      true -> inspect(value.__struct__ || value)
+    end
+  rescue
+    _ -> "other"
   end
 
   defp entity_spec(f, ctx) do

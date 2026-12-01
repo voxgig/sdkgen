@@ -86,7 +86,7 @@ defmodule ProjectName.Feature.Audit do
           "outcome", outcome,
           "status", status,
           "correlationId", S.getprop(ctx, "id")
-        ] ++ action_kv(ctx)))
+        ] ++ action_kv(ctx) ++ moved_kv(ctx)))
 
       client = S.getprop(f, "client")
       records = S.getprop(S.getprop(client, "_audit"), "records")
@@ -109,6 +109,14 @@ defmodule ProjectName.Feature.Audit do
       end
 
       nil
+    end
+  end
+
+  # A transfer's record names its slot and the bytes moved, never the bytes.
+  defp moved_kv(ctx) do
+    case ProjectName.Transfer.moved(ctx) do
+      nil -> []
+      moved -> ["slot", moved.slot, "bytes", moved.bytes]
     end
   end
 

@@ -2,6 +2,7 @@
 (ns sdk.entity.entityname
   (:refer-clojure :exclude [load list remove update])
   (:require [sdk.core :as core]
+            [sdk.binary-source :as binary]
             [voxgig.struct :as vs]))
 
 (declare new-entity)
@@ -12,6 +13,11 @@
     e))
 
 (defn- ent-data-set [ent args]
+  (when-let [stray (binary/source-in args)]
+    (core/sdk-throw (core/ctx-error (:_entctx ent) "binary_source_refused"
+                                    (str "A binary source was passed to data-set in \"" stray "\": a record never "
+                                         "holds one. Send it with the operation that declares the field, or with "
+                                         "(sdk.codec.handle/put (binary entity slot) source)."))))
   (when (some? args)
     (reset! (:_data ent) (vs/clone args))
     (core/feature-hook (:_entctx ent) "SetData")))

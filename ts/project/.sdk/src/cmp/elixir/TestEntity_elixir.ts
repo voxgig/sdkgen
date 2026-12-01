@@ -9,9 +9,13 @@ import {
 import {
   Content,
   File,
+  buildIdNames,
   cmp,
   elixirAccessor,
   entityCollection,
+  entityRecordIdField,
+  fileContentDigest,
+  flowSteps,
   invalidRequest,
   opReachable,
 } from '@voxgig/sdkgen'
@@ -40,9 +44,12 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const fixture = `${props.ctx$.stdrep.SDKREL}/.sdk/test/entity/${ename}/${EName}TestData.json`
   const bad = invalidRequest(entity)
 
+  const fileflow = getModelPath(model, `main.${KIT}.flow.File${EName}Flow`, { required: false })
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+
   // Only what the emitted tests call: elixir warns on an unused alias or
   // private function.
-  const seeded = hasList || hasLoad
+  const seeded = hasList || hasLoad || dofile
   const head = [
     ...(seeded || hasCreate || null != bad ? ['  alias Voxgig.Struct, as: S'] : []),
     ...(seeded ? [`  alias ${Name}.Helpers, as: H`, `  alias ${Name}.Json`, `
@@ -242,10 +249,141 @@ ${0 < head.length ? '\n' + head.join('\n') + '\n' : ''}
 `)
     }
 
+    if (dofile) {
+      Content(fileFlowTest(Name, String(EName), accessor, entity, fileflow))
+    }
+
     Content(`end
 `)
   })
 })
+
+
+// The entity's file flow, as one test named `file` among the entity's tests:
+// this target's entity tests are a test per behaviour against the mock, not
+// a test per flow with a live switch, so the flow runs offline only and each
+// text step, which the mock does not keep, is left to a live run.
+function fileFlowTest(Name: string, EName: string, accessor: string, entity: any, flow: any): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const created = steps.some((step: any) => 'create' === step.o)
+  const idfield = JSON.stringify(entityRecordIdField(entity))
+  const idmap = Object.fromEntries(buildIdNames(entity, flow).map((n: string) => [n, n.toUpperCase()]))
+  const ex = (v: any) => JSON.stringify(v)
+  const content = (file: any) =>
+    `FileContent.content(${ex(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ? `Binary.bytes(${content(file)})` : content(file)
+  const handle = (file: any, ent: string) => '' === (file.action ?? '') ?
+    `${Name}.Entity.${EName}.binary(${ent})` : `${Name}.Entity.${EName}.binary(${ent}, ${ex(file.action)})`
+
+  const lines: string[] = []
+  steps.forEach((step: any, index: number) => {
+    const files: any[] = step.f || []
+    const pairs = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+    const match = '[' + pairs.map(([k, v]) => '{' + ex(k) + ', ' + ('id' === k && created ?
+      'S.getprop(record, ' + idfield + ')' : `idmap[${ex(v)}] || idmap[${ex(k)}]`) + '}').join(', ') + ']'
+    const m = 'm' + index
+
+    const start = lines.length
+    lines.push(`
+    # ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+    const bind = () => {
+      if (lines.slice(start + 1).some((line) => new RegExp('\\b' + m + '\\b').test(line))) {
+        lines[start] += `\n    ${m} = ${match}`
+      }
+    }
+
+    if ('create' === step.o) {
+      lines.push(`    data = S.clone(H.or_(S.getpath(fixture(), ${ex('new.' + entity.name + '.' + (step.i?.ref ?? entity.name + '_ref01'))}), S.jm([])))
+    Enum.each(${m}, fn {k, v} -> S.setprop(data, k, v) end)`)
+      for (const file of files) {
+        lines.push(`    S.setprop(data, ${ex('field' === file.via ? file.field : '$body')}, ${source(file)})`)
+        if ('' !== (file.action ?? '')) lines.push(`    S.setprop(data, "$action", ${ex(file.action)})`)
+      }
+      lines.push(`    made = ${Name}.EntityBase.data_get(${Name}.Entity.${EName}.create(at.([]), data))
+    Enum.each(H.entries(made), fn {k, v} -> S.setprop(record, k, v) end)
+    assert S.getprop(record, ${idfield}) != nil
+    moved = moved + ${files.length}`)
+      bind()
+      return
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    ${Name}.Entity.${EName}.remove(at.(${m}), S.jm(Enum.flat_map(${m}, &Tuple.to_list/1)))`)
+      bind()
+      return
+    }
+
+    for (const file of files) {
+      if ('text' === file.content) {
+        lines.push('    offline = offline + 1')
+        continue
+      }
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    BinaryHandle.put(${handle(file, 'at.(' + m + ')')}, ${source(file)})`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? file.field : '$body'
+        const select = '' === (file.action ?? '') ? '' : `, "$action", ${ex(file.action)}`
+        lines.push(`    ${Name}.Entity.${EName}.${step.o}(at.(${m}), S.jm(Enum.flat_map(${m}, &Tuple.to_list/1) ++ [${ex(key)}, ${source(file)}${select}]))`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) lines.push(`    seed.(${m}, ${ex(file.action ?? '')})`)
+        lines.push(`    got = BinaryHandle.bytes(${handle(file, 'at.(' + m + ')')})`)
+        lines.push(null == file.size ? '    assert byte_size(got) > 0' :
+          `    assert got == ${content(file)}
+    assert sha256.(got) == ${ex(fileContentDigest(file.content, file.size, file.seed))}`)
+      }
+      else {
+        lines.push('    offline = offline + 1')
+        continue
+      }
+      lines.push('    moved = moved + 1')
+    }
+    bind()
+  })
+
+  // Only what the steps use: elixir warns on an unused alias or variable.
+  const body = lines.join('\n')
+  const uses = (name: string) => body.includes(name)
+  const aliases = ['Binary', 'BinaryHandle', 'FileContent'].filter((a) => uses(a + '.') || 'FileContent' === a && uses('seed.('))
+
+  return `
+  test "file" do${0 < aliases.length ? `
+    alias ${Name}.${1 === aliases.length ? aliases[0] : '{' + aliases.join(', ') + '}'}` : ''}
+    sdk = mk_sdk()${uses('idmap[') ? `
+    idmap = ${'%{' + Object.entries(idmap).map(([k, v]) => ex(k) + ' => ' + ex(v)).join(', ') + '}'}` : ''}
+    record = S.jm([])
+    moved = 0
+    offline = 0
+
+    # Each step addresses its record afresh: a read of text replaces an entity's data.
+    at = fn pairs ->
+      ent = ${Name}.${accessor}(sdk)
+      data = S.clone(record)
+      Enum.each(pairs, fn {k, v} -> S.setprop(data, k, v) end)
+      ${Name}.EntityBase.data_set(ent, data)
+      ${Name}.EntityBase.match_set(ent, S.jm(Enum.flat_map(pairs, &Tuple.to_list/1)))
+      ent
+    end
+
+${uses('sha256.(') ? `
+    # The model's digest of what a read must return, independent of FileContent.
+    sha256 = fn data -> Base.encode16(:crypto.hash(:sha256, data), case: :lower) end
+` : ''}${uses('seed.(') ? `
+    # A read of content the flow did not write reads what the mock is seeded with.
+    seed = fn pairs, slot ->
+      test = Enum.find(S.getprop(sdk, "features"), &(S.getprop(&1, "name") == "test"))
+      id = Enum.find_value(pairs, fn {k, v} -> if k == "id", do: v end)
+      key = if slot == "", do: "$body", else: slot
+      S.getprop(test, "seed_slots").(H.deep(%{${ex(entity.name)} => %{id => %{key => FileContent.content("bytes", 64, 0)}}}))
+    end
+` : ''}${body}
+
+    IO.puts("file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run")
+  end
+`
+}
 
 
 export {

@@ -18,12 +18,11 @@ defmodule ProjectName.Feature.Binary do
   def new do
     f = F.base("binary", "0.1.0")
     S.setprop(f, "plugins", %{})
-    S.setprop(f, "infos", %{})
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
     F.install(f, "PreRequest", fn ctx -> pre_request(f, ctx) end)
     F.install(f, "PreDone", fn ctx -> pre_done(f, ctx) end)
     F.install(f, "source", fn kind -> source(f, kind) end)
-    F.install(f, "info", fn ent, slot -> Map.get(S.getprop(f, "infos"), {ent, slot}) end)
+    F.install(f, "info", fn ent, slot -> Map.get(S.getprop(ent, "_binary_info") || %{}, slot) end)
     F.install(f, "bytes", fn c, opts, ctrl -> bytes(f, c, opts, ctrl) end)
     F.install(f, "stream", fn c, opts, ctrl -> stream(f, c, opts, ctrl) end)
     F.install(f, "pipe", fn c, sink, opts, ctrl -> pipe(f, c, sink, opts, ctrl) end)
@@ -182,14 +181,21 @@ defmodule ProjectName.Feature.Binary do
         S.setprop(t, "last", now)
         attempt = S.getprop(t, "attempt")
 
-        progress.(%{
-          "slot" => S.getprop(t, "slot"),
-          "direction" => S.getprop(t, "direction"),
-          "count" => S.getprop(t, "count"),
-          "total" => S.getprop(t, "total"),
-          "attempt" => attempt,
-          "restarted" => attempt > 1
-        })
+        # A report to the caller never changes the transfer it reports on.
+        try do
+          progress.(%{
+            "slot" => S.getprop(t, "slot"),
+            "direction" => S.getprop(t, "direction"),
+            "count" => S.getprop(t, "count"),
+            "total" => S.getprop(t, "total"),
+            "attempt" => attempt,
+            "restarted" => attempt > 1
+          })
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
       end
 
       :ok
@@ -225,9 +231,12 @@ defmodule ProjectName.Feature.Binary do
     record(f, c, t)
   end
 
-  defp record(f, c, t) do
+  # A slot's last info is kept on the entity, so it lives exactly as long as
+  # the entity does; a transfer record is known by its owner mark, and kept
+  # by nothing once the call returns.
+  defp record(_f, c, t) do
     info = S.getprop(t, "info")
-    if info != nil, do: S.setprop(f, "infos", Map.put(S.getprop(f, "infos"), {c.entity, c.slot}, info))
+    if info != nil, do: S.setprop(c.entity, "_binary_info", Map.put(S.getprop(c.entity, "_binary_info") || %{}, c.slot, info))
   end
 
   defp memory_sink(_ctx, t) do

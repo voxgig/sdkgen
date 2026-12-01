@@ -84,10 +84,21 @@
       (str file)
       (raise ctx "binary_path_refused" "The file name does not stay inside the directory."))))
 
+;; The longest prefix of a name within `max` bytes of UTF-8, never cutting a
+;; character.
+(defn- cut-utf8 [^String text max]
+  (loop [i 0 n 0]
+    (if (>= i (.length text))
+      text
+      (let [cp (.codePointAt text i)
+            w (alength (.getBytes (String. (Character/toChars cp)) "UTF-8"))]
+        (if (> (+ n w) max) (subs text 0 i) (recur (+ i (Character/charCount cp)) (+ n w)))))))
+
+;; The base inside the partial's name is cut so the whole fits a 255-byte name.
 (defn- part-of ^Path [^Path file]
   (let [bs (byte-array 8)]
     (.nextBytes (java.security.SecureRandom.) bs)
-    (.resolveSibling file (str "." (.getFileName file) "." (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
+    (.resolveSibling file (str "." (cut-utf8 (str (.getFileName file)) 232) "." (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
 
 ;; Owner-only where the file system is POSIX; elsewhere (Windows) the mode is
 ;; left to the platform and exclusive creation still holds.

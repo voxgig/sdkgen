@@ -183,6 +183,9 @@
                 (source-at v (if (= "" path) k (str path "." k)) (inc depth) seen)))
             pairs))))
 
+;; The path of the first source anywhere in a value, or nil.
+(defn source-in [value] (source-at value "" 0 []))
+
 (defn- fields-of [body]
   (let [f (vs/getprop body "fields")] (if (vs/islist f) (vec f) [])))
 
