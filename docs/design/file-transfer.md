@@ -971,6 +971,179 @@ ruling of this document that the item answers.
 | `p4-consumer-targets` | Files in `go-cli`, `go-mcp` with its sandbox, and `py-data` | sdkgen | S21, R15 |
 | `p4-packs` | Files in the packaged targets, in their own repositories | the pack repositories | R15 |
 
+### Phase 4: the consumer targets
+
+`p4-consumer-targets`. The three consumer targets wrap an SDK target and
+reach a file only through it. What follows is the design they are built to.
+
+**Common to all three.**
+
+- A file command or tool exists only where the wrapped SDK can move a file
+  and the model has something to move: the `binary` feature is shipped to
+  the wrapped target, its `fs` plugin is on
+  (`main: kit: feature: binary: plugin: fs: active: true`), and at least one
+  active entity has a slot (`entitySlots`). Otherwise nothing about files is
+  generated, and the target's README says nothing about them; where the
+  feature is shipped and has a slot but the `fs` plugin is off, the README
+  says that the file commands need the `fs` plugin and how to turn it on.
+- A path the user or the agent names is an explicit path, and the consumer
+  target is the one place that hands it on: to the wrapped SDK's own fs
+  plugin, through `Binary.Path` (an upload), `Save` and `SaveInto` (a
+  download). The consumer target has no file code of its own beyond the
+  sandbox check in `go-mcp`, so S1, S2, S10, S11, S13, S14, S17 and the
+  plugin's own hardening hold unchanged: the temporary file in the
+  destination directory, the exclusive owner-only create, the refused link,
+  no overwrite unless asked, the removed partial, the verified digest.
+- A slot is named by its action, as the SDK names it (`$action`); the
+  entity's own slot is the one with no action. Only a slot the model writes
+  gets an upload; only a slot the model reads gets a download.
+- The SDK client that moves files is a second client, built on first use
+  with the `binary` feature active, so the ordinary commands and tools run
+  on a client exactly as before (rule 10 of the policy keys holds the same
+  way: a user who never names a file sees the same behaviour).
+- Bytes never reach the terminal's diagnostics, a log, or an agent: a
+  completed transfer is reported as a description, `{ path, size, type,
+  etag, digest, name }`, each only where known, from the handle's `info()`.
+  A failure is the SDK's error code and message, which the SDK has already
+  cleaned (S9).
+- Credentials stay on the API's origin because the wrapped SDK's transport
+  carries them (S5 to S8); a consumer target adds no header and follows no
+  URL of its own.
+- Upload sessions are in neither `go` nor `py` yet, and a resumable
+  download (the `resume` plugin: a kept partial and a token) is in `py`
+  only. The consumer targets generate nothing about either; what they gain
+  once the wrapped SDK has them is under Open.
+
+**`go-cli`.** Each command line is one boru expression, and every existing
+word takes a query map and an entity atom. The file words keep that shape:
+the map carries the record's fields as `load` takes them, plus the file
+arguments under `$` keys, as the SDK's own `$action` is.
+
+| Word | Map keys beyond the record's | Does |
+| --- | --- | --- |
+| `save` | `$action` (the slot; absent for the entity's own), `$to` (required: the file to write), `$overwrite` (optional, `true` to replace) | `Binary(slot).Save` |
+| `saveinto` | `$action`, `$dir` (required: an existing directory), `$name` (optional: the name when the server gives none), `$overwrite` | `Binary(slot).SaveInto`: the server's name, made safe by the SDK, inside `$dir` |
+| `put` | `$action`, `$from` (required: the file to send), `$ifmatch` (optional) | `Binary(slot).Put(client.Binary.Path(from))` |
+
+`save` and `saveinto` are registered when any entity has a slot it reads,
+`put` when any has a slot it writes. A word run on an entity with no such
+slot, or with a slot it does not have, is refused before any request:
+`save: episode has no slot "x" (its slots: audio)`, `put: artwork's slot is
+not written by the API`. A missing path key is refused the same way:
+`save: $to names the file to write`. Each prints the description map and
+exits 0; an error prints `error: <message>` to stderr and exits 1, as every
+word does. `--help` lists the file words and their keys.
+
+**`go-mcp`.** File tools exist only when the server is started with a root
+directory: the flag `-files-root <dir>`. Without it the tool list is the
+same as before and no description mentions files.
+
+| Tool | Arguments (JSON schema) | Hints |
+| --- | --- | --- |
+| `<slug>_save_file` | `entity` (enum of entities with a readable slot), `slot` (string; empty for the entity's own), `query` (map naming the record), `path` (string, relative to the root), `overwrite` (boolean, optional) | read-only for the API; not destructive, since it never replaces a file unless asked |
+| `<slug>_save_file_into` | `entity`, `slot`, `query`, `dir` (string, relative to the root; `""` is the root), `name` (string, optional), `overwrite` | as above |
+| `<slug>_put_file` | `entity` (enum of entities with a writable slot), `slot`, `query`, `path`, `if_match` (string, optional) | destructive; listed only with `tool: write: true`, as the other write tools are |
+
+The sandbox (S21), in order, before any request:
+
+1. The path argument must be local in Go's sense (`filepath.IsLocal`): not
+   empty, not absolute, no `..` that leaves, no reserved Windows name.
+   Refused: `path must be relative to the file root, and stay inside it`.
+2. It is then checked through an `os.Root` opened on the root directory
+   (Go 1.24 and later; the module declares the MCP SDK's own floor, 1.25),
+   which refuses a path whose links lead out of the root: for a download
+   the parent directory must resolve inside the root and the final name
+   must not be a link; for an upload the file must resolve inside it.
+   Refused: `path leads out of the file root`.
+3. Only then is the absolute path inside the root handed to the SDK's fs
+   plugin. The remaining window, a link swapped in by another local process
+   between the check and the open, is a local attacker's, not the agent's:
+   no tool creates a link, and the plugin itself refuses a link at the final
+   component of a download.
+
+The root is never listed: a tool stats the one path it was asked for. Every
+file tool's description says `Paths are relative to the server's file root
+(<root as given>); absolute paths, '..' and links that lead out are
+refused.` A tool result is the description map with `path` relative to the
+root; no tool ever returns file bytes, in any encoding.
+
+**`py-data`.** Its subject is records as DataFrames, and bytes are never a
+cell. The honest surface is a description and a save per record. For each
+active entity with an id field and a slot it reads, one method on the data
+client, and one method describing them all:
+
+```python
+ad.save_<entity>_slot(ids, directory, *, slot=None, overwrite=False, errors="record")
+ad.slots()   # entity, slot, type, method: one row per slot it can save
+```
+
+- `ids` is an iterable of the entity's id, a Series of them, or a DataFrame
+  holding them in its id column; a missing id is refused before any request.
+- `slot` names the slot as the SDK does (`""` is the entity's own); it may be
+  left out when the entity has one slot to read. A slot the entity does not
+  have, or does not read, is refused before any request with `ValueError:
+  <entity> has no slot 'x' to read (its slots: ...)`.
+- `directory` must exist (`ValueError` otherwise). Each record runs
+  `binary(slot).save_into(directory, {"name": str(id), "overwrite": ...})`,
+  so the file takes the server's name made safe by the SDK, else the id made
+  safe; a name the server gives never replaces a file, and `overwrite=True`
+  replaces only a file named by the id (both the fs plugin's rules, S2 and
+  S13). A failed transfer leaves no file (S10) and an offered digest is
+  verified (S11), by the plugin.
+- It returns a DataFrame, one row per id: `id`, `slot`, `path`, `size`
+  (`Int64`), `type`, `etag`, `digest`, `error` (the SDK error code, else
+  NA). With `errors="raise"` the first failure raises the SDK's error.
+- The client that moves files is the wrapped one when its binary feature is
+  on, else one built once from the options `data()` was given with the
+  binary feature switched on, so the frame accessors run on a client exactly
+  as configured. A `<Name>Data` built by hand from a client without the
+  feature, and without options, refuses with a `ValueError` saying how.
+- No upload: the package reads, and `ad.sdk` remains for a write.
+- The module `files.py` is copied only where a method is generated; the
+  README's "Files" section is written only then, or, where the model has a
+  slot and the `fs` plugin is off, says that and how to turn it on.
+
+**Decided by default.**
+
+- `go-cli`: `-` is not standard input or output; a path is a path. Writing
+  bytes to stdout would mix them with the description the word prints.
+- `go-cli`: no progress output; a word prints once, when it finishes.
+- `go-cli` and `go-mcp`: the file client is built on first use, so a run
+  that names no file builds nothing new.
+- `go-mcp`: the flag is `-files-root`, beside `-transport` and `-addr`; no
+  environment variable, so the root is visible in the command line an agent
+  host was configured with.
+- `go-mcp`: `save_file_into` with `dir: ""` saves into the root itself.
+- `py-data`: `errors="record"` is the default, since a batch over many rows
+  is better left with a frame of what failed than a half-done loop.
+- `py-data`: the method is `save_<entity>_slot`, the entity name lowercased
+  with anything but a letter, digit or underscore made `_`; `slots()`
+  describes the slots as a frame. No progress output: the frame is the
+  report.
+- `py-data`: the id names the record through `match_set`, as `load` would;
+  an entity with no id field gets no method.
+- `go-cli` and `go-mcp`: a consumer module requires the SDK at its release
+  tag, so the lanes build through the `go.work` the generated Makefile
+  writes, as the other go-cli and go-mcp lanes do.
+
+**Open.**
+
+- A multipart create with a file field. `go-cli` has no `create` word, and
+  `go-mcp`'s `create` takes a data map whose strings are content. Recommend:
+  a `files` map (`field -> path under the root`) on `go-mcp`'s `create` tool
+  when a root is configured, in a later change; nothing in `go-cli` until it
+  has a `create` word.
+- Uploads in `py-data`. Recommend none: the package reads.
+- Resumable downloads. `py` has the `resume` plugin and `go` will. Recommend
+  a `$resume` key on `go-cli`'s `save` (true: keep a partial and continue
+  from it), a `resume` boolean on `go-mcp`'s `<slug>_save_file`, and a
+  `resume=False` keyword on `py-data`'s save, each passing the SDK's token
+  through; and, since a kept partial is a file, the go-mcp sandbox confines
+  it as it confines the destination.
+- Session commands once `go` and `py` have sessions. Recommend a
+  `resumable: true` key on `put` and a `<slug>_put_file` argument of the
+  same name, over the session driver, rather than separate commands.
+
 ---
 
 ## 12. Rulings

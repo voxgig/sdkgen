@@ -35,6 +35,7 @@ func usage(out io.Writer) {
 	fmt.Fprintln(out, "evaluated against the API. With no arguments, starts an interactive REPL.")
 	fmt.Fprintln(out)
 	// #UsageWords
+	// #UsageFiles
 	fmt.Fprintln(out, "Entities:", entitiesHelp)
 	// #UsageEnv
 	fmt.Fprintln(out, "REPL:     /help  /quit")
@@ -71,6 +72,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return 1
 	}
 	registerSDKWords(r, client)
+	// #FileWords
 	if err := r.Err(); err != nil {
 		fmt.Fprintf(errOut, "word registration: %v\n", err)
 		return 1
@@ -121,6 +123,7 @@ func repl(r *eng.Registry, in io.Reader, out io.Writer) {
 			return
 		case "/help", "/h", "/?":
 			// #ReplWords
+			// #ReplFiles
 			fmt.Fprintln(out, "entities:", entitiesHelp)
 			fmt.Fprintln(out, "meta:     /help  /quit")
 			continue

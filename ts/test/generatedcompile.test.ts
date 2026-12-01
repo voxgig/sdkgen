@@ -15489,6 +15489,418 @@ describe('the binary feature runs from a generated SDK', () => {
 })
 
 
+// The consumer targets move a file only through the SDK they wrap. Each is
+// generated beside it from the codec model with the binary feature and its
+// plugins, and driven against a local file API.
+describe('the consumer targets move files through the SDK they wrap', () => {
+
+  let tmp = ''
+  const FILES_PLUGINS = 'digest,fs,stream'.split(',')
+    .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+  const FILES_MODEL = CODEC_MODEL + '\n' + FILES_PLUGINS
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  async function generateFiles(targets: string[], root: string, extra: string,
+    features = ['test', 'log', 'binary']): Promise<Record<string, string>> {
+    const { fs, vol } = memfs({})
+    const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+    const cwd = process.cwd()
+    process.chdir(SCAFFOLD)
+    try {
+      const res = await sdkgen.generate({
+        model: makeModel(targets, undefined, extra, features), root: makeRoot() })
+      strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
+    }
+    finally {
+      process.chdir(cwd)
+    }
+    const files: Record<string, string> = {}
+    for (const [path, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
+      const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+      if (!rel.includes('.jostraca/') && targets.some((target) => rel.startsWith(target + '/'))) {
+        files[rel] = content
+      }
+    }
+    materialise(files, root)
+    return files
+  }
+
+  // A file API: a read answers the bytes of its URL under a name that leads
+  // out of any directory, and every request is kept.
+  type FileApi = { base: string, seen: { method: string, url: string, body: string }[], close: () => void }
+
+  function fileApi(): Promise<FileApi> {
+    const seen: FileApi['seen'] = []
+    const server = Http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8') })
+        if ('GET' === req.method) {
+          const data = 'FILE ' + req.url
+          res.writeHead(200, {
+            'content-type': String(req.url).includes('/audio') ? 'audio/wav' : 'image/png',
+            'content-length': Buffer.byteLength(data),
+            'content-disposition': 'attachment; filename="../../escape.bin"',
+            etag: '"v1"',
+          })
+          return res.end(data)
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"id":"a01"}')
+      })
+    })
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as Net.AddressInfo).port
+      resolve({ base: 'http://127.0.0.1:' + port, seen, close: () => server.close() })
+    }))
+  }
+
+  // run(), without blocking the file API this process serves.
+  function runAsync(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
+    Promise<{ code: number | null, out: string }> {
+    return new Promise((resolve) => {
+      const proc = spawn(cmd, args, { cwd, env })
+      let out = ''
+      const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+      proc.stdout.on('data', (c) => { out += String(c) })
+      proc.stderr.on('data', (c) => { out += String(c) })
+      proc.on('close', (code) => { clearTimeout(timer); resolve({ code, out }) })
+      proc.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, out: String(err) }) })
+    })
+  }
+
+  // Each case is run and kept; the lane requires the count line and no failure.
+  async function fileCases(t: any, label: string, cases: [string, () => Promise<void>][]) {
+    const failed: string[] = []
+    for (const [name, check] of cases) {
+      try {
+        await check()
+      }
+      catch (err: any) {
+        failed.push(name + ': ' + String(err?.message ?? err))
+      }
+    }
+    const line = `files: ran ${cases.length} case(s), ${failed.length} failed`
+    t.diagnostic(label + ' ' + line)
+    console.log(label + ' ' + line)
+    deepStrictEqual(failed, [], label + ' ' + line)
+  }
+
+  test('go-cli: the file words save, refuse to overwrite, name safely and send', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const off = await generateFiles(['go', 'go-cli'], Path.join(tmp, 'cli-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'cli')
+    await generateFiles(['go', 'go-cli'], root, FILES_MODEL)
+    const cli = Path.join(root, 'go-cli')
+    const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(cli)
+    const built = run(go, ['build', '-o', bin, '.'], cli)
+    ok(built.ok, 'go-cli with file words does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'cli-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const cliRun = (...args: string[]) => runAsync(bin, args, work, env)
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'go-cli', [
+        ['without the fs plugin no file word is generated', async () => {
+          ok(null == off['go-cli/files.go'], 'files.go generated')
+          ok(/fs` plugin is off/.test(off['go-cli/README.md']), 'the README does not say why')
+        }],
+        ['a download is written to the file named', async () => {
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/path:'art.png'/.test(res.out) && /size:17/.test(res.out), res.out)
+          ok(!res.out.includes('FILE /artwork'), 'the bytes reached the output: ' + res.out)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          ok(0 !== res.code && /exists/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the directory named', async () => {
+          const res = await cliRun('saveinto', '{id:"e01","$action":"audio","$dir":"dl"}', 'episode')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+        }],
+        ['an upload sends the file named', async () => {
+          Fs.writeFileSync(Path.join(work, 'up.png'), 'NEW ART')
+          const res = await cliRun('put', '{id:"a01","$from":"up.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$action":"cover","$to":"x.png"}', 'artwork')
+          ok(0 !== res.code && /has no slot "cover"/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          ok(!Fs.existsSync(Path.join(work, 'x.png')))
+        }],
+      ])
+    }
+    finally {
+      api.close()
+    }
+  })
+
+  // An MCP server over stdio, asked one thing at a time.
+  function mcpClient(bin: string, args: string[], env: NodeJS.ProcessEnv) {
+    const proc = spawn(bin, ['-transport', 'stdio', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    let seen = ''
+    let errors = ''
+    let id = 0
+    const waiting = new Map<number, (msg: any) => void>()
+    proc.stderr!.on('data', (chunk) => { errors += String(chunk) })
+    proc.stdin!.on('error', () => undefined)
+    proc.on('exit', (code) => {
+      for (const done of waiting.values()) done({ id: -1, error: { exited: code, stderr: errors } })
+      waiting.clear()
+    })
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const lines = seen.split('\n')
+      seen = lines.pop()!
+      for (const line of lines.filter((l) => '' !== l.trim())) {
+        const msg = JSON.parse(line)
+        waiting.get(msg.id)?.(msg)
+        waiting.delete(msg.id)
+      }
+    })
+    const ask = (method: string, params: any): Promise<any> => new Promise((resolve, reject) => {
+      const n = ++id
+      const timer = setTimeout(() => reject(new Error('no answer to ' + method)), RUN_TIMEOUT_MS)
+      waiting.set(n, (msg) => { clearTimeout(timer); resolve(msg) })
+      proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n')
+    })
+    return {
+      async start() {
+        const init = await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+          clientInfo: { name: 'lane', version: '0' } })
+        ok(null == init.error, 'the MCP server did not start: ' + JSON.stringify(init.error))
+        proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+      },
+      async tools(): Promise<any[]> { return (await ask('tools/list', {})).result.tools },
+      async call(name: string, args: any): Promise<{ error: boolean, text: string }> {
+        const msg = await ask('tools/call', { name, arguments: args })
+        const result = msg.result || {}
+        return { error: true === result.isError || null != msg.error,
+          text: null != msg.error ? JSON.stringify(msg.error) :
+            (result.content || []).map((c: any) => c.text).join('\n') }
+      },
+      stop() { proc.kill('SIGKILL') },
+    }
+  }
+
+  test('go-mcp: the file tools are off by default, and confined to the root when on', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const root = Path.join(tmp, 'mcp')
+    await generateFiles(['go', 'go-mcp'], root, FILES_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
+    const server = Path.join(root, 'go-mcp')
+    const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(server)
+    const built = run(go, ['build', '-o', bin, '.'], server)
+    ok(built.ok, 'go-mcp with file tools does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const sandbox = Path.join(tmp, 'mcp-root')
+    const outside = Path.join(tmp, 'mcp-outside')
+    Fs.mkdirSync(sandbox, { recursive: true })
+    Fs.mkdirSync(outside, { recursive: true })
+    Fs.writeFileSync(Path.join(outside, 'secret.png'), 'OUTSIDE')
+    Fs.writeFileSync(Path.join(sandbox, 'up.png'), 'NEW ART')
+    Fs.symlinkSync(outside, Path.join(sandbox, 'away'))
+    Fs.symlinkSync(Path.join(outside, 'secret.png'), Path.join(sandbox, 'leak.png'))
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const plain = mcpClient(bin, [], env)
+    const files = mcpClient(bin, ['-files-root', sandbox], env)
+    const requests = () => api.seen.length
+    const refused = async (name: string, args: any, why: RegExp) => {
+      const before = requests()
+      const res = await files.call(name, args)
+      ok(res.error && why.test(res.text), res.text)
+      strictEqual(requests(), before, 'a request was made')
+      deepStrictEqual(Fs.readdirSync(outside).sort(), ['secret.png'], 'something was written outside the root')
+    }
+    try {
+      await plain.start()
+      await files.start()
+      await fileCases(t, 'go-mcp', [
+        ['without -files-root no file tool is listed or described', async () => {
+          const tools = await plain.tools()
+          deepStrictEqual(tools.filter((tool: any) => /file/.test(tool.name + ' ' + tool.description)), [])
+        }],
+        ['with a root the file tools are listed, and say what the sandbox is', async () => {
+          const tools = (await files.tools()).filter((tool: any) => /_file/.test(tool.name))
+          deepStrictEqual(tools.map((tool: any) => tool.name).sort(),
+            ['demo_put_file', 'demo_save_file', 'demo_save_file_into'])
+          ok(tools.every((tool: any) => /file root/.test(tool.description)), JSON.stringify(tools))
+        }],
+        ['a download is written under the root and described, never returned', async () => {
+          const res = await files.call('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/"path": "art.png"/.test(res.text) && /"size": 17/.test(res.text) &&
+            !res.text.includes('FILE /artwork'), res.text)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' }, /exists/)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the root', async () => {
+          const res = await files.call('demo_save_file_into',
+            { entity: 'episode', slot: 'audio', query: { id: 'e01' }, dir: '' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(tmp, 'escape.bin')), 'a file was written outside the root')
+        }],
+        ['an upload sends a file under the root', async () => {
+          const res = await files.call('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'up.png' })
+          ok(!res.error, res.text)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['.. is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' },
+            path: '../mcp-outside/secret.png' }, /stay inside/)
+        }],
+        ['an absolute path is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' },
+            path: Path.join(outside, 'abs.png') }, /stay inside/)
+        }],
+        ['a link that leads out of the root is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'away/x.png' }, /leads out/)
+          await refused('demo_save_file_into', { entity: 'artwork', query: { id: 'a01' }, dir: 'away' }, /leads out/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'leak.png' }, /leads out/)
+        }],
+      ])
+    }
+    finally {
+      plain.stop()
+      files.stop()
+      api.close()
+    }
+  })
+
+  test('py-data: a slot saved per record into a directory, never over a file, never as a cell', async (t) => {
+    const py = toolchain('python3') || toolchain('python')
+    if (null == py) {
+      return t.skip('no python toolchain here')
+    }
+    const pandas = run(py, ['-c', 'import pandas, pytest'], tmp, pythonEnv())
+    if (!pandas.ok) {
+      return t.skip('no pandas and pytest for this python here')
+    }
+
+    const bare = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-bare'), CODEC_MODEL, ['test', 'log'])
+    const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'data')
+    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const dir = Path.join(root, 'py-data')
+    const DRIVER = `import json, os, sys
+sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
+from demo_data import data
+ad = data(base_url=os.environ["DEMO_BASE"])
+if "methods" == sys.argv[1]:
+    print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
+    sys.exit(0)
+try:
+    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None)
+except ValueError as err:
+    print("REFUSED " + str(err))
+    sys.exit(3)
+print(df.to_json(orient="records"))
+`
+    Fs.writeFileSync(Path.join(dir, 'files_driver.py'), DRIVER)
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'data-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = pythonEnv({ ...process.env, DEMO_BASE: api.base })
+    const drive = async (...args: string[]) => {
+      const res = await runAsync(py, ['files_driver.py', ...args], dir, env)
+      return { ...res, rows: 0 === res.code ? JSON.parse(res.out.trim().split('\n').pop()!) : null }
+    }
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'py-data', [
+        ['without the binary feature nothing about files is generated', async () => {
+          ok(null == bare['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/save_|## Files/.test(bare['py-data/demo_data/entity_frames.py'] + bare['py-data/README.md']),
+            'a file method or section was generated')
+        }],
+        ['without the fs plugin no file method is generated, and the README says why', async () => {
+          ok(null == nofs['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/def save_/.test(nofs['py-data/demo_data/entity_frames.py']), 'a save method was generated')
+          ok(/`fs`\s+plugin off/.test(nofs['py-data/README.md']), 'the README does not say why')
+        }],
+        ['the generated file tests pass', async () => {
+          const res = run(py, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test/test_files.py'], dir, pythonEnv())
+          ok(res.ok && /\b6 passed\b/.test(res.out), tail(res.out))
+        }],
+        ['a slot is saved per record into the directory, under the server\'s name made safe', async () => {
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+          const row = res.rows[0]
+          deepStrictEqual([row.id, row.slot, row.path, row.size, row.type, row.error],
+            ['e01', 'audio', Path.join(work, 'dl', 'escape.bin'), 23, 'audio/wav', null])
+          ok(!res.out.includes('FILE /episode'), 'the bytes reached the frame: ' + res.out)
+        }],
+        ['a file the server names is never replaced', async () => {
+          const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(res.rows[0].error, 'binary_exists', res.out)
+          strictEqual(res.rows[0].path, null, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'cover')
+          ok(3 === res.code && /no slot 'cover'/.test(res.out), res.out)
+          strictEqual(requests(), before)
+        }],
+        ['no upload is generated: a file is sent with the SDK', async () => {
+          const res = await runAsync(py, ['files_driver.py', 'methods'], dir, env)
+          strictEqual(res.code, 0, res.out)
+          const names: string[] = JSON.parse(res.out.trim().split('\n').pop()!)
+          ok(names.includes('save_episode_slot') && names.includes('save_artwork_slot') && names.includes('slots'),
+            res.out)
+          deepStrictEqual(names.filter((name) => /put|upload|send/.test(name)), [])
+          ok(null != files['py-data/demo_data/files.py'])
+        }],
+      ])
+    }
+    finally {
+      api.close()
+    }
+  })
+})
+
+
 // The features that keep state per call must let it go with the call. Each
 // target's own feature suite pins it: many calls, half of them failing, no
 // table left holding a context, and one audit record per call.
