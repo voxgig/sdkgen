@@ -113,6 +113,13 @@ local function accessors(client)
 end
 
 
+-- An upload session's append is its driver's, not a slot: the generator
+-- marks a session entity with the driver it emits.
+local function session(accessor)
+  return accessor ~= nil and type(PROBE[accessor](PROBE)._binary_session) == "function"
+end
+
+
 -- A value for each path parameter a point names.
 local function params(point)
   local out = {}
@@ -554,7 +561,7 @@ local function cases()
           end }
         end
 
-        if type(rb) == "table" and writes and rb.kind == "raw" then
+        if type(rb) == "table" and writes and rb.kind == "raw" and not session(accessor) then
           out[#out + 1] = { name = label .. " sends a raw " .. (rb.binary == true and "binary" or "text") ..
             " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
@@ -905,7 +912,7 @@ describe("binary: origins", function()
   local slots = {}
   local acc = accessors(PROBE)
   for _, ename in ipairs(sorted(CONFIG.entity)) do
-    local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
+    local ops = (acc[ename] ~= nil and not session(acc[ename])) and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs({ "load", "update", "patch", "create" }) do
       for _, point in ipairs((ops[opname] or {}).points or {}) do
         local read = opname == "load" and type(point.response) == "table" and point.response.kind == "raw"
@@ -1127,7 +1134,8 @@ describe("codec: core read", function()
     local acc = accessors(PROBE)
     local read
     for _, ename in ipairs(sorted(CONFIG.entity)) do
-      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
+      local load = (acc[ename] ~= nil and not session(acc[ename])) and (CONFIG.entity[ename].op or {}).load
+        or nil
       for _, point in ipairs(load ~= nil and load.points or {}) do
         local rs = point.response
         if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then

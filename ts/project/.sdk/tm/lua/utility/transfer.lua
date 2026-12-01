@@ -274,6 +274,32 @@ local function url_origin(u)
   return u.scheme .. "://" .. u.hostname .. ":" .. tostring(u.port)
 end
 
+M.url_origin = url_origin
+
+
+-- A reference resolved against the URL it was given by. Dot segments are
+-- kept as given: they never change the origin.
+function M.resolve_url(base, ref)
+  ref = string.gsub(tostring(ref), "%s", "")
+  if string.match(ref, "^[%a][%w+.-]*:") then
+    return ref
+  end
+  local scheme, auth, path = string.match(tostring(base), "^([%a][%w+.-]*)://([^/?#]*)([^?#]*)")
+  if scheme == nil then
+    return nil
+  end
+  if string.sub(ref, 1, 2) == "//" then
+    return scheme .. ":" .. ref
+  end
+  if string.sub(ref, 1, 1) == "/" then
+    return scheme .. "://" .. auth .. ref
+  end
+  if ref == "" or string.sub(ref, 1, 1) == "?" or string.sub(ref, 1, 1) == "#" then
+    return scheme .. "://" .. auth .. path .. ref
+  end
+  return scheme .. "://" .. auth .. (string.match(path, "^(.*/)") or "/") .. ref
+end
+
 
 local function unescape(s)
   s = string.gsub(s, "+", " ")
@@ -301,6 +327,22 @@ function M.register_capability(ctx, u)
         add(ctx, unescape(value))
       end
     end
+  end
+end
+
+
+-- A Location an answer gives on another origin than the request's names a
+-- resource there, such as an upload session: a capability from the moment
+-- the answer arrives.
+function M.register_location(ctx, requested, response)
+  local location = media.header_value(type(response) == "table" and response.headers or nil, "location")
+  if location == "" then
+    return
+  end
+  local to = M.resolve_url(requested, location)
+  local from, there = M.parse_url(requested), to ~= nil and M.parse_url(to) or nil
+  if from ~= nil and there ~= nil and url_origin(from) ~= url_origin(there) then
+    M.register_capability(ctx, to)
   end
 end
 

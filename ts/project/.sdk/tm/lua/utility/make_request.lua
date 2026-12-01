@@ -69,6 +69,7 @@ local function make_request_util(ctx)
       err = ctx:make_error("request_no_response", "response: undefined"),
     })
   elseif type(fetched) == "table" then
+    require("utility.transfer").register_location(ctx, url, fetched)
     response = Response.new(fetched)
   else
     response.err = ctx:make_error("request_invalid_response", "response: invalid type")

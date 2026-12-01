@@ -62,8 +62,13 @@ M.BinarySource = BinarySource
 function BinarySource:size() return #self.data end
 function BinarySource:replayable() return true end
 
-function BinarySource:open(_ctx)
-  local data = self.data
+function BinarySource:open(ctx)
+  return self:open_at(ctx, 0)
+end
+
+-- From an offset, at most `length` bytes where given.
+function BinarySource:open_at(_ctx, offset, length)
+  local data = string.sub(self.data, offset + 1, length ~= nil and offset + length or -1)
   return function()
     local out = data
     data = nil

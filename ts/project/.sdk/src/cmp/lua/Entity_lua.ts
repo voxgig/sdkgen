@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -61,6 +61,48 @@ function ${cls}:binary(slot)
 end
 `
 
+  const session = entitySession(entity)
+  const sessionDriver = null == session ? '' : ('' === binarySlot ? '' : '\n') + `local BINARY_SESSION = { ${Object.entries(session)
+    .map(([k, v]: any) => k + ' = ' + q(String(v))).join(', ')} }
+
+-- An upload session: send() moves a whole source through the entity's own
+-- operations, from the offset the server holds.
+---@return ${cls}?
+---@return table? err
+function ${cls}:send(source, opts, ctrl)
+  return self:_binary_session("send", source, opts, ctrl)
+end
+
+-- What resumes this session in another process: plain data, and a capability.
+---@return table?
+---@return table? err
+function ${cls}:token()
+  return self:_binary_session("token")
+end
+
+-- A new instance of this entity, ready to send() the rest.
+---@return ${cls}?
+---@return table? err
+function ${cls}:resume(token)
+  return self:_binary_session("resume", token)
+end
+
+-- The binary feature's session driver; a refusal is answered as \`nil, err\`.
+function ${cls}:_binary_session(method, ...)
+  local feature = type(self._client) == "table" and rawget(self._client, "_binary") or nil
+  if feature == nil then
+    return nil, self._entctx:make_error("binary_feature_inactive", 'Entity "${entity.name}" is an ' ..
+      "upload session: send(), token() and resume() need the binary feature.")
+  end
+  local driver = feature:session(self, BINARY_SESSION)
+  local ok, out = pcall(driver[method], ...)
+  if not ok then
+    return nil, out
+  end
+  return out, nil
+end
+`
+
   Folder({ name: 'entity' }, () => {
 
     File({ name: entity.name + '_entity.' + target.ext }, () => {
@@ -87,6 +129,7 @@ end
 
           '-- #BinaryImport\n': binaryImport,
           '-- #BinarySlot\n': binarySlot,
+          '-- #SessionDriver\n': sessionDriver,
 
           '/(?<indent>[ \\t]*)-- #(?<name>[A-Za-z0-9]+)-Hook[ \\t]*\\n?/':
             ({ name, indent }: any) =>

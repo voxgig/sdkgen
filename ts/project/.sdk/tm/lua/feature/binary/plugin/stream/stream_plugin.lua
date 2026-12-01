@@ -41,6 +41,13 @@ end
 
 
 function BinaryStreamSource:open(ctx)
+  return self:open_at(ctx, 0)
+end
+
+
+-- From an offset, the bytes before it are read and dropped: a stream cannot
+-- seek, and is read once either way.
+function BinaryStreamSource:open_at(ctx, offset)
   if self._spent then
     error(ctx:make_error("binary_source_spent", "A stream source is read once, and this one " ..
       "has been: build a new one to send it again."), 0)
@@ -74,7 +81,11 @@ function BinaryStreamSource:open(ctx)
         error(ctx:make_error("binary_source_refused", "A stream source gave more than the " ..
           string.format("%d", size) .. " bytes it declared."), 0)
       end
-      return chunk
+      local skip = offset - (count - #chunk)
+      if skip <= 0 then
+        return chunk
+      end
+      return skip < #chunk and string.sub(chunk, skip + 1) or ""
     end
     done = true
     self._ended = true

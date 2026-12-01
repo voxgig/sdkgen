@@ -328,14 +328,21 @@ local function sorted(tbl)
 end
 
 
+-- An upload session entity, by the driver the generator emits on it.
+local function is_session(accessor)
+  return accessor ~= nil and type(PROBE[accessor](PROBE)._binary_session) == "function"
+end
+
+
 -- The slots: an action's (or the entity's own) raw binary load, and its raw
--- binary upload by update, patch or create.
+-- binary upload by update, patch or create. A session's append is its
+-- driver's, not a slot.
 local function slots()
   local acc = accessors(PROBE)
   local out = { read = {}, write = {}, multipart = {} }
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
-    local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
+    local ops = (accessor ~= nil and not is_session(accessor)) and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs(sorted(ops)) do
       for _, point in ipairs(ops[opname].points or {}) do
         local slot = action_of(point) or ""
@@ -2906,5 +2913,910 @@ describe("binary: resume", function()
         error(err, 0)
       end
     end)
+  end
+end)
+
+
+-- Every upload session entity, driven by send() against a listener that
+-- speaks its dialect by path and misbehaves per case. It serves one
+-- connection at a time in one process and reads the case's fault as a
+-- request arrives, before it answers a byte, so no late answer can take the
+-- next case's fault.
+local SESSION_LISTENER = [==[
+local socket = require("socket")
+local CTL = arg[1]
+local routes = dofile(CTL .. "/routes")
+local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function dialect_of(url)
+  for _, r in ipairs(routes) do
+    if url:sub(1, #r.path) == r.path then return r.dialect end
+  end
+  return ""
+end
+local function spew(file, content)
+  local f = assert(io.open(file, "wb"))
+  f:write(content)
+  f:close()
+end
+local function log(line)
+  local f = assert(io.open(CTL .. "/log", "ab"))
+  f:write(line, "\n")
+  f:close()
+end
+local function record(id, k)
+  return string.format('{"id":"%s","size":%d,"offset":%d}', id, k.size, #k.bytes)
+end
+local server = assert(socket.bind("127.0.0.1", 0))
+local _, port = server:getsockname()
+io.write(port, "\n")
+io.flush()
+server:settimeout(0.2)
+local kept, count = {}, 0
+while true do
+  local stop = io.open(CTL .. "/stop", "rb")
+  if stop then stop:close() break end
+  local conn = server:accept()
+  if conn then
+    conn:settimeout(10)
+    local line = conn:receive("*l") or ""
+    local headers = {}
+    while true do
+      local h = conn:receive("*l")
+      if h == nil or h == "" then break end
+      local k, v = h:match("^([^:]+):%s*(.*)$")
+      if k then headers[k:lower()] = v end
+    end
+    local fault = dofile(CTL .. "/fault")
+    local method, target = line:match("^(%S+)%s+(%S+)")
+    local url = (target or ""):match("^[^?]*")
+    local dialect = dialect_of(url)
+    local id = url:match("/([^/]+)$") or ""
+    local n = tonumber(headers["content-length"] or "") or 0
+    local body = ""
+    if fault == "drop" and method == "PATCH" and 1000 <= n then
+      spew(CTL .. "/fault", 'return ""')
+      body = conn:receive(1000) or ""
+      local k = kept[id]
+      if k then
+        k.bytes = k.bytes .. body:sub(1, 600)
+        spew(CTL .. "/" .. id .. ".bin", k.bytes)
+      end
+      conn:close()
+    else
+      if 0 < n then
+        body = conn:receive(n) or ""
+      elseif (headers["transfer-encoding"] or ""):lower():find("chunked") then
+        while true do
+          local size = tonumber((conn:receive("*l") or "0"):match("%x+") or "0", 16)
+          if size == 0 then conn:receive("*l") break end
+          body = body .. (conn:receive(size) or "")
+          conn:receive("*l")
+        end
+      end
+      local function send(status, h, content)
+        content = content or ""
+        local out = { "HTTP/1.1 " .. status .. " X\r\n" }
+        for k, v in pairs(h) do out[#out + 1] = k .. ": " .. v .. "\r\n" end
+        out[#out + 1] = "Content-Length: " .. #content .. "\r\nConnection: close\r\n\r\n"
+        conn:send(table.concat(out) .. content)
+      end
+      local function own(h)
+        if dialect == "tus" then h["tus-resumable"] = "1.0.0" end
+        return h
+      end
+      local json = "application/json"
+      local k = kept[id]
+      if method == "POST" then
+        local nid = "s" .. count
+        count = count + 1
+        local location = (fault == "elsewhere" and ("http://localhost:" .. port) or "") .. url .. "/" .. nid
+        kept[nid] = { size = tonumber(body:match('"size"%s*:%s*(%d+)')) or 0, bytes = "", dialect = dialect }
+        spew(CTL .. "/" .. nid .. ".bin", "")
+        send(201, own({ ["content-type"] = json, location = location }), record(nid, kept[nid]))
+      elseif k == nil or fault == "expire" or (fault == "lapse" and method == "PATCH") then
+        send(404, { ["content-type"] = json }, '{"error":"gone"}')
+      elseif method == "GET" then
+        log("GET " .. id)
+        local h = own({ ["content-type"] = json })
+        if k.dialect == "ietf" then h["upload-offset"] = tostring(#k.bytes) end
+        if fault == "limit" then h["upload-limit"] = "max-append-size=1024" end
+        send(200, h, record(id, k))
+      elseif method == "DELETE" then
+        kept[id] = nil
+        send(204, own({}))
+      else
+        local hs = {}
+        for hk, hv in pairs(headers) do hs[#hs + 1] = hex(hk) .. "=" .. hex(hv) end
+        log("PATCH " .. #body .. " " .. table.concat(hs, ","))
+        local ctype = headers["content-type"] or ""
+        local offset = tonumber(headers["upload-offset"] or "")
+        if k.dialect == "tus" and (headers["tus-resumable"] ~= "1.0.0"
+            or ctype ~= "application/offset+octet-stream") then
+          send(412, own({}))
+        elseif k.dialect == "ietf" and (headers["upload-draft-interop-version"] ~= "10"
+            or ctype ~= "application/partial-upload") then
+          send(400, {})
+        else
+          if fault == "advance" then
+            spew(CTL .. "/fault", 'return ""')
+            k.bytes = k.bytes .. body:sub(1, 100)
+            spew(CTL .. "/" .. id .. ".bin", k.bytes)
+          end
+          if offset ~= #k.bytes then
+            local h = own({ ["upload-offset"] = tostring(#k.bytes) })
+            if k.dialect == "ietf" then h["upload-complete"] = "?0" end
+            send(409, h)
+          else
+            k.bytes = k.bytes .. body
+            local complete = #k.bytes == k.size
+            spew(CTL .. "/" .. id .. ".bin", k.bytes)
+            if k.dialect == "ietf" and complete ~= (headers["upload-complete"] == "?1") then
+              send(400, {})
+            else
+              local h = own({ ["upload-offset"] = tostring(#k.bytes) })
+              if k.dialect == "ietf" then h["upload-complete"] = complete and "?1" or "?0" end
+              send(204, h)
+            end
+          end
+        end
+      end
+      conn:close()
+    end
+  end
+end
+]==]
+
+
+local SESSION_SIZE = 5000
+
+local function session_content(seed)
+  local out = {}
+  for i = 0, SESSION_SIZE - 1 do out[#out + 1] = string.char((i * 13 + seed) & 255) end
+  return table.concat(out)
+end
+
+
+local function sessions()
+  local acc = accessors(PROBE)
+  local out = {}
+  for _, ename in ipairs(sorted(CONFIG.entity)) do
+    local accessor = acc[ename]
+    if is_session(accessor) then
+      local c = client("http://127.0.0.1:1")
+      local token = c[accessor](c):token()
+      local create = ((CONFIG.entity[ename].op or {}).create or {}).points
+      if type(token) == "table" and type(create) == "table" and create[1] ~= nil then
+        out[#out + 1] = { entity = ename, accessor = accessor, dialect = token.dialect,
+          path = "/" .. table.concat(create[1].parts, "/") }
+      end
+    end
+  end
+  return out
+end
+
+
+local function merged(...)
+  local out = {}
+  for _, t in ipairs({ ... }) do
+    for k, v in pairs(t) do out[k] = v end
+  end
+  return out
+end
+
+
+local function body_of(body)
+  if body == nil then return "" end
+  if type(body) == "string" then return body end
+  local parts = {}
+  while true do
+    local c, err = body()
+    if c == nil then
+      if err ~= nil then error(err, 0) end
+      break
+    end
+    parts[#parts + 1] = c
+  end
+  return table.concat(parts)
+end
+
+
+local function header_of(headers, name)
+  for k, v in pairs(headers or {}) do
+    if string.lower(tostring(k)) == name then return tostring(v) end
+  end
+  return ""
+end
+
+
+local function sha256_of(bytes)
+  local s = require("utility.sha")
+  return s.base64(s.sha256(bytes))
+end
+
+
+-- A stream source's caller: an open file handle of `total` bytes, which the
+-- SDK lets go by closing it.
+local function caller_stream(total)
+  local f = io.tmpfile()
+  f:write(string.rep("\1", total))
+  f:seek("set", 0)
+  return f
+end
+
+
+-- A stream of `content` in chunks of `size` bytes.
+local function chunks_of(content, size)
+  local at = 0
+  return function()
+    if #content <= at then return nil end
+    local part = content:sub(at + 1, at + size)
+    at = at + size
+    return part
+  end
+end
+
+
+describe("binary: session", function()
+  if NO_SLOT then
+    pending("this SDK declares no binary slot")
+    return
+  end
+  local FOUND_S = sessions()
+  local SOCKET = pcall(require, "socket")
+  local ctl, proc, base, port
+  local ran, failed = 0, 0
+  local cases = {}
+  local function add(name, run, listener)
+    cases[#cases + 1] = { name = name, run = run, listener = listener == true }
+  end
+  local function plugin(ref) return ref.dialect == "tus" and "session-tus" or "session-rufh" end
+
+  local function set_fault(f) spew(ctl .. "/fault", string.format("return %q", f or "")) end
+
+  local function logged()
+    local out = { reads = 0, patches = {} }
+    local f = io.open(ctl .. "/log", "rb")
+    for line in f:lines() do
+      if line:match("^GET ") then
+        out.reads = out.reads + 1
+      else
+        local n, hs = line:match("^PATCH (%d+) ([%x=,]*)$")
+        local headers = {}
+        for k, v in (hs or ""):gmatch("(%x*)=(%x*)") do headers[unhex(k)] = unhex(v) end
+        out.patches[#out.patches + 1] = { length = tonumber(n), headers = headers }
+      end
+    end
+    f:close()
+    return out
+  end
+
+  local function opened(c, ref)
+    local ent = c[ref.accessor](c)
+    assert(ent:create({ size = SESSION_SIZE }))
+    return ent
+  end
+
+  local function stored(id)
+    local f = io.open(ctl .. "/" .. tostring(id) .. ".bin", "rb")
+    if f == nil then return nil end
+    local out = f:read("a")
+    f:close()
+    return out
+  end
+
+  local function same(want, got, why)
+    assert.is_true(want == got, (why or "the bytes differ") .. " (" .. #want .. " wanted, " ..
+      tostring(got and #got) .. " got)")
+  end
+
+  local function refuses(code, fn)
+    local err = refused(fn)
+    assert.are.equal(code, code_of(err), msg_of(err))
+    return err
+  end
+
+  add("send() moves the whole source in chunks, with the dialect's own headers", function(ref)
+    local c = client(base, { session = { chunk = 1000 } })
+    local ent = opened(c, ref)
+    local seen = {}
+    local out, err = ent:send(session_content(1), nil, { progress = function(p) seen[#seen + 1] = p end })
+    assert.is_nil(err)
+    assert.are.equal(ent, out)
+    same(session_content(1), stored(ent:data_get().id))
+    local patches = logged().patches
+    assert.are.equal(5, #patches)
+    local last = patches[#patches].headers
+    if ref.dialect == "tus" then
+      assert.are.equal("1.0.0", last["tus-resumable"])
+    else
+      assert.are.equal("?1", last["upload-complete"])
+      assert.are.equal("?0", patches[1].headers["upload-complete"])
+    end
+    assert.are.equal(SESSION_SIZE, seen[#seen].count)
+  end, true)
+
+  add("a dropped append resumes from the offset the server holds", function(ref)
+    if not has("fs") then return end
+    local file = tmpdir() .. "/up.bin"
+    spew(file, session_content(2))
+    local c = client(base, { session = { chunk = 2000 } })
+    local ent = opened(c, ref)
+    set_fault("drop")
+    assert(ent:send(c.binary.path(file)))
+    same(session_content(2), stored(ent:data_get().id))
+  end, true)
+
+  add("a stream source that failed after bytes left is spent, never buffered", function(ref)
+    if not has("stream") then return end
+    local c = client(base, { session = { chunk = 2000 } })
+    local ent = opened(c, ref)
+    set_fault("drop")
+    local content = session_content(3)
+    local src = c.binary.stream(chunks_of(content, 500), { size = #content })
+    refuses("binary_source_spent", function() return ent:send(src) end)
+    assert.are.equal(1, logged().reads)
+  end, true)
+
+  add("a 409 moves the append to the offset read after it", function(ref)
+    local c = client(base, { session = { chunk = 1000 } })
+    local ent = opened(c, ref)
+    set_fault("advance")
+    assert(ent:send(session_content(4)))
+    same(session_content(4), stored(ent:data_get().id))
+    assert.are.equal(2, logged().reads)
+  end, true)
+
+  add("an expired session is final, with its status", function(ref)
+    for _, lapse in ipairs({ "expire", "lapse" }) do
+      local c = client(base)
+      local ent = opened(c, ref)
+      set_fault(lapse)
+      local err = refuses("binary_session_expired", function() return ent:send(session_content(5)) end)
+      assert.are.equal(404, err.status, lapse)
+    end
+  end, true)
+
+  add("a token resumes the session in another client", function(ref)
+    local c = client(base, { session = { chunk = 2000, attempts = 1 } })
+    local ent = opened(c, ref)
+    set_fault("drop")
+    assert.is_not_nil(refused(function() return ent:send(session_content(6)) end))
+    local token = json.decode(json.encode((ent:token())))
+    assert.are.equal("session", token["binary$"])
+    assert.are.equal(ref.entity, token.entity)
+    local other = client(base, { session = { chunk = 2000 } })
+    local again = assert(other[ref.accessor](other):resume(token))
+    assert(again:send(session_content(6)))
+    same(session_content(6), stored(token.match.id))
+  end, true)
+
+  add("a token for another entity, or none, is refused", function(ref)
+    local c = client(base)
+    local ent = c[ref.accessor](c)
+    for _, token in ipairs({ false,
+      { ["binary$"] = "session", entity = "other", dialect = ref.dialect, match = {}, offset = 0 },
+      { ["binary$"] = "session", entity = ref.entity, dialect = ref.dialect, match = { id = {} }, offset = 0 },
+      { ["binary$"] = "session", entity = ref.entity, dialect = ref.dialect, match = {}, offset = -1 } }) do
+      refuses("binary_resume_invalid", function() return ent:resume(token or nil) end)
+    end
+  end)
+
+  add("a session on another origin is refused, and its URL is a secret", function(ref)
+    local c = client(base)
+    set_fault("elsewhere")
+    local ent = opened(c, ref)
+    set_fault()
+    local other = "http://localhost:" .. port
+    local told = other .. ref.path .. "/" .. tostring(ent:data_get().id)
+    local clean = c:get_utility().clean
+    assert.is_nil(tostring(clean(c:get_root_ctx(), { told = told }).told):find(told, 1, true))
+    refuses("binary_redirect_refused", function() return ent:send(session_content(7)) end)
+    local url = assert(ent:token()).url
+    assert.are.equal(other, url:sub(1, #other), url)
+    assert.is_nil(tostring(clean(c:get_root_ctx(), { url = url }).url):find(url, 1, true))
+  end, true)
+
+  add("write: false refuses before any request", function(ref)
+    local ent = opened(client(base, { write = false }), ref)
+    spew(ctl .. "/log", "")
+    refuses("binary_denied", function() return ent:send(session_content(8)) end)
+    assert.are.equal(0, #logged().patches)
+  end, true)
+
+  add("a server's max-append-size bounds each append", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    local c = client(base, { session = { chunk = 4000 } })
+    local ent = opened(c, ref)
+    set_fault("limit")
+    assert(ent:send(session_content(9)))
+    for _, p in ipairs(logged().patches) do
+      assert.is_true(p.length <= 1024, "an append of " .. p.length .. " bytes")
+    end
+    same(session_content(9), stored(ent:data_get().id))
+  end, true)
+
+  add("send() names the dialect's plugin when the SDK lacks it", function(ref)
+    if has(plugin(ref)) then return end
+    local ent = opened(client(base), ref)
+    local err = refuses("binary_feature_inactive", function() return ent:send(session_content(10)) end)
+    assert.is_truthy(msg_of(err):find(plugin(ref) .. " plugin", 1, true), msg_of(err))
+  end, true)
+
+  -- What a session server, a token or the caller's own code may not do to a
+  -- send(): each case scripts the server on system.fetch, so none depends on
+  -- the listener above or on a clock.
+
+  local function ietf_done(ref, done)
+    return ref.dialect == "ietf" and { ["upload-complete"] = done and "?1" or "?0" } or {}
+  end
+
+  -- A session server that keeps one upload and answers as its dialect does,
+  -- unless the case's script answers first.
+  local function scripted_session(ref, script)
+    script = script or {}
+    local s = { size = 0, bytes = "", patches = 0, reads = 0, puts = {}, complete = false }
+    local function say(said)
+      local data = said.body
+      return { status = said.status, statusText = "X", body = data ~= nil and json.encode(data) or "",
+        headers = merged({ ["content-type"] = "application/json" },
+          ref.dialect == "tus" and { ["tus-resumable"] = "1.0.0" } or {}, said.headers or {}),
+        json = function() return data end }
+    end
+    s.fetch = function(url, def)
+      local method = string.upper(def.method or "GET")
+      local ok, body = pcall(body_of, def.body)
+      if not ok then return nil, body end
+      if method == "POST" then
+        s.size = tonumber(json.decode(body ~= "" and body or "{}").size)
+        s.complete = ref.dialect == "tus" and s.size == 0
+        return say({ status = 201, headers = { location = url:match("^%a+://[^/]+([^?]*)") .. "/s1" },
+          body = { id = "s1", size = s.size, offset = 0 } }), nil
+      end
+      if method == "GET" then
+        s.reads = s.reads + 1
+        return say((script.read and script.read(s)) or { status = 200,
+          headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, s.complete)),
+          body = { id = "s1", size = s.size, offset = #s.bytes } }), nil
+      end
+      s.patches = s.patches + 1
+      s.puts[#s.puts + 1] = header_of(def.headers, "upload-complete")
+      local offset = tonumber(header_of(def.headers, "upload-offset"))
+      local last = header_of(def.headers, "upload-complete") == "?1"
+      local answer = script.append and script.append(s, offset, body, last)
+      if answer ~= nil then return say(answer), nil end
+      if offset ~= #s.bytes then
+        return say({ status = 409, headers = { ["upload-offset"] = tostring(#s.bytes) } }), nil
+      end
+      s.bytes = s.bytes .. body
+      s.complete = #s.bytes == s.size and (ref.dialect == "tus" or last)
+      return say({ status = 204,
+        headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, s.complete)) }), nil
+    end
+    return s
+  end
+
+  local function scripted_open(ref, s, opts, size, sdkopts)
+    local c = client("http://api.test", opts, merged(sdkopts or {}, { system = { fetch = s.fetch } }))
+    local ent = c[ref.accessor](c)
+    assert(ent:create({ size = size or SESSION_SIZE }))
+    return c, ent
+  end
+
+  local function conflicted(fn, why)
+    local err = refused(fn)
+    assert.are.equal("binary_session_conflict", code_of(err), why .. ": " .. msg_of(err))
+    assert.are.equal(409, err.status, why)
+    return err
+  end
+
+  add("H32: an append answered with an offset past what it sent is refused for good", function(ref)
+    local s = scripted_session(ref, { append = function(s, _offset, body)
+      s.bytes = s.bytes .. body
+      return { status = 204, headers = { ["upload-offset"] = tostring(SESSION_SIZE) } }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+    conflicted(function() return ent:send(session_content(11)) end, "offset past the bytes sent")
+    assert.are.equal(1, s.patches)
+    assert.are.equal(1000, #s.bytes)
+  end)
+
+  add("H32: an offset read past the size is refused before any append", function(ref)
+    local s = scripted_session(ref, { read = function(s) return { status = 200,
+      headers = { ["upload-offset"] = "999999" }, body = { id = "s1", size = s.size, offset = 999999 } } end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+    conflicted(function() return ent:send(session_content(12)) end, "read past the size")
+    assert.are.equal(0, s.patches)
+  end)
+
+  add("H32: an offset that does not fit a safe integer is refused, read or answered", function(ref)
+    local huge = "99999999999999999999"
+    local read = scripted_session(ref, { read = function(s) return { status = 200,
+      headers = { ["upload-offset"] = huge }, body = { id = "s1", size = s.size } } end })
+    local _, first = scripted_open(ref, read)
+    conflicted(function() return first:send(session_content(13)) end, "read")
+    assert.are.equal(0, read.patches)
+    local answered = scripted_session(ref, { append = function()
+      return { status = 204, headers = { ["upload-offset"] = huge } } end })
+    local _, second = scripted_open(ref, answered, { session = { chunk = 1000 } })
+    local err = conflicted(function() return second:send(session_content(13)) end, "answered")
+    assert.is_truthy(msg_of(err):find("safe integer", 1, true), msg_of(err))
+    assert.are.equal(1, answered.patches)
+  end)
+
+  add("H32: a 409 is judged by the offset read after it, never by its own header", function(ref)
+    local s = scripted_session(ref, { append = function()
+      return { status = 409, headers = { ["upload-offset"] = tostring(SESSION_SIZE) } } end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000, attempts = 3 } })
+    refused(function() return ent:send(session_content(14)) end)
+    assert.are.equal(0, #s.bytes)
+    assert.are.equal(3, s.patches)
+    assert.are.equal(3, s.reads)
+  end)
+
+  add("H32: an append answered without the offset it reached is refused", function(ref)
+    local s = scripted_session(ref, { append = function(s, _offset, body)
+      s.bytes = s.bytes .. body
+      return { status = 204 }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+    local err = conflicted(function() return ent:send(session_content(15)) end, "no offset")
+    assert.is_truthy(msg_of(err):find("without the offset", 1, true), msg_of(err))
+    assert.are.equal(1, s.patches)
+  end)
+
+  add("H32: an offset short of what was sent is continued from", function(ref)
+    local s = scripted_session(ref, { append = function(s, offset, body, last)
+      if offset ~= #s.bytes then return nil end
+      s.bytes = s.bytes .. (#body <= 100 and body or body:sub(1, #body - 100))
+      s.complete = #s.bytes == s.size and (ref.dialect == "tus" or last)
+      return { status = 204,
+        headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, s.complete)) }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+    assert(ent:send(session_content(16)))
+    same(session_content(16), s.bytes)
+  end)
+
+  add("H32: an append the server takes no bytes of is a failure", function(ref)
+    local s = scripted_session(ref, { append = function(s)
+      if 20 < s.patches then return { status = 410, body = {} } end
+      return { status = 204, headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, false)) }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000, attempts = 3 } })
+    conflicted(function() return ent:send(session_content(17)) end, "no advance")
+    assert.are.equal(3, s.patches)
+  end)
+
+  add("H32: an empty source completes the session the dialect's way", function(ref)
+    local s = scripted_session(ref)
+    local _, ent = scripted_open(ref, s, {}, 0)
+    local out, err = ent:send("")
+    assert.is_nil(err)
+    assert.are.equal(ent, out)
+    assert.are.same(ref.dialect == "ietf" and { "?1" } or {}, s.puts)
+    assert.is_true(s.complete, "the server does not hold the upload complete")
+  end)
+
+  add("H32: the IETF upload ends only when the server says it is complete", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    local unconfirmed = scripted_session(ref, { append = function(s, offset, body, last)
+      if offset ~= #s.bytes then return nil end
+      s.bytes = s.bytes .. body
+      return { status = 204, headers = merged({ ["upload-offset"] = tostring(#s.bytes) },
+        last and { ["upload-complete"] = "?0" } or {}) }
+    end })
+    local _, first = scripted_open(ref, unconfirmed, { session = { chunk = 1000 } })
+    conflicted(function() return first:send(session_content(18)) end, "unconfirmed")
+    assert.are.equal(2, unconfirmed.reads)
+
+    local confirmed = scripted_session(ref, { append = function(s, offset, body, last)
+      if offset ~= #s.bytes then return nil end
+      s.bytes = s.bytes .. body
+      s.complete = last
+      if last then
+        return { status = 200, headers = { ["upload-complete"] = "?1" }, body = { id = "s1" } }
+      end
+      return { status = 204, headers = { ["upload-offset"] = tostring(#s.bytes) } }
+    end })
+    local _, second = scripted_open(ref, confirmed, { session = { chunk = 1000 } })
+    assert.are.equal(second, (second:send(session_content(18))))
+    same(session_content(18), confirmed.bytes)
+  end)
+
+  add("H33: a server that rewinds after every success fails within attempts", function(ref)
+    local s = scripted_session(ref, { append = function(s, offset, body)
+      if 50 < s.patches then return nil end
+      if offset ~= 0 then
+        s.bytes = ""
+        return { status = 409, headers = { ["upload-offset"] = "0" } }
+      end
+      s.bytes = body
+      return { status = 204, headers = merged({ ["upload-offset"] = tostring(#s.bytes) }, ietf_done(ref, false)) }
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000, attempts = 3 } })
+    conflicted(function() return ent:send(session_content(19)) end, "rewinds")
+    assert.is_true(s.patches <= 6, "appends sent: " .. s.patches)
+  end)
+
+  -- Lua has no promise: a callback fails by raising, a string or a table.
+  add("H22: a progress callback that throws, or rejects, changes nothing in send()", function(ref)
+    local sources = { { "bytes", function() return session_content(20) end } }
+    if has("stream") then
+      sources[#sources + 1] = { "stream", function(c)
+        return c.binary.stream(chunks_of(session_content(20), 500), { size = SESSION_SIZE }) end }
+    end
+    for _, source in ipairs(sources) do
+      for _, fail in ipairs({ function() error("caller bug") end,
+        function() error({ code = "caller_bug" }, 0) end }) do
+        local s = scripted_session(ref)
+        local c, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+        local calls = 0
+        local out, err = ent:send(source[2](c), nil, { progress = function() calls = calls + 1 fail() end })
+        assert.is_nil(err, source[1])
+        assert.are.equal(ent, out, source[1])
+        same(session_content(20), s.bytes, source[1])
+        assert.are.equal(1, s.reads, source[1])
+        assert.is_true(0 < calls, source[1])
+      end
+    end
+  end)
+
+  add("H22: a progress callback that throws does not cut a put()'s body", function(ref)
+    local write = FOUND.write[1]
+    if ref ~= FOUND_S[1] or write == nil then return end
+    local content = string.rep("\7", 70000)
+    local file = tmpdir() .. "/up.bin"
+    spew(file, content)
+    local sources = {}
+    if has("stream") then
+      sources[#sources + 1] = { "stream", function(c)
+        return c.binary.stream(chunks_of(content, 7000), { size = #content }) end }
+    end
+    if has("fs") then
+      sources[#sources + 1] = { "path", function(c) return c.binary.path(file) end }
+    end
+    for _, source in ipairs(sources) do
+      local arrived = {}
+      local c = via(function(_url, def)
+        local ok, body = pcall(body_of, def.body)
+        if not ok then return nil, body end
+        arrived[#arrived + 1] = #body
+        return json_reply(), nil
+      end)
+      local ent, h = handle(c, write)
+      local out, err = h:put(source[2](c), nil, { progress = function() error("caller bug") end })
+      assert.is_nil(err, source[1])
+      assert.are.equal(ent, out, source[1])
+      assert.are.same({ #content }, arrived, source[1])
+    end
+  end)
+
+  -- A caller's stream is a function or a file handle: the handle is what the
+  -- SDK can let go, by closing it.
+  add("H35: send() lets the caller's stream go, whatever the end", function(ref)
+    if not has("stream") then return end
+    for _, status in ipairs({ 410, 413 }) do
+      local s = scripted_session(ref, { append = function() return { status = status, body = {} } end })
+      local c, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+      local f = caller_stream(SESSION_SIZE)
+      assert.is_not_nil(refused(function() return ent:send(c.binary.stream(f, { size = SESSION_SIZE })) end))
+      assert.are.equal("closed file", io.type(f), status .. ": the caller's stream was kept")
+    end
+    local unread = scripted_session(ref, { read = function() return { status = 410, body = {} } end })
+    local early_c, early = scripted_open(ref, unread)
+    local f = caller_stream(SESSION_SIZE)
+    refuses("binary_session_expired", function()
+      return early:send(early_c.binary.stream(f, { size = SESSION_SIZE })) end)
+    assert.are.equal("closed file", io.type(f), "the unread stream was kept")
+
+    local s = scripted_session(ref)
+    local c, ent = scripted_open(ref, s, { session = { chunk = 1000 } }, 3000)
+    local g = caller_stream(SESSION_SIZE)
+    assert.are.equal(ent, (ent:send(c.binary.stream(g), { size = 3000 })))
+    assert.are.equal(3000, #s.bytes)
+    assert.are.equal("closed file", io.type(g), "the longer stream was kept after the send")
+  end)
+
+  -- A session the server dropped after its first append, and its token.
+  local function dropped(ref, content)
+    local s = scripted_session(ref, { append = function(s)
+      if s.patches == 2 then return { status = 500, body = {} } end
+    end })
+    local _, ent = scripted_open(ref, s, { session = { chunk = 1000, attempts = 1 } })
+    assert.is_not_nil(refused(function() return ent:send(content) end))
+    return s, json.decode(json.encode((ent:token())))
+  end
+
+  add("H36: a resumed session refuses a source of another size", function(ref)
+    local s, token = dropped(ref, session_content(21))
+    assert.are.equal(1000, token.offset)
+    local other = client("http://api.test", {}, { system = { fetch = s.fetch } })
+    local again = other[ref.accessor](other)
+    local patches = s.patches
+    local bigger = session_content(21) .. session_content(21)
+    refuses("binary_resume_invalid", function() return assert(again:resume(token)):send(bigger) end)
+    refuses("binary_resume_invalid", function()
+      return assert(again:resume(token)):send(session_content(21), { size = 6000 }) end)
+    assert.are.equal(patches, s.patches)
+
+    local fresh = scripted_session(ref)
+    local _, ent = scripted_open(ref, fresh)
+    refuses("binary_source_refused", function() return ent:send(session_content(21), { size = 6000 }) end)
+    local told = scripted_session(ref, { read = function(s) return { status = 200,
+      headers = { ["upload-offset"] = "0", ["upload-length"] = "6000" },
+      body = { id = "s1", size = s.size, offset = 0 } } end })
+    local _, opened_ent = scripted_open(ref, told)
+    refuses("binary_source_refused", function() return opened_ent:send(session_content(21)) end)
+    assert.are.equal(0, fresh.patches + told.patches)
+  end)
+
+  add("H36: a resumed session refuses a source of other content, and takes its own", function(ref)
+    local s, token = dropped(ref, session_content(22))
+    assert.are.equal(sha256_of(session_content(22):sub(1, 1000)), token.sha256)
+    local other = client("http://api.test", { session = { chunk = 1000 } }, { system = { fetch = s.fetch } })
+    local again = other[ref.accessor](other)
+    local patches = s.patches
+    refuses("binary_resume_invalid", function()
+      return assert(again:resume(token)):send(session_content(23)) end)
+    assert.are.equal(patches, s.patches)
+    local resumed = assert(again:resume(token))
+    assert.are.equal(resumed, (resumed:send(session_content(22))))
+    same(session_content(22), s.bytes)
+    assert.are.equal(sha256_of(session_content(22)), assert(resumed:token()).sha256)
+  end)
+
+  add("H39: a token naming credentials, another scheme or an unlisted origin is refused", function(ref)
+    local function token(extra)
+      return merged({ ["binary$"] = "session", entity = ref.entity, dialect = ref.dialect,
+        match = { id = "s1" }, offset = 0, size = 10 }, extra)
+    end
+    local c = client("http://api.test", { hosts = { "cdn.test" } })
+    local ent = c[ref.accessor](c)
+    for _, extra in ipairs({
+      { url = "http://user:pw@api.test/upload/s1" },
+      { url = "ftp://api.test/upload/s1" },
+      { url = "ftp://cdn.test/upload/s1" },
+      { url = "javascript:alert(1)" },
+      { url = "http://elsewhere.test/upload/s1" },
+      { offset = 11 },
+      { sha256 = "not a digest" },
+    }) do
+      refuses("binary_resume_invalid", function() return ent:resume(token(extra)) end)
+    end
+    for _, url in ipairs({ "http://api.test/upload/s1", "https://cdn.test/upload/s1" }) do
+      assert.are.equal(url, assert(assert(ent:resume(token({ url = url }))):token()).url)
+    end
+  end)
+
+  add("H39: resume() makes the token's URL and record a secret of the client", function(ref)
+    local c = client("http://api.test")
+    local url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+    local id = "CAPID-o9i8u7y6t5"
+    assert(c[ref.accessor](c):resume({ ["binary$"] = "session", entity = ref.entity,
+      dialect = ref.dialect, match = { id = id }, offset = 0, url = url }))
+    local seen = json.encode(c:get_utility().clean(c:get_root_ctx(), { url = url, id = id }))
+    assert.is_true(seen:find("CAPSIG", 1, true) == nil and seen:find(id, 1, true) == nil, seen)
+  end)
+
+  add("H39: an append limit below the floor is refused; a limit of zero is none", function(ref)
+    if ref.dialect ~= "ietf" then return end
+    for _, row in ipairs({ { "500", 0 }, { "0", 5 } }) do
+      local limit, patches = row[1], row[2]
+      local s = scripted_session(ref, { read = function(s) return { status = 200,
+        headers = merged({ ["upload-offset"] = tostring(#s.bytes),
+          ["upload-limit"] = "max-append-size=" .. limit }, ietf_done(ref, s.complete)),
+        body = { id = "s1", size = s.size, offset = #s.bytes } } end })
+      local _, ent = scripted_open(ref, s, { session = { chunk = 1000 } })
+      if limit == "500" then
+        local err = conflicted(function() return ent:send(session_content(24)) end, "limit")
+        assert.is_truthy(msg_of(err):find("500", 1, true), msg_of(err))
+      else
+        assert(ent:send(session_content(24)))
+      end
+      assert.are.equal(patches, s.patches, "max-append-size=" .. limit)
+    end
+  end)
+
+  add("a chunk option of 0 takes the default chunk", function(ref)
+    local s = scripted_session(ref)
+    local _, ent = scripted_open(ref, s, { session = { chunk = 0 } })
+    assert(ent:send(session_content(25)))
+    assert.are.equal(1, s.patches)
+    same(session_content(25), s.bytes)
+  end)
+
+  add("a source in a field the operation does not declare binary is refused, unsent", function(ref)
+    local s = scripted_session(ref)
+    local c = client("http://api.test", {}, { system = { fetch = s.fetch } })
+    refuses("binary_source_refused", function()
+      return c[ref.accessor](c):create({ size = 5, note = c.binary.bytes("x") }) end)
+    assert.are.equal(0, s.size)
+  end)
+
+  add("a source that changes, says more than it has, or is spent is refused", function(ref)
+    local write = FOUND.write[1]
+    if ref ~= FOUND_S[1] or write == nil then return end
+    local calls = {}
+    local c = via(function(_url, def)
+      local ok, body = pcall(body_of, def.body)
+      if not ok then return nil, body end
+      calls[#calls + 1] = #body
+      return json_reply(), nil
+    end)
+    if has("stream") then
+      local more = c.binary.stream(chunks_of(string.rep("\0", 4000), 4000), { size = 3000 })
+      local _, h = handle(c, write)
+      local err = refuses("binary_source_refused", function() return h:put(more) end)
+      assert.is_truthy(msg_of(err):find("more than the 3000 bytes", 1, true), msg_of(err))
+
+      calls = {}
+      local once = c.binary.stream(chunks_of(string.rep("\0", 100), 100), { size = 100 })
+      local _, h1 = handle(c, write)
+      assert(h1:put(once))
+      local _, h2 = handle(c, write)
+      refuses("binary_source_spent", function() return h2:put(once) end)
+      assert.are.same({ 100 }, calls)
+    end
+    if has("fs") then
+      local file = tmpdir() .. "/grows.bin"
+      spew(file, string.rep("\1", 3000))
+      local named = c.binary.path(file)
+      local f = assert(io.open(file, "ab"))
+      f:write(string.rep("\2", 10))
+      f:close()
+      local _, h = handle(c, write)
+      local err = refuses("binary_source_refused", function() return h:put(named) end)
+      assert.is_truthy(msg_of(err):find("changed size", 1, true), msg_of(err))
+    end
+  end)
+
+  setup(function()
+    if not SOCKET then return end
+    ctl = tmpdir()
+    local routes = {}
+    for _, ref in ipairs(FOUND_S) do
+      routes[#routes + 1] = string.format("{ path = %q, dialect = %q }", ref.path, ref.dialect)
+    end
+    spew(ctl .. "/routes", "return { " .. table.concat(routes, ", ") .. " }")
+    set_fault()
+    spew(ctl .. "/log", "")
+    spew(ctl .. "/listener.lua", SESSION_LISTENER)
+    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl, "r"))
+    port = proc:read("*l")
+    base = "http://127.0.0.1:" .. tostring(port)
+  end)
+
+  teardown(function()
+    if proc ~= nil then
+      spew(ctl .. "/stop", "")
+      proc:close()
+    end
+    print("binary: session ran " .. ran .. " case(s), " .. failed .. " failed")
+    cleanup()
+  end)
+
+  for _, ref in ipairs(FOUND_S) do
+    for _, kase in ipairs(cases) do
+      local named = kase.name:sub(1, #"send() names") == "send() names"
+      local name = ref.entity .. " (" .. ref.dialect .. "): " .. kase.name
+      if named ~= has(plugin(ref)) then
+        if kase.listener and not SOCKET then
+          pending(name .. ": needs LuaSocket for its listener")
+        else
+          it(name, function()
+            ran = ran + 1
+            if ctl ~= nil then
+              set_fault()
+              spew(ctl .. "/log", "")
+            end
+            local ok, err = pcall(kase.run, ref)
+            if not ok then
+              failed = failed + 1
+              error(err, 0)
+            end
+          end)
+        end
+      end
+    end
   end
 end)

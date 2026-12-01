@@ -14223,7 +14223,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['go', 'java', 'js', 'kotlin', 'perl', 'php', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -15034,7 +15034,9 @@ const BINARY_LANES: BinaryLane[] = [
       return { ...suite, env: { ...process.env, LUA: lua } }
     },
     probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE)
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE
+        .replace("print('BINARY-OFF", "if client.Upload ~= nil then\n" +
+          "  code(function() return client:Upload():send('x') end)\nend\nprint('BINARY-OFF"))
       return run(mediaLua()!, ['probe.lua'], sdkroot)
     },
   },

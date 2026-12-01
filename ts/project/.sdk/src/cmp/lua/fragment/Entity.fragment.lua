@@ -47,6 +47,7 @@ end
 
 
 -- #BinarySlot
+-- #SessionDriver
 
 
 -- The entity serialises and prints as its data, as ts does: the instance

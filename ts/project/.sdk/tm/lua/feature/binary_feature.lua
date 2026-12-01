@@ -3,9 +3,10 @@
 -- Moves an entity's bytes through its binary handle: ranges, conditional
 -- requests, verified downloads into memory or a plugin's sink, uploads from
 -- any source, progress and cancellation. Each call is one run of the
--- entity's own operation. The plugins (stream, fs, digest, resume) are read
--- from the generated config_plugins table, never required here, so a
--- trimmed one leaves nothing behind. Refusals are raised (`error(err, 0)`); the handle
+-- entity's own operation. The plugins (stream, fs, digest, resume and the
+-- session dialects) are read from the generated config_plugins table, never
+-- required here, so a trimmed one leaves nothing behind. An upload session's
+-- driver is the feature's own (binary_session). Refusals are raised (`error(err, 0)`); the handle
 -- answers them as `nil, err`.
 
 local vs = require("utility.struct.struct")
@@ -13,6 +14,7 @@ local media = require("utility.media")
 local binary = require("utility.binary_source")
 local xfer = require("utility.transfer")
 local BaseFeature = require("feature.base_feature")
+local session = require("feature.binary.binary_session")
 
 local BinaryFeature = {}
 BinaryFeature.__index = BinaryFeature
@@ -64,6 +66,7 @@ function BinaryFeature.new()
   self._info = setmetatable({}, { __mode = "k" })
   -- The last kept partial's token per entity and slot.
   self._tokens = setmetatable({}, { __mode = "k" })
+  self._sessions = session.Sessions.new(self, now)
   return self
 end
 
@@ -80,6 +83,12 @@ function BinaryFeature:init(ctx, options)
   if self.active and type(ctx.client) == "table" then
     rawset(ctx.client, "_binary", self)
   end
+end
+
+
+-- An upload session entity's driver: send(), token() and resume().
+function BinaryFeature:session(entity, def)
+  return self._sessions:driver(entity, def)
 end
 
 
@@ -386,6 +395,11 @@ function BinaryFeature:PreRequest(ctx)
     headers[name] = tostring(value)
   end
 
+  local own = type(transfer.session) == "table" and transfer.session.headers or nil
+  for name, value in pairs(type(own) == "table" and own or {}) do
+    set(name, value)
+  end
+
   if transfer.direction == "read" then
     if transfer.range ~= nil then
       set("range", range_header(transfer.range))
@@ -421,6 +435,8 @@ end
 -- What an upload's answer says of the stored version.
 function BinaryFeature:PreDone(ctx)
   local transfer = ctx.transfer
+  session.answer(transfer, ctx.result ~= nil and ctx.result.headers or nil)
+  self._sessions:done(ctx)
   if type(transfer) ~= "table" or not self._mine[transfer] or transfer.direction ~= "write" then
     return
   end

@@ -150,6 +150,13 @@ end
 -- device, is refused before a byte is sent. A file of the same size put in
 -- its place is not seen without a library.
 function BinaryPathSource:open(ctx)
+  return self:open_at(ctx, 0)
+end
+
+
+-- From an offset, at most `length` bytes where given: the handle closes at
+-- that end rather than when the reader is collected.
+function BinaryPathSource:open_at(ctx, offset, length)
   local function changed()
     return ctx:make_error("binary_source_refused", "The file given to client.binary.path() " ..
       "changed size since it was named.")
@@ -169,7 +176,18 @@ function BinaryPathSource:open(ctx)
     error(failed(ctx, "binary_source_refused",
       "The file given to client.binary.path() cannot be opened", reason), 0)
   end
-  local left = self._size
+  local left = self._size - offset
+  if length ~= nil and length < left then
+    left = length
+  end
+  if 0 < offset and 0 < left then
+    local at, serr = f:seek("set", offset)
+    if at == nil then
+      f:close()
+      error(failed(ctx, "binary_source_refused",
+        "The file given to client.binary.path() cannot be read", serr), 0)
+    end
+  end
   return function()
     if left <= 0 then
       if f ~= nil then
