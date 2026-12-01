@@ -956,7 +956,7 @@ const client = new MyapiSDK({
 
 **Binary slots.** The mock keeps the bytes of each entity's binary slots in
 a store of its own, per entity, record and slot, beside the records and
-never in one. A raw write to a binary point stores the bytes with the media
+never in one. A raw write to a slot stores the bytes with the media
 type the request declares, and so does a binary field of a multipart
 `create` or `update`, under the field's name. A read of the slot answers
 them with `content-type`, `content-length`, a strong `etag` derived from the
@@ -969,7 +969,10 @@ and refuses a write with `412`; `If-Match` that does not match refuses
 either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
 that does not match its bytes is answered with `400`. A slot never written,
 or of a missing record, answers `404`. A text raw point is unchanged: it
-travels as a string under `$body`.
+travels as a string under `$body`. A binary raw body that is not a slot's,
+on an entity whose own `load` answers a record, is answered as the
+operation it is: a `create` makes a record, an `update` or `patch` changes
+one, and the bytes are not kept.
 
 A seeded slot's content is a string, sent as its UTF-8, bytes, a list of
 byte values, or `{ data, type }`; the entity's unnamed slot is seeded under

@@ -38,6 +38,21 @@ const vtt = transcript.data().$body
 await client.Episode().update({ id: 'e01', $action: 'transcript', $body: 'WEBVTT\n' })
 ```
 
+An entity's own `create`, `update` or `patch` can also take a binary raw
+body while its `load` answers a record, as an upload that makes a record
+does. That body is not a slot either, because there are no bytes to read
+back through a handle. It is sent as a source under `$body`, through the
+ordinary operation:
+
+```ts
+const report = await client.Report().create({
+  $body: client.binary.bytes(content, { type: 'application/pdf' }),
+})
+```
+
+An entity that speaks an upload session dialect sends through `send()`
+instead ([Send a large file in an upload session](#send-a-large-file-in-an-upload-session)).
+
 ## Send a record with its file
 
 A `create` whose body is multipart carries its file fields beside the
