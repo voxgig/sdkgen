@@ -160,7 +160,7 @@ extension BinaryPlugin {
     guard tail.count == 16 + suffix.count, Array(tail[16...]) == suffix else {
       return false
     }
-    return tail[0..<16].allSatisfy { (0x30 <= $0 && $0 <= 0x39) || (0x61 <= $0 && $0 <= 0x66) }
+    return tail[0..<16].allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
   }
 
   // No inode on either side (a platform with none) counts as the same file.
@@ -216,7 +216,11 @@ extension BinaryPlugin {
       while at < size {
         var buf = [UInt8](repeating: 0, count: Int(min(Int64(65536), size - at)))
         let got = buf.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(at)) }
-        if got <= 0 {
+        if got < 0 {
+          let number = errno
+          throw refused("its partial file cannot be read (" + errnoName(number) + ")")
+        }
+        if got == 0 {
           break
         }
         hash.update(Data(buf[0..<got]))
@@ -331,7 +335,9 @@ extension BinaryPlugin {
             return pwrite(open, base + at, buf.count - at, off_t(position))
           }
           if wrote <= 0 {
-            throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
+            let number = errno
+            throw failed(ctx, "binary_path_refused", "The download cannot be written",
+              wrote == 0 ? EIO : held.current == nil ? EBADF : number)
           }
           at += wrote
           position += Int64(wrote)
@@ -339,7 +345,10 @@ extension BinaryPlugin {
         hash.update(chunk)
       },
       truncate: {
-        guard let open = held.current, 0 == ftruncate(open, 0) else {
+        guard let open = held.current else {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", EBADF)
+        }
+        guard 0 == ftruncate(open, 0) else {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
         }
         position = 0

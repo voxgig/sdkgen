@@ -1098,7 +1098,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         continue
       }
       let name = text[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
-      if !name.isEmpty && name.utf8.allSatisfy({ (0x61 <= $0 && $0 <= 0x7a) || (0x30 <= $0 && $0 <= 0x39) || $0 == 0x2d }) {
+      if !name.isEmpty && name.utf8.allSatisfy({ (0x61...0x7a).contains($0) || (0x30...0x39).contains($0) || $0 == 0x2d }) {
         found[name] = String(text[text.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
       }
     }
@@ -1124,7 +1124,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       return false
     }
     return body.dropLast(pad).allSatisfy { b in
-      (0x41 <= b && b <= 0x5a) || (0x61 <= b && b <= 0x7a) || (0x30 <= b && b <= 0x39) || b == 0x2b || b == 0x2f
+      (0x41...0x5a).contains(b) || (0x61...0x7a).contains(b) || (0x30...0x39).contains(b) || b == 0x2b || b == 0x2f
     }
   }
 

@@ -316,8 +316,9 @@ func followRedirects(
 
     // As a platform would: a 303, or a 301 or 302 to a POST, becomes a GET
     // without the body.
-    let toget = 303 == status ? method != "HEAD" && method != "GET" :
-      method == "POST" && 307 != status && 308 != status
+    let seeOther = method != "HEAD" && method != "GET"
+    let postMoved = method == "POST" && 307 != status && 308 != status
+    let toget = 303 == status ? seeOther : postMoved
     var body = toget ? Value.noval : gp(def, "body")
 
     if toget && 303 != status && carriesFile(ctx) {
@@ -325,7 +326,8 @@ func followRedirects(
     }
 
     // A file transfer, or a body that carries a file, decides each hop for itself.
-    let hopTransfer = transfer ?? (!isNil(body) && carriesFile(ctx) ? vm(("direction", .string("write"))) : nil)
+    let bodyTransfer: VMap? = !isNil(body) && carriesFile(ctx) ? vm(("direction", .string("write"))) : nil
+    let hopTransfer = transfer ?? bodyTransfer
     if let deciding = hopTransfer {
       if cross {
         registerCapability(ctx, next)
@@ -589,7 +591,7 @@ final class PulledBody: InputStream {
     while pending.isEmpty && !ended {
       do {
         if let chunk = try next() {
-          pending = chunk
+          pending = Data(chunk)
         } else {
           ended = true
         }

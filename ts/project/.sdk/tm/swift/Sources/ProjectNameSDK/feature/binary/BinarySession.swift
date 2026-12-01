@@ -52,7 +52,7 @@ extension BinaryFeature {
       else {
         return nil
       }
-      return scheme + "://" + host.lowercased() + ":" + String(parts.port ?? (scheme == "https" ? 443 : 80))
+      return "\(scheme)://\(host.lowercased()):\(parts.port ?? (scheme == "https" ? 443 : 80))"
     }
 
     static func apiOrigin(_ ctx: Context) -> String? {
@@ -161,7 +161,7 @@ extension BinaryFeature {
         return false
       }
       return bytes[0..<43].allSatisfy { b in
-        (0x41 <= b && b <= 0x5a) || (0x61 <= b && b <= 0x7a) || (0x30 <= b && b <= 0x39) || b == 0x2b || b == 0x2f
+        (0x41...0x5a).contains(b) || (0x61...0x7a).contains(b) || (0x30...0x39).contains(b) || b == 0x2b || b == 0x2f
       }
     }
 

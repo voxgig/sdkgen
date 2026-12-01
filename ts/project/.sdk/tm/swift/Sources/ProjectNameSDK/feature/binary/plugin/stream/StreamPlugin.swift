@@ -89,8 +89,9 @@ extension BinaryPlugin {
 
     override var spent: Bool { used }
 
-    // The caller's stream is closed, read or not.
+    // The caller's stream is closed, read or not, and is spent.
     override func release() {
+      used = true
       input?.close()
     }
 

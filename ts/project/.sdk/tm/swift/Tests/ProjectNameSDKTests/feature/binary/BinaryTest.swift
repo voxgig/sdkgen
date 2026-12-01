@@ -265,6 +265,8 @@ final class BinaryTest: XCTestCase {
     }
 
     init() {
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
@@ -1773,9 +1775,9 @@ final class BinaryTest: XCTestCase {
       try check(partials(dir).count == 1, partials(dir).joined(separator: ","))
 
       let other = try handleOf(client(net), read).h
-      for (key, value) in [("slot", Value.string("other")), ("offset", .int(4000)), ("etag", .string("W/\"r1\"")),
-        ("part", .string("../x.part"))]
-      {
+      let wrong: [(String, Value)] = [("slot", .string("other")), ("offset", .int(4000)),
+        ("etag", .string("W/\"r1\"")), ("part", .string("../x.part"))]
+      for (key, value) in wrong {
         let bad = VMap(token.entries)
         bad.entries[key] = value
         let err = refused { _ = try other.save(file, resumeOpts(("resume", .map(bad))), nil) }
@@ -2141,8 +2143,8 @@ final class BinaryTest: XCTestCase {
   static func encoded(_ name: String) -> String {
     var out = ""
     for byte in name.utf8 {
-      let kept = (0x41 <= byte && byte <= 0x5a) || (0x61 <= byte && byte <= 0x7a) ||
-        (0x30 <= byte && byte <= 0x39) || byte == 0x2d || byte == 0x2e || byte == 0x5f || byte == 0x7e
+      let kept = (0x41...0x5a).contains(byte) || (0x61...0x7a).contains(byte) || (0x30...0x39).contains(byte)
+        || byte == 0x2d || byte == 0x2e || byte == 0x5f || byte == 0x7e
       if kept {
         out.unicodeScalars.append(Unicode.Scalar(byte))
       } else {
@@ -3171,6 +3173,8 @@ final class BinaryTest: XCTestCase {
 
     init(_ respond: @escaping (String, Int32) -> Void) {
       self.respond = respond
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
@@ -3830,7 +3834,8 @@ final class BinaryTest: XCTestCase {
     let options = VMap(sdkopts?.entries ?? [:])
     options.entries["system"] = .map(vm(("fetch", .nat(s.fetch))))
     let sdk = at("http://api.test", opts, options)
-    return (sdk: sdk, ent: try opened(sdk, ref, size))
+    let ent = try opened(sdk, ref, size)
+    return (sdk: sdk, ent: ent)
   }
 
   // A caller's stream, closed by the SDK when it lets the stream go.
@@ -3845,7 +3850,8 @@ final class BinaryTest: XCTestCase {
     let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000)), ("attempts", .int(1))))
     let session = try sessionOf(opened.ent)
     try check(refused { _ = try session.send(content, nil, nil) } != nil, "the dropped send succeeded")
-    return (s: s, token: try viaJson(try session.token()))
+    let token = try viaJson(try session.token())
+    return (s: s, token: token)
   }
 
   static func sessionCases() -> [SessionCase] {

@@ -115,7 +115,7 @@ extension BinaryPlugin {
         return false
       }
       return bytes[0..<43].allSatisfy { b in
-        (0x41 <= b && b <= 0x5a) || (0x61 <= b && b <= 0x7a) || (0x30 <= b && b <= 0x39) || b == 0x2b || b == 0x2f
+        (0x41...0x5a).contains(b) || (0x61...0x7a).contains(b) || (0x30...0x39).contains(b) || b == 0x2b || b == 0x2f
       }
     }
 
@@ -168,8 +168,9 @@ extension BinaryPlugin {
     private func failed(_ failure: Error) -> Error {
       let err = bodyFailure(ctx, failure, offset, total)
       res.cancel?()
-      let keep = transfer.entries["keepPartial"] == .bool(true) && 0 < offset && ResumeRun.strong(etag) &&
-        total.map { offset < $0 } == true && code(err) != "binary_digest_mismatch"
+      let wanted = transfer.entries["keepPartial"] == .bool(true)
+      let inside = total.map { offset < $0 } ?? false
+      let keep = wanted && 0 < offset && ResumeRun.strong(etag) && inside && code(err) != "binary_digest_mismatch"
       if keep, let size = total {
         out.keep()
         let token = vm(

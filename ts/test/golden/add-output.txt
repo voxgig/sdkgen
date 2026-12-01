@@ -2263,7 +2263,7 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 71116d9bb81d
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d86c8839895e
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift db3c441b65dc
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 1ac06116fb32
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift e4857c2244cc
@@ -2279,7 +2279,7 @@ tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift fa5e8315d00c
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift c9792b35a8a4
 tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift c9c7e8df73f3
-tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 2bb3463b5852
+tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 86fda1ea186e
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift 16d55c5bf990
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift d761ef0813c8
 tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift b003ca8c07eb
@@ -2287,7 +2287,7 @@ tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift cbff4371e7c8
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 8b302da8ad35
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 8c71b23490e1
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 920d4abb462d
-tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 1b466dd653d6
+tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift 201cef8dd69f
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift 3b72c402586e
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift 02d74c31935d
 tm/swift/Tests/ProjectNameSDKTests/StructUtilityTest.swift 6c8d0fcf9d13

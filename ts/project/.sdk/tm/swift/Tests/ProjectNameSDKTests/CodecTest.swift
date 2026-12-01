@@ -43,6 +43,8 @@ final class CodecTest: XCTestCase {
     private var body = Data()
 
     init() {
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
@@ -797,6 +799,8 @@ final class CodecTest: XCTestCase {
 
     init(_ host: String, _ respond: @escaping (Seen, Int32) -> Void) {
       self.respond = respond
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
