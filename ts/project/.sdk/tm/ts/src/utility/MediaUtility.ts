@@ -43,6 +43,11 @@ function headerValue(headers: any, name: string): string {
 }
 
 
+function defineHeader(headers: Record<string, any>, name: string, value: any): void {
+  Object.defineProperty(headers, name, { value, enumerable: true, writable: true, configurable: true })
+}
+
+
 // A numeric header, digits only: its value, undefined when absent or not all
 // digits, null when it does not fit a safe integer.
 function headerInteger(headers: any, name: string): number | null | undefined {
@@ -209,6 +214,7 @@ export {
   isStream,
   isTextMedia,
   mediaHeaders,
+  defineHeader,
   rawBody,
   readStream,
   readStreamWithin,

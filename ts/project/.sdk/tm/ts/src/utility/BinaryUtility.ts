@@ -222,7 +222,11 @@ class BodyPlan {
     const count = (chunk: Uint8Array) => {
       if (null != transfer) {
         transfer.count += chunk.byteLength
-        transfer.tick?.()
+        // A report that fails is the caller's, never the body's.
+        try {
+          transfer.tick?.()
+        }
+        catch (_e) { }
       }
       return chunk
     }

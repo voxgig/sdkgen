@@ -1,4 +1,4 @@
-const { isStream } = require('./MediaUtility')
+const { headerValue, isStream } = require('./MediaUtility')
 
 
 // A file transfer is bounded by connect and idle time, never by a deadline on
@@ -53,7 +53,7 @@ function contentRange(header) {
 
 
 // A 206's range is the one asked for: `{ start, length }` from its start to
-// its end, or the file's end; `{ last }` from a known total, ending there.
+// its end, or the file's end; `{ last }` the file's last bytes, all of them.
 function rangeAnswered(asked, answered
 ) {
   if (null == asked || null == answered) {
@@ -61,7 +61,7 @@ function rangeAnswered(asked, answered
   }
   if (null != asked.last) {
     return null != answered.total && answered.last === answered.total - 1 &&
-      answered.last - answered.first + 1 <= asked.last
+      answered.first === Math.max(0, answered.total - asked.last)
   }
   const end = asked.start + asked.length - 1
   return answered.first === asked.start &&
@@ -81,6 +81,64 @@ function bodyFailure(ctx, err, count, total) {
     (null == total ? '' : ' of ' + total) + ' bytes.')
   Object.defineProperty(failed, 'cause', { value: err, writable: true, configurable: true })
   return failed
+}
+
+
+function essence(type) {
+  return String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
+}
+
+
+// The codings an answer lists, '' where it lists none but identity.
+function contentCoding(headers) {
+  return headerValue(headers, 'content-encoding').split(',').map((c) => c.trim().toLowerCase())
+    .filter((c) => '' !== c && 'identity' !== c).join(', ')
+}
+
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+function declaredType(point, answered) {
+  const res = point?.response
+  const declared = [res?.media, ...(Array.isArray(res?.alternatives) ?
+    res.alternatives.map((alt) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
+  return '' !== answered && declared.some((media) => media === answered || '*/*' === media ||
+    (media.endsWith('/*') && answered.startsWith(media.slice(0, -1))))
+}
+
+
+// What a file answer must be before a byte of it is taken: uncoded where
+// `identity` holds, and of a type the operation declares. Its essence.
+function answeredFile(ctx, headers, identity) {
+  const coding = contentCoding(headers)
+  if ('' !== coding && identity) {
+    throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
+      'content-encoding ' + coding + '), which a file transfer never decodes.')
+  }
+  const type = essence(headerValue(headers, 'content-type'))
+  if (!declaredType(ctx.point, type)) {
+    throw ctx.error('binary_type_unexpected', 'The server answered ' +
+      ('' === type ? 'no media type' : type) + ' where the operation declares ' +
+      essence(ctx.point?.response?.media) + '.')
+  }
+  return type
+}
+
+
+// A body's count against its declared length: past it as it arrives, short
+// of it at the end.
+function lengthFailure(ctx, count, length, ended) {
+  if (null == length) {
+    return undefined
+  }
+  if (length < count) {
+    return ctx.error('binary_truncated', 'The server sent more than the ' + length +
+      ' bytes it declared.')
+  }
+  if (ended && count !== length) {
+    return ctx.error('binary_truncated', 'The server sent ' + count + ' of the ' + length +
+      ' bytes it declared.')
+  }
+  return undefined
 }
 
 
@@ -233,7 +291,8 @@ function timeoutError(ctx, kind, ms) {
 
 
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
-function ticking(source, moved, lapse, stopped, done) {
+// `waiting` brackets each read, where only a pending read is timed.
+function ticking(source, moved, lapse, stopped, done, waiting) {
   let reader
   let iterator
   return new ReadableStream({
@@ -243,18 +302,22 @@ function ticking(source, moved, lapse, stopped, done) {
         if (null != stop) {
           throw stop
         }
+        waiting?.(true)
         const next = await Promise.race([
           'function' === typeof source.getReader ?
             (reader = reader ?? source.getReader()).read() :
             (iterator = iterator ?? source[Symbol.asyncIterator]()).next(),
           lapse,
         ])
+        waiting?.(false)
         if (next.done) {
           done?.()
           controller.close()
           return
         }
-        moved()
+        if (null == waiting) {
+          moved()
+        }
         controller.enqueue('string' === typeof next.value ?
           new TextEncoder().encode(next.value) : next.value)
       }
@@ -273,9 +336,10 @@ function ticking(source, moved, lapse, stopped, done) {
 
 
 // Runs one exchange of a file transfer under its connect and idle limits:
-// connect until the first byte moves either way (request body sent or
-// response headers read), then idle between bytes, the response body
-// included. Each expiry aborts the exchange and fails it with `timeout`.
+// connect until the first byte moves either way, then idle between bytes
+// sent and while a read of the response body waits on the network, never
+// while the reader has not asked for more. Each expiry aborts the exchange
+// and fails it with `timeout`.
 async function timedTransfer(
   ctx, fetchdef, send
 ) {
@@ -347,7 +411,7 @@ async function timedTransfer(
     settle()
     return res
   }
-  moved()
+  clearTimeout(timer)
 
   const raw = res.stream ?? res.body
   if (!isStream(raw) || NULL_BODY_STATUS.includes(res.status)) {
@@ -355,7 +419,8 @@ async function timedTransfer(
     return res
   }
 
-  const body = ticking(raw, moved, lapse, stopped, settle)
+  const body = ticking(raw, moved, lapse, stopped, settle,
+    (pending) => pending ? arm('idle') : clearTimeout(timer))
   if ('undefined' !== typeof Response && res instanceof Response) {
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
   }
@@ -365,26 +430,28 @@ async function timedTransfer(
 
 // Faults inside an answer's body, for a simulated network: the body fails
 // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
-// applies to the next `times` answers (default 1) that have a 2xx status and
-// a body of bytes or a stream.
+// applies to the next `times` answers (default 1) to a file transfer that
+// have a 2xx status and a body of bytes or a stream; any other answer passes
+// untouched and leaves the count as it was.
 function bodyFaults(spec, sleep) {
-  const left = {}
+  const left = new Map()
   for (const kind of ['cut', 'stall', 'corrupt']) {
-    const fault = (spec )?.[kind]
-    left[kind] = null == fault ? 0 : null == fault.times ? 1 : Math.max(0, fault.times | 0)
+    const fault = spec?.[kind]
+    left.set(kind, null == fault ? 0 : numericOption(fault.times, 1))
   }
 
-  return (ctx, res) => {
+  return (ctx, res, fetchdef) => {
     const raw = res?.stream ?? res?.body
     const bodied = isStream(raw) || raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
-    if (null == spec || res instanceof Error || !bodied || !(200 <= res.status && res.status < 300)) {
+    if (null == spec || null == transferOf(ctx, fetchdef) || res instanceof Error || !bodied ||
+      !(200 <= res.status && res.status < 300)) {
       return res
     }
     const apply = {}
-    for (const kind of Object.keys(left)) {
-      if (0 < left[kind]) {
-        left[kind]--
-        apply[kind] = (spec )[kind]
+    for (const [kind, n] of left) {
+      if (0 < n) {
+        left.set(kind, n - 1)
+        apply[kind] = spec[kind]
       }
     }
     if (0 === Object.keys(apply).length) {
@@ -400,9 +467,9 @@ function bodyFaults(spec, sleep) {
 
 
 function faultyBody(ctx, raw, apply, sleep) {
-  const cut = null == apply.cut ? undefined : Math.max(0, apply.cut.after | 0)
-  const stall = null == apply.stall ? undefined : Math.max(0, apply.stall.after | 0)
-  const corrupt = null == apply.corrupt ? undefined : Math.max(0, apply.corrupt.at | 0)
+  const cut = null == apply.cut ? undefined : numericOption(apply.cut.after, 0)
+  const stall = null == apply.stall ? undefined : numericOption(apply.stall.after, 0)
+  const corrupt = null == apply.corrupt ? undefined : numericOption(apply.corrupt.at, 0)
   const marks = [cut, stall].filter((n) => null != n) 
   let stalled = false
 
@@ -446,7 +513,7 @@ function faultyBody(ctx, raw, apply, sleep) {
         }
         if (null != stall && !stalled && stall <= at) {
           stalled = true
-          await sleep(Math.max(0, apply.stall.ms | 0))
+          await sleep(numericOption(apply.stall.ms, 0))
         }
         at += piece.byteLength
         yield piece
@@ -482,7 +549,12 @@ function faultyBody(ctx, raw, apply, sleep) {
 
 module.exports = {
   TRANSFER_CONNECT,
+  answeredFile,
   bodyFailure,
+  contentCoding,
+  declaredType,
+  essence,
+  lengthFailure,
   contentRange,
   numericOption,
   rangeAnswered,

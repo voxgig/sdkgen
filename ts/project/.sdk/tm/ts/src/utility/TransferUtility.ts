@@ -1,4 +1,4 @@
-import { isStream } from './MediaUtility'
+import { headerValue, isStream } from './MediaUtility'
 
 
 // A file transfer is bounded by connect and idle time, never by a deadline on
@@ -53,7 +53,7 @@ function contentRange(header: any): { first: number, last: number, total?: numbe
 
 
 // A 206's range is the one asked for: `{ start, length }` from its start to
-// its end, or the file's end; `{ last }` from a known total, ending there.
+// its end, or the file's end; `{ last }` the file's last bytes, all of them.
 function rangeAnswered(asked: any, answered: { first: number, last: number, total?: number } |
   undefined): boolean {
   if (null == asked || null == answered) {
@@ -61,7 +61,7 @@ function rangeAnswered(asked: any, answered: { first: number, last: number, tota
   }
   if (null != asked.last) {
     return null != answered.total && answered.last === answered.total - 1 &&
-      answered.last - answered.first + 1 <= asked.last
+      answered.first === Math.max(0, answered.total - asked.last)
   }
   const end = asked.start + asked.length - 1
   return answered.first === asked.start &&
@@ -81,6 +81,65 @@ function bodyFailure(ctx: any, err: any, count: number, total?: number): any {
     (null == total ? '' : ' of ' + total) + ' bytes.')
   Object.defineProperty(failed, 'cause', { value: err, writable: true, configurable: true })
   return failed
+}
+
+
+function essence(type: any): string {
+  return String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
+}
+
+
+// The codings an answer lists, '' where it lists none but identity.
+function contentCoding(headers: any): string {
+  return headerValue(headers, 'content-encoding').split(',').map((c) => c.trim().toLowerCase())
+    .filter((c) => '' !== c && 'identity' !== c).join(', ')
+}
+
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+function declaredType(point: any, answered: string): boolean {
+  const res = point?.response
+  const declared = [res?.media, ...(Array.isArray(res?.alternatives) ?
+    res.alternatives.map((alt: any) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
+  return '' !== answered && declared.some((media) => media === answered || '*/*' === media ||
+    (media.endsWith('/*') && answered.startsWith(media.slice(0, -1))))
+}
+
+
+// What a file answer must be before a byte of it is taken: uncoded where
+// `identity` holds, and of a type the operation declares. Its essence.
+function answeredFile(ctx: any, headers: any, identity: boolean): string {
+  const coding = contentCoding(headers)
+  if ('' !== coding && identity) {
+    throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
+      'content-encoding ' + coding + '), which a file transfer never decodes.')
+  }
+  const type = essence(headerValue(headers, 'content-type'))
+  if (!declaredType(ctx.point, type)) {
+    throw ctx.error('binary_type_unexpected', 'The server answered ' +
+      ('' === type ? 'no media type' : type) + ' where the operation declares ' +
+      essence(ctx.point?.response?.media) + '.')
+  }
+  return type
+}
+
+
+// A body's count against its declared length: past it as it arrives, short
+// of it at the end.
+function lengthFailure(ctx: any, count: number, length: number | undefined, ended: boolean):
+  Error | undefined {
+  if (null == length) {
+    return undefined
+  }
+  if (length < count) {
+    return ctx.error('binary_truncated', 'The server sent more than the ' + length +
+      ' bytes it declared.')
+  }
+  if (ended && count !== length) {
+    return ctx.error('binary_truncated', 'The server sent ' + count + ' of the ' + length +
+      ' bytes it declared.')
+  }
+  return undefined
 }
 
 
@@ -234,8 +293,9 @@ function timeoutError(ctx: any, kind: 'connect' | 'idle', ms: number): Error {
 
 
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
+// `waiting` brackets each read, where only a pending read is timed.
 function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped: () => any,
-  done?: () => void): ReadableStream<Uint8Array> {
+  done?: () => void, waiting?: (pending: boolean) => void): ReadableStream<Uint8Array> {
   let reader: any
   let iterator: any
   return new ReadableStream({
@@ -245,18 +305,22 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
         if (null != stop) {
           throw stop
         }
+        waiting?.(true)
         const next = await Promise.race([
           'function' === typeof source.getReader ?
             (reader = reader ?? source.getReader()).read() :
             (iterator = iterator ?? source[Symbol.asyncIterator]()).next(),
           lapse,
         ])
+        waiting?.(false)
         if (next.done) {
           done?.()
           controller.close()
           return
         }
-        moved()
+        if (null == waiting) {
+          moved()
+        }
         controller.enqueue('string' === typeof next.value ?
           new TextEncoder().encode(next.value) : next.value)
       }
@@ -275,9 +339,10 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
 
 
 // Runs one exchange of a file transfer under its connect and idle limits:
-// connect until the first byte moves either way (request body sent or
-// response headers read), then idle between bytes, the response body
-// included. Each expiry aborts the exchange and fails it with `timeout`.
+// connect until the first byte moves either way, then idle between bytes
+// sent and while a read of the response body waits on the network, never
+// while the reader has not asked for more. Each expiry aborts the exchange
+// and fails it with `timeout`.
 async function timedTransfer(
   ctx: any, fetchdef: any, send: (def: any) => Promise<any>
 ): Promise<any> {
@@ -349,7 +414,7 @@ async function timedTransfer(
     settle()
     return res
   }
-  moved()
+  clearTimeout(timer)
 
   const raw = res.stream ?? res.body
   if (!isStream(raw) || NULL_BODY_STATUS.includes(res.status)) {
@@ -357,7 +422,8 @@ async function timedTransfer(
     return res
   }
 
-  const body = ticking(raw, moved, lapse, stopped, settle)
+  const body = ticking(raw, moved, lapse, stopped, settle,
+    (pending) => pending ? arm('idle') : clearTimeout(timer))
   if ('undefined' !== typeof Response && res instanceof Response) {
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
   }
@@ -374,26 +440,28 @@ type BodyFaults = {
 
 // Faults inside an answer's body, for a simulated network: the body fails
 // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
-// applies to the next `times` answers (default 1) that have a 2xx status and
-// a body of bytes or a stream.
+// applies to the next `times` answers (default 1) to a file transfer that
+// have a 2xx status and a body of bytes or a stream; any other answer passes
+// untouched and leaves the count as it was.
 function bodyFaults(spec: BodyFaults | undefined, sleep: (ms: number) => any):
-  (ctx: any, res: any) => any {
-  const left: Record<string, number> = {}
+  (ctx: any, res: any, fetchdef?: any) => any {
+  const left = new Map<string, number>()
   for (const kind of ['cut', 'stall', 'corrupt']) {
     const fault = (spec as any)?.[kind]
-    left[kind] = null == fault ? 0 : null == fault.times ? 1 : Math.max(0, fault.times | 0)
+    left.set(kind, null == fault ? 0 : numericOption(fault.times, 1))
   }
 
-  return (ctx: any, res: any) => {
+  return (ctx: any, res: any, fetchdef?: any) => {
     const raw = res?.stream ?? res?.body
     const bodied = isStream(raw) || raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
-    if (null == spec || res instanceof Error || !bodied || !(200 <= res.status && res.status < 300)) {
+    if (null == spec || null == transferOf(ctx, fetchdef) || res instanceof Error || !bodied ||
+      !(200 <= res.status && res.status < 300)) {
       return res
     }
     const apply: Record<string, any> = {}
-    for (const kind of Object.keys(left)) {
-      if (0 < left[kind]) {
-        left[kind]--
+    for (const [kind, n] of left) {
+      if (0 < n) {
+        left.set(kind, n - 1)
         apply[kind] = (spec as any)[kind]
       }
     }
@@ -411,9 +479,9 @@ function bodyFaults(spec: BodyFaults | undefined, sleep: (ms: number) => any):
 
 function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: number) => any):
   ReadableStream<Uint8Array> {
-  const cut = null == apply.cut ? undefined : Math.max(0, apply.cut.after | 0)
-  const stall = null == apply.stall ? undefined : Math.max(0, apply.stall.after | 0)
-  const corrupt = null == apply.corrupt ? undefined : Math.max(0, apply.corrupt.at | 0)
+  const cut = null == apply.cut ? undefined : numericOption(apply.cut.after, 0)
+  const stall = null == apply.stall ? undefined : numericOption(apply.stall.after, 0)
+  const corrupt = null == apply.corrupt ? undefined : numericOption(apply.corrupt.at, 0)
   const marks = [cut, stall].filter((n) => null != n) as number[]
   let stalled = false
 
@@ -457,7 +525,7 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
         }
         if (null != stall && !stalled && stall <= at) {
           stalled = true
-          await sleep(Math.max(0, apply.stall.ms | 0))
+          await sleep(numericOption(apply.stall.ms, 0))
         }
         at += piece.byteLength
         yield piece
@@ -493,7 +561,12 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
 
 export {
   TRANSFER_CONNECT,
+  answeredFile,
   bodyFailure,
+  contentCoding,
+  declaredType,
+  essence,
+  lengthFailure,
   contentRange,
   numericOption,
   rangeAnswered,

@@ -2,7 +2,7 @@
 import { Context, Result } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
-import { isJsonRequest, isRawValue, isStream } from './MediaUtility'
+import { isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
 
 
 function makeFetchDef(ctx: Context): any | Error {
@@ -43,6 +43,18 @@ function makeFetchDef(ctx: Context): any | Error {
     fetchdef.transfer = ctx.transfer
   }
 
+  // The core read, without the binary feature, asks for the bytes as stored.
+  if ('read' === ctx.transfer?.direction && 'function' !== typeof ctx.transfer.receive) {
+    const headers: Record<string, any> = {}
+    for (const [name, value] of Object.entries(fetchdef.headers || {})) {
+      if ('accept-encoding' !== name.toLowerCase()) {
+        defineHeader(headers, name, value)
+      }
+    }
+    headers['accept-encoding'] = 'identity'
+    fetchdef.headers = headers
+  }
+
   if (spec.body instanceof BodyPlan) {
     const spent = spec.body.parts.some((part: any) => true === part?.spent)
     if (spent) {
@@ -76,7 +88,7 @@ function planBody(ctx: Context, plan: BodyPlan, fetchdef: any) {
   const headers: Record<string, any> = {}
   for (const [name, value] of Object.entries(fetchdef.headers || {})) {
     if ('content-length' !== name.toLowerCase()) {
-      headers[name] = value
+      defineHeader(headers, name, value)
     }
   }
   if (null != size) {

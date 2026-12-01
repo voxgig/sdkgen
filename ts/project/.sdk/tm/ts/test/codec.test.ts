@@ -166,7 +166,9 @@ function cases(): CodecCase[] {
           })
         }
 
-        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
+        // An upload session's append is its driver's, not a slot.
+        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname) &&
+          'function' !== typeof PROBE[accessor]().send) {
           out.push({
             name: label + ' sends a raw ' + (true === rb.binary ? 'binary' : 'text') + ' body',
             run: async (client, net) => {
@@ -440,7 +442,7 @@ describe('binary: origins', () => {
   const slots: { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] = []
   const acc = accessors(PROBE)
   for (const ename of Object.keys(CONFIG.entity).sort()) {
-    if (null == acc[ename]) continue
+    if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
     const ops = CONFIG.entity[ename].op || {}
     for (const opname of ['load', 'update', 'patch', 'create']) {
       for (const point of ops[opname]?.points || []) {
@@ -534,4 +536,77 @@ describe('binary: origins', () => {
       }
     })
   }
+})
+
+
+// The core read, without the binary feature, holds a file to the feature's
+// rules: the bytes as stored, a declared type, the whole declared length.
+describe('codec: core read', () => {
+  const acc = accessors(PROBE)
+  const reads: { accessor: string, point: any }[] = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    if (null == acc[ename] || 'function' === typeof PROBE[acc[ename]]().send) continue
+    for (const point of CONFIG.entity[ename].op?.load?.points || []) {
+      if ('raw' === point.response?.kind && true === point.response.binary) {
+        reads.push({ accessor: acc[ename], point })
+      }
+    }
+  }
+  const read = reads[0]
+  const FILE = Buffer.from('CORE-' + 'c'.repeat(95))
+
+  const core = (status: number, headers: Record<string, string>, body: any) => {
+    const sent: any[] = []
+    const client = new (ProjectNameSDK as any)({ base: 'http://api.test', system: {
+      fetch: async (_url: string, def: any) => {
+        sent.push(def.headers)
+        return new Response(body, { status, headers })
+      },
+    } })
+    const ent = client[read.accessor]()
+    ent.data(params(read.point))
+    ent.match(params(read.point))
+    return { sent, handle: ent.binary(read.point.select?.$action) }
+  }
+
+  const refusal = async (what: Promise<any>) => {
+    try {
+      await what
+    }
+    catch (err: any) {
+      return err
+    }
+    throw new Error('expected a refusal')
+  }
+
+  test('H31: the core read refuses a coded answer, another type and a short body', async (t) => {
+    if (null == read) return t.skip('this SDK has no binary read')
+    const media = String(read.point.response.media)
+    const typed = { 'content-type': media, 'content-length': String(FILE.byteLength) }
+
+    const whole = core(200, { ...typed, 'content-encoding': 'identity, IDENTITY' }, FILE)
+    deepStrictEqual(Buffer.from(await whole.handle.bytes()), FILE)
+    const asked = Object.entries(whole.sent[0] || {})
+      .filter(([name]) => 'accept-encoding' === name.toLowerCase()).map(([, value]) => value)
+    deepStrictEqual(asked, ['identity'])
+
+    const coded = await refusal(core(200, { ...typed, 'content-encoding': 'gzip' }, FILE).handle.bytes())
+    strictEqual(coded.code, 'binary_type_unexpected', coded.message)
+    ok(coded.message.includes('content-encoding gzip'), coded.message)
+
+    const other = await refusal(core(200, { 'content-type': 'text/html' }, '<b>x').handle.bytes())
+    strictEqual(other.code, 'binary_type_unexpected', other.message)
+
+    const short = await refusal(core(200, { ...typed, 'content-length': '200' }, FILE).handle.bytes())
+    strictEqual(short.code, 'binary_truncated', short.message)
+    ok(short.message.includes('100 of the 200 bytes'), short.message)
+
+    const broken = new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array(FILE.subarray(0, 40))) },
+      pull(c) { c.error(new Error('socket hang up')) },
+    })
+    const failed = await refusal(core(200, typed, broken).handle.bytes())
+    strictEqual(failed.code, 'binary_truncated', failed.message)
+    ok(!failed.message.includes('socket hang up'), failed.message)
+  })
 })

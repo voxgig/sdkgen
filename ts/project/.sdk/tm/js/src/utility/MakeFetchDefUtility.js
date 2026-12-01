@@ -1,7 +1,7 @@
 
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
-const { isJsonRequest, isRawValue, isStream } = require('./MediaUtility')
+const { isJsonRequest, isRawValue, isStream, defineHeader } = require('./MediaUtility')
 
 function makeFetchDef(ctx) {
   const spec = ctx.spec
@@ -41,6 +41,18 @@ function makeFetchDef(ctx) {
     fetchdef.transfer = ctx.transfer
   }
 
+  // The core read, without the binary feature, asks for the bytes as stored.
+  if ('read' === ctx.transfer?.direction && 'function' !== typeof ctx.transfer.receive) {
+    const headers = {}
+    for (const [name, value] of Object.entries(fetchdef.headers || {})) {
+      if ('accept-encoding' !== name.toLowerCase()) {
+        defineHeader(headers, name, value)
+      }
+    }
+    headers['accept-encoding'] = 'identity'
+    fetchdef.headers = headers
+  }
+
   if (spec.body instanceof BodyPlan) {
     const spent = spec.body.parts.some((part) => true === part?.spent)
     if (spent) {
@@ -73,7 +85,7 @@ function planBody(ctx, plan, fetchdef) {
   const headers = {}
   for (const [name, value] of Object.entries(fetchdef.headers || {})) {
     if ('content-length' !== name.toLowerCase()) {
-      headers[name] = value
+      defineHeader(headers, name, value)
     }
   }
   if (null != size) {

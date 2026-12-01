@@ -13761,10 +13761,18 @@ describe('the body codecs run from a generated SDK', () => {
   for (const lane of CODEC_LANES) {
     test(lane.target + ': codec lane: every body point round-trips through a listener', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      // A session entity's raw append is not a slot: the suite must pass beside one.
+      const sessions = SESSION_TARGETS.includes(lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : ''))
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
+      if (sessions) {
+        const surface = Object.entries(files).filter(([f, text]) =>
+          /(Upload|Part)Entity\.[jt]s$/.test(f) && /\bsend\(source/.test(text))
+        strictEqual(surface.length, 2, 'the ' + lane.target + ' codec SDK has no session entity')
+      }
 
       const cmd = lane.command()
       if (null == cmd) {
@@ -14079,6 +14087,10 @@ const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 const HARDENED_TARGETS = ['js', 'ts']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
+
+// The same targets' transport cases: a server that ends a body early, a
+// reader slower than the network, a file's request met by a redirect.
+const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
 
 const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
@@ -15280,6 +15292,12 @@ describe('the binary feature runs from a generated SDK', () => {
           'block:\n' + tail(ran.out))
         ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
         strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
+
+        const transport = ran.out.match(TRANSPORT_LINE)
+        ok(null != transport, 'the ' + lane.target + ' binary suite did not run its transport ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(transport![1]), 'the ' + lane.target + ' transport block ran nothing')
+        strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
       }
 
       // A broken save() resumed, against a listener and the store's faults.

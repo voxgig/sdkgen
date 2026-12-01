@@ -1244,7 +1244,7 @@ describe('binary: session', () => {
           return answer(res, 200, {
             'content-type': 'application/json', ...own,
             ...('ietf' === k.dialect ? { 'upload-offset': String(k.bytes.length) } : {}),
-            ...('limit' === fault ? { 'upload-limit': 'max-append-size=700' } : {}),
+            ...('limit' === fault ? { 'upload-limit': 'max-append-size=1024' } : {}),
           }, { id, size: k.size, offset: k.bytes.length })
         }
         if ('DELETE' === req.method) {
@@ -1345,13 +1345,13 @@ describe('binary: session', () => {
     strictEqual(reads.length, 1)
   })
 
-  add('a 409 moves the append to the offset it names', async (ref) => {
+  add('a 409 moves the append to the offset read after it', async (ref) => {
     const sdk = client(base, { session: { chunk: 1000 } })
     const ent = await opened(sdk, ref)
     fault = 'advance'
     await ent.send(sessionContent(4))
     deepStrictEqual(stored(ent), sessionContent(4))
-    strictEqual(reads.length, 1)
+    strictEqual(reads.length, 2)
   })
 
   add('an expired session is final, with its status', async (ref) => {
@@ -1416,7 +1416,7 @@ describe('binary: session', () => {
     const ent = await opened(sdk, ref)
     fault = 'limit'
     await ent.send(sessionContent(9))
-    ok(patches.every((p) => p.length <= 700), JSON.stringify(patches.map((p) => p.length)))
+    ok(patches.every((p) => p.length <= 1024), JSON.stringify(patches.map((p) => p.length)))
     deepStrictEqual(stored(ent), sessionContent(9))
   })
 
@@ -1426,6 +1426,470 @@ describe('binary: session', () => {
     const err = await refused(ent.send(sessionContent(10)))
     strictEqual(err.code, 'binary_feature_inactive')
     ok(err.message.includes(plugin(ref) + ' plugin'), err.message)
+  })
+
+  // What a session server, a token or the caller's own code may not do to a
+  // send(): each case scripts the server on system.fetch, so none depends on
+  // the listener above or on a clock.
+
+
+  const bodyOf = async (body) =>
+    null == body ? Buffer.alloc(0) : 'string' === typeof body || body instanceof Uint8Array ?
+      Buffer.from(body) : Buffer.from(await new Response(body).arrayBuffer())
+
+  const headerOf = (headers, name) => {
+    if ('function' === typeof headers?.get) return String(headers.get(name) ?? '')
+    const key = Object.keys(headers || {}).find((k) => name === k.toLowerCase())
+    return null == key ? '' : String(headers[key])
+  }
+
+  const ietfDone = (ref, done) =>
+    'ietf' === ref.dialect ? { 'upload-complete': done ? '?1' : '?0' } : {}
+
+  // A session server that keeps one upload and answers as its dialect does,
+  // unless the case's script answers first.
+  const scriptedSession = (ref, script = {}) => {
+    const s = { size: 0, bytes: Buffer.alloc(0), patches: 0, reads: 0, puts: [], complete: false }
+    const say = (said) => new Response(null == said.body ? null : JSON.stringify(said.body), {
+      status: said.status,
+      headers: {
+        'content-type': 'application/json',
+        ...('tus' === ref.dialect ? { 'tus-resumable': '1.0.0' } : {}),
+        ...(said.headers || {}),
+      },
+    })
+    s.fetch = async (url, def) => {
+      const method = String(def.method || 'GET').toUpperCase()
+      const body = await bodyOf(def.body)
+      if ('POST' === method) {
+        s.size = Number(JSON.parse(body.toString('utf8') || '{}').size)
+        s.complete = 'tus' === ref.dialect && 0 === s.size
+        return say({ status: 201, headers: { location: new URL(url).pathname + '/s1' },
+          body: { id: 's1', size: s.size, offset: 0 } })
+      }
+      if ('GET' === method) {
+        s.reads++
+        return say(script.read?.(s) ?? { status: 200,
+          headers: { 'upload-offset': String(s.bytes.length), ...ietfDone(ref, s.complete) },
+          body: { id: 's1', size: s.size, offset: s.bytes.length } })
+      }
+      s.patches++
+      s.puts.push(headerOf(def.headers, 'upload-complete'))
+      const offset = Number(headerOf(def.headers, 'upload-offset'))
+      const last = '?1' === headerOf(def.headers, 'upload-complete')
+      const scripted = script.append?.(s, offset, body, last)
+      if (null != scripted) return say(scripted)
+      if (offset !== s.bytes.length) {
+        return say({ status: 409, headers: { 'upload-offset': String(s.bytes.length) } })
+      }
+      s.bytes = Buffer.concat([s.bytes, body])
+      s.complete = s.bytes.length === s.size && ('tus' === ref.dialect || last)
+      return say({ status: 204,
+        headers: { 'upload-offset': String(s.bytes.length), ...ietfDone(ref, s.complete) } })
+    }
+    return s
+  }
+
+  const scriptedOpen = async (ref, s, opts = {}, size = SESSION_SIZE, sdkopts = {}) => {
+    const sdk = client('http://api.test', opts, { ...sdkopts, system: { fetch: s.fetch } })
+    const ent = sdk[ref.accessor]()
+    await ent.create({ size })
+    return { sdk, ent }
+  }
+
+  // A caller's stream that says whether it was let go.
+  const callerStream = (total) => {
+    const seen = { cancelled: false, given: 0 }
+    const stream = new ReadableStream({
+      pull(c) {
+        if (total <= seen.given) return c.close()
+        c.enqueue(new Uint8Array(500).fill(seen.given & 255))
+        seen.given += 500
+      },
+      cancel() { seen.cancelled = true },
+    }, { highWaterMark: 0 })
+    return { seen, stream }
+  }
+
+  const drained = async (until) => {
+    for (let i = 0; i < 200 && !until(); i++) await new Promise((r) => setImmediate(r))
+  }
+
+  const sha256Of = (bytes) => createHash('sha256').update(bytes).digest('base64')
+
+  const conflicted = async (what, why) => {
+    const err = await refused(what)
+    strictEqual(err.code, 'binary_session_conflict', why + ': ' + err.message)
+    strictEqual(err.status, 409, why)
+    return err
+  }
+
+  add('H32: an append answered with an offset past what it sent is refused for good', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: (s, _offset, body) => {
+        s.bytes = Buffer.concat([s.bytes, body])
+        return { status: 204, headers: { 'upload-offset': String(SESSION_SIZE) } }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+    await conflicted(ent.send(sessionContent(11)), 'offset past the bytes sent')
+    strictEqual(s.patches, 1)
+    strictEqual(s.bytes.length, 1000)
+  })
+
+  add('H32: an offset read past the size is refused before any append', async (ref) => {
+    const s = scriptedSession(ref, {
+      read: (s) => ({ status: 200, headers: { 'upload-offset': '999999' },
+        body: { id: 's1', size: s.size, offset: 999999 } }),
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+    await conflicted(ent.send(sessionContent(12)), 'read past the size')
+    strictEqual(s.patches, 0)
+  })
+
+  add('H32: an offset that does not fit a safe integer is refused, read or answered', async (ref) => {
+    const huge = '99999999999999999999'
+    const read = scriptedSession(ref, {
+      read: (s) => ({ status: 200, headers: { 'upload-offset': huge }, body: { id: 's1', size: s.size } }),
+    })
+    const first = await scriptedOpen(ref, read)
+    await conflicted(first.ent.send(sessionContent(13)), 'read')
+    strictEqual(read.patches, 0)
+    const answered = scriptedSession(ref, {
+      append: () => ({ status: 204, headers: { 'upload-offset': huge } }),
+    })
+    const second = await scriptedOpen(ref, answered, { session: { chunk: 1000 } })
+    ok(/safe integer/.test((await conflicted(second.ent.send(sessionContent(13)), 'answered')).message))
+    strictEqual(answered.patches, 1)
+  })
+
+  add('H32: a 409 is judged by the offset read after it, never by its own header', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: () => ({ status: 409, headers: { 'upload-offset': String(SESSION_SIZE) } }),
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000, attempts: 3 } })
+    await refused(ent.send(sessionContent(14)))
+    strictEqual(s.bytes.length, 0)
+    strictEqual(s.patches, 3)
+    strictEqual(s.reads, 3)
+  })
+
+  add('H32: an append answered without the offset it reached is refused', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: (s, _offset, body) => {
+        s.bytes = Buffer.concat([s.bytes, body])
+        return { status: 204 }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+    ok(/without the offset/.test((await conflicted(ent.send(sessionContent(15)), 'no offset')).message))
+    strictEqual(s.patches, 1)
+  })
+
+  add('H32: an offset short of what was sent is continued from', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: (s, offset, body, last) => {
+        if (offset !== s.bytes.length) return undefined
+        const taken = body.length <= 100 ? body : body.subarray(0, body.length - 100)
+        s.bytes = Buffer.concat([s.bytes, taken])
+        s.complete = s.bytes.length === s.size && ('tus' === ref.dialect || last)
+        return { status: 204,
+          headers: { 'upload-offset': String(s.bytes.length), ...ietfDone(ref, s.complete) } }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+    await ent.send(sessionContent(16))
+    deepStrictEqual(s.bytes, sessionContent(16))
+  })
+
+  add('H32: an append the server takes no bytes of is a failure', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: (s) => 20 < s.patches ? { status: 410, body: {} } :
+        { status: 204, headers: { 'upload-offset': String(s.bytes.length), ...ietfDone(ref, false) } },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000, attempts: 3 } })
+    await conflicted(ent.send(sessionContent(17)), 'no advance')
+    strictEqual(s.patches, 3)
+  })
+
+  add('H32: an empty source completes the session the dialect\'s way', async (ref) => {
+    const s = scriptedSession(ref)
+    const { ent } = await scriptedOpen(ref, s, {}, 0)
+    strictEqual(await ent.send(new Uint8Array(0)), ent)
+    deepStrictEqual(s.puts, 'ietf' === ref.dialect ? ['?1'] : [])
+    ok(s.complete, 'the server does not hold the upload complete')
+  })
+
+  add('H32: the IETF upload ends only when the server says it is complete', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    const unconfirmed = scriptedSession(ref, {
+      append: (s, offset, body, last) => {
+        if (offset !== s.bytes.length) return undefined
+        s.bytes = Buffer.concat([s.bytes, body])
+        return { status: 204, headers: { 'upload-offset': String(s.bytes.length),
+          ...(last ? { 'upload-complete': '?0' } : {}) } }
+      },
+    })
+    const first = await scriptedOpen(ref, unconfirmed, { session: { chunk: 1000 } })
+    await conflicted(first.ent.send(sessionContent(18)), 'unconfirmed')
+    strictEqual(unconfirmed.reads, 2)
+
+    const confirmed = scriptedSession(ref, {
+      append: (s, offset, body, last) => {
+        if (offset !== s.bytes.length) return undefined
+        s.bytes = Buffer.concat([s.bytes, body])
+        s.complete = last
+        return last ? { status: 200, headers: { 'upload-complete': '?1' }, body: { id: 's1' } } :
+          { status: 204, headers: { 'upload-offset': String(s.bytes.length) } }
+      },
+    })
+    const second = await scriptedOpen(ref, confirmed, { session: { chunk: 1000 } })
+    strictEqual(await second.ent.send(sessionContent(18)), second.ent)
+    deepStrictEqual(confirmed.bytes, sessionContent(18))
+  })
+
+  add('H33: a server that rewinds after every success fails within attempts', async (ref) => {
+    const s = scriptedSession(ref, {
+      append: (s, offset, body) => {
+        if (50 < s.patches) return undefined
+        if (0 !== offset) {
+          s.bytes = Buffer.alloc(0)
+          return { status: 409, headers: { 'upload-offset': '0' } }
+        }
+        s.bytes = Buffer.from(body)
+        return { status: 204, headers: { 'upload-offset': String(s.bytes.length),
+          ...ietfDone(ref, false) } }
+      },
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000, attempts: 3 } })
+    await conflicted(ent.send(sessionContent(19)), 'rewinds')
+    ok(s.patches <= 6, 'appends sent: ' + s.patches)
+  })
+
+  add('H22: a progress callback that throws, or rejects, changes nothing in send()', async (ref) => {
+    const sources = [['bytes', () => sessionContent(20)]]
+    if (has('stream')) {
+      sources.push(['stream', (sdk) => sdk.binary.stream((async function* () {
+        const content = sessionContent(20)
+        for (let i = 0; i < content.length; i += 500) yield content.subarray(i, i + 500)
+      })(), { size: SESSION_SIZE })])
+    }
+    for (const [kind, make] of sources) {
+      for (const progress of [() => { throw new Error('caller bug') },
+        () => Promise.reject(new Error('caller bug'))]) {
+        const s = scriptedSession(ref)
+        const { sdk, ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+        let calls = 0
+        strictEqual(await ent.send(make(sdk), undefined, { progress: () => { calls++; return progress() } }),
+          ent, kind)
+        deepStrictEqual(s.bytes, sessionContent(20), kind)
+        strictEqual(s.reads, 1, kind)
+        ok(0 < calls, kind)
+      }
+    }
+  })
+
+  add('H22: a progress callback that throws does not cut a put()\'s body', async (ref) => {
+    const write = slots().write[0]
+    if (ref !== FOUND[0] || null == write) return
+    const content = Buffer.alloc(70000, 7)
+    const file = Path.join(tmpdir(), 'up.bin')
+    Fs.writeFileSync(file, content)
+    const sources = []
+    if (has('stream')) {
+      sources.push(['stream', (sdk) => sdk.binary.stream((async function* () {
+        for (let i = 0; i < content.length; i += 7000) yield content.subarray(i, i + 7000)
+      })(), { size: content.length })])
+    }
+    if (has('fs')) sources.push(['path', (sdk) => sdk.binary.path(file)])
+    for (const [kind, make] of sources) {
+      const arrived = []
+      const sdk = client('http://api.test', {}, { system: { fetch: async (_url, def) => {
+        arrived.push((await bodyOf(def.body)).length)
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      } } })
+      const { h } = handle(sdk, write)
+      try { await h.put(make(sdk), undefined, { progress: () => { throw new Error('caller bug') } }) }
+      catch (_e) { }
+      deepStrictEqual(arrived, [content.length], kind)
+    }
+  })
+
+  add('H35: send() lets the caller\'s stream go, whatever the end', async (ref) => {
+    if (!has('stream')) return
+    for (const status of [410, 413]) {
+      const s = scriptedSession(ref, { append: () => ({ status, body: {} }) })
+      const { sdk, ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+      const { seen, stream } = callerStream(SESSION_SIZE)
+      ok(null != await refused(ent.send(sdk.binary.stream(stream, { size: SESSION_SIZE }))))
+      await drained(() => seen.cancelled)
+      ok(seen.cancelled && !stream.locked, String(status) + ': the caller\'s stream was kept')
+    }
+    const unread = scriptedSession(ref, { read: () => ({ status: 410, body: {} }) })
+    const early = await scriptedOpen(ref, unread)
+    const caller = callerStream(SESSION_SIZE)
+    strictEqual((await refused(early.ent.send(early.sdk.binary.stream(caller.stream,
+      { size: SESSION_SIZE })))).code, 'binary_session_expired')
+    await drained(() => caller.seen.cancelled)
+    ok(caller.seen.cancelled && !caller.stream.locked, 'the unread stream was kept')
+
+    const s = scriptedSession(ref)
+    const { sdk, ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } }, 3000)
+    const { seen, stream } = callerStream(SESSION_SIZE)
+    strictEqual(await ent.send(sdk.binary.stream(stream), { size: 3000 }), ent)
+    strictEqual(s.bytes.length, 3000)
+    await drained(() => seen.cancelled)
+    ok(seen.cancelled && !stream.locked, 'the longer stream was kept after the send')
+  })
+
+  // A session the server dropped after its first append, and its token.
+  const dropped = async (ref, content) => {
+    const s = scriptedSession(ref, {
+      append: (s) => 2 === s.patches ? { status: 500, body: {} } : undefined,
+    })
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000, attempts: 1 } })
+    ok(null != await refused(ent.send(content)))
+    return { s, token: JSON.parse(JSON.stringify(ent.token())) }
+  }
+
+  add('H36: a resumed session refuses a source of another size', async (ref) => {
+    const { s, token } = await dropped(ref, sessionContent(21))
+    strictEqual(token.offset, 1000)
+    const again = client('http://api.test', {}, { system: { fetch: s.fetch } })[ref.accessor]()
+    const patches = s.patches
+    const bigger = Buffer.concat([sessionContent(21), sessionContent(21)])
+    strictEqual((await refused(again.resume(token).send(bigger))).code, 'binary_resume_invalid')
+    strictEqual((await refused(again.resume(token).send(sessionContent(21), { size: 6000 }))).code,
+      'binary_resume_invalid')
+    strictEqual(s.patches, patches)
+
+    const fresh = scriptedSession(ref)
+    const { ent } = await scriptedOpen(ref, fresh)
+    strictEqual((await refused(ent.send(sessionContent(21), { size: 6000 }))).code,
+      'binary_source_refused')
+    const told = scriptedSession(ref, {
+      read: (s) => ({ status: 200, headers: { 'upload-offset': '0', 'upload-length': '6000' },
+        body: { id: 's1', size: s.size, offset: 0 } }),
+    })
+    const opened = await scriptedOpen(ref, told)
+    strictEqual((await refused(opened.ent.send(sessionContent(21)))).code, 'binary_source_refused')
+    strictEqual(fresh.patches + told.patches, 0)
+  })
+
+  add('H36: a resumed session refuses a source of other content, and takes its own', async (ref) => {
+    const { s, token } = await dropped(ref, sessionContent(22))
+    strictEqual(token.sha256, sha256Of(sessionContent(22).subarray(0, 1000)))
+    const again = client('http://api.test', { session: { chunk: 1000 } },
+      { system: { fetch: s.fetch } })[ref.accessor]()
+    const patches = s.patches
+    strictEqual((await refused(again.resume(token).send(sessionContent(23)))).code,
+      'binary_resume_invalid')
+    strictEqual(s.patches, patches)
+    const resumed = again.resume(token)
+    strictEqual(await resumed.send(sessionContent(22)), resumed)
+    deepStrictEqual(s.bytes, sessionContent(22))
+    strictEqual(resumed.token().sha256, sha256Of(sessionContent(22)))
+  })
+
+  add('H39: a token naming credentials, another scheme or an unlisted origin is refused', async (ref) => {
+    const token = (extra) => ({ binary$: 'session', entity: ref.entity,
+      dialect: ref.dialect, match: { id: 's1' }, offset: 0, size: 10, ...extra })
+    const ent = client('http://api.test', { hosts: ['cdn.test'] })[ref.accessor]()
+    for (const extra of [
+      { url: 'http://user:pw@api.test/upload/s1' },
+      { url: 'ftp://api.test/upload/s1' },
+      { url: 'ftp://cdn.test/upload/s1' },
+      { url: 'javascript:alert(1)' },
+      { url: 'http://elsewhere.test/upload/s1' },
+      { offset: 11 },
+      { sha256: 'not a digest' },
+    ]) {
+      let err
+      try { ent.resume(token(extra)) } catch (e) { err = e }
+      strictEqual(err?.code, 'binary_resume_invalid', JSON.stringify(extra))
+    }
+    for (const url of ['http://api.test/upload/s1', 'https://cdn.test/upload/s1']) {
+      strictEqual(ent.resume(token({ url })).token().url, url)
+    }
+  })
+
+  add('H39: resume() makes the token\'s URL and record a secret of the client', async (ref) => {
+    const sdk = client('http://api.test')
+    const url = 'http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9'
+    const id = 'CAPID-o9i8u7y6t5'
+    sdk[ref.accessor]().resume({ binary$: 'session', entity: ref.entity, dialect: ref.dialect,
+      match: { id }, offset: 0, url })
+    const seen = JSON.stringify(sdk._utility.clean(sdk._rootctx, { url, id }))
+    ok(!seen.includes('CAPSIG') && !seen.includes(id), seen)
+  })
+
+  add('H39: an append limit below the floor is refused; a limit of zero is none', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    for (const [limit, patches] of [['500', 0], ['0', 5]]) {
+      const s = scriptedSession(ref, {
+        read: (s) => ({ status: 200, headers: { 'upload-offset': String(s.bytes.length),
+          'upload-limit': 'max-append-size=' + limit, ...ietfDone(ref, s.complete) },
+        body: { id: 's1', size: s.size, offset: s.bytes.length } }),
+      })
+      const { ent } = await scriptedOpen(ref, s, { session: { chunk: 1000 } })
+      if ('500' === limit) {
+        ok((await conflicted(ent.send(sessionContent(24)), 'limit')).message.includes('500'))
+      }
+      else {
+        await ent.send(sessionContent(24))
+      }
+      strictEqual(s.patches, patches, 'max-append-size=' + limit)
+    }
+  })
+
+  add('a chunk option of 0 takes the default chunk', async (ref) => {
+    const s = scriptedSession(ref)
+    const { ent } = await scriptedOpen(ref, s, { session: { chunk: 0 } })
+    await ent.send(sessionContent(25))
+    strictEqual(s.patches, 1)
+    deepStrictEqual(s.bytes, sessionContent(25))
+  })
+
+  add('a source in a field the operation does not declare binary is refused, unsent', async (ref) => {
+    const s = scriptedSession(ref)
+    const sdk = client('http://api.test', {}, { system: { fetch: s.fetch } })
+    const err = await refused(sdk[ref.accessor]().create({ size: 5, note: sdk.binary.bytes('x') }))
+    strictEqual(err.code, 'binary_source_refused')
+    strictEqual(s.size, 0)
+  })
+
+  add('a source that changes, says more than it has, or is spent is refused', async (ref) => {
+    const write = slots().write[0]
+    if (ref !== FOUND[0] || null == write) return
+    const calls = []
+    const sdk = client('http://api.test', {}, { system: { fetch: async (_url, def) => {
+      const at = calls.push(-1) - 1
+      calls[at] = (await bodyOf(def.body)).length
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    } } })
+    if (has('stream')) {
+      const more = sdk.binary.stream((async function* () { yield new Uint8Array(4000) })(),
+        { size: 3000 })
+      const err = await refused(handle(sdk, write).h.put(more))
+      strictEqual(err.code, 'binary_source_refused')
+      ok(/more than the 3000 bytes/.test(err.message), err.message)
+
+      calls.length = 0
+      const once = sdk.binary.stream((async function* () { yield new Uint8Array(100) })(),
+        { size: 100 })
+      await handle(sdk, write).h.put(once)
+      strictEqual((await refused(handle(sdk, write).h.put(once))).code, 'binary_source_spent')
+      deepStrictEqual(calls, [100])
+    }
+    if (has('fs')) {
+      const file = Path.join(tmpdir(), 'grows.bin')
+      Fs.writeFileSync(file, Buffer.alloc(3000, 1))
+      const named = sdk.binary.path(file)
+      Fs.appendFileSync(file, Buffer.alloc(10, 2))
+      const err = await refused(handle(sdk, write).h.put(named))
+      strictEqual(err.code, 'binary_source_refused')
+      ok(/changed size/.test(err.message), err.message)
+    }
   })
 
   for (const ref of FOUND) {
@@ -1728,12 +2192,17 @@ describe('binary: hardening', () => {
       }
     })
 
-    add('H12: a progress callback that throws leaves no partial', async () => {
+    add('H12: a progress callback that throws is ignored; a body that breaks leaves no partial', async () => {
       const dir = tmpdir()
       const s = scripted(() => answer(200, typed(), FILE))
-      await refused(handle(via(s.fetch), read).h.save(Path.join(dir, 'p.wav'), undefined,
-        { progress: () => { throw new Error('caller') } }))
-      deepStrictEqual(Fs.readdirSync(dir), [])
+      await handle(via(s.fetch), read).h.save(Path.join(dir, 'p.wav'), undefined,
+        { progress: () => { throw new Error('caller') } })
+      deepStrictEqual(Fs.readdirSync(dir), ['p.wav'])
+      const broken = tmpdir()
+      const t = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }),
+        new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(FILE.subarray(0, 100))); c.error(new TypeError('cut')) } })))
+      await refused(handle(via(t.fetch, { attempts: 1 }), read).h.save(Path.join(broken, 'p.wav')))
+      deepStrictEqual(Fs.readdirSync(broken), [])
     })
 
     add('H14: a cancel from another task interrupts a stalled save, and leaves nothing', async () => {
@@ -1836,6 +2305,387 @@ describe('binary: hardening', () => {
     })
   }
 
+  // The read side and the file plugins: a caller's progress callback, a
+  // resume's continuation and its partial, a failed call's token, a server's
+  // name, a coded answer, and caller-keyed tables.
+  {
+    // A body that gives `head` and then fails.
+    const broken = (head) => {
+      let pulls = 0
+      return new ReadableStream({ pull(c) {
+        if (0 === pulls++) c.enqueue(new Uint8Array(head))
+        else c.error(new TypeError('cut'))
+      } })
+    }
+    const RSIZE = 20000
+    const FULL = Buffer.alloc(RSIZE)
+    for (let i = 0; i < RSIZE; i++) FULL[i] = (i * 11 + 17) & 255
+    const cut = (at, headers = {}) =>
+      answer(200, typed({ etag: '"k1"', 'content-length': String(RSIZE), ...headers }),
+        broken(FULL.subarray(0, at)))
+    // A 206 for the rest of the file from `first`, each header overridable,
+    // or left out when given as null.
+    const rest = (first, over = {}, body) => {
+      const headers = typed({ etag: '"k1"',
+        'content-range': 'bytes ' + first + '-' + (RSIZE - 1) + '/' + RSIZE,
+        'content-length': String(RSIZE - first) })
+      for (const [name, value] of Object.entries(over)) {
+        if (null == value) delete headers[name]
+        else headers[name] = value
+      }
+      return answer(206, headers, body ?? FULL.subarray(first))
+    }
+    // A save broken at `at` bytes that kept its partial.
+    const kept = async (at = 5000) => {
+      const dir = tmpdir()
+      const file = Path.join(dir, 'k.bin')
+      const { h } = handle(via(scripted(() => cut(at)).fetch, { attempts: 1 }), read)
+      const err = await refused(h.save(file, { keepPartial: true }))
+      const token = h.token()
+      const part = Path.join(dir, String(token?.part))
+      return { dir, file, err, token, part, h, bytes: () => Fs.readFileSync(part) }
+    }
+    const quiet = async (run) => {
+      const unhandled = []
+      const on = (e) => { unhandled.push(e) }
+      process.on('unhandledRejection', on)
+      try {
+        await run()
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      finally {
+        process.off('unhandledRejection', on)
+      }
+      deepStrictEqual(unhandled, [], 'a rejected progress promise reached the process')
+    }
+    const throwing = () => { throw new Error('CALLER-CALLBACK') }
+    const rejecting = async () => { throw new Error('CALLER-CALLBACK') }
+
+    if (null != read) {
+      add('H22: a progress callback that throws or rejects never changes a read', async () => {
+        await quiet(async () => {
+          for (const progress of [throwing, rejecting]) {
+            const s = scripted(() => answer(200, typed(), FILE))
+            const { h } = handle(via(s.fetch), read)
+            deepStrictEqual(Buffer.from(await h.bytes(undefined, { progress })), FILE)
+            strictEqual(s.calls.length, 1)
+            if (has('stream')) {
+              const t = scripted(() => answer(200, typed(), FILE))
+              const reader = await handle(via(t.fetch), read).h.stream(undefined, { progress })
+              const got = []
+              for await (const chunk of reader) got.push(chunk)
+              deepStrictEqual(Buffer.concat(got), FILE)
+            }
+          }
+        })
+      })
+
+      add('H29: a coded answer is never digest-verified; identity listed twice is identity', async () => {
+        const coded = gzipSync(FILE)
+        const digests = { 'content-digest': sha('sha-256', coded), 'repr-digest': sha('sha-256', coded) }
+        const s = scripted(() => answer(200, typed({ 'content-encoding': 'gzip', ...digests }), FILE))
+        const { h } = handle(via(s.fetch, { identity: false }), read)
+        deepStrictEqual(Buffer.from(await h.bytes()), FILE)
+        deepStrictEqual(h.info().digest, { algorithm: 'sha-256', verified: false, reason: 'coded' })
+        const required = scripted(() => answer(200, typed({ 'content-encoding': 'gzip', ...digests }), FILE))
+        strictEqual((await refused(handle(via(required.fetch, { identity: false, requireDigest: true }),
+          read).h.bytes())).code, 'binary_digest_required')
+        for (const listed of ['identity, identity', ' IDENTITY ,identity']) {
+          const t = scripted(() => answer(200, typed({ 'content-encoding': listed,
+            'repr-digest': sha('sha-256', FILE) }), FILE))
+          const one = handle(via(t.fetch), read).h
+          deepStrictEqual(Buffer.from(await one.bytes()), FILE, listed)
+          strictEqual(one.info().digest?.verified, has('digest'), listed)
+        }
+      })
+
+      add('A11: a slot name is never a key of a plain table, nor is a digest name', async () => {
+        const s = scripted(() => answer(200, typed({ 'repr-digest': '__proto__=:AAAA:, constructor=x, ' +
+          sha('sha-256', FILE) }), FILE))
+        const { h } = handle(via(s.fetch), read)
+        await h.bytes()
+        strictEqual(h.info().digest?.verified, has('digest'))
+        // Only an entity with named slots takes a slot name.
+        const named = found.read.find((r) => '' !== r.slot)
+        if (null != named) {
+          const t = scripted(() => answer(200, { 'content-type': String(named.point.response.media) }, FILE))
+          const { ent } = handle(via(t.fetch), named)
+          await ent.binary(named.slot).bytes()
+          for (const name of ['toString', '__proto__', 'constructor', 'hasOwnProperty']) {
+            for (const what of ['info', 'token']) {
+              let err
+              try { ent.binary(name)[what]() } catch (e) { err = e }
+              strictEqual(err?.code, 'binary_slot_unknown', name + ' ' + what)
+            }
+          }
+        }
+      })
+
+      add('A11: an unread body that is an async iterator is returned', async () => {
+        for (const status of [304, 200]) {
+          let returned = false
+          const body = {
+            [Symbol.asyncIterator]() { return this },
+            async next() { return { done: false, value: new Uint8Array(10) } },
+            async return() { returned = true; return { done: true, value: undefined } },
+          }
+          const s = scripted(() => ({ status, statusText: 'x', headers: new Headers(
+            { 'content-type': 304 === status ? media : 'text/html' }), stream: body }))
+          await refused(handle(via(s.fetch), read).h.bytes())
+          await settle(() => returned)
+          ok(returned, 'the body of a ' + status + ' was not returned')
+        }
+      })
+
+      if (has('stream') && has('digest')) {
+        add('A6: a stream() that fails while it is read is the SDK\'s error, with its prefix', async () => {
+          const s = scripted(() => answer(200, typed({ 'repr-digest': sha('sha-256', Buffer.from('other')) }), FILE))
+          const reader = await handle(via(s.fetch), read).h.stream()
+          const err = await refused((async () => { for await (const _c of reader) { } })())
+          strictEqual(err.code, 'binary_digest_mismatch')
+          ok(/^\w+SDK: \w+: The file does not match/.test(err.message), err.message)
+        })
+      }
+    }
+
+    if (null != read && has('fs')) {
+      add('H22: a progress callback that throws never changes a save, nor makes it ask again', async () => {
+        const dir = tmpdir()
+        const file = Path.join(dir, 'g.bin')
+        const s = scripted(() => answer(200, typed({ etag: '"k1"' }), FULL))
+        const { h } = handle(via(s.fetch), read)
+        const seen = []
+        await h.save(file, undefined, { progress: () => { seen.push(h.info()?.status); throwing() } })
+        deepStrictEqual(Fs.readFileSync(file), FULL)
+        strictEqual(s.calls.length, 1)
+        strictEqual(h.info().status, 200)
+        strictEqual(seen[seen.length - 1], 200, 'the final report came before the record')
+        deepStrictEqual(Fs.readdirSync(dir), ['g.bin'])
+      })
+
+      add('H27: a name the server gives never replaces a file, whatever overwrite says', async () => {
+        const dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'keep-me.cfg'), 'LOCAL')
+        const s = scripted(() => answer(200, typed({ 'content-disposition': 'attachment; filename="keep-me.cfg"' }), FILE))
+        const err = await refused(handle(via(s.fetch), read).h.saveInto(dir, { overwrite: true, name: 'mine.bin' }))
+        strictEqual(err.code, 'binary_exists')
+        ok(err.message.includes('keep-me.cfg') && err.message.includes('server'), err.message)
+        ok(!err.message.includes(dir), err.message)
+        strictEqual(Fs.readFileSync(Path.join(dir, 'keep-me.cfg'), 'utf8'), 'LOCAL')
+        deepStrictEqual(Fs.readdirSync(dir), ['keep-me.cfg'])
+        Fs.writeFileSync(Path.join(dir, 'mine.bin'), 'OLD')
+        const t = scripted(() => answer(200, typed(), FILE))
+        await handle(via(t.fetch), read).h.saveInto(dir, { overwrite: true, name: 'mine.bin' })
+        deepStrictEqual(Fs.readFileSync(Path.join(dir, 'mine.bin')), FILE)
+      })
+
+      add('A11: format characters never reach a saved name; the header is read parameter by parameter', async () => {
+        const table = [
+          ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('invoice؜txt.exe'), 'invoicetxt.exe'],
+          ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('pay​pal.exe'), 'paypal.exe'],
+          ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('﻿report.pdf'), 'report.pdf'],
+          ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('​'), undefined],
+          ['attachment; filename="safe.txt; filename*=UTF-8\'\'evil.exe"', 'safe.txt; filename=UTF-8\'\'evil.exe'],
+          ['attachment; xfilename="chosen.exe"', undefined],
+          ['attachment; filename="a.wav"; xfilename*=UTF-8\'\'b.wav', 'a.wav'],
+        ]
+        for (const [header, want] of table) {
+          const dir = tmpdir()
+          const s = scripted(() => answer(200, typed({ 'content-disposition': header }), FILE))
+          const done = handle(via(s.fetch), read).h.saveInto(dir)
+          if (null == want) {
+            strictEqual((await refused(done)).code, 'binary_path_refused', header)
+          }
+          else {
+            await done
+            deepStrictEqual(Fs.readdirSync(dir), [want], header)
+          }
+        }
+      })
+    }
+
+    if (null != read && has('fs') && has('resume')) {
+      add('H22: a progress callback that throws is not a broken body to the resume loop', async () => {
+        const dir = tmpdir()
+        const file = Path.join(dir, 'g.bin')
+        const s = scripted((_u, _d, n) => 1 === n ? cut(5000) : rest(5000))
+        await handle(via(s.fetch), read).h.save(file, undefined, { progress: throwing })
+        deepStrictEqual(Fs.readFileSync(file), FULL)
+        strictEqual(s.calls.length, 2)
+      })
+
+      add('H24: a token resume takes a 206 only as its continuation; the partial is left as it was', async () => {
+        const k = await kept()
+        strictEqual(k.err.code, 'binary_truncated')
+        const before = k.bytes()
+        const others = [
+          ['no etag', () => rest(5000, { etag: null })],
+          ['a weak etag', () => rest(5000, { etag: 'W/"k1"' })],
+          ['another etag', () => rest(5000, { etag: '"k2"' })],
+          ['another first byte', () => rest(4000)],
+          ['another total', () => rest(5000, { 'content-range': 'bytes 5000-19999/30000' })],
+          ['no total', () => rest(5000, { 'content-range': 'bytes 5000-19999/*' })],
+        ]
+        for (const [name, reply] of others) {
+          const s = scripted(() => reply())
+          const err = await refused(handle(via(s.fetch), read).h.save(k.file, { resume: k.token }))
+          strictEqual(err.code, 'binary_resume_invalid', name)
+          deepStrictEqual(k.bytes(), before, name)
+          ok(!Fs.existsSync(k.file), name)
+        }
+        const whole = scripted(() => answer(200, typed({ etag: '"k2"', 'content-length': String(RSIZE) }), FULL))
+        strictEqual((await refused(handle(via(whole.fetch, { restart: false }), read).h.save(k.file,
+          { resume: k.token }))).code, 'binary_changed')
+        deepStrictEqual(k.bytes(), before)
+        const elsewhere = { ...k.token, match: { ...k.token.match, other: 'p2' } }
+        const s = scripted(() => rest(5000))
+        strictEqual((await refused(handle(via(s.fetch), read).h.save(k.file, { resume: elsewhere }))).code,
+          'binary_resume_invalid')
+        strictEqual(s.calls.length, 0)
+        const t = scripted(() => rest(5000, { 'content-digest': sha('sha-256', FULL.subarray(5000)) }))
+        const { h } = handle(via(t.fetch), read)
+        await h.save(k.file, { resume: k.token })
+        deepStrictEqual(Fs.readFileSync(k.file), FULL)
+        ok(true !== h.info().digest?.verified, 'a digest of the part verified the file')
+        deepStrictEqual(partials(k.dir), [])
+      })
+
+      add('H24: a continuation that sends more than it declared, or starts elsewhere, is final', async () => {
+        const k = await kept()
+        const more = scripted(() => rest(5000, {}, Buffer.concat([FULL.subarray(5000), Buffer.alloc(100)])))
+        strictEqual((await refused(handle(via(more.fetch), read).h.save(k.file, { resume: k.token }))).code,
+          'binary_truncated')
+        strictEqual(more.calls.length, 1)
+        ok(!Fs.existsSync(k.file))
+        const dir = tmpdir()
+        const s = scripted((_u, _d, n) => 1 === n ? cut(5000) : rest(6000))
+        strictEqual((await refused(handle(via(s.fetch), read).h.save(Path.join(dir, 'g.bin')))).code,
+          'binary_truncated')
+        strictEqual(s.calls.length, 2)
+        deepStrictEqual(Fs.readdirSync(dir), [])
+      })
+
+      add('H25: a kept partial that is a link, has another name, or other content is refused', async () => {
+        const k = await kept()
+        ok('string' === typeof k.token.sha256, 'the token binds no content')
+        const before = k.bytes()
+        const victim = Path.join(tmpdir(), 'victim.bin')
+        const resume = async (file = k.file, token = k.token) => {
+          const s = scripted(() => rest(5000))
+          const err = await refused(handle(via(s.fetch), read).h.save(file, { resume: token }))
+          strictEqual(s.calls.length, 0)
+          return err.code
+        }
+
+        Fs.writeFileSync(victim, before)
+        Fs.renameSync(k.part, k.part + '.away')
+        Fs.symlinkSync(victim, k.part)
+        strictEqual(await resume(), 'binary_resume_invalid', 'a link')
+        deepStrictEqual(Fs.readFileSync(victim), before)
+        Fs.unlinkSync(k.part)
+        Fs.renameSync(k.part + '.away', k.part)
+
+        Fs.linkSync(k.part, victim + '.hard')
+        strictEqual(await resume(), 'binary_resume_invalid', 'a second link')
+        Fs.unlinkSync(victim + '.hard')
+
+        const other = Buffer.from(before)
+        other[100] ^= 0xff
+        Fs.writeFileSync(k.part, other)
+        strictEqual(await resume(), 'binary_resume_invalid', 'other content')
+        deepStrictEqual(k.bytes(), other)
+        Fs.writeFileSync(k.part, before)
+
+        strictEqual(await resume(Path.join(k.dir, 'z.bin')), 'binary_resume_invalid', 'another destination')
+        strictEqual(await resume(k.file, { ...k.token, sha256: undefined }), 'binary_resume_invalid', 'no hash')
+        deepStrictEqual(k.bytes(), before)
+        ok(!Fs.existsSync(k.file))
+      })
+
+      add('H25: a partial swapped for a link while it is written is never moved into place', async () => {
+        const k = await kept()
+        const victim = Path.join(tmpdir(), 'victim.bin')
+        Fs.writeFileSync(victim, 'VICTIM')
+        let swapped = false
+        const s = scripted(() => rest(5000))
+        const err = await refused(handle(via(s.fetch), read).h.save(k.file, { resume: k.token }, {
+          progress: () => {
+            if (swapped) return
+            swapped = true
+            Fs.renameSync(k.part, k.part + '.away')
+            Fs.symlinkSync(victim, k.part)
+          },
+        }))
+        ok(swapped, 'no progress was reported')
+        strictEqual(err.code, 'binary_resume_invalid')
+        strictEqual(Fs.readFileSync(victim, 'utf8'), 'VICTIM')
+        ok(!Fs.existsSync(k.file), 'the destination was written')
+      })
+
+      add('H26: a failed save\'s token is on its error, and a later save of the slot keeps it', async () => {
+        const dir = tmpdir()
+        const s = scripted((_u, def, n) => 1 === n ? cut(7000) :
+          null != def.headers?.range ? rest(7000) : answer(200, typed({ etag: '"k1"' }), FULL))
+        const { h } = handle(via(s.fetch, { attempts: 1 }), read)
+        const err = await refused(h.save(Path.join(dir, 'a.bin'), { keepPartial: true }))
+        strictEqual(err.resume?.offset, 7000)
+        ok(!JSON.stringify(err).includes(dir), 'the error names a path')
+        deepStrictEqual(h.token(), err.resume)
+        await h.save(Path.join(dir, 'b.bin'))
+        deepStrictEqual(h.token(), err.resume)
+        await h.save(Path.join(dir, 'a.bin'), { resume: err.resume })
+        deepStrictEqual(Fs.readFileSync(Path.join(dir, 'a.bin')), FULL)
+        strictEqual(h.token(), undefined)
+        deepStrictEqual(Fs.readdirSync(dir).sort(), ['a.bin', 'b.bin'])
+      })
+    }
+
+    if (null != write) {
+      add('H22 B10: a progress callback that throws never changes a put; info() has the bytes sent', async () => {
+        const ok200 = () => answer(200, { 'content-type': 'application/json' }, '{}')
+        for (const progress of [throwing, rejecting]) {
+          await quiet(async () => {
+            const sdk = via(scripted(async (_u, def) => {
+              if (null != def.body) await new Response(def.body).arrayBuffer()
+              return ok200()
+            }).fetch)
+            const { h } = handle(sdk, write)
+            await h.put(new Uint8Array(300), undefined, { progress })
+            strictEqual(h.info().size, 300)
+            if (has('stream')) {
+              await h.put(sdk.binary.stream((async function* () { yield new Uint8Array(400) })(),
+                { size: 400 }), undefined, { progress })
+              strictEqual(h.info().size, 400)
+            }
+          })
+        }
+      })
+
+      if (has('fs')) {
+        add('H37: a path source replaced by a FIFO or another file is refused, without blocking', async () => {
+          const dir = tmpdir()
+          const src = Path.join(dir, 'src.bin')
+          const sdk = via(scripted(async (_u, def) => {
+            if (null != def.body) await new Response(def.body).arrayBuffer()
+            return answer(200, { 'content-type': 'application/json' }, '{}')
+          }).fetch)
+          Fs.writeFileSync(src, FILE)
+          const same = sdk.binary.path(src)
+          Fs.writeFileSync(src + '.new', Buffer.alloc(FILE.length, 1))
+          Fs.renameSync(src + '.new', src)
+          strictEqual((await refused(handle(sdk, write).h.put(same))).code, 'binary_source_refused')
+          const fifo = sdk.binary.path(src)
+          Fs.unlinkSync(src)
+          if (0 === require('node:child_process').spawnSync('mkfifo', [src]).status) {
+            const began = Date.now()
+            strictEqual((await refused(handle(sdk, write).h.put(fifo))).code, 'binary_source_refused')
+            ok(Date.now() - began < 5000, 'the open blocked')
+          }
+        })
+      }
+    }
+  }
+
   before(async () => {
     stall = createServer((req, res) => {
       res.writeHead(200, { 'content-type': media, 'content-length': String(SIZE) })
@@ -1852,6 +2702,285 @@ describe('binary: hardening', () => {
   })
 
   test('this SDK has a slot to harden', () => {
+    ok(0 < cases.length, 'no binary slot was found')
+  })
+
+  for (const kase of cases) {
+    test(kase.name, async () => {
+      ran++
+      try {
+        await kase.run()
+      }
+      catch (err) {
+        failed++
+        throw err
+      }
+    })
+  }
+})
+
+
+// What the wire may do to a transfer: a server that closes early, a slow
+// reader, a suffix range, a redirect to a request that carries a file, a
+// simulated fault. None of it may end the process or resolve a call wrongly.
+describe('binary: transport', () => {
+  const found = slots()
+  const read = found.read[0]
+  const write = found.write[0]
+  const multi = found.multipart[0]
+  const media = String(read?.point?.response?.media || 'application/octet-stream')
+  const FILE = Buffer.from('FILE-' + 'y'.repeat(995))
+  const BIG = 1048576
+  const CUT = 200000
+  const WHOLE = Buffer.alloc(BIG)
+  for (let i = 0; i < BIG; i++) WHOLE[i] = (i * 13 + 5) & 255
+  const NETSIM = (() => {
+    try { return null != CONFIG.makeFeature?.('netsim') } catch (_e) { return false }
+  })()
+  let ran = 0
+  let failed = 0
+  let early
+  let earlyBase = ''
+  const asked = []
+  let flood
+  let floodBase = ''
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const scripted = (reply) => {
+    const calls = []
+    return {
+      calls,
+      fetch: async (url, def) => {
+        const size = null == def.body ? 0 : (await new Response(def.body).arrayBuffer()).byteLength
+        calls.push({ url, def, size })
+        return reply(url, def, calls.length)
+      },
+    }
+  }
+  const answer = (status, headers = {}, body) =>
+    new Response([204, 304].includes(status) || null == body ? null : body, { status, headers })
+  const typed = (extra = {}) => ({ 'content-type': media, ...extra })
+  const via = (fetch, opts = {}, sdkopts = {}) =>
+    client('http://api.test', opts, { ...sdkopts, system: { fetch } })
+  const json = (body) => answer(200, { 'content-type': 'application/json' }, body)
+
+  // Runs a case with a listener for an exception no caller could catch; one
+  // that fires ends the wait, as the call it came from may never settle.
+  const contained = async (run) => {
+    const seen = []
+    let fired = () => undefined
+    const firing = new Promise((resolve) => { fired = resolve })
+    const listen = (err) => { seen.push(err); fired() }
+    process.on('uncaughtException', listen)
+    try {
+      await Promise.race([run(), firing])
+      await sleep(50)
+    }
+    finally {
+      process.removeListener('uncaughtException', listen)
+    }
+    deepStrictEqual(seen.map((e) => String(e?.stack ?? e).split('\n').slice(0, 3).join(' | ')), [],
+      'an exception reached the process')
+  }
+
+  const cases = []
+  const add = (name, run) => cases.push({ name, run })
+
+  if (null != read) {
+    if (has('stream')) {
+      add('H23: a body closed early under a slow reader fails the call, not the process', async () => {
+        await contained(async () => {
+          const { h } = handle(client(earlyBase), read)
+          let took = 0
+          const err = await refused(h.pipe(new WritableStream({
+            async write(chunk) { took += chunk.byteLength; await sleep(15) },
+          })))
+          strictEqual(err.code, 'binary_truncated', String(err.stack))
+          ok(took < BIG, 'took ' + took)
+        })
+      })
+    }
+
+    if (has('fs')) {
+      add('H23: a body closed early fails a save and leaves nothing behind', async () => {
+        await contained(async () => {
+          const dir = tmpdir()
+          const { h } = handle(client(earlyBase, { attempts: 1 }), read)
+          const err = await refused(h.save(Path.join(dir, 'early.bin')))
+          strictEqual(err.code, 'binary_truncated', String(err.stack))
+          deepStrictEqual(Fs.readdirSync(dir), [])
+        })
+      })
+    }
+
+    if (has('fs') && has('resume')) {
+      add('H23: a body closed early is asked again from where it stopped, and completes', async () => {
+        await contained(async () => {
+          asked.length = 0
+          const file = Path.join(tmpdir(), 'resumed.bin')
+          const { h } = handle(client(earlyBase), read)
+          await h.save(file)
+          strictEqual(asked.length, 2, JSON.stringify(asked))
+          strictEqual(asked[0], '')
+          ok(0 < Number(asked[1]) && Number(asked[1]) <= CUT, JSON.stringify(asked))
+          strictEqual(sha('sha-256', Fs.readFileSync(file)), sha('sha-256', WHOLE))
+        })
+      })
+    }
+
+    add('H28: a suffix range is answered whole, or refused', async () => {
+      const short = scripted(() => answer(206, typed({ 'content-range': 'bytes 998-999/1000',
+        'content-length': '2' }), FILE.subarray(0, 2)))
+      strictEqual((await refused(handle(via(short.fetch), read).h.bytes({ range: { last: 100 } }))).code,
+        'binary_truncated')
+      const whole = scripted(() => answer(206, typed({ 'content-range': 'bytes 0-69/70',
+        'content-length': '70' }), FILE.subarray(0, 70)))
+      deepStrictEqual(Buffer.from(await handle(via(whole.fetch), read).h.bytes({ range: { last: 100 } })),
+        FILE.subarray(0, 70))
+    })
+
+    if (has('stream')) {
+      add('H30: the idle limit times the network, not a reader that waits', async () => {
+        const opts = { idle: 200 }
+        const reader = await handle(client(floodBase, opts), read).h.stream()
+        let got = 0
+        for await (const chunk of reader) {
+          got += chunk.byteLength
+          await sleep(300)
+        }
+        strictEqual(got, CUT)
+        let piped = 0
+        await handle(client(floodBase, opts), read).h.pipe(new WritableStream({
+          async write(chunk) { piped += chunk.byteLength; await sleep(300) },
+        }))
+        strictEqual(piped, CUT)
+        const unread = await handle(client(floodBase, opts), read).h.stream()
+        await sleep(500)
+        let late = 0
+        for await (const chunk of unread) late += chunk.byteLength
+        strictEqual(late, CUT)
+      })
+    }
+
+    add('A11: a redirect\'s body that is an iterator is released, followed or refused', async () => {
+      const released = []
+      const iterable = (name) => ({
+        async *[Symbol.asyncIterator]() { yield new Uint8Array(1) },
+        async next() { return { done: false, value: new Uint8Array(1) } },
+        async return() { released.push(name); return { done: true, value: undefined } },
+      })
+      const hop = scripted((url) => url.endsWith('/g') ? answer(200, typed(), FILE) :
+        ({ status: 302, statusText: 'Found', headers: new Headers({ location: '/g' }), body: iterable('hop') }))
+      deepStrictEqual(Buffer.from(await handle(via(hop.fetch), read).h.bytes()), FILE)
+      const away = scripted(() => ({ status: 302, statusText: 'Found',
+        headers: new Headers({ location: 'http://elsewhere.test/f' }), body: iterable('away') }))
+      strictEqual((await refused(handle(via(away.fetch), read).h.bytes())).code, 'binary_redirect_refused')
+      deepStrictEqual(released, ['hop', 'away'])
+    })
+
+    if (NETSIM) {
+      add('H38: a simulated body fault touches a transfer and nothing else', async () => {
+        const s = scripted((url) => url.includes('/plain') ?
+          json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
+        const sdk = new ProjectNameSDK({ base: 'http://api.test', system: { fetch: s.fetch },
+          feature: { binary: { active: true },
+            netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } })
+        const plain = await sdk.direct({ path: '/plain' })
+        strictEqual(plain.ok, true)
+        deepStrictEqual(plain.data, { id: 'p1', pad: 'z'.repeat(40) })
+        strictEqual((await refused(handle(sdk, read).h.bytes())).code, 'binary_truncated')
+        deepStrictEqual(Buffer.from(await handle(sdk, read).h.bytes()), FILE)
+      })
+    }
+  }
+
+  // A request that carries a file follows a 307 or 308 by the upload rule,
+  // or fails; the redirect is never its answer.
+  const redirected = async (send, type) => {
+    for (const status of [307, 308]) {
+      const near = scripted((url) => url.endsWith('/moved') ? json('{"id":"p1"}') :
+        answer(status, { location: '/moved' }, ''))
+      const sdk = via(near.fetch)
+      let dir = ''
+      const source = (s) => {
+        if (!has('fs')) return s.binary.bytes(FILE, { type })
+        dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'up.bin'), FILE)
+        return s.binary.path(Path.join(dir, 'up.bin'), { type })
+      }
+      await send(sdk, source)
+      deepStrictEqual(near.calls.map((c) => c.url), ['http://api.test' + new URL(near.calls[0].url).pathname,
+        'http://api.test/moved'], String(status))
+      strictEqual(near.calls[1].size, near.calls[0].size, String(status))
+      ok(FILE.byteLength <= near.calls[1].size, String(status))
+
+      for (const location of ['https://elsewhere.test/moved', undefined]) {
+        const far = scripted(() => answer(status, null == location ? {} : { location }, ''))
+        const err = await refused(send(via(far.fetch), (s) => s.binary.bytes(FILE, { type })))
+        strictEqual(err.code, 'binary_redirect_refused', status + ' ' + location)
+        strictEqual(far.calls.length, 1)
+      }
+    }
+  }
+
+  if (null != multi) {
+    add('H34: a multipart create answered 307 or 308 follows by the upload rule, or fails', async () => {
+      const field = multi.point.body.fields.find((f) => true === f.binary)
+      const select = null == multi.point.select?.$action ? {} : { $action: multi.point.select.$action }
+      await redirected((sdk, source) => sdk[multi.accessor]()[multi.op]({ ...params(multi.point),
+        ...select, [field.name]: source(sdk) }), String(field.media || 'application/octet-stream'))
+    })
+  }
+
+  if (null != write) {
+    add('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', async () => {
+      const select = null == write.point.select?.$action ? {} : { $action: write.point.select.$action }
+      await redirected((sdk, source) => sdk[write.accessor]()[write.op]({ ...params(write.point),
+        ...select, $body: source(sdk) }), String(write.point.body.media || 'application/octet-stream'))
+    })
+  }
+
+  before(async () => {
+    const Net = require('node:net')
+    early = Net.createServer((socket) => {
+      socket.on('error', () => undefined)
+      let head = ''
+      socket.on('data', (data) => {
+        head += data.toString('latin1')
+        if (!head.includes('\r\n\r\n')) return
+        const range = /\r\nrange: *bytes=(\d+)-/i.exec(head)
+        head = ''
+        asked.push(null == range ? '' : range[1])
+        const start = null == range ? 0 : Number(range[1])
+        const part = WHOLE.subarray(start)
+        const lines = [null == range ? 'HTTP/1.1 200 OK' : 'HTTP/1.1 206 Partial Content',
+          'content-type: ' + media, 'content-length: ' + part.byteLength, 'etag: "t1"',
+          'accept-ranges: bytes', 'repr-digest: ' + sha('sha-256', WHOLE), 'connection: close']
+        if (null != range) lines.push('content-range: bytes ' + start + '-' + (BIG - 1) + '/' + BIG)
+        socket.write(lines.join('\r\n') + '\r\n\r\n')
+        if (null == range) socket.write(part.subarray(0, CUT), () => socket.destroy())
+        else socket.end(part)
+      })
+    })
+    await new Promise((resolve) => early.listen(0, '127.0.0.1', resolve))
+    earlyBase = 'http://127.0.0.1:' + early.address().port
+    flood = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': media, 'content-length': String(CUT) })
+      res.end(WHOLE.subarray(0, CUT))
+    })
+    await new Promise((resolve) => flood.listen(0, '127.0.0.1', resolve))
+    floodBase = 'http://127.0.0.1:' + flood.address().port
+  })
+
+  after(async () => {
+    console.log('binary: transport ran ' + ran + ' case(s), ' + failed + ' failed')
+    for (const server of [early, flood]) {
+      server.closeAllConnections?.()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+
+  test('this SDK has a slot to send over the wire', () => {
     ok(0 < cases.length, 'no binary slot was found')
   })
 

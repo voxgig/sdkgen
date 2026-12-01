@@ -2005,7 +2005,7 @@ describe('feature:file-transfer-joins', () => {
 
 
 // Faults inside a response body, in netsim and in the test feature's own
-// network simulation: one shape, applied to an answer that has a body.
+// network simulation: one shape, applied to a transfer's answer that has a body.
 describe('feature:body-faults', () => {
 
   const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
@@ -2050,11 +2050,14 @@ describe('feature:body-faults', () => {
     }
   }
 
+  // Faults apply to a file transfer alone.
+  const moving = { transfer: { slot: '', direction: 'read' } }
+
   for (const lang of ['ts', 'js']) {
     for (const via of ['netsim', 'test']) {
       test(lang + ' ' + via + ': a cut ends the body with an error after N bytes, K times', async () => {
         const f = wrappers(lang, { body: { cut: { after: 4, times: 1 } } })[via](async () => answer())
-        const first = await f(errCtx, 'u', {})
+        const first = await f(errCtx, 'u', moving)
         strictEqual(first.status, 200)
         let got = ''
         let failed: any
@@ -2062,22 +2065,22 @@ describe('feature:body-faults', () => {
         catch (err) { failed = err }
         strictEqual(got, 'abcd')
         strictEqual(failed?.code, 'netsim_cut')
-        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+        strictEqual(await read(await f(errCtx, 'u', moving)), 'abcdefghij')
       })
 
       test(lang + ' ' + via + ': corrupt flips the byte at an offset', async () => {
         const f = wrappers(lang, { body: { corrupt: { at: 6, times: 2 } } })[via](async () => answer())
         const flipped = String.fromCharCode('g'.charCodeAt(0) ^ 0xff)
-        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdef' + flipped + 'hij')
-        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdef' + flipped + 'hij')
-        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+        strictEqual(await read(await f(errCtx, 'u', moving)), 'abcdef' + flipped + 'hij')
+        strictEqual(await read(await f(errCtx, 'u', moving)), 'abcdef' + flipped + 'hij')
+        strictEqual(await read(await f(errCtx, 'u', moving)), 'abcdefghij')
       })
 
       test(lang + ' ' + via + ': a stall waits after N bytes, through the injected sleep', async () => {
         const slept: number[] = []
         const f = wrappers(lang, { sleep: (ms: number) => { slept.push(ms) },
           body: { stall: { after: 3, ms: 250 } } })[via](async () => answer())
-        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+        strictEqual(await read(await f(errCtx, 'u', moving)), 'abcdefghij')
         deepStrictEqual(slept, [250])
       })
 
@@ -2144,6 +2147,34 @@ describe('feature:hardening', () => {
       ok(rangeAnswered({ last: 4 }, contentRange('bytes 6-9/10')))
       ok(!rangeAnswered({ last: 10 }, contentRange('bytes 0-9/*')))
       ok(!rangeAnswered({ last: 3 }, contentRange('bytes 6-9/10')))
+      ok(!rangeAnswered({ last: 100 }, contentRange('bytes 998-999/1000')))
+      ok(rangeAnswered({ last: 100 }, contentRange('bytes 0-69/70')))
+    })
+
+    test(lang + ': H38 a simulated body fault touches only a transfer, counted fail-closed', async () => {
+      const { bodyFaults } = util(lang, 'TransferUtility')
+      const ctx: any = { error: (code: string, msg: string) => Object.assign(new Error(msg), { code }) }
+      const faults = bodyFaults({ cut: { after: 2, times: -1 } }, async () => undefined)
+      const answer = () => ({ status: 200, headers: {}, body: new Uint8Array([1, 2, 3, 4]) })
+      const plain = answer()
+      strictEqual(faults(ctx, plain, { method: 'POST', headers: {} }), plain)
+      const moved = faults(ctx, answer(), { transfer: { slot: '', direction: 'read' } })
+      const reader = moved.body.getReader()
+      deepStrictEqual(Array.from((await reader.read()).value), [1, 2])
+      let cut: any
+      try { await reader.read() } catch (err) { cut = err }
+      strictEqual(cut?.code, 'netsim_cut')
+      const again = answer()
+      strictEqual(faults(ctx, again, { transfer: { slot: '', direction: 'read' } }), again)
+    })
+
+    test(lang + ': B9 a header copy keeps a header named __proto__ a header', () => {
+      const { defineHeader } = util(lang, 'MediaUtility')
+      const out: Record<string, any> = {}
+      defineHeader(out, '__proto__', { polluted: 'yes' })
+      strictEqual(Object.getPrototypeOf(out), Object.prototype)
+      strictEqual((out as any).polluted, undefined)
+      deepStrictEqual(Object.keys(out), ['__proto__'])
     })
 
     test(lang + ': H3 the session dialects read their numbers by the same rule', () => {

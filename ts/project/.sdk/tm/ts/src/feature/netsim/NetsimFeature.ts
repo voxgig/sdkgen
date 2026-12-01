@@ -15,7 +15,7 @@ class NetsimFeature extends BaseFeature {
   _options: any = {}
   _calls = 0
   _seed = 1
-  _faults: (ctx: any, res: any) => any = (_ctx, res) => res
+  _faults: (ctx: any, res: any, fetchdef?: any) => any = (_ctx, res) => res
 
 
   init(ctx: Context, options: FeatureOptions): void | Promise<any> {
@@ -91,7 +91,7 @@ class NetsimFeature extends BaseFeature {
     applied.latency = latency
     this._track(ctx, applied)
     await this._sleep(latency, fetchdef?.signal)
-    return this._faults(ctx, await inner(ctx, url, fetchdef))
+    return this._faults(ctx, await inner(ctx, url, fetchdef), fetchdef)
   }
 
 

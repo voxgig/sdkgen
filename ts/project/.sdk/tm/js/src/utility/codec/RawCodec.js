@@ -2,7 +2,7 @@ const { OPTSPEC } = require('../../Schema')
 
 const { isBytes, toBytes } = require('../BinaryUtility')
 const { RAW_BODY, headerInteger, isStream } = require('../MediaUtility')
-const { numericOption } = require('../TransferUtility')
+const { answeredFile, bodyFailure, lengthFailure, numericOption } = require('../TransferUtility')
 
 
 function maxBuffer(ctx) {
@@ -25,8 +25,9 @@ function tooLarge(ctx, code, max, declared) {
 
 
 // The whole body, refused past the bound: by its declared length before a
-// byte is read, else by the count as it arrives.
-async function readBounded(ctx, response, max, code) {
+// byte is read, else by the count as it arrives. A file is held to its
+// declared length as well, and a failed read of it is the SDK's.
+async function readBounded(ctx, response, max, code, file = false) {
   const body = response?.body
   const stated = headerInteger(response?.headers, 'content-length')
   const declared = null === stated ? Infinity : stated
@@ -38,16 +39,43 @@ async function readBounded(ctx, response, max, code) {
 
   const chunks = []
   let count = 0
+  let refused = undefined
   const take = async (chunk) => {
     const bytes = 'string' === typeof chunk || isBytes(chunk) ? toBytes(chunk) :
       toBytes(String(chunk))
     count += bytes.byteLength
     if (max < count) {
-      throw tooLarge(ctx, code, max)
+      throw (refused = tooLarge(ctx, code, max))
+    }
+    const over = file ? lengthFailure(ctx, count, stated ?? undefined, false) : undefined
+    if (null != over) {
+      throw (refused = over)
     }
     chunks.push(bytes)
   }
 
+  try {
+    await readAll(ctx, body, response, take, max, code)
+  }
+  catch (err) {
+    throw file && err !== refused ? bodyFailure(ctx, err, count, stated ?? undefined) : err
+  }
+  const short = file ? lengthFailure(ctx, count, stated ?? undefined, true) : undefined
+  if (null != short) {
+    throw short
+  }
+
+  const out = new Uint8Array(count)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
+
+async function readAll(ctx, body, response, take, max, code) {
   if ('undefined' !== typeof ReadableStream && body instanceof ReadableStream) {
     const reader = body.getReader()
     try {
@@ -84,14 +112,6 @@ async function readBounded(ctx, response, max, code) {
       await take(text)
     }
   }
-
-  const out = new Uint8Array(count)
-  let at = 0
-  for (const chunk of chunks) {
-    out.set(chunk, at)
-    at += chunk.byteLength
-  }
-  return out
 }
 
 
@@ -115,7 +135,14 @@ async function readRaw(ctx) {
         throw ctx.error('request_status', 'request: ' + response?.status + ': ' +
           (response?.statusText ?? ''))
       }
-      transfer.bytes = await readBounded(ctx, response, max, 'binary_too_large')
+      try {
+        answeredFile(ctx, response?.headers, true)
+      }
+      catch (err) {
+        await cancel(response?.body)
+        throw err
+      }
+      transfer.bytes = await readBounded(ctx, response, max, 'binary_too_large', true)
     }
     else {
       await cancel(response?.body)

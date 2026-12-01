@@ -533,7 +533,7 @@ class TestFeature extends BaseFeature {
         }
       }
       await sleep(pickLatency(), fetchdef?.signal)
-      return faults(ctx, await inner(ctx, url, fetchdef))
+      return faults(ctx, await inner(ctx, url, fetchdef), fetchdef)
     }
   }
 
@@ -558,8 +558,9 @@ class TestFeature extends BaseFeature {
 
   // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`, where
   // content is a string (its UTF-8), bytes, or a list of byte values. The
-  // entity's unnamed slot is seeded as `$body`. A seeded digest is answered
-  // as given, so a test can serve one that does not match.
+  // entity's unnamed slot is seeded as `$body`. A seed with no type is answered
+  // as the type its operation declares. A seeded digest is answered as given,
+  // so a test can serve one that does not match.
   _seedSlots(seeds) {
     if (null == seeds || 'object' !== typeof seeds) {
       return
@@ -573,6 +574,7 @@ class TestFeature extends BaseFeature {
           this._bytes.set(this._slotKey(entity, id, RAW_BODY === slot ? '' : slot), {
             data: seedBytes(plain ? seed.data : seed),
             type: plain && 'string' === typeof seed.type ? seed.type : 'application/octet-stream',
+            ...(plain && 'string' === typeof seed.type ? {} : { untyped: true }),
             ...(plain && 'string' === typeof seed.digest ? { digest: seed.digest } : {}),
           })
         }
@@ -651,6 +653,8 @@ class TestFeature extends BaseFeature {
     this._explainSlot(ctx, stored)
 
     const size = stored.data.length
+    const type = true === stored.untyped && 'string' === typeof ctx.point?.response?.media ?
+      ctx.point.response.media : stored.type
     const tags = {
       etag: stored.etag ,
       'accept-ranges': 'bytes',
@@ -675,14 +679,14 @@ class TestFeature extends BaseFeature {
     if (null != range) {
       return bytesAnswer(206, 'Partial Content', {
         ...tags,
-        'content-type': stored.type,
+        'content-type': type,
         'content-length': String(range.end - range.start + 1),
         'content-range': 'bytes ' + range.start + '-' + range.end + '/' + size,
       }, stored.data.slice(range.start, range.end + 1))
     }
     return bytesAnswer(200, 'OK', {
       ...tags,
-      'content-type': stored.type,
+      'content-type': type,
       'content-length': String(size),
     }, stored.data)
   }

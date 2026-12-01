@@ -98,11 +98,13 @@ class BinaryHandle<E = any> {
 
   // What the server said of the last completed transfer of this slot.
   info(): Record<string, any> | undefined {
+    this.#known()
     return this.#entity._client?._binary?.info(this.#entity, this.#slot)
   }
 
   // The resume token of this slot's last download kept partial, if any.
   token(): Record<string, any> | undefined {
+    this.#known()
     return this.#entity._client?._binary?.token?.(this.#entity, this.#slot)
   }
 
@@ -125,12 +127,16 @@ class BinaryHandle<E = any> {
     }
   }
 
-  #direction(way: 'read' | 'write'): BinarySlotDef {
-    const def = this.#def
-    if (null == def) {
+  #known(): BinarySlotDef {
+    if (null == this.#def) {
       throw this.#error('binary_slot_unknown', 'Entity "' + this.#entity.name +
         '" has no binary slot "' + this.#slot + '".')
     }
+    return this.#def
+  }
+
+  #direction(way: 'read' | 'write'): BinarySlotDef {
+    const def = this.#known()
     if (null == def[way]) {
       throw this.#error('binary_slot_direction', 'The binary slot "' + this.#slot +
         '" of entity "' + this.#entity.name + '" cannot be ' +

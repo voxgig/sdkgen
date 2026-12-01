@@ -38,13 +38,14 @@ type Expect = {
   cap?: number
   capName?: string
   digest?: { algorithm: string, value: string }
+  coded?: boolean
 }
 
 
-// Controls (C0, C1), line and paragraph separators, bidirectional controls,
-// and the characters a file system reserves.
-const UNSAFE_NAME =
-  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069:*?"<>|]/g
+// Controls (C0, C1), line and paragraph separators, format characters (the
+// bidirectional and zero-width ones among them), and the characters a file
+// system reserves.
+const UNSAFE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}:*?"<>|]/gu
 
 // The name a server gives a file, made safe to join to a directory: its base
 // name, without control or reserved characters, never a dotfile, `.` or `..`.
@@ -66,18 +67,60 @@ function safeName(name: any): string | undefined {
 }
 
 
+// The parameters after a Content-Disposition type, by lowercased name: each
+// value a token or a quoted string, so a quoted value never holds a parameter.
+// The first of a repeated name counts.
+function dispositionParams(header: string): Map<string, string> {
+  const params = new Map<string, string>()
+  let at = header.indexOf(';')
+  while (0 <= at) {
+    const eq = header.indexOf('=', at + 1)
+    const semi = header.indexOf(';', at + 1)
+    if (eq < 0) {
+      break
+    }
+    if (0 <= semi && semi < eq) {
+      at = semi
+      continue
+    }
+    const name = header.slice(at + 1, eq).trim().toLowerCase()
+    let i = eq + 1
+    while (' ' === header[i] || '\t' === header[i]) {
+      i++
+    }
+    let value = ''
+    if ('"' === header[i]) {
+      for (i++; i < header.length && '"' !== header[i]; i++) {
+        if ('\\' === header[i] && i + 1 < header.length) {
+          i++
+        }
+        value += header[i]
+      }
+      at = header.indexOf(';', i)
+    }
+    else {
+      at = header.indexOf(';', i)
+      value = header.slice(i, at < 0 ? undefined : at).trim()
+    }
+    if (!params.has(name)) {
+      params.set(name, value)
+    }
+  }
+  return params
+}
+
+
 // RFC 6266: an extended `filename*` wins over a plain `filename`.
 function dispositionName(header: string): string | undefined {
-  const ext = /filename\*\s*=\s*utf-8'[^']*'([^;]*)/i.exec(header)
+  const params = dispositionParams(header)
+  const ext = /^utf-8'[^']*'(.*)$/i.exec(params.get('filename*') ?? '')
   if (null != ext) {
     try {
-      return safeName(decodeURIComponent(ext[1].trim()))
+      return safeName(decodeURIComponent(ext[1]))
     }
     catch (_e) { }
   }
-  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/i.exec(header)
-  return null == plain ? undefined :
-    safeName(null != plain[1] ? plain[1].replace(/\\(.)/g, '$1') : plain[2].trim())
+  return safeName(params.get('filename'))
 }
 
 
@@ -86,20 +129,21 @@ function dispositionName(header: string): string | undefined {
 // answered as invalid, never as no digest. The last of a repeated key counts.
 function offeredDigest(header: string):
   { algorithm: string, value: string, invalid?: boolean } | undefined {
-  const found: Record<string, string> = {}
+  const found = new Map<string, string>()
   for (const item of header.split(',')) {
     const m = /^\s*([a-z0-9-]+)\s*=\s*(.*?)\s*$/i.exec(item)
     if (null != m) {
-      found[m[1].toLowerCase()] = m[2]
+      found.set(m[1].toLowerCase(), m[2])
     }
   }
-  const offered = DIGESTS.filter((alg) => null != found[alg])
-  const bad = offered.find((alg) => !DIGEST_VALUE.test(found[alg]))
+  const offered = DIGESTS.filter((alg) => found.has(alg))
+  const bad = offered.find((alg) => !DIGEST_VALUE.test(found.get(alg) as string))
   if (null != bad) {
     return { algorithm: bad, value: '', invalid: true }
   }
   const algorithm = offered[0]
-  return null == algorithm ? undefined : { algorithm, value: found[algorithm].slice(1, -1) }
+  return null == algorithm ? undefined :
+    { algorithm, value: (found.get(algorithm) as string).slice(1, -1) }
 }
 
 
@@ -171,11 +215,41 @@ async function* bodyChunks(response: any): AsyncGenerator<Uint8Array> {
 }
 
 
+// A body that is not read is let go: a stream cancelled, an iterator returned.
 async function cancelBody(response: any): Promise<void> {
+  const body = response?.stream ?? response?.body
   try {
-    await (response?.stream ?? response?.body)?.cancel?.()
+    if ('function' === typeof body?.cancel) {
+      await body.cancel()
+    }
+    else {
+      await body?.return?.()
+    }
   }
   catch (_e) { }
+}
+
+
+// The content codings an answer lists, `identity` aside.
+function codings(header: string): string[] {
+  return header.split(',').map((c) => c.trim().toLowerCase())
+    .filter((c) => '' !== c && 'identity' !== c)
+}
+
+
+// A stream() completes its operation before it is read, so a failure while
+// it is read takes the operation's prefix here, as any other call's does.
+async function* reported(ctx: any, chunks: AsyncGenerator<Uint8Array>): AsyncGenerator<Uint8Array> {
+  try {
+    yield* chunks
+  }
+  catch (err: any) {
+    const prefix = 'ProjectNameSDK: ' + (ctx.op?.name || 'unknown operation') + ': '
+    if (null != err?.code && 'string' === typeof err.message && !err.message.startsWith(prefix)) {
+      err.message = prefix + err.message
+    }
+    throw err
+  }
 }
 
 
@@ -184,6 +258,16 @@ const RESUMING = Symbol('resuming')
 
 // What the resume plugin's loop needs of this module.
 const RESUME_ENV = { bodyChunks, cancelBody, offeredDigest, headerValue }
+
+
+// An upload whose body went from memory counts its bytes as sent once the
+// answer arrives, before anything records the count.
+function sent(transfer: Record<string, any>): void {
+  if (0 === transfer.attempt) {
+    transfer.attempt = 1
+    transfer.count = transfer.total ?? 0
+  }
+}
 
 
 function concat(chunks: Uint8Array[], size: number): Uint8Array {
@@ -209,8 +293,8 @@ class BinaryFeature extends BaseFeature {
   _options: any = {}
   _plugins: Record<string, any> = {}
   _mine: WeakSet<object> = new WeakSet()
-  _info: WeakMap<object, Record<string, any>> = new WeakMap()
-  _tokens: WeakMap<object, Record<string, any>> = new WeakMap()
+  _info: WeakMap<object, Map<string, Record<string, any>>> = new WeakMap()
+  _tokens: WeakMap<object, Map<string, Record<string, any>>> = new WeakMap()
   _sessions: BinarySessions = new BinarySessions(this)
 
 
@@ -238,15 +322,26 @@ class BinaryFeature extends BaseFeature {
 
 
   token(entity: object, slot: string): Record<string, any> | undefined {
-    const token = this._tokens.get(entity)?.[slot]
+    const token = this._tokens.get(entity)?.get(slot)
     return null == token ? undefined : JSON.parse(JSON.stringify(token))
   }
 
 
-  _keepToken(entity: object, slot: string, token: Record<string, any> | undefined): void {
-    const slots = this._tokens.get(entity) || {}
-    slots[slot] = token
+  // The slot's last kept partial, a convenience: the call that kept it also
+  // has it on its error.
+  _keepToken(entity: object, slot: string, token: Record<string, any>): void {
+    const slots = this._tokens.get(entity) ?? new Map()
+    slots.set(slot, token)
     this._tokens.set(entity, slots)
+  }
+
+
+  // A call forgets the slot's token only when it is that call's own partial.
+  _dropToken(entity: object, slot: string, part: string): void {
+    const slots = this._tokens.get(entity)
+    if (null != slots && slots.get(slot)?.part === part) {
+      slots.delete(slot)
+    }
   }
 
 
@@ -257,7 +352,7 @@ class BinaryFeature extends BaseFeature {
 
 
   info(entity: object, slot: string): Record<string, any> | undefined {
-    const info = this._info.get(entity)?.[slot]
+    const info = this._info.get(entity)?.get(slot)
     return null == info ? undefined : JSON.parse(JSON.stringify(info))
   }
 
@@ -322,6 +417,7 @@ class BinaryFeature extends BaseFeature {
     if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
       return
     }
+    sent(transfer)
     const headers = ctx.result?.headers
     const info: Record<string, any> = { status: ctx.result?.status, size: transfer.count }
     const etag = headerValue(headers, 'etag')
@@ -367,16 +463,15 @@ class BinaryFeature extends BaseFeature {
     this._allowed(call)
     const resume = this._resumeFrom(call, opts)
     const file = await plugin.target(call.entity._entctx, path, opts)
-    if (null != resume) {
-      const kept = await plugin.resumePart(call.entity._entctx, file, resume.token.part)
-      if (kept.size !== resume.token.offset) {
-        throw call.entity._entctx.error('binary_resume_invalid', 'The resume token does not fit ' +
-          'this download: its partial file holds ' + kept.size + ' bytes, not ' +
-          resume.token.offset + '.')
-      }
+    const kept = null == resume ? undefined :
+      await plugin.resumePart(call.entity._entctx, file, resume.token)
+    try {
+      await this._read(call, resume?.opts ?? opts, ctrl,
+        (ctx: Context) => plugin.sink(ctx, file, opts, kept), 'sink')
     }
-    await this._read(call, resume?.opts ?? opts, ctrl,
-      (ctx: Context) => plugin.sink(ctx, file, opts, resume?.token), 'sink')
+    finally {
+      await kept?.close().catch(() => undefined)
+    }
     return call.entity
   }
 
@@ -412,13 +507,24 @@ class BinaryFeature extends BaseFeature {
     }
     const into = await plugin.directory(call.entity._entctx, dir)
     await this._read(call, opts, ctrl, async (ctx: Context, transfer: any) => {
-      const name = transfer.info.name ?? safeName(opts?.name)
+      const given = transfer.info.name
+      const name = given ?? safeName(opts?.name)
       if (null == name) {
         throw ctx.error('binary_path_refused', 'The server gave no usable file name, and ' +
           'saveInto() was given none in its name option.')
       }
-      const file = await plugin.target(ctx, plugin.inside(ctx, into, name), opts)
-      return plugin.sink(ctx, file, opts)
+      // overwrite is the caller's say over the caller's own name only.
+      const own = null == given ? opts : { ...opts, overwrite: false }
+      let file: string
+      try {
+        file = await plugin.target(ctx, plugin.inside(ctx, into, name), own)
+      }
+      catch (err: any) {
+        throw null != given && 'binary_exists' === err?.code ?
+          ctx.error('binary_exists', 'The server named the file "' + name + '", and a file of ' +
+            'that name exists: a name the server gives never replaces a file.') : err
+      }
+      return plugin.sink(ctx, file, own)
     }, 'sink')
     return call.entity
   }
@@ -437,10 +543,7 @@ class BinaryFeature extends BaseFeature {
     await call.entity[call.op]({ ...call.select, [RAW_BODY]: source },
       { ...(ctrl || {}), transfer })
 
-    if (0 === transfer.attempt) {
-      transfer.attempt = 1
-      transfer.count = transfer.total ?? 0
-    }
+    sent(transfer)
     this._finish(call, transfer)
     return call.entity
   }
@@ -502,11 +605,18 @@ class BinaryFeature extends BaseFeature {
       const now = Date.now()
       if ('function' === typeof progress && (true === final || PROGRESS_INTERVAL <= now - last)) {
         last = now
-        progress({
-          slot: transfer.slot, direction: transfer.direction, count: transfer.count,
-          total: transfer.total, attempt: transfer.attempt,
-          restarted: null != transfer.restarted ? transfer.restarted : 1 < transfer.attempt,
-        })
+        // A report to the caller never changes the transfer it reports on.
+        try {
+          const answer = progress({
+            slot: transfer.slot, direction: transfer.direction, count: transfer.count,
+            total: transfer.total, attempt: transfer.attempt,
+            restarted: null != transfer.restarted ? transfer.restarted : 1 < transfer.attempt,
+          })
+          if ('function' === typeof answer?.then) {
+            answer.then(undefined, () => undefined)
+          }
+        }
+        catch (_e) { }
       }
     }
     this._mine.add(transfer)
@@ -528,6 +638,9 @@ class BinaryFeature extends BaseFeature {
     Object.assign(transfer, opts?.[RESUMING])
     transfer.acceptWhole = true === opts?.acceptWhole
     transfer.keepPartial = true === opts?.keepPartial
+    if ('defer' === mode) {
+      transfer.streamed = true
+    }
     transfer.receive = (ctx: Context, response: any) =>
       this._receive(ctx, response, transfer, sink, mode)
 
@@ -541,15 +654,16 @@ class BinaryFeature extends BaseFeature {
 
 
   _finish(call: any, transfer: Record<string, any>): void {
-    transfer.tick(true)
     this._record(call, transfer)
+    transfer.tick(true)
   }
 
 
+  // The slot's last completed transfer, a convenience as the token is.
   _record(call: any, transfer: Record<string, any>): void {
     if (null != transfer.info) {
-      const slots = this._info.get(call.entity) || {}
-      slots[call.slot] = transfer.info
+      const slots = this._info.get(call.entity) ?? new Map()
+      slots.set(call.slot, transfer.info)
       this._info.set(call.entity, slots)
     }
   }
@@ -568,7 +682,7 @@ class BinaryFeature extends BaseFeature {
 
     const chunks = this._verified(ctx, response, transfer, expect)
     if ('defer' === mode || null == sink) {
-      transfer.chunks = chunks
+      transfer.chunks = reported(ctx, chunks)
       return
     }
 
@@ -616,11 +730,11 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
     }
 
-    const encoding = essence(headerValue(headers, 'content-encoding'))
-    const encoded = '' !== encoding && 'identity' !== encoding
+    const coded = codings(headerValue(headers, 'content-encoding'))
+    const encoded = 0 < coded.length
     if (encoded && false !== this._options.identity) {
       throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
-        'content-encoding ' + encoding + '), which a file transfer never decodes.')
+        'content-encoding ' + coded.join(', ') + '), which a file transfer never decodes.')
     }
 
     const type = essence(headerValue(headers, 'content-type'))
@@ -652,7 +766,9 @@ class BinaryFeature extends BaseFeature {
       const answered = contentRange(headerValue(headers, 'content-range'))
       const range = transfer.range
       if (!rangeAnswered(range, answered)) {
-        throw ctx.error('binary_truncated', null == range ?
+        throw null != transfer.resumeFrom ? ctx.error('binary_resume_invalid', 'The resume ' +
+          'token does not fit this download: the server answered a range other than the rest ' +
+          'of the file.') : ctx.error('binary_truncated', null == range ?
           'The server answered part of a file where the whole was asked for.' :
           'The server answered a range other than the one asked for (' +
           rangeHeader(range).replace('bytes=', '') + ').')
@@ -682,15 +798,23 @@ class BinaryFeature extends BaseFeature {
     }
 
     const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
-    const digest = offeredDigest(headerValue(headers, 'content-digest')) ??
+    const named = offeredDigest(headerValue(headers, 'content-digest')) ??
       (null == offered ? undefined : offeredDigest(offered))
+    // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+    // reaches the SDK decoded: neither can be compared.
+    const digest = encoded ? undefined : named
     if (true === digest?.invalid) {
       throw ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
         ' digest is not a base64 value.')
     }
     if (null == digest && true === this._options.requireDigest) {
-      throw ctx.error('binary_digest_required', 'The server offered no SHA-256 or SHA-512 ' +
-        'digest, and this SDK requires one (option requireDigest).')
+      throw ctx.error('binary_digest_required', encoded ? 'The server answered a coded file, ' +
+        'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
+        'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' +
+        '(option requireDigest).')
+    }
+    if (encoded && null != named && true !== named.invalid) {
+      info.digest = { algorithm: named.algorithm, verified: false, reason: 'coded' }
     }
     if (null != digest) {
       if (null == this._plugins.digest && true === this._options.requireDigest) {
@@ -705,6 +829,7 @@ class BinaryFeature extends BaseFeature {
       cap: memory ? max : null == length ? numericOption(this._options.maxBytes, MAX_BYTES) : undefined,
       capName: memory ? 'maxBuffer' : 'maxBytes',
       digest: null == this._plugins.digest ? undefined : digest,
+      coded: encoded,
     }
   }
 

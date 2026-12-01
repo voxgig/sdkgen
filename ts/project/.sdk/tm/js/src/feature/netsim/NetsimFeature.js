@@ -97,7 +97,7 @@ class NetsimFeature extends BaseFeature {
     applied.latency = latency
     this._track(ctx, applied)
     await this._sleep(latency, fetchdef?.signal)
-    return this._faults(ctx, await inner(ctx, url, fetchdef))
+    return this._faults(ctx, await inner(ctx, url, fetchdef), fetchdef)
   }
 
 

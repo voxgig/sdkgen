@@ -15,6 +15,17 @@ function strong(etag) {
 }
 
 
+// A partial answer that continues a partial file: the same strong
+// validator, from the offset, to the end of the same total.
+function continues(env, res, offset, total, etag) {
+  const range = contentRange(env.headerValue(res?.headers, 'content-range'))
+  return 206 === res?.status && strong(etag) &&
+    env.headerValue(res.headers, 'etag').trim() === etag &&
+    null != range && range.first === offset &&
+    (null == total || (range.total === total && range.last === total - 1))
+}
+
+
 function sorted(value) {
   return JSON.stringify(value, (_k, v) => null != v && 'object' === typeof v && !Array.isArray(v) ?
     Object.keys(v).sort().reduce((o, k) => { o[k] = v[k]; return o }, {}) : v)
@@ -44,10 +55,13 @@ function check(ctx, token, call) {
     token.offset < 1 || token.size <= token.offset) {
     throw invalid(ctx, 'its offset is not within its size')
   }
+  if ('string' !== typeof token.sha256 || !/^[A-Za-z0-9+/]{43}=$/.test(token.sha256)) {
+    throw invalid(ctx, 'it does not bind its partial file\'s content')
+  }
   return {
     binary$: 'resume', entity: token.entity, match: JSON.parse(JSON.stringify(token.match || {})),
     slot: token.slot, part: String(token.part), offset: token.offset, size: token.size,
-    etag: token.etag,
+    etag: token.etag, sha256: token.sha256,
   }
 }
 
@@ -81,14 +95,16 @@ async function receive(feature, env, ctx, response,
       null != total && offset < total && 'binary_digest_mismatch' !== err?.code
     if (keep) {
       await out.keep()
-      feature._keepToken(ctx.entity, transfer.slot, {
+      const token = {
         binary$: 'resume', entity: ctx.entity?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
-        slot: transfer.slot, part: out.part, offset, size: total, etag,
-      })
+        slot: transfer.slot, part: out.part, offset, size: total, etag, sha256: out.sha256(),
+      }
+      feature._keepToken(ctx.entity, transfer.slot, token)
+      err.resume = JSON.parse(JSON.stringify(token))
     }
     else {
       await out.abort()
-      feature._keepToken(ctx.entity, transfer.slot, undefined)
+      feature._dropToken(ctx.entity, transfer.slot, out.part)
     }
     throw err
   }
@@ -102,32 +118,40 @@ async function receive(feature, env, ctx, response,
     etag = env.headerValue(answer.headers, 'etag').trim()
   }
 
-  try {
-    if (null != from) {
-      if (206 === res.status && etag === from.etag) {
-        offset = from.offset
-        total = from.size
-        digest = env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
-        if (true === digest?.invalid) {
-          await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
-            ' digest is not a base64 value.'))
-        }
-        if (null == feature._plugins.digest) {
-          digest = undefined
-        }
-        transfer.restarted = false
+  // A token's partial takes only its continuation, or a whole file where a
+  // restart is allowed; anything else leaves it as it was.
+  if (null != from) {
+    if (continues(env, res, from.offset, from.size, from.etag)) {
+      offset = from.offset
+      total = from.size
+      digest = true === expect.coded ? undefined :
+        env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
+      if (true === digest?.invalid) {
+        await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
+          ' digest is not a base64 value.'))
       }
-      else if (!restart && etag !== from.etag) {
-        await fail(ctx.error('binary_changed', 'The file changed since the partial was kept.'))
+      if (null == feature._plugins.digest) {
+        digest = undefined
       }
-      else {
-        await whole(res, expect)
-        transfer.restarted = true
-      }
+      transfer.restarted = false
     }
-  }
-  catch (err) {
-    await fail(err)
+    else if (206 === res.status || !restart) {
+      await env.cancelBody(res)
+      await out.keep()
+      throw 206 === res.status ? invalid(ctx, 'the server answered a range other than the ' +
+        'rest of the file') : etag !== from.etag ?
+        ctx.error('binary_changed', 'The file changed since the partial was kept.') :
+        invalid(ctx, 'the server answered the whole file where the rest was asked for')
+    }
+    else {
+      try {
+        await whole(res, expect)
+      }
+      catch (err) {
+        await fail(err)
+      }
+      transfer.restarted = true
+    }
   }
 
   let hash = hasher(digest)
@@ -215,11 +239,7 @@ async function receive(feature, env, ctx, response,
       }
 
       if (206 === next.status) {
-        const range = contentRange(env.headerValue(next.headers, 'content-range'))
-        const answered = env.headerValue(next.headers, 'etag').trim()
-        if (null == range || range.first !== offset ||
-          (null != total && (range.total !== total || range.last !== total - 1)) ||
-          ('' !== answered && answered !== etag)) {
+        if (!continues(env, next, offset, total, etag)) {
           res = next
           await fail(ctx.error('binary_truncated', 'The server answered a resume with a range ' +
             'other than the rest of the file.'))
@@ -284,7 +304,7 @@ async function receive(feature, env, ctx, response,
     await out.abort()
     throw err
   }
-  feature._keepToken(ctx.entity, transfer.slot, undefined)
+  feature._dropToken(ctx.entity, transfer.slot, out.part)
 }
 
 

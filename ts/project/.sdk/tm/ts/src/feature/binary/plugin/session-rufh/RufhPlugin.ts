@@ -1,4 +1,4 @@
-import { headerInteger } from '../../../../utility/MediaUtility'
+import { headerInteger, headerValue } from '../../../../utility/MediaUtility'
 
 
 // "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
@@ -19,6 +19,13 @@ function offsetOf(headers: Record<string, string>): number | null | undefined {
 
 function sizeOf(headers: Record<string, string>): number | null | undefined {
   return headerInteger(headers, 'upload-length')
+}
+
+
+// Upload-Complete is a structured boolean; anything else says nothing.
+function completeOf(headers: Record<string, string>): boolean | undefined {
+  const text = headerValue(headers, 'upload-complete').trim()
+  return '?1' === text ? true : '?0' === text ? false : undefined
 }
 
 
@@ -48,6 +55,7 @@ const binarySessionRufh = {
   offsetOf,
   sizeOf,
   limitOf,
+  completeOf,
 }
 
 

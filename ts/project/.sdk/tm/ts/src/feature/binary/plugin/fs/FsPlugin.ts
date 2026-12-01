@@ -1,4 +1,5 @@
-import { promises as Fsp, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { constants as FS, promises as Fsp, statSync } from 'node:fs'
 import Path from 'node:path'
 
 import type { Context } from '../../../../types'
@@ -10,6 +11,20 @@ const CHUNK = 65536
 
 // Where a hard link cannot be made: the rename fallback.
 const NO_LINK = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EACCES']
+
+// Windows has neither flag: there a partial's content hash, and a source's
+// size, are what bind the file.
+const NOFOLLOW = FS.O_NOFOLLOW ?? 0
+const NONBLOCK = FS.O_NONBLOCK ?? 0
+
+
+type FileId = { dev: number, ino: number }
+
+
+// Where the platform reports no inode, any file is the same one.
+function sameFile(a: FileId, b: FileId): boolean {
+  return 0 === a.ino || 0 === b.ino || (a.dev === b.dev && a.ino === b.ino)
+}
 
 
 type PathOptions = {
@@ -24,6 +39,7 @@ class BinaryPathSource extends BinarySourceBase {
   readonly kind = 'path'
   #path: string
   #size: number
+  #id: FileId
 
   constructor(ctx: Context, path: any, opts: PathOptions = {}) {
     super({ name: opts.name ?? ('string' === typeof path ? Path.basename(path) : undefined),
@@ -43,6 +59,7 @@ class BinaryPathSource extends BinarySourceBase {
     }
     this.#path = path
     this.#size = stat.size
+    this.#id = { dev: stat.dev, ino: stat.ino }
   }
 
   get size(): number {
@@ -62,13 +79,18 @@ class BinaryPathSource extends BinarySourceBase {
       'changed size since it was named.')
     let file: any
     try {
-      file = await Fsp.open(this.#path, 'r')
+      file = await Fsp.open(this.#path, FS.O_RDONLY | NONBLOCK)
     }
     catch (err) {
       throw failed(ctx, 'binary_source_refused', 'The file given to binary.path() cannot be opened', err)
     }
     try {
-      if ((await file.stat()).size !== this.#size) {
+      const stat = await file.stat()
+      if (!stat.isFile() || !sameFile(stat, this.#id)) {
+        throw ctx.error('binary_source_refused', 'The path given to binary.path() is no longer ' +
+          'the file it named.')
+      }
+      if (stat.size !== this.#size) {
         throw changed()
       }
       let at = offset
@@ -165,53 +187,133 @@ function inside(ctx: Context, dir: string, name: string): string {
 }
 
 
+// The start of every partial of a destination, so a token's partial belongs
+// to one destination.
+function partPrefix(file: string): string {
+  return '.' + cutUtf8(Path.basename(file), 232) + '.'
+}
+
+
 function partName(file: string): string {
   const bytes = new Uint8Array(8)
   globalThis.crypto.getRandomValues(bytes)
-  return Path.join(Path.dirname(file), '.' + cutUtf8(Path.basename(file), 232) + '.' +
+  return Path.join(Path.dirname(file), partPrefix(file) +
     Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') + '.part')
 }
 
 
-// The partial a resume token names, beside the destination: a regular file
-// of this SDK's own partial name, never a link.
-const PART_NAME = /^\.[^/\\]+\.[0-9a-f]{16}\.part$/
-
-async function resumePart(ctx: Context, file: string, name: any): Promise<{ part: string, size: number }> {
-  const refused = () => ctx.error('binary_resume_invalid', 'The resume token names no partial ' +
-    'file of this download beside its destination.')
-  if ('string' !== typeof name || !PART_NAME.test(name)) {
-    throw refused()
-  }
-  const part = Path.join(Path.dirname(file), name)
-  const stat = await Fsp.lstat(part).catch(() => undefined)
-  if (null == stat || stat.isSymbolicLink() || !stat.isFile()) {
-    throw refused()
-  }
-  return { part, size: stat.size }
-}
-
-
-// A temporary file beside the destination, owner-only and created afresh,
-// or a partial a resume names, moved into place whole or removed, or kept
-// for a later resume.
-async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: string }) {
-  const found = null == resume?.part ? undefined : await resumePart(ctx, file, resume.part)
-  const part = found?.part ?? partName(file)
-  const handle = await Fsp.open(part, null == found ? 'wx' : 'r+', 0o600).catch((err: any) => {
-    throw failed(ctx, 'binary_path_refused', 'The partial file cannot be created', err)
-  })
+function closer(handle: any): () => Promise<void> {
   let open = true
-  let position = found?.size ?? 0
-
-  const close = async () => {
+  return async () => {
     if (open) {
       open = false
       await handle.close()
     }
   }
+}
+
+
+const PART_NAME = /^\.[^/\\]+\.[0-9a-f]{16}\.part$/
+
+type Kept = {
+  part: string
+  handle: any
+  id: FileId
+  size: number
+  hash: any
+  close: () => Promise<void>
+}
+
+
+// The partial a resume token names, opened before any request and checked
+// on the open handle: this destination's own, never through a link, a
+// regular file with one name, of the process's user, holding exactly the
+// bytes the token binds. Everything after uses the handle.
+async function resumePart(ctx: Context, file: string,
+  token: { part: any, offset: number, sha256: string }): Promise<Kept> {
+  const refused = (why: string) => ctx.error('binary_resume_invalid', 'The resume token does ' +
+    'not fit this download: ' + why + '.')
+  const name = token.part
+  if ('string' !== typeof name || !PART_NAME.test(name) || !name.startsWith(partPrefix(file))) {
+    throw refused('it names no partial file of this destination')
+  }
+  const part = Path.join(Path.dirname(file), name)
+  const handle = await Fsp.open(part, FS.O_RDWR | NOFOLLOW).catch((err: any) => {
+    throw refused('its partial file cannot be opened (' + (code(err) || 'Error') + ')')
+  })
+  const close = closer(handle)
+  try {
+    const stat = await handle.stat()
+    const uid = process.getuid?.()
+    if (!stat.isFile() || 1 !== stat.nlink || (null != uid && uid !== stat.uid)) {
+      throw refused('its partial file is not a file of this download alone')
+    }
+    if (stat.size !== token.offset) {
+      throw refused('its partial file holds ' + stat.size + ' bytes, not ' + token.offset)
+    }
+    const hash = createHash('sha256')
+    for (let at = 0; at < stat.size;) {
+      const buf = new Uint8Array(Math.min(CHUNK, stat.size - at))
+      const { bytesRead } = await handle.read(buf, 0, buf.length, at)
+      if (0 === bytesRead) {
+        break
+      }
+      hash.update(buf.subarray(0, bytesRead))
+      at += bytesRead
+    }
+    if (hash.copy().digest('base64') !== token.sha256) {
+      throw refused('its partial file does not hold the bytes it was kept with')
+    }
+    return { part, handle, id: { dev: stat.dev, ino: stat.ino }, size: stat.size, hash, close }
+  }
+  catch (err) {
+    await close().catch(() => undefined)
+    throw err
+  }
+}
+
+
+// A temporary file beside the destination, owner-only and created afresh,
+// or a kept partial already opened, moved into place whole or removed, or
+// kept for a later resume. A running SHA-256 of what it holds binds a token.
+async function sink(ctx: Context, file: string, opts?: any, kept?: Kept) {
+  const part = kept?.part ?? partName(file)
+  const handle = kept?.handle ?? await Fsp.open(part, 'wx', 0o600).catch((err: any) => {
+    throw failed(ctx, 'binary_path_refused', 'The partial file cannot be created', err)
+  })
+  const close = kept?.close ?? closer(handle)
+  let id: FileId
+  try {
+    id = kept?.id ?? await handle.stat()
+  }
+  catch (err) {
+    await close().catch(() => undefined)
+    await Fsp.unlink(part).catch(() => undefined)
+    throw failed(ctx, 'binary_path_refused', 'The partial file cannot be created', err)
+  }
+  let hash = kept?.hash ?? createHash('sha256')
+  let position = kept?.size ?? 0
+
+  // Only the file this sink wrote is ever moved into place or removed.
+  const ours = async (path: string) => {
+    const now = await Fsp.lstat(path).catch(() => undefined)
+    return null != now && now.isFile() && sameFile(now, id)
+  }
+  const replaced = () => ctx.error(null == kept ? 'binary_path_refused' : 'binary_resume_invalid',
+    'The partial file was replaced while it was written.')
 
   const place = async () => {
+    if (!await ours(part)) {
+      throw replaced()
+    }
+    await move()
+    if (!await ours(file)) {
+      await Fsp.unlink(file).catch(() => undefined)
+      throw replaced()
+    }
+  }
+
+  const move = async () => {
     if (true === opts?.overwrite) {
       const stat = await Fsp.lstat(file).catch(() => undefined)
       if (null != stat && (stat.isSymbolicLink() || !stat.isFile())) {
@@ -253,11 +355,14 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
         at += bytesWritten
         position += bytesWritten
       }
+      hash.update(chunk)
     },
     truncate: async () => {
       await handle.truncate(0)
       position = 0
+      hash = createHash('sha256')
     },
+    sha256: (): string => hash.copy().digest('base64'),
     // The partial's bytes so far, for a digest carried over from a token.
     read: async function* (): AsyncGenerator<Uint8Array> {
       let at = 0
@@ -282,7 +387,9 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
     },
     abort: async () => {
       await close().catch(() => undefined)
-      await Fsp.unlink(part).catch(() => undefined)
+      if (await ours(part)) {
+        await Fsp.unlink(part).catch(() => undefined)
+      }
     },
   }
 }

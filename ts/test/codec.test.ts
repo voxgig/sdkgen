@@ -268,7 +268,7 @@ describe('codec: a raw response is read to maxBuffer', () => {
     test(lang + ': a binary handle read takes the bytes, the record none', async () => {
       const transfer: any = { slot: 'audio', direction: 'read' }
       const ctx = await read({ kind: 'raw', media: 'audio/wav', binary: true },
-        response(streamOf(['RIFF\u0000ÿ'], { n: 0 })), {}, { transfer })
+        response(streamOf(['RIFF\u0000ÿ'], { n: 0 }), { 'content-type': 'audio/wav' }), {}, { transfer })
       strictEqual(ctx.result.body, undefined)
       deepStrictEqual(Array.from(transfer.bytes), [0x52, 0x49, 0x46, 0x46, 0, 0xff])
     })
@@ -276,7 +276,7 @@ describe('codec: a raw response is read to maxBuffer', () => {
     test(lang + ': bytes past the bound are binary_too_large', async () => {
       const ctx = makeCtx(rt, { op: 'load', response: { kind: 'raw', media: 'audio/wav', binary: true },
         options: { maxBuffer: 4 }, ctrl: { transfer: { slot: 'audio', direction: 'read' } } })
-      ctx.response = response(streamOf(['RIFF', 'data'], { n: 0 }))
+      ctx.response = response(streamOf(['RIFF', 'data'], { n: 0 }), { 'content-type': 'audio/wav' })
       let err: any
       try { await rt.result.resultBody(ctx) } catch (e) { err = e }
       strictEqual(err?.code, 'binary_too_large')
