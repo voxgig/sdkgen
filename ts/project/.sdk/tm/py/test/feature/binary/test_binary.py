@@ -62,13 +62,31 @@ def _accessors(client):
     return out
 
 
+# What a call on the point needs: its path parameters, and the fields its
+# selector requires.
 def _params(point):
     out = {}
     for part in point.get("parts") or []:
         m = re.fullmatch(r"\{(.+)\}", str(part))
         if m is not None:
             out[m.group(1)] = "p1"
+    for param in (point.get("args") or {}).get("params") or []:
+        if isinstance(param, dict) and isinstance(param.get("name"), str):
+            out[param["name"]] = "p1"
+    for key in (point.get("select") or {}).get("exist") or []:
+        out[key] = "p1"
     return out
+
+
+# The arguments of an operation's call on the point, beside the extra given.
+def _call(point, extra=None):
+    action = _action(point)
+    return dict(_params(point), **({} if action is None else {"$action": action}), **(extra or {}))
+
+
+def _arm(ent, point):
+    ent.data_set(_params(point))
+    ent.match_set(_params(point))
 
 
 def _url(point):
@@ -84,34 +102,47 @@ def _session_of(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None)
 
 
-# The slots: an action's (or the entity's own) raw binary load, and its raw
-# binary upload by update, patch or create.
+def _points(ops, opname):
+    return [p for p in (ops.get(opname) or {}).get("points") or [] if p.get("active") is not False]
+
+
+def _raw_binary(side):
+    return "raw" == (side or {}).get("kind") and (side or {}).get("binary") is True
+
+
+# The slots, as the generator defines them: an action's (or the entity's own)
+# raw binary load, and its raw binary upload by update, patch or create. An
+# unnamed upload beside no unnamed load is no slot: it is a session's append,
+# or a plain operation's body.
 def _slots():
     acc = _accessors(PROBE)
     out = {"read": [], "write": [], "multipart": []}
     entities = CONFIG.get("entity") or {}
     for ename in sorted(entities):
         accessor = acc.get(ename)
-        # An upload session's append is a raw binary write of its driver's.
-        if accessor is None or _session_of(accessor) is not None:
+        if accessor is None:
             continue
         ops = entities[ename].get("op") or {}
-        for opname in sorted(ops):
-            for point in ops[opname].get("points") or []:
+
+        def one(opname, point):
+            return {"entity": ename, "accessor": accessor, "slot": _action(point) or "", "op": opname,
+                    "point": point}
+        reads = [one("load", p) for p in _points(ops, "load") if _raw_binary(p.get("response"))]
+        out["read"].extend(reads)
+        named = set(r["slot"] for r in reads)
+        for opname in ("update", "patch", "create"):
+            for point in _points(ops, opname):
                 slot = _action(point) or ""
-                one = {"entity": ename, "accessor": accessor, "slot": slot, "op": opname,
-                       "point": point}
-                rs = point.get("response") or {}
+                if _raw_binary(point.get("body")) and slot not in [
+                        w["slot"] for w in out["write"] if w["entity"] == ename] and \
+                        ("" != slot or "" in named):
+                    out["write"].append(one(opname, point))
+        for opname in ("create", "patch", "update"):
+            for point in _points(ops, opname):
                 rb = point.get("body") or {}
-                if "load" == opname and "raw" == rs.get("kind") and rs.get("binary") is True:
-                    out["read"].append(one)
-                writer = opname in ("update", "patch", "create")
-                if writer and "raw" == rb.get("kind") and rb.get("binary") is True and not any(
-                        w["entity"] == ename and w["slot"] == slot for w in out["write"]):
-                    out["write"].append(one)
-                if writer and "multipart" == rb.get("kind") and any(
+                if "multipart" == rb.get("kind") and any(
                         f.get("binary") is True for f in rb.get("fields") or []):
-                    out["multipart"].append(one)
+                    out["multipart"].append(one(opname, point))
     return out
 
 
@@ -122,8 +153,7 @@ def _client(base, opts=None, sdkopts=None):
 
 def _handle(sdk, slot):
     ent = getattr(sdk, slot["accessor"])()
-    ent.data_set(_params(slot["point"]))
-    ent.match_set(_params(slot["point"]))
+    _arm(ent, slot["point"])
     return ent, (ent.binary() if "" == slot["slot"] else ent.binary(slot["slot"]))
 
 
@@ -543,9 +573,7 @@ def _write_cases(slot):
         sdk = _client(net.base, {"write": False})
         ent, h = _handle(sdk, slot)
         _refused(lambda: h.put(sdk.binary.bytes(content)), "binary_denied")
-        select = {} if "" == slot["slot"] else {"$action": slot["slot"]}
-        _refused(lambda: getattr(ent, slot["op"])(dict(_params(slot["point"]), **select,
-                                                       **{"$body": sdk.binary.bytes(content)})),
+        _refused(lambda: getattr(ent, slot["op"])(_call(slot["point"], {"$body": sdk.binary.bytes(content)})),
                  "binary_denied")
         assert 0 == len(net.arrivals)
 
@@ -666,9 +694,7 @@ def _multipart_cases(slot):
             src = sdk.binary.path(file, {"type": "application/octet-stream"})
         else:
             src = sdk.binary.stream(iter([content]), {"name": "part.bin"})
-        select = {} if _action(slot["point"]) is None else {"$action": _action(slot["point"])}
-        getattr(getattr(sdk, slot["accessor"])(), slot["op"])(
-            dict(_params(slot["point"]), **select, **{field["name"]: src}))
+        getattr(getattr(sdk, slot["accessor"])(), slot["op"])(_call(slot["point"], {field["name"]: src}))
         body = net.arrivals[0]["body"]
         assert b'filename="part.bin"' in body, body
         assert content in body, body
@@ -681,7 +707,7 @@ FOUND = _slots()
 # An SDK built with every feature need not declare a binary slot; the binary
 # lane requires the `ran` line, so a skip there still fails it.
 NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
-pytestmark = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
+slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
 if NOSLOT:
     print("binary: skipped, this SDK declares no binary slot")
 
@@ -829,10 +855,12 @@ def net():
     print("binary: ran " + str(RAN["ran"]) + " case(s), " + str(RAN["failed"]) + " failed")
 
 
+@slotted
 def test_this_sdk_has_a_binary_slot_to_drive():
     assert 0 < len(CASES), "no binary slot was found"
 
 
+@slotted
 @pytest.mark.parametrize("name,run", CASES, ids=[c[0] for c in CASES])
 def test_binary(net, name, run):
     RAN["ran"] += 1
@@ -959,10 +987,48 @@ def _store_cases():
                 _ent, h = _handle(sdk, slot)
                 h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
                 assert content == h.bytes()
+
+    for plain in PLAINS:
+        @add(plain, plain["op"] + " with a plain raw body answers its record in test mode")
+        def _(plain=plain):
+            content = b"plain\x00\xff" + plain["op"].encode()
+            sdk = ProjectNameSDK.test({"entity": {plain["entity"]: {"p1": _params(plain["point"])}}},
+                                      {"feature": {"binary": {"active": True}}})
+            ent = getattr(sdk, plain["accessor"])()
+            _arm(ent, plain["point"])
+            getattr(ent, plain["op"])(_call(plain["point"], {"$body": sdk.binary.bytes(
+                content, {"type": (plain["point"].get("body") or {}).get("media")})}))
+            data = ent.data_get()
+            assert data.get("id") is not None and "plain" not in repr(data), data
     return out
 
 
+# The raw binary bodies that are no slot's, sent through their operation; an
+# upload session's append is its driver's.
+def _plains():
+    acc = _accessors(PROBE)
+    taken = [w["point"] for w in FOUND["write"]]
+    out = []
+    for ename in sorted(CONFIG.get("entity") or {}):
+        accessor = acc.get(ename)
+        if accessor is None or _session_of(accessor) is not None:
+            continue
+        ops = CONFIG["entity"][ename].get("op") or {}
+        for opname in ("create", "update", "patch"):
+            for point in _points(ops, opname):
+                if _raw_binary(point.get("body")) and not any(point is w for w in taken):
+                    out.append({"entity": ename, "accessor": accessor, "slot": _action(point) or "",
+                                "op": opname, "point": point})
+    return out
+
+
+PLAINS = _plains()
 STORE_CASES = _store_cases()
+stored = pytest.mark.skipif(NOSLOT and not PLAINS, reason="this SDK declares no binary slot")
+if not FOUND["read"] and (PLAINS or not NOSLOT):
+    print("binary: store left out its slot cases, this SDK declares no binary slot it reads")
+if not STORE_CASES and not NOSLOT:
+    print("binary: store ran 0 case(s), 0 failed")
 
 
 @pytest.fixture(scope="module")
@@ -971,10 +1037,12 @@ def store():
     print("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
 
 
+@stored
 def test_this_sdk_has_a_slot_to_store():
-    assert 0 < len(STORE_CASES), "no binary slot was found"
+    assert 0 < len(STORE_CASES) or not FOUND["read"], "no binary slot was found"
 
 
+@stored
 @pytest.mark.parametrize("name,run", STORE_CASES, ids=[c[0] for c in STORE_CASES])
 def test_binary_store(store, name, run):
     store["ran"] += 1
@@ -1269,6 +1337,10 @@ def _resume_cases():
 
 
 RESUME_CASES = _resume_cases()
+if not NOSLOT and not FOUND["read"]:
+    print("binary: resume skipped, this SDK declares no binary slot it reads")
+if not NOSLOT and not RESUME_CASES:
+    print("binary: resume ran 0 case(s), 0 failed")
 
 
 @pytest.fixture(scope="module")
@@ -1281,10 +1353,12 @@ def resume():
     print("binary: resume ran " + str(RESUME["ran"]) + " case(s), " + str(RESUME["failed"]) + " failed")
 
 
+@slotted
 def test_this_sdk_has_a_save_to_resume():
     assert 0 < len(RESUME_CASES) or not FOUND["read"] or not has("fs"), "no resume case was built"
 
 
+@slotted
 @pytest.mark.parametrize("name,run", RESUME_CASES, ids=[c[0] for c in RESUME_CASES])
 def test_binary_resume(resume, name, run):
     resume["ran"] += 1
@@ -2191,7 +2265,7 @@ def _hardening_cases(stall_base):
         @add("H22 B10: a progress callback that throws never changes a put; info() has the bytes sent")
         def _():
             sdk = _via(_Scripted(ok200, True))
-            _ent, h = _handle(sdk, write)
+            ent, h = _handle(sdk, write)
             sizes = []
 
             def progress(_p):
@@ -2200,13 +2274,13 @@ def _hardening_cases(stall_base):
             h.put(bytes(300), None, {"progress": progress})
             assert 300 == h.info()["size"] and sizes and 300 == sizes[-1], (h.info(), sizes)
             if has("stream"):
+                _arm(ent, write["point"])
                 h.put(sdk.binary.stream(iter([bytes(400)]), {"size": 400}), None, {"progress": progress})
                 assert 400 == h.info()["size"], h.info()
 
     if FOUND["multipart"]:
         multi = FOUND["multipart"][0]
         field = next(f for f in multi["point"]["body"]["fields"] if f.get("binary") is True)
-        select = {} if _action(multi["point"]) is None else {"$action": _action(multi["point"])}
 
         @add("H21: a multipart create answered 302 is refused; a 303 is followed")
         def _():
@@ -2214,13 +2288,13 @@ def _hardening_cases(stall_base):
                 sdk = _via(_Scripted(lambda u, d, n: _answer(status, {"location": "/elsewhere"}, "")
                                      if "POST" == d.get("method") else _json_answer(200, '{"id":"p1"}'), True))
                 _refused(lambda: getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
-                    dict(_params(multi["point"]), **select, **{field["name"]: sdk.binary.bytes(file)})),
+                    _call(multi["point"], {field["name"]: sdk.binary.bytes(file)})),
                     "binary_redirect_refused")
             see = _Scripted(lambda u, d, n: _answer(303, {"location": "/done"}, "")
                             if "POST" == d.get("method") else _json_answer(200, '{"id":"p1"}'), True)
             sdk = _via(see)
             getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
-                dict(_params(multi["point"]), **select, **{field["name"]: sdk.binary.bytes(file)}))
+                _call(multi["point"], {field["name"]: sdk.binary.bytes(file)}))
             assert ["POST", "GET"] == [c["def"].get("method") for c in see.calls]
 
     return out + _resume_hardening_cases()
@@ -2359,22 +2433,20 @@ def _transport_cases(early_base, flood_base):
     if FOUND["multipart"]:
         multi = FOUND["multipart"][0]
         field = next(f for f in multi["point"]["body"]["fields"] if f.get("binary") is True)
-        select = {} if _action(multi["point"]) is None else {"$action": _action(multi["point"])}
 
         @add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails")
         def _():
             redirected(lambda sdk, source: getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
-                dict(_params(multi["point"]), **select, **{field["name"]: source})),
+                _call(multi["point"], {field["name"]: source})),
                 field.get("media") or "application/octet-stream")
 
     if FOUND["write"]:
         write = FOUND["write"][0]
-        select = {} if "" == write["slot"] else {"$action": write["slot"]}
 
         @add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails")
         def _():
             redirected(lambda sdk, source: getattr(getattr(sdk, write["accessor"])(), write["op"])(
-                dict(_params(write["point"]), **select, **{"$body": source})),
+                _call(write["point"], {"$body": source})),
                 (write["point"].get("body") or {}).get("media") or "application/octet-stream")
 
     return out
@@ -2416,10 +2488,12 @@ def hardening():
 HARDENING_CASES = _hardening_cases(None)
 
 
+@slotted
 def test_this_sdk_has_a_slot_to_harden():
     assert 0 < len(HARDENING_CASES), "no binary slot was found"
 
 
+@slotted
 @pytest.mark.parametrize("name", [c[0] for c in HARDENING_CASES])
 def test_binary_hardening(hardening, name):
     run = next(c[1] for c in _hardening_cases(hardening["base"]) if c[0] == name)
@@ -2511,10 +2585,12 @@ def transport():
 TRANSPORT_CASES = _transport_cases(None, None)
 
 
+@slotted
 def test_this_sdk_has_a_slot_to_send_over_the_wire():
     assert 0 < len(TRANSPORT_CASES), "no binary slot was found"
 
 
+@slotted
 @pytest.mark.parametrize("name", [c[0] for c in TRANSPORT_CASES])
 def test_binary_transport(transport, name):
     run = next(c[1] for c in _transport_cases(*transport["bases"]) if c[0] == name)
@@ -2548,6 +2624,9 @@ def _sessions():
 
 
 SESSIONS = _sessions()
+if not SESSIONS:
+    print("binary: session skipped, this SDK declares no upload session")
+    print("binary: session ran 0 case(s), 0 failed")
 
 
 def _session_content(seed):

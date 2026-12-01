@@ -473,7 +473,9 @@ def _capability_leaks(text):
     return [f for f in CAP_FORMS if f in text]
 
 
-# Every transfer this SDK can make: a slot's read and a slot's write.
+# Every transfer this SDK can make: a slot's read and a slot's write, a slot
+# as the generator defines it. An unnamed upload beside no unnamed load is no
+# slot: it is a session's append, or a plain operation's body.
 def _binary_slots():
     client = _construct({"apikey": CANARY["apikey"]})
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
@@ -484,26 +486,41 @@ def _binary_slots():
         if not callable(getattr(ent, "binary", None)):
             continue
         opdefs = (entities.get(name) or {}).get("op") or {}
+        reads, writes = set(), set()
         for op in ["load", "update", "patch", "create"]:
             for point in (opdefs.get(op) or {}).get("points") or []:
+                if False is (point or {}).get("active"):
+                    continue
                 res = (point or {}).get("response") or {}
                 body = (point or {}).get("body") or {}
-                read = "load" == op and "raw" == res.get("kind") and res.get("binary") is True
-                write = "load" != op and "raw" == body.get("kind") and body.get("binary") is True
+                slot = ((point or {}).get("select") or {}).get("$action") or ""
+                read = "load" == op and "raw" == res.get("kind") and res.get("binary") is True and \\
+                    slot not in reads
+                write = "load" != op and "raw" == body.get("kind") and body.get("binary") is True and \\
+                    slot not in writes and ("" != slot or "" in reads)
                 if not read and not write:
                     continue
-                match = {}
-                for p in ((point or {}).get("args") or {}).get("params") or []:
-                    if isinstance((p or {}).get("name"), str):
-                        match[p["name"]] = "p1"
+                (reads if read else writes).add(slot)
                 out.append({
                     "accessor": accessor,
-                    "slot": ((point or {}).get("select") or {}).get("$action") or "",
+                    "slot": slot,
                     "way": "read" if read else "write",
-                    "match": match,
+                    "match": _call_args(point),
                     "media": res.get("media") if read else body.get("media"),
                 })
     return out
+
+
+# What a call on the point needs: its path parameters, and the fields its
+# selector requires.
+def _call_args(point):
+    match = {}
+    for p in ((point or {}).get("args") or {}).get("params") or []:
+        if isinstance((p or {}).get("name"), str):
+            match[p["name"]] = "p1"
+    for key in ((point or {}).get("select") or {}).get("exist") or []:
+        match[key] = "p1"
+    return match
 
 
 # A response as it arrives on the wire, for http.client to read.

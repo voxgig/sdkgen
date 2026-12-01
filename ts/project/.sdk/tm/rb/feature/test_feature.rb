@@ -111,7 +111,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         entity[op.entity] = entmap
       end
 
-      slotkind = ProjectNameTestFeature.slot_kind(fctx.point, op.name)
+      slotkind = ProjectNameTestFeature.slot_kind(fctx.config, op.entity, fctx.point, op.name)
       if slotkind == "read" || slotkind == "write"
         return test_self.slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
       end
@@ -197,18 +197,31 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   OCTET = "application/octet-stream"
 
   # What a point moves: bytes out of a slot, bytes into one, or a multipart
-  # body whose binary fields each fill a slot.
-  def self.slot_kind(point, opname)
+  # body whose binary fields each fill a slot. An unnamed raw binary body is a
+  # slot's only where the entity also reads an unnamed slot; elsewhere it is
+  # the operation's own body, and the operation answers as any other.
+  def self.slot_kind(config, entity, point, opname)
     return nil unless point.is_a?(Hash)
     writes = ["create", "update", "patch"].include?(opname)
     res = point["response"].is_a?(Hash) ? point["response"] : {}
     body = point["body"].is_a?(Hash) ? point["body"] : {}
     return "read" if opname == "load" && res["kind"] == "raw" && res["binary"] == true
-    return "write" if writes && body["kind"] == "raw" && body["binary"] == true
+    if writes && body["kind"] == "raw" && body["binary"] == true
+      named = point["select"].is_a?(Hash) && !point["select"]["$action"].to_s.empty?
+      return named || unnamed_read?(config, entity) ? "write" : nil
+    end
     if writes && body["kind"] == "multipart" && (body["fields"] || []).any? { |f| f.is_a?(Hash) && f["binary"] == true }
       return "parts"
     end
     nil
+  end
+
+  def self.unnamed_read?(config, entity)
+    points = ProjectNameStruct.getpath(config, ["entity", entity, "op", "load", "points"])
+    (points.is_a?(Array) ? points : []).any? do |p|
+      p.is_a?(Hash) && p["active"] != false && (p["select"] || {})["$action"].to_s.empty? &&
+        (p["response"] || {})["kind"] == "raw" && (p["response"] || {})["binary"] == true
+    end
   end
 
   def self.seed_bytes(value)

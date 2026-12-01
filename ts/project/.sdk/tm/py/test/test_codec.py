@@ -48,14 +48,50 @@ def _session(accessor):
     return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None) is not None
 
 
-# A value for each path parameter a point names.
+# A value for each path parameter a point names, and each field its
+# selector requires.
 def _params(point):
     out = {}
     for part in point.get("parts") or []:
         m = re.fullmatch(r"\{(.+)\}", str(part))
         if m is not None:
             out[m.group(1)] = "p1"
+    for param in (point.get("args") or {}).get("params") or []:
+        if isinstance(param, dict) and isinstance(param.get("name"), str):
+            out[param["name"]] = "p1"
+    for key in (point.get("select") or {}).get("exist") or []:
+        out[key] = "p1"
     return out
+
+
+def _points(ops, opname):
+    return [p for p in (ops.get(opname) or {}).get("points") or [] if p.get("active") is not False]
+
+
+def _raw_binary(side):
+    return "raw" == (side or {}).get("kind") and (side or {}).get("binary") is True
+
+
+# An entity's slots as the generator defines them: by action, the raw binary
+# load that reads it and the raw binary upload that writes it, with its
+# operation. An unnamed upload beside no unnamed load is no slot: it is a
+# session's append, or a plain operation's body.
+def _entity_slots(ops):
+    reads, writes = {}, {}
+    for point in _points(ops, "load"):
+        if _raw_binary(point.get("response")):
+            reads.setdefault(_action(point) or "", point)
+    for opname in ("update", "patch", "create"):
+        for point in _points(ops, opname):
+            slot = _action(point) or ""
+            if _raw_binary(point.get("body")) and slot not in writes and ("" != slot or "" in reads):
+                writes[slot] = (opname, point)
+    return reads, writes
+
+
+def _is_slot(table, point):
+    found = table.get(_action(point) or "")
+    return found is not None and (found[1] if isinstance(found, tuple) else found) is point
 
 
 def _action(point):
@@ -151,6 +187,7 @@ def _cases():
         if accessor is None:
             continue
         ops = entities[ename].get("op") or {}
+        _reads, slot_writes = _entity_slots(ops)
         for opname in sorted(ops):
             for point in ops[opname].get("points") or []:
                 label = ename + "." + opname + ("" if _action(point) is None else
@@ -176,12 +213,16 @@ def _cases():
                 # An upload session's append is its driver's, not a slot.
                 if "raw" == rb.get("kind") and writes and not _session(accessor):
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb,
-                            label=label):
+                            label=label, slot=_is_slot(slot_writes, point)):
                         net.answer("application/json", b'{"id":"p1"}')
                         ent = getattr(client, accessor)()
                         ent.data_set(_params(point))
                         ent.match_set(_params(point))
-                        if rb.get("binary") is True:
+                        if rb.get("binary") is True and not slot:
+                            _op(ent, opname, {**_params(point), **_select(point),
+                                              "$body": client.binary.bytes(_content(label), {"type": rb.get("media")})})
+                            assert net.arrived()["body"] == _content(label)
+                        elif rb.get("binary") is True:
                             got = ent.binary(*([] if _action(point) is None else [_action(point)])) \
                                 .put(client.binary.bytes(_content(label), {"type": rb.get("media")}))
                             assert got is ent
@@ -273,15 +314,6 @@ def _store(client):
     return feature
 
 
-def _write_point(ops, slot):
-    for opname in ("update", "patch", "create"):
-        for point in (ops.get(opname) or {}).get("points") or []:
-            rb = point.get("body") or {}
-            if "raw" == rb.get("kind") and rb.get("binary") is True and slot == (_action(point) or ""):
-                return opname, point
-    return None, None
-
-
 # The test feature's byte store, offline: the record never holds a slot's
 # bytes, and a slot is read back as it was written.
 def _store_cases(acc, entities):
@@ -291,11 +323,7 @@ def _store_cases(acc, entities):
         if accessor is None:
             continue
         ops = entities[ename].get("op") or {}
-        reads = {}
-        for point in (ops.get("load") or {}).get("points") or []:
-            rs = point.get("response") or {}
-            if "raw" == rs.get("kind") and rs.get("binary") is True:
-                reads[_action(point) or ""] = point
+        reads, writes = _entity_slots(ops)
 
         if reads:
             def run(client, net, accessor=accessor):
@@ -321,9 +349,9 @@ def _store_cases(acc, entities):
                 assert ("seed\u0000" + slot).encode("utf-8") == _binary(seeded, slot).bytes()
             out.append((ename + ': slot "' + slot + '" never written answers 404, and a seeded one its bytes', run))
 
-            opname, wpoint = _write_point(ops, slot)
-            if wpoint is None:
+            if slot not in writes:
                 continue
+            opname, wpoint = writes[slot]
 
             def run(client, net, ename=ename, accessor=accessor, point=wpoint, slot=slot):
                 tclient, ent = _offline(ename, accessor, point)
@@ -797,14 +825,19 @@ def _handle_origins(origins, api, counts):
         if ename not in acc or _session(acc[ename]):
             continue
         ops = CONFIG["entity"][ename].get("op") or {}
+        reads, writes = _entity_slots(ops)
         for opname in ("load", "update", "patch", "create"):
-            for point in (ops.get(opname) or {}).get("points") or []:
-                rs, rb = point.get("response") or {}, point.get("body") or {}
-                if "load" == opname and "raw" == rs.get("kind") and rs.get("binary") is True:
+            for point in _points(ops, opname):
+                if "load" == opname and _is_slot(reads, point):
                     slots.append((acc[ename], _action(point) or "", point, "read"))
-                elif "load" != opname and "raw" == rb.get("kind") and rb.get("binary") is True:
+                elif "load" != opname and _is_slot(writes, point):
                     slots.append((acc[ename], _action(point) or "", point, "write"))
-    assert slots, "no binary slot was found"
+    if not slots:
+        print("binary: origins skipped for slots, this SDK declares no binary slot")
+    elif not any("read" == s[3] for s in slots):
+        print("binary: origins left out slot reads, this SDK declares no binary slot it reads")
+    elif not any("write" == s[3] for s in slots):
+        print("binary: origins left out slot writes, this SDK declares no binary slot it writes")
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"

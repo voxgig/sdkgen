@@ -1298,6 +1298,7 @@ ${writes ? `		if live && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE
 			ent.Match(match)
 			return ent
 		}
+		_, _ = at, context.Background
 ${unsized ? `
 		// Offline, a read of content the flow did not write reads what the mock is seeded with.
 		seed := func(match map[string]any, slot string) {

@@ -1359,7 +1359,9 @@ func cleanCapLeaks(text string) []string {
 	return found
 }
 
-// Every transfer this SDK can make: a slot's read and a slot's write.
+// Every transfer this SDK can make: a slot's read and a slot's write, a slot
+// as the generator defines it. An unnamed upload beside no unnamed load is no
+// slot: it is a session's append, or a plain operation's body.
 type cleanSlot struct {
 	accessor string
 	slot     string
@@ -1379,35 +1381,60 @@ func cleanSlots() []cleanSlot {
 		}
 		name := entity.MethodByName("GetName").Call(nil)[0].String()
 		opdefs := core.ToMapAny(core.ToMapAny(entities[name])["op"])
-		for _, opname := range []string{"load", "update", "patch", "create"} {
+		pointsOf := func(opname string) []map[string]any {
 			points, _ := core.ToMapAny(opdefs[opname])["points"].([]any)
+			out := []map[string]any{}
 			for _, p := range points {
-				point := core.ToMapAny(p)
-				response := core.ToMapAny(point["response"])
-				body := core.ToMapAny(point["body"])
-				read := "load" == opname && "raw" == response["kind"] && true == response["binary"]
-				write := "load" != opname && "raw" == body["kind"] && true == body["binary"]
-				if !read && !write {
+				if point := core.ToMapAny(p); nil != point && false != point["active"] {
+					out = append(out, point)
+				}
+			}
+			return out
+		}
+		rawBinary := func(side any) bool {
+			m := core.ToMapAny(side)
+			return "raw" == m["kind"] && true == m["binary"]
+		}
+		read, written := map[string]bool{}, map[string]bool{}
+		for _, opname := range []string{"load", "update", "patch", "create"} {
+			for _, point := range pointsOf(opname) {
+				slot, _ := core.ToMapAny(point["select"])["$action"].(string)
+				way, media := "", core.ToMapAny(point["body"])["media"]
+				if "load" == opname && rawBinary(point["response"]) && !read[slot] {
+					read[slot] = true
+					way, media = "read", core.ToMapAny(point["response"])["media"]
+				} else if "load" != opname && rawBinary(point["body"]) && !written[slot] && ("" != slot || read[""]) {
+					written[slot] = true
+					way = "write"
+				}
+				if "" == way {
 					continue
 				}
-				match := map[string]any{}
-				params, _ := core.ToMapAny(point["args"])["params"].([]any)
-				for _, param := range params {
-					if pname, ok := core.ToMapAny(param)["name"].(string); ok {
-						match[pname] = "p1"
-					}
-				}
-				slot, _ := core.ToMapAny(point["select"])["$action"].(string)
-				way, media := "write", body["media"]
-				if read {
-					way, media = "read", response["media"]
-				}
 				mtype, _ := media.(string)
-				out = append(out, cleanSlot{accessor: accessor, slot: slot, way: way, match: match, media: mtype})
+				out = append(out, cleanSlot{accessor: accessor, slot: slot, way: way, match: cleanCallArgs(point), media: mtype})
 			}
 		}
 	}
 	return out
+}
+
+// What a call on the point needs: its path parameters, and the fields its
+// selector requires.
+func cleanCallArgs(point map[string]any) map[string]any {
+	match := map[string]any{}
+	params, _ := core.ToMapAny(point["args"])["params"].([]any)
+	for _, param := range params {
+		if pname, ok := core.ToMapAny(param)["name"].(string); ok {
+			match[pname] = "p1"
+		}
+	}
+	exist, _ := core.ToMapAny(point["select"])["exist"].([]any)
+	for _, key := range exist {
+		if name, ok := key.(string); ok {
+			match[name] = "p1"
+		}
+	}
+	return match
 }
 
 type cleanHandle interface {

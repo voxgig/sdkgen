@@ -76,14 +76,54 @@ class ProjectNameCodecTest < Minitest::Test
     out
   end
 
-  # A value for each path parameter a point names.
+  # A value for each path parameter a point names, and each field its
+  # selector requires.
   def self.params(point)
     out = {}
     (point["parts"] || []).each do |part|
       found = part.to_s.match(/\A\{(.+)\}\z/)
       out[found[1]] = "p1" unless found.nil?
     end
+    ((point["args"] || {})["params"] || []).each do |param|
+      out[param["name"]] = "p1" if param.is_a?(Hash) && param["name"].is_a?(String)
+    end
+    ((point["select"] || {})["exist"] || []).each { |key| out[key] = "p1" }
     out
+  end
+
+  def self.points(ops, opname)
+    ((ops[opname] || {})["points"] || []).reject { |point| point["active"] == false }
+  end
+
+  def self.raw_binary?(side)
+    (side || {})["kind"] == "raw" && (side || {})["binary"] == true
+  end
+
+  # An entity's slots as the generator defines them: by action, the raw
+  # binary load that reads it and the raw binary upload that writes it, with
+  # its operation. An unnamed upload beside no unnamed load is no slot: it is
+  # a session's append, or a plain operation's body.
+  def self.entity_slots(ops)
+    reads = {}
+    writes = {}
+    points(ops, "load").each do |point|
+      slot = (point["select"] || {})["$action"] || ""
+      reads[slot] ||= point if raw_binary?(point["response"])
+    end
+    %w[update patch create].each do |opname|
+      points(ops, opname).each do |point|
+        slot = (point["select"] || {})["$action"] || ""
+        next unless raw_binary?(point["body"]) && !writes.key?(slot) && (slot != "" || reads.key?(""))
+        writes[slot] = [opname, point]
+      end
+    end
+    [reads, writes]
+  end
+
+  def self.slot?(table, point)
+    found = table[(point["select"] || {})["$action"] || ""]
+    found = found[1] if found.is_a?(Array)
+    found.equal?(point)
   end
 
   def self.select(point)
@@ -156,6 +196,7 @@ class ProjectNameCodecTest < Minitest::Test
       accessor = acc[ename]
       next if accessor.nil?
       ops = CONFIG["entity"][ename]["op"] || {}
+      _, slot_writes = entity_slots(ops)
 
       ops.keys.sort.each do |opname|
         (ops[opname]["points"] || []).each do |point|
@@ -189,7 +230,11 @@ class ProjectNameCodecTest < Minitest::Test
               ent = client.public_send(accessor)
               ent.data_set(params(point))
               ent.match_set(params(point))
-              if true == rb["binary"]
+              if true == rb["binary"] && !slot?(slot_writes, point)
+                ent.public_send(opname, params(point).merge(select(point))
+                  .merge("$body" => client.binary.bytes(content(label), { "type" => rb["media"] })))
+                t.assert_equal content(label), t.arrived["body"]
+              elsif true == rb["binary"]
                 got = handle(ent, action).put(client.binary.bytes(content(label), { "type" => rb["media"] }))
                 t.assert_same ent, got
                 t.assert_equal content(label), t.arrived["body"]
@@ -263,11 +308,7 @@ class ProjectNameCodecTest < Minitest::Test
       accessor = acc[ename]
       next if accessor.nil?
       ops = CONFIG["entity"][ename]["op"] || {}
-      reads = {}
-      ((ops["load"] || {})["points"] || []).each do |point|
-        res = point["response"] || {}
-        reads[(point["select"] || {})["$action"] || ""] = point if res["kind"] == "raw" && res["binary"] == true
-      end
+      reads, writes = entity_slots(ops)
 
       unless reads.empty?
         out << ["#{ename}: data() refuses a binary source, and keeps the record it had", lambda do |t, client|
@@ -314,7 +355,7 @@ class ProjectNameCodecTest < Minitest::Test
         ((ops[opname] || {})["points"] || []).each do |point|
           rb = point["body"] || {}
           slot = (point["select"] || {})["$action"] || ""
-          if rb["kind"] == "raw" && rb["binary"] == true && reads.key?(slot)
+          if reads.key?(slot) && slot?(writes, point)
             out << ["#{ename}.#{opname}: slot \"#{slot}\" round-trips offline, outside the record", lambda do |t, _client|
               client, ent = offline.call(point)
               bytes = content("offline #{slot}")
@@ -439,12 +480,11 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     C::CONFIG["entity"].keys.sort.each do |ename|
       next if acc[ename].nil? || C.session?(acc[ename])
       ops = C::CONFIG["entity"][ename]["op"] || {}
+      reads, writes = C.entity_slots(ops)
       ["load", "update", "patch", "create"].each do |opname|
-        ((ops[opname] || {})["points"] || []).each do |point|
-          res = point["response"] || {}
-          body = point["body"] || {}
-          read = opname == "load" && res["kind"] == "raw" && res["binary"] == true
-          write = opname != "load" && body["kind"] == "raw" && body["binary"] == true
+        C.points(ops, opname).each do |point|
+          read = opname == "load" && C.slot?(reads, point)
+          write = opname != "load" && C.slot?(writes, point)
           next unless read || write
           out << { "accessor" => acc[ename], "slot" => (point["select"] || {})["$action"] || "", "point" => point,
             "way" => read ? "read" : "write" }
@@ -474,7 +514,16 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     assert_equal 0, @@tally["leaked"], "a credential reached another origin"
   end
 
+  if SLOTS.empty?
+    puts "binary: origins skipped, this SDK declares no binary slot"
+  elsif SLOTS.none? { |s| s["way"] == "read" }
+    puts "binary: origins left out slot reads, this SDK declares no binary slot it reads"
+  elsif SLOTS.none? { |s| s["way"] == "write" }
+    puts "binary: origins left out slot writes, this SDK declares no binary slot it writes"
+  end
+
   def test_this_sdk_has_a_slot_to_send_to_another_origin
+    skip "this SDK declares no binary slot" if SLOTS.empty?
     refute_empty SLOTS, "no binary slot was found"
   end
 

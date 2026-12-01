@@ -158,7 +158,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			entity[op.Entity] = entmap
 		}
 
-		slotkind := slotKind(ctx.Point, op.Name)
+		slotkind := slotKind(ctx.Config, op.Entity, ctx.Point, op.Name)
 		if "read" == slotkind || "write" == slotkind {
 			return self.slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond), nil
 		}
@@ -464,8 +464,10 @@ type storedSlot struct {
 }
 
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-func slotKind(point map[string]any, opname string) string {
+// body whose binary fields each fill a slot. An unnamed raw binary body is a
+// slot's only where the entity also reads an unnamed slot; elsewhere it is
+// the operation's own body, and the operation answers as any other.
+func slotKind(config map[string]any, entity string, point map[string]any, opname string) string {
 	writes := "create" == opname || "update" == opname || "patch" == opname
 	response, _ := point["response"].(map[string]any)
 	body, _ := point["body"].(map[string]any)
@@ -473,12 +475,29 @@ func slotKind(point map[string]any, opname string) string {
 		return "read"
 	}
 	if writes && "raw" == body["kind"] && true == body["binary"] {
-		return "write"
+		if action, _ := vs.GetPath(point, []any{"select", "$action"}).(string); "" != action ||
+			unnamedRead(config, entity) {
+			return "write"
+		}
+		return ""
 	}
 	if writes && "multipart" == body["kind"] && 0 < len(binaryFields(point)) {
 		return "parts"
 	}
 	return ""
+}
+
+func unnamedRead(config map[string]any, entity string) bool {
+	points, _ := vs.GetPath(config, []any{"entity", entity, "op", "load", "points"}).([]any)
+	for _, p := range points {
+		pm, _ := p.(map[string]any)
+		action, _ := vs.GetPath(pm, []any{"select", "$action"}).(string)
+		if "" == action && false != pm["active"] && "raw" == vs.GetPath(pm, []any{"response", "kind"}) &&
+			true == vs.GetPath(pm, []any{"response", "binary"}) {
+			return true
+		}
+	}
+	return false
 }
 
 func binaryFields(point map[string]any) []string {

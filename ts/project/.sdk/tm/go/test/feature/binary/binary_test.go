@@ -163,6 +163,8 @@ func accessors(client *sdk.ProjectNameSDK) map[string]string {
 
 var paramRe = regexp.MustCompile(`^\{(.+)\}$`)
 
+// What a call on the point needs: its path parameters, and the fields its
+// selector requires.
 func params(point map[string]any) map[string]any {
 	out := map[string]any{}
 	parts, _ := point["parts"].([]any)
@@ -171,7 +173,37 @@ func params(point map[string]any) map[string]any {
 			out[m[1]] = "p1"
 		}
 	}
+	args, _ := point["args"].(map[string]any)
+	declared, _ := args["params"].([]any)
+	for _, p := range declared {
+		pm, _ := p.(map[string]any)
+		if name, ok := pm["name"].(string); ok {
+			out[name] = "p1"
+		}
+	}
+	sel, _ := point["select"].(map[string]any)
+	exist, _ := sel["exist"].([]any)
+	for _, key := range exist {
+		if name, ok := key.(string); ok {
+			out[name] = "p1"
+		}
+	}
 	return out
+}
+
+// The arguments of an operation's call on the slot's own point.
+func callArgs(s slot) map[string]any {
+	args := params(s.point)
+	if "" != s.slot {
+		args["$action"] = s.slot
+	}
+	return args
+}
+
+// Gives the entity what a call on the point needs.
+func arm(ent sdk.ProjectNameEntityBase, point map[string]any) {
+	ent.Data(params(point))
+	ent.Match(params(point))
 }
 
 func pointURL(point map[string]any) string {
@@ -193,8 +225,10 @@ func action(point map[string]any) string {
 	return a
 }
 
-// The slots: an action's (or the entity's own) raw binary load, and its raw
-// binary upload by update, patch or create.
+// The slots, as the generator defines them: an action's (or the entity's
+// own) raw binary load, and its raw binary upload by update, patch or create.
+// An unnamed upload beside no unnamed load is no slot: it is a session's
+// append, or a plain operation's body.
 func slots() (reads []slot, writes []slot, multiparts []slot) {
 	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
 	if nil != err {
@@ -209,51 +243,114 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 	sort.Strings(names)
 	for _, ename := range names {
 		accessor, ok := acc[ename]
-		// An upload session's append is its driver's, not a slot.
-		if !ok || isSession(entityOf(probe, accessor)) {
+		if !ok {
 			continue
 		}
 		entcfg, _ := entities[ename].(map[string]any)
 		ops, _ := entcfg["op"].(map[string]any)
-		opnames := []string{}
-		for opname := range ops {
-			opnames = append(opnames, opname)
-		}
-		sort.Strings(opnames)
-		for _, opname := range opnames {
+		pointsOf := func(opname string) []map[string]any {
 			opcfg, _ := ops[opname].(map[string]any)
-			points, _ := opcfg["points"].([]any)
-			for _, p := range points {
-				point, _ := p.(map[string]any)
-				one := slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point}
-				rs, _ := point["response"].(map[string]any)
+			list, _ := opcfg["points"].([]any)
+			out := []map[string]any{}
+			for _, p := range list {
+				if point, _ := p.(map[string]any); nil != point && false != point["active"] {
+					out = append(out, point)
+				}
+			}
+			return out
+		}
+		rawBinary := func(side map[string]any) bool {
+			return "raw" == side["kind"] && true == side["binary"]
+		}
+		read := map[string]bool{}
+		for _, point := range pointsOf("load") {
+			if rs, _ := point["response"].(map[string]any); rawBinary(rs) {
+				reads = append(reads, slot{entity: ename, accessor: accessor, slot: action(point), op: "load", point: point})
+				read[action(point)] = true
+			}
+		}
+		written := map[string]bool{}
+		for _, opname := range []string{"update", "patch", "create"} {
+			for _, point := range pointsOf(opname) {
 				rb, _ := point["body"].(map[string]any)
-				if "load" == opname && "raw" == rs["kind"] && true == rs["binary"] {
-					reads = append(reads, one)
+				name := action(point)
+				if rawBinary(rb) && !written[name] && ("" != name || read[""]) {
+					written[name] = true
+					writes = append(writes, slot{entity: ename, accessor: accessor, slot: name, op: opname, point: point})
 				}
-				writer := "update" == opname || "patch" == opname || "create" == opname
-				if writer && "raw" == rb["kind"] && true == rb["binary"] {
-					seen := false
-					for _, w := range writes {
-						seen = seen || (w.entity == ename && w.slot == one.slot)
-					}
-					if !seen {
-						writes = append(writes, one)
-					}
+			}
+		}
+		for _, opname := range []string{"create", "patch", "update"} {
+			for _, point := range pointsOf(opname) {
+				rb, _ := point["body"].(map[string]any)
+				if "multipart" != rb["kind"] {
+					continue
 				}
-				if writer && "multipart" == rb["kind"] {
-					fields, _ := rb["fields"].([]any)
-					for _, f := range fields {
-						if fm, _ := f.(map[string]any); true == fm["binary"] {
-							multiparts = append(multiparts, one)
-							break
-						}
+				fields, _ := rb["fields"].([]any)
+				for _, f := range fields {
+					if fm, _ := f.(map[string]any); true == fm["binary"] {
+						multiparts = append(multiparts, slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point})
+						break
 					}
 				}
 			}
 		}
 	}
 	return
+}
+
+// The raw binary bodies that are no slot's, sent through their operation; an
+// upload session's append is its driver's.
+func plainWrites() []slot {
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	if nil != err {
+		return nil
+	}
+	_, writes, _ := slots()
+	acc := accessors(probe)
+	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	names := []string{}
+	for name := range entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := []slot{}
+	for _, ename := range names {
+		accessor, ok := acc[ename]
+		if !ok || isSession(entityOf(probe, accessor)) {
+			continue
+		}
+		ops, _ := vsPath(entities[ename], "op").(map[string]any)
+		for _, opname := range []string{"create", "update", "patch"} {
+			points, _ := vsPath(ops, opname, "points").([]any)
+			for _, p := range points {
+				point, _ := p.(map[string]any)
+				rb, _ := point["body"].(map[string]any)
+				if nil == point || false == point["active"] || "raw" != rb["kind"] || true != rb["binary"] {
+					continue
+				}
+				taken := false
+				for _, w := range writes {
+					taken = taken || reflect.ValueOf(w.point).Pointer() == reflect.ValueOf(point).Pointer()
+				}
+				if !taken {
+					out = append(out, slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func vsPath(value any, path ...string) any {
+	for _, key := range path {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		value = m[key]
+	}
+	return value
 }
 
 var noSlot sync.Once
@@ -283,8 +380,7 @@ func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntity
 func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectNameEntityBase, handle) {
 	t.Helper()
 	ent := entityOf(client, s.accessor)
-	ent.Data(params(s.point))
-	ent.Match(params(s.point))
+	arm(ent, s.point)
 	m := reflect.ValueOf(ent).MethodByName("Binary")
 	var args []reflect.Value
 	if 0 < m.Type().NumIn() && ("" != s.slot || !m.Type().IsVariadic()) {
@@ -872,10 +968,7 @@ func writeCases(s slot) []kase {
 		ent, h := handleOf(t, client, s)
 		_, err := h.Put(bg(), client.Binary.Bytes(content, nil), nil, nil)
 		refused(t, err, "binary_denied")
-		args := params(s.point)
-		if "" != s.slot {
-			args["$action"] = s.slot
-		}
+		args := callArgs(s)
 		args["$body"] = client.Binary.Bytes(content, nil)
 		_, err = core.RunBinaryOp(ent, s.op, args, nil)
 		refused(t, err, "binary_denied")
@@ -1087,10 +1180,7 @@ func multipartCases(s slot) []kase {
 		if nil != err {
 			t.Fatal(err)
 		}
-		args := params(s.point)
-		if "" != s.slot {
-			args["$action"] = s.slot
-		}
+		args := callArgs(s)
 		args[field] = src
 		if _, err := core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil); nil != err {
 			t.Fatal(err)
@@ -1356,7 +1446,10 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
 func TestBinaryStore(t *testing.T) {
-	skipWithoutSlot(t)
+	plains := plainWrites()
+	if 0 == len(plains) {
+		skipWithoutSlot(t)
+	}
 	reads, writes, _ := slots()
 	type storeCase struct {
 		name string
@@ -1537,13 +1630,38 @@ func TestBinaryStore(t *testing.T) {
 		}
 	}
 
+	for _, s := range plains {
+		s := s
+		add(s, s.op+" with a plain raw body answers its record in test mode", func(t *testing.T) {
+			content := []byte("plain\x00\xff" + s.op)
+			client := sdk.TestSDK(map[string]any{
+				"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
+			}, map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}})
+			ent := entityOf(client, s.accessor)
+			arm(ent, s.point)
+			rb, _ := s.point["body"].(map[string]any)
+			args := callArgs(s)
+			args["$body"] = client.Binary.Bytes(content, map[string]any{"type": rb["media"]})
+			if _, err := core.RunBinaryOp(ent, s.op, args, nil); nil != err {
+				t.Fatal(err)
+			}
+			data, _ := ent.Data().(map[string]any)
+			if nil == data["id"] || strings.Contains(fmt.Sprint(data), "plain") {
+				t.Fatalf("the record answered %v", data)
+			}
+		})
+	}
+
 	ran, failed := 0, 0
 	defer func() {
 		fmt.Printf("binary: store ran %d case(s), %d failed\n", ran, failed)
 	}()
 
+	if 0 == len(reads) {
+		fmt.Println("binary: store left out its slot cases, this SDK declares no binary slot it reads")
+	}
 	t.Run("this SDK has a slot to store", func(t *testing.T) {
-		if 0 == len(cases) {
+		if 0 == len(cases) && 0 < len(reads) {
 			t.Fatal("no binary slot was found")
 		}
 	})

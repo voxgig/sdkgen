@@ -135,7 +135,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 entmap = {}
                 entity[op.entity] = entmap
 
-            slotkind = _slot_kind(getattr(fctx, "point", None), op.name)
+            slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name)
             if slotkind in ("read", "write"):
                 return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
 
@@ -521,8 +521,10 @@ _RANGE = re.compile(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$", re.I)
 
 
 # What a point moves: bytes out of a slot, bytes into one, or a multipart
-# body whose binary fields each fill a slot.
-def _slot_kind(point, opname):
+# body whose binary fields each fill a slot. An unnamed raw binary body is a
+# slot's only where the entity also reads an unnamed slot; elsewhere it is
+# the operation's own body, and the operation answers as any other.
+def _slot_kind(config, entity, point, opname):
     if not isinstance(point, dict):
         return None
     writes = opname in ("create", "update", "patch")
@@ -531,10 +533,19 @@ def _slot_kind(point, opname):
     if opname == "load" and response.get("kind") == "raw" and response.get("binary") is True:
         return "read"
     if writes and body.get("kind") == "raw" and body.get("binary") is True:
-        return "write"
+        named = isinstance(point.get("select"), dict) and point["select"].get("$action")
+        return "write" if named or _unnamed_read(config, entity) else None
     if writes and body.get("kind") == "multipart" and _binary_fields(point):
         return "parts"
     return None
+
+
+def _unnamed_read(config, entity):
+    points = vs.getpath(config, ["entity", entity, "op", "load", "points"])
+    return any(isinstance(p, dict) and p.get("active") is not False and
+               not (p.get("select") or {}).get("$action") and
+               (p.get("response") or {}).get("kind") == "raw" and
+               (p.get("response") or {}).get("binary") is True for p in points or [])
 
 
 def _binary_fields(point):

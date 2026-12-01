@@ -1106,7 +1106,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			s := scripted(okJSON)
 			s.drain = true
 			client := via(t, s, nil, nil)
-			_, h := handleOf(t, client, write)
+			ent, h := handleOf(t, client, write)
 			sizes := []string{}
 			if _, err := h.Put(bg(), make([]byte, 300), nil, map[string]any{"progress": func(p map[string]any) {
 				sizes = append(sizes, fmt.Sprint(infoOf(t, h)["size"]))
@@ -1119,6 +1119,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			}
 			if has["stream"] {
 				src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 400)), map[string]any{"size": 400})
+				arm(ent, write.point)
 				if _, err := h.Put(bg(), src, nil, map[string]any{"progress": progress}); nil != err {
 					t.Fatal(err)
 				}
@@ -1142,10 +1143,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				})
 				s.drain = true
 				client := via(t, s, nil, nil)
-				args := params(multi.point)
-				if "" != multi.slot {
-					args["$action"] = multi.slot
-				}
+				args := callArgs(multi)
 				args[field] = client.Binary.Bytes(file, nil)
 				_, err := core.RunBinaryOp(entityOf(client, multi.accessor), multi.op, args, nil)
 				if "binary_redirect_refused" != code(err) {
@@ -1160,10 +1158,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			})
 			see.drain = true
 			client := via(t, see, nil, nil)
-			args := params(multi.point)
-			if "" != multi.slot {
-				args["$action"] = multi.slot
-			}
+			args := callArgs(multi)
 			args[field] = client.Binary.Bytes(file, nil)
 			if _, err := core.RunBinaryOp(entityOf(client, multi.accessor), multi.op, args, nil); nil != err {
 				t.Fatal(err)
@@ -1495,10 +1490,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		field := multipartField(multi)
 		add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", func(t *testing.T) {
 			redirected(t, func(client *sdk.ProjectNameSDK, source any) error {
-				args := params(multi.point)
-				if "" != multi.slot {
-					args["$action"] = multi.slot
-				}
+				args := callArgs(multi)
 				args[field] = source
 				_, err := core.RunBinaryOp(entityOf(client, multi.accessor), multi.op, args, nil)
 				return err
@@ -1515,10 +1507,7 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		}
 		add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", func(t *testing.T) {
 			redirected(t, func(client *sdk.ProjectNameSDK, source any) error {
-				args := params(write.point)
-				if "" != write.slot {
-					args["$action"] = write.slot
-				}
+				args := callArgs(write)
 				args["$body"] = source
 				_, err := core.RunBinaryOp(entityOf(client, write.accessor), write.op, args, nil)
 				return err

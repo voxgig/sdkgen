@@ -127,7 +127,8 @@ func codecBinary(t *testing.T, ent sdk.ProjectNameEntityBase, slot string) codec
 
 var codecParamRe = regexp.MustCompile(`^\{(.+)\}$`)
 
-// A value for each path parameter a point names.
+// A value for each path parameter a point names, and each field its
+// selector requires.
 func codecParams(point map[string]any) map[string]any {
 	out := map[string]any{}
 	parts, _ := point["parts"].([]any)
@@ -136,7 +137,59 @@ func codecParams(point map[string]any) map[string]any {
 			out[m[1]] = "p1"
 		}
 	}
+	declared, _ := vsPath(point, "args", "params").([]any)
+	for _, p := range declared {
+		if name, ok := vsPath(p, "name").(string); ok {
+			out[name] = "p1"
+		}
+	}
+	exist, _ := vsPath(point, "select", "exist").([]any)
+	for _, key := range exist {
+		if name, ok := key.(string); ok {
+			out[name] = "p1"
+		}
+	}
 	return out
+}
+
+func codecRawBinary(side any) bool {
+	return "raw" == vsPath(side, "kind") && true == vsPath(side, "binary")
+}
+
+func codecPoints(entcfg any, opname string) []map[string]any {
+	list, _ := vsPath(entcfg, "op", opname, "points").([]any)
+	out := []map[string]any{}
+	for _, p := range list {
+		if point, _ := p.(map[string]any); nil != point && false != point["active"] {
+			out = append(out, point)
+		}
+	}
+	return out
+}
+
+// An entity's slots as the generator defines them: by action, the raw binary
+// load that reads it and the raw binary upload that writes it. An unnamed
+// upload beside no unnamed load is no slot: it is a session's append, or a
+// plain operation's body.
+func codecEntitySlots(entcfg any) (reads map[string]map[string]any, writes map[string]map[string]any) {
+	reads, writes = map[string]map[string]any{}, map[string]map[string]any{}
+	for _, point := range codecPoints(entcfg, "load") {
+		if _, seen := reads[codecAction(point)]; !seen && codecRawBinary(point["response"]) {
+			reads[codecAction(point)] = point
+		}
+	}
+	for _, opname := range []string{"update", "patch", "create"} {
+		for _, point := range codecPoints(entcfg, opname) {
+			action := codecAction(point)
+			if _, seen := writes[action]; seen || !codecRawBinary(point["body"]) {
+				continue
+			}
+			if _, unnamed := reads[""]; "" != action || unnamed {
+				writes[action] = point
+			}
+		}
+	}
+	return
 }
 
 func codecAction(point map[string]any) string {
@@ -294,6 +347,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 		}
 		entcfg, _ := entities[ename].(map[string]any)
 		ops, _ := entcfg["op"].(map[string]any)
+		_, slotWrites := codecEntitySlots(entcfg)
 		opnames := []string{}
 		for opname := range ops {
 			opnames = append(opnames, opname)
@@ -385,8 +439,10 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 
 				// An upload session's append is its driver's, not a slot.
 				if "raw" == rb["kind"] && writes && !codecSession(client, accessor) {
-					point := point
+					point, opname := point, opname
 					binary := true == rb["binary"]
+					slot := binary && nil != slotWrites[codecAction(point)] &&
+						reflect.ValueOf(slotWrites[codecAction(point)]).Pointer() == reflect.ValueOf(point).Pointer()
 					kind := "text"
 					if binary {
 						kind = "binary"
@@ -398,7 +454,16 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							ent := codecEntity(client, accessor)
 							ent.Data(codecParams(point))
 							ent.Match(codecParams(point))
-							if binary {
+							if binary && !slot {
+								mtype, _ := rb["media"].(string)
+								if _, err := codecOp(ent, opname, codecArgs(point, map[string]any{
+									"$body": client.Binary.Bytes(codecContent(label), map[string]any{"type": mtype})})); err != nil {
+									t.Fatal(err)
+								}
+								if string(net.arrived(t).body) != string(codecContent(label)) {
+									t.Fatalf("arrived %q", net.arrived(t).body)
+								}
+							} else if binary {
 								mtype, _ := rb["media"].(string)
 								got, err := codecBinary(t, ent, codecAction(point)).Put(context.Background(),
 									client.Binary.Bytes(codecContent(label), map[string]any{"type": mtype}), nil, nil)
@@ -600,16 +665,7 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
 		}
 		entcfg, _ := entities[ename].(map[string]any)
 		ops, _ := entcfg["op"].(map[string]any)
-		reads := map[string]map[string]any{}
-		loadcfg, _ := ops["load"].(map[string]any)
-		loads, _ := loadcfg["points"].([]any)
-		for _, p := range loads {
-			point, _ := p.(map[string]any)
-			rs, _ := point["response"].(map[string]any)
-			if "raw" == rs["kind"] && true == rs["binary"] {
-				reads[codecAction(point)] = point
-			}
-		}
+		reads, writes := codecEntitySlots(entcfg)
 		ename, accessor := ename, accessor
 
 		if 0 < len(reads) {
@@ -679,7 +735,7 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
 		}
 
 		for _, slot := range slots {
-			readpoint, writepoint, slot := reads[slot], codecWritePoint(ops, slot), slot
+			readpoint, writepoint, slot := reads[slot], writes[slot], slot
 			if nil == writepoint {
 				continue
 			}
@@ -698,7 +754,8 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
 				point, _ := p.(map[string]any)
 				rb, _ := point["body"].(map[string]any)
 				slot := codecAction(point)
-				if "raw" == rb["kind"] && true == rb["binary"] && nil != reads[slot] {
+				if nil != reads[slot] && nil != writes[slot] &&
+					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer() {
 					point, slot, opname := point, slot, opname
 					out = append(out, codecCase{
 						name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record",
@@ -802,22 +859,6 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
 		}
 	}
 	return out
-}
-
-// The write point of a slot: an update, patch or create sending its raw bytes.
-func codecWritePoint(ops map[string]any, slot string) map[string]any {
-	for _, opname := range []string{"update", "patch", "create"} {
-		opcfg, _ := ops[opname].(map[string]any)
-		points, _ := opcfg["points"].([]any)
-		for _, p := range points {
-			point, _ := p.(map[string]any)
-			rb, _ := point["body"].(map[string]any)
-			if "raw" == rb["kind"] && true == rb["binary"] && slot == codecAction(point) {
-				return point
-			}
-		}
-	}
-	return nil
 }
 
 type codecMockRow struct {
@@ -1075,17 +1116,15 @@ func codecOrigins(t *testing.T) {
 		if !ok || codecSession(probe, accessor) {
 			continue
 		}
-		entcfg, _ := entities[ename].(map[string]any)
-		ops, _ := entcfg["op"].(map[string]any)
+		reads, writes := codecEntitySlots(entities[ename])
+		same := func(table map[string]map[string]any, point map[string]any) bool {
+			return nil != table[codecAction(point)] &&
+				reflect.ValueOf(table[codecAction(point)]).Pointer() == reflect.ValueOf(point).Pointer()
+		}
 		for _, opname := range []string{"load", "update", "patch", "create"} {
-			opcfg, _ := ops[opname].(map[string]any)
-			points, _ := opcfg["points"].([]any)
-			for _, p := range points {
-				point, _ := p.(map[string]any)
-				rs, _ := point["response"].(map[string]any)
-				rb, _ := point["body"].(map[string]any)
-				read := "load" == opname && "raw" == rs["kind"] && true == rs["binary"]
-				write := "load" != opname && "raw" == rb["kind"] && true == rb["binary"]
+			for _, point := range codecPoints(entities[ename], opname) {
+				read := "load" == opname && same(reads, point)
+				write := "load" != opname && same(writes, point)
 				if read || write {
 					way := "write"
 					if read {
@@ -1096,15 +1135,23 @@ func codecOrigins(t *testing.T) {
 			}
 		}
 	}
-	if 0 == len(slots) {
-		t.Fatal("no binary slot was found")
-	}
 
 	t.Run("at the fetcher", func(t *testing.T) {
 		codecFetcherOrigins(t, &refused, &followed, &leaked)
 	})
 	t.Run("connect and idle limits", codecLimits)
 
+	ways := map[string]bool{}
+	for _, one := range slots {
+		ways[one.way] = true
+	}
+	if 0 == len(slots) {
+		fmt.Println("binary: origins skipped for slots, this SDK declares no binary slot")
+	} else if !ways["read"] {
+		fmt.Println("binary: origins left out slot reads, this SDK declares no binary slot it reads")
+	} else if !ways["write"] {
+		fmt.Println("binary: origins left out slot writes, this SDK declares no binary slot it writes")
+	}
 	for _, one := range slots {
 		one := one
 		t.Run(one.accessor+" slot \""+one.slot+"\" "+one.way, func(t *testing.T) {

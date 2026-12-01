@@ -825,8 +825,10 @@ class ${Name}CleanTest < Minitest::Test
     assert !leaked.empty?, "nothing showed the body of a text response: the sweep is blind"
   end
 
-  # Every transfer this SDK can make: a slot's read and a slot's write, with
-  # the path parameters of its point filled in.
+  # Every transfer this SDK can make: a slot's read and a slot's write, a slot
+  # as the generator defines it, with what a call on its point needs. An
+  # unnamed upload beside no unnamed load is no slot: it is a session's
+  # append, or a plain operation's body.
   def binary_slots
     plain = construct({ "apikey" => CANARY["apikey"] })
     found = accessors(plain)
@@ -836,27 +838,41 @@ class ${Name}CleanTest < Minitest::Test
       next unless plain.public_send(found[entname]).respond_to?(:binary)
       ops = entities.dig(entname, "op")
       next unless ops.is_a?(Hash)
+      reads = []
+      writes = []
       %w[load update patch create].each do |op|
         points = ops[op].is_a?(Hash) ? ops[op]["points"] : nil
         (points.is_a?(Array) ? points : []).each do |point|
-          next unless point.is_a?(Hash)
+          next unless point.is_a?(Hash) && point["active"] != false
           res = point["response"]
           body = point["body"]
-          read = op == "load" && res.is_a?(Hash) && res["kind"] == "raw" && res["binary"] == true
-          write = op != "load" && body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true
+          slot = point.dig("select", "$action").to_s
+          read = op == "load" && res.is_a?(Hash) && res["kind"] == "raw" && res["binary"] == true &&
+            !reads.include?(slot)
+          write = op != "load" && body.is_a?(Hash) && body["kind"] == "raw" && body["binary"] == true &&
+            !writes.include?(slot) && (slot != "" || reads.include?(""))
           next unless read || write
-          match = {}
-          params = point.dig("args", "params")
-          (params.is_a?(Array) ? params : []).each do |p|
-            match[p["name"]] = "p1" if p.is_a?(Hash) && p["name"].is_a?(String)
-          end
-          out << { "accessor" => found[entname], "slot" => point.dig("select", "$action").to_s,
-                   "way" => read ? "read" : "write", "match" => match,
+          (read ? reads : writes) << slot
+          out << { "accessor" => found[entname], "slot" => slot,
+                   "way" => read ? "read" : "write", "match" => call_args(point),
                    "media" => read ? res["media"] : body["media"] }
         end
       end
     end
     out
+  end
+
+  # What a call on the point needs: its path parameters, and the fields its
+  # selector requires.
+  def call_args(point)
+    match = {}
+    params = point.dig("args", "params")
+    (params.is_a?(Array) ? params : []).each do |p|
+      match[p["name"]] = "p1" if p.is_a?(Hash) && p["name"].is_a?(String)
+    end
+    exist = point.dig("select", "exist")
+    (exist.is_a?(Array) ? exist : []).each { |key| match[key] = "p1" if key.is_a?(String) }
+    match
   end
 
   # What the other origin answers once the redirect is followed, as the

@@ -192,13 +192,30 @@ class ProjectNameBinaryTest < Minitest::Test
 
   NET = Net.new
 
+  # What a call on the point needs: its path parameters, and the fields its
+  # selector requires.
   def self.params(point)
     out = {}
     (point["parts"] || []).each do |part|
       m = part.to_s.match(/\A\{(.+)\}\z/)
       out[m[1]] = "p1" unless m.nil?
     end
+    ((point["args"] || {})["params"] || []).each do |param|
+      out[param["name"]] = "p1" if param.is_a?(Hash) && param["name"].is_a?(String)
+    end
+    ((point["select"] || {})["exist"] || []).each { |key| out[key] = "p1" }
     out
+  end
+
+  # The arguments of an operation's call on the point, beside the extra given.
+  def self.call_args(point, extra = {})
+    action = (point["select"] || {})["$action"]
+    params(point).merge(action.nil? ? {} : { "$action" => action }).merge(extra)
+  end
+
+  def self.arm(ent, point)
+    ent.data_set(params(point))
+    ent.match_set(params(point))
   end
 
   def self.url_of(point)
@@ -223,29 +240,46 @@ class ProjectNameBinaryTest < Minitest::Test
     ent.respond_to?(:resume)
   end
 
-  # The slots: an action's (or the entity's own) raw binary load, and its raw
-  # binary upload by update, patch or create.
+  def self.points(ops, opname)
+    ((ops[opname] || {})["points"] || []).reject { |point| point["active"] == false }
+  end
+
+  def self.raw_binary?(side)
+    (side || {})["kind"] == "raw" && (side || {})["binary"] == true
+  end
+
+  # The slots, as the generator defines them: an action's (or the entity's
+  # own) raw binary load, and its raw binary upload by update, patch or create.
+  # An unnamed upload beside no unnamed load is no slot: it is a session's
+  # append, or a plain operation's body.
   def self.slots
     acc = accessors
     out = { "read" => [], "write" => [], "multipart" => [] }
     CONFIG["entity"].keys.sort.each do |ename|
       accessor = acc[ename]
-      next if accessor.nil? || session?(PROBE.public_send(accessor))
+      next if accessor.nil?
       ops = CONFIG["entity"][ename]["op"] || {}
-      ops.keys.sort.each do |opname|
-        (ops[opname]["points"] || []).each do |point|
+      one = lambda do |opname, point|
+        { "entity" => ename, "accessor" => accessor, "slot" => (point["select"] || {})["$action"] || "",
+          "op" => opname, "point" => point }
+      end
+      reads = points(ops, "load").select { |point| raw_binary?(point["response"]) }.map { |p| one.call("load", p) }
+      out["read"].concat(reads)
+      written = []
+      %w[update patch create].each do |opname|
+        points(ops, opname).each do |point|
           slot = (point["select"] || {})["$action"] || ""
-          one = { "entity" => ename, "accessor" => accessor, "slot" => slot, "op" => opname, "point" => point }
-          res = point["response"] || {}
+          next unless raw_binary?(point["body"]) && !written.include?(slot) &&
+            (slot != "" || reads.any? { |r| r["slot"] == "" })
+          written << slot
+          out["write"] << one.call(opname, point)
+        end
+      end
+      %w[create patch update].each do |opname|
+        points(ops, opname).each do |point|
           body = point["body"] || {}
-          out["read"] << one if opname == "load" && res["kind"] == "raw" && res["binary"] == true
-          if %w[update patch create].include?(opname) && body["kind"] == "raw" && body["binary"] == true &&
-              out["write"].none? { |w| w["entity"] == ename && w["slot"] == slot }
-            out["write"] << one
-          end
-          if %w[create update patch].include?(opname) && body["kind"] == "multipart" &&
-              (body["fields"] || []).any? { |f| f["binary"] == true }
-            out["multipart"] << one
+          if body["kind"] == "multipart" && (body["fields"] || []).any? { |f| f["binary"] == true }
+            out["multipart"] << one.call(opname, point)
           end
         end
       end
@@ -260,8 +294,7 @@ class ProjectNameBinaryTest < Minitest::Test
 
   def self.handle(sdk, slot)
     ent = sdk.public_send(slot["accessor"])
-    ent.data_set(params(slot["point"]))
-    ent.match_set(params(slot["point"]))
+    arm(ent, slot["point"])
     [ent, slot["slot"].empty? ? ent.binary : ent.binary(slot["slot"])]
   end
 
@@ -580,7 +613,6 @@ class ProjectNameBinaryTest < Minitest::Test
     content = "RIFF\x00\xFF".b + label.b + "\r\n--".b
     out = []
     add = ->(name, run) { out << ["#{label}: #{name}", run] }
-    select = slot["slot"].empty? ? {} : { "$action" => slot["slot"] }
 
     add.call("put() sends bytes and answers the entity", lambda do |t|
       sdk = client
@@ -621,7 +653,7 @@ class ProjectNameBinaryTest < Minitest::Test
       ent, h = handle(sdk, slot)
       t.assert_equal "binary_denied", refused { h.put(sdk.binary.bytes(content)) }.code
       t.assert_equal "binary_denied", refused {
-        ent.public_send(slot["op"], params(slot["point"]).merge(select).merge("$body" => sdk.binary.bytes(content)))
+        ent.public_send(slot["op"], call_args(slot["point"], "$body" => sdk.binary.bytes(content)))
       }.code
       t.assert_equal 0, NET.arrivals.length
     end)
@@ -755,9 +787,7 @@ class ProjectNameBinaryTest < Minitest::Test
             else
               sdk.binary.stream([content], { "name" => "part.bin" })
             end
-      select = action.nil? ? {} : { "$action" => action }
-      sdk.public_send(slot["accessor"]).public_send(slot["op"],
-        params(slot["point"]).merge(select).merge(field["name"] => src))
+      sdk.public_send(slot["accessor"]).public_send(slot["op"], call_args(slot["point"], field["name"] => src))
       body = NET.arrivals[0]["body"]
       t.assert_includes body, 'filename="part.bin"'.b
       t.assert_includes body, content
@@ -765,6 +795,29 @@ class ProjectNameBinaryTest < Minitest::Test
   end
 
   FOUND = slots
+
+  # The raw binary bodies that are no slot's, sent through their operation; an
+  # upload session's append is its driver's.
+  def self.plains
+    acc = accessors
+    taken = FOUND["write"].map { |w| w["point"] }
+    out = []
+    CONFIG["entity"].keys.sort.each do |ename|
+      accessor = acc[ename]
+      next if accessor.nil? || session?(PROBE.public_send(accessor))
+      ops = CONFIG["entity"][ename]["op"] || {}
+      %w[create update patch].each do |opname|
+        points(ops, opname).each do |point|
+          next unless raw_binary?(point["body"]) && taken.none? { |w| w.equal?(point) }
+          out << { "entity" => ename, "accessor" => accessor, "slot" => (point["select"] || {})["$action"] || "",
+            "op" => opname, "point" => point }
+        end
+      end
+    end
+    out
+  end
+
+  PLAINS = plains
   # An SDK built with every feature need not declare a binary slot; the binary
   # lane requires the `ran` line, so a skip there still fails it.
   NOSLOT = FOUND.values.all?(&:empty?)
@@ -805,7 +858,10 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    puts "binary: store ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    unless T::NOSLOT && T::PLAINS.empty?
+      puts "binary: store left out its slot cases, this SDK declares no binary slot it reads" if T::FOUND["read"].empty?
+      puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
+    end
   end
 
   def self.seeded(slot)
@@ -910,14 +966,28 @@ class ProjectNameBinaryStoreTest < Minitest::Test
         end)
       end
     end
+    T::PLAINS.each do |plain|
+      add.call(plain, "#{plain['op']} with a plain raw body answers its record in test mode", lambda do |t|
+        content = "plain\x00\xFF".b + plain["op"].b
+        sdk = ProjectNameSDK.test({ "entity" => { plain["entity"] => { "p1" => T.params(plain["point"]) } } },
+          { "feature" => { "binary" => { "active" => true } } })
+        ent = sdk.public_send(plain["accessor"])
+        T.arm(ent, plain["point"])
+        ent.public_send(plain["op"], T.call_args(plain["point"],
+          "$body" => sdk.binary.bytes(content, { "type" => plain["point"]["body"]["media"] })))
+        data = ent.data_get
+        t.refute_nil data["id"], data.inspect
+        t.refute_includes data.inspect, "plain"
+      end)
+    end
     out
   end
 
   CASES = cases
 
   def test_this_sdk_has_a_slot_to_store
-    skip "this SDK declares no binary slot" if T::NOSLOT
-    refute_empty CASES, "no binary slot was found"
+    skip "this SDK declares no binary slot" if T::NOSLOT && T::PLAINS.empty?
+    assert(!CASES.empty? || T::FOUND["read"].empty?, "no binary slot was found")
   end
 
   CASES.each_with_index do |(name, run), i|
@@ -1024,6 +1094,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   end
 
   Minitest.after_run do
+    puts "binary: resume skipped, this SDK declares no binary slot it reads" if !T::NOSLOT && READ.nil?
     puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
     SERVER.close rescue nil
     ACCEPTOR.kill
@@ -1864,10 +1935,11 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       progress = ->(_p) { raise "CALLER-CALLBACK" }
       _, fetch = scripted { ok200.call }
       sdk = via(fetch)
-      h = handle(sdk, WRITE)
+      ent, h = T.handle(sdk, WRITE)
       h.put(("\0" * 300).b, nil, { "progress" => progress })
       t.assert_equal 300, h.info["size"]
       if T.has?("stream")
+        T.arm(ent, WRITE["point"])
         h.put(sdk.binary.stream([("\0" * 400).b], { "size" => 400 }), nil, { "progress" => progress })
         t.assert_equal 400, h.info["size"]
       end
@@ -1877,8 +1949,6 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   unless MULTI.nil?
     add("H21: a multipart create answered 302 is refused; a 303 is followed") do |t|
       field = MULTI["point"]["body"]["fields"].find { |f| f["binary"] == true }
-      action = (MULTI["point"]["select"] || {})["$action"]
-      select = action.nil? ? {} : { "$action" => action }
       [302, 301].each do |status|
         _, fetch = scripted do |_u, fdef|
           fdef["method"] == "POST" ? answer(status, { "location" => "/elsewhere" }, "") : json('{"id":"p1"}')
@@ -1886,7 +1956,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
         sdk = via(fetch)
         err = refused do
           sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
-            T.params(MULTI["point"]).merge(select).merge(field["name"] => sdk.binary.bytes(FILE)))
+            T.call_args(MULTI["point"], field["name"] => sdk.binary.bytes(FILE)))
         end
         t.assert_equal "binary_redirect_refused", err.code, status.to_s
       end
@@ -1895,7 +1965,7 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       end
       sdk = via(fetch)
       sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
-        T.params(MULTI["point"]).merge(select).merge(field["name"] => sdk.binary.bytes(FILE)))
+        T.call_args(MULTI["point"], field["name"] => sdk.binary.bytes(FILE)))
       t.assert_equal ["POST", "GET"], calls.map { |c| c["def"]["method"] }
     end
   end
@@ -2474,22 +2544,18 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   unless MULTI.nil?
     add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails") do |t|
       field = MULTI["point"]["body"]["fields"].find { |f| f["binary"] == true }
-      action = (MULTI["point"]["select"] || {})["$action"]
-      select = action.nil? ? {} : { "$action" => action }
       redirected(t, (field["media"] || "application/octet-stream").to_s) do |sdk, source|
         sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
-          T.params(MULTI["point"]).merge(select).merge(field["name"] => source))
+          T.call_args(MULTI["point"], field["name"] => source))
       end
     end
   end
 
   unless WRITE.nil?
     add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails") do |t|
-      action = (WRITE["point"]["select"] || {})["$action"]
-      select = action.nil? ? {} : { "$action" => action }
       redirected(t, (WRITE["point"]["body"]["media"] || "application/octet-stream").to_s) do |sdk, source|
         sdk.public_send(WRITE["accessor"]).public_send(WRITE["op"],
-          T.params(WRITE["point"]).merge(select).merge("$body" => source))
+          T.call_args(WRITE["point"], "$body" => source))
       end
     end
   end
@@ -2557,7 +2623,8 @@ class ProjectNameBinarySessionTest < Minitest::Test
   FOUND = sessions
 
   Minitest.after_run do
-    puts "binary: session ran #{@@ran} case(s), #{@@failed} failed" unless FOUND.empty?
+    puts "binary: session skipped, this SDK declares no upload session" if FOUND.empty?
+    puts "binary: session ran #{@@ran} case(s), #{@@failed} failed"
   end
 
   # The listener. It serves one request per connection, and takes what the
