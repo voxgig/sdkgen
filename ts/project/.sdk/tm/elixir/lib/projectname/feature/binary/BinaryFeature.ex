@@ -7,12 +7,17 @@
 defmodule ProjectName.BinaryFeature do
   alias Voxgig.Struct, as: S
   alias ProjectName.Context
-  alias ProjectName.Helpers, as: H
+  alias ProjectName.Transfer
 
   @digests ["sha-512", "sha-256"]
 
+  # Controls, line and paragraph separators, format characters (the
+  # bidirectional ones among them) and the characters a file system reserves.
+  @unsafe_name ~r/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}\p{Cf}:*?"<>|]/u
+
   # The name a server gives a file, made safe to join to a directory: its
-  # base name, without control or reserved characters, never `.` or `..`.
+  # base name, without unsafe characters or leading dots, never `.` or `..`,
+  # at most 255 bytes cut at a character.
   def safe_name(name) when is_binary(name) do
     if not String.valid?(name) do
       nil
@@ -21,105 +26,127 @@ defmodule ProjectName.BinaryFeature do
         name
         |> String.split(["/", "\\"])
         |> List.last()
-        |> String.replace(~r/[\x{0}-\x{1f}\x{7f}:*?"<>|]/u, "")
+        |> String.replace(@unsafe_name, "")
+        |> String.replace(~r/^\.+/u, "")
         |> String.replace(~r/[. ]+$/u, "")
 
-      if String.trim(String.replace(base, ".", "")) == "" do
+      if String.replace(base, ~r/[\s.]/u, "") == "" do
         nil
       else
         base = if Regex.match?(~r/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i, base), do: "_" <> base, else: base
-        cut(base)
+        cut_utf8(base, 255)
       end
     end
   end
 
   def safe_name(_name), do: nil
 
-  defp cut(base) when byte_size(base) <= 255, do: base
-  defp cut(base), do: cut(String.slice(base, 0..-2//1))
+  # At most `max` bytes, cut at a character boundary.
+  def cut_utf8(text, max) when byte_size(text) <= max, do: text
 
-  # RFC 6266: an extended `filename*` wins over a plain `filename`.
+  def cut_utf8(text, max) do
+    text
+    |> String.codepoints()
+    |> Enum.reduce_while({[], 0}, fn c, {out, n} ->
+      if n + byte_size(c) > max, do: {:halt, {out, n}}, else: {:cont, {[out, c], n + byte_size(c)}}
+    end)
+    |> elem(0)
+    |> IO.iodata_to_binary()
+  end
+
+  # The parameters after the type, each a token or a quoted string; the
+  # first of a name wins.
+  def disposition_params(header) do
+    rest =
+      case :binary.match(to_string(header), ";") do
+        {at, _} -> binary_part(to_string(header), at, byte_size(to_string(header)) - at)
+        :nomatch -> ""
+      end
+
+    params(rest, %{})
+  end
+
+  defp params(text, acc) do
+    case Regex.run(~r/^\s*;\s*([^=;\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/s, text) do
+      [whole | groups] ->
+        name = String.downcase(Enum.at(groups, 0))
+        value =
+          case groups do
+            [_, quoted] -> Regex.replace(~r/\\(.)/s, quoted, "\\1")
+            [_, "", plain] -> String.trim(plain)
+          end
+
+        acc = Map.put_new(acc, name, value)
+        params(binary_part(text, byte_size(whole), byte_size(text) - byte_size(whole)), acc)
+
+      nil ->
+        case :binary.match(text, ";") do
+          {0, _} -> params(binary_part(text, 1, byte_size(text) - 1), acc)
+          {at, _} -> params(binary_part(text, at, byte_size(text) - at), acc)
+          :nomatch -> acc
+        end
+    end
+  end
+
+  # RFC 6266: an extended `filename*` in UTF-8 wins over a plain `filename`;
+  # one that does not decode falls back to it.
   def disposition_name(header) do
-    header = to_string(header)
+    p = disposition_params(header)
 
     ext =
-      case Regex.run(~r/filename\*\s*=\s*[^']*'[^']*'([^;]*)/i, header) do
+      case Regex.run(~r/^utf-8'[^']*'(.*)$/is, p["filename*"] || "") do
         [_, value] ->
-          try do
-            safe_name(URI.decode(String.trim(value)))
-          rescue
-            _ -> nil
-          end
+          if Regex.match?(~r/^(?:[^%]|%[0-9A-Fa-f]{2})*$/s, value), do: safe_name(URI.decode(value)), else: nil
 
         _ ->
           nil
       end
 
-    ext ||
-      case Regex.run(~r/filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/i, header) do
-        [_, quoted] -> safe_name(Regex.replace(~r/\\(.)/, quoted, "\\1"))
-        [_, "", plain] -> safe_name(String.trim(plain))
-        _ -> nil
-      end
+    ext || if(p["filename"] != nil, do: safe_name(p["filename"]), else: nil)
   end
 
-  # Digest fields: the strongest SHA-2 digest offered, if any.
+  @digest_value ~r/^:(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?:$/
+
+  # Digest fields: the strongest SHA-2 digest offered, the last of an
+  # algorithm counting; one whose value does not parse is %{"invalid" => alg}.
   def offered_digest(header) do
     found =
       header
       |> to_string()
       |> String.split(",")
       |> Enum.flat_map(fn item ->
-        case Regex.run(~r/^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+\/=]*):\s*$/i, item) do
-          [_, alg, value] -> [{String.downcase(alg), value}]
+        case String.split(item, "=", parts: 2) do
+          [alg, value] -> [{String.downcase(String.trim(alg)), String.trim(value)}]
           _ -> []
         end
       end)
       |> Map.new()
 
     case Enum.find(@digests, &Map.has_key?(found, &1)) do
-      nil -> nil
-      alg -> %{"algorithm" => alg, "value" => found[alg]}
+      nil ->
+        nil
+
+      alg ->
+        if Regex.match?(@digest_value, found[alg]),
+          do: %{"algorithm" => alg, "value" => String.slice(found[alg], 1..-2//1)},
+          else: %{"algorithm" => alg, "invalid" => true}
     end
-  end
-
-  def essence(type), do: (type || "") |> to_string() |> String.split(";") |> hd() |> String.trim() |> String.downcase()
-
-  # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-  def declared_type?(point, answered) do
-    res = S.getprop(point, "response")
-    alts = S.getprop(res, "alternatives")
-    others = if S.islist(alts), do: Enum.map(H.entries(alts), fn {_, a} -> S.getprop(a, "media") end), else: []
-    declared = [S.getprop(res, "media") | others] |> Enum.map(&essence/1) |> Enum.reject(&(&1 == ""))
-
-    answered != "" and
-      Enum.any?(declared, fn media ->
-        media == answered or media == "*/*" or
-          (String.ends_with?(media, "/*") and String.starts_with?(answered, String.slice(media, 0..-2//1)))
-      end)
   end
 
   def range_header(%{"last" => last}) when last != nil, do: "bytes=-#{last}"
   def range_header(%{"start" => start, "length" => length}), do: "bytes=#{start}-#{start + length - 1}"
 
   def valid_range?(range) when is_map(range) do
-    whole = fn n, min -> is_integer(n) and n >= min end
+    whole = fn n, min -> is_integer(n) and n >= min and n <= Transfer.safe() end
 
     (whole.(range["last"], 1) and range["start"] == nil and range["length"] == nil) or
-      (whole.(range["start"], 0) and whole.(range["length"], 1) and range["last"] == nil)
+      (whole.(range["start"], 0) and whole.(range["length"], 1) and range["last"] == nil and
+         range["start"] + range["length"] - 1 <= Transfer.safe())
   end
 
   def valid_range?(_range), do: false
 
-  def header(headers, name) do
-    if S.ismap(headers) do
-      Enum.find_value(H.entries(headers), "", fn {k, v} ->
-        if String.downcase(to_string(k)) == name, do: to_string(v)
-      end)
-    else
-      ""
-    end
-  end
+  def header(headers, name), do: Transfer.header(headers, name)
 
   # Every chunk of a response body, as bytes: from its reader where it has one.
   def body_chunks(response) do
@@ -136,11 +163,7 @@ defmodule ProjectName.BinaryFeature do
     end
   end
 
-  def cancel(response) do
-    cancel = S.getprop(response, "cancel")
-    if is_function(cancel, 0), do: cancel.()
-    :ok
-  end
+  def cancel(response), do: Transfer.cancel_body(response)
 
   defp fail(ctx, code, msg), do: raise(Context.make_error(ctx, code, msg))
 
@@ -154,21 +177,9 @@ defmodule ProjectName.BinaryFeature do
     info = %{"status" => status}
     S.setprop(transfer, "status", status)
 
-    encoding = essence(header(headers, "content-encoding"))
-    encoded = encoding != "" and encoding != "identity"
-
-    if encoded and S.getprop(opts, "identity") != false do
-      fail(ctx, "binary_type_unexpected", "The server answered a file compressed (content-encoding " <>
-        encoding <> "), which a file transfer never decodes.")
-    end
-
-    type = essence(header(headers, "content-type"))
-
-    if not declared_type?(S.getprop(ctx, "point"), type) do
-      fail(ctx, "binary_type_unexpected", "The server answered " <>
-        if(type == "", do: "no media type", else: type) <> " where the operation declares " <>
-        essence(S.getprop(S.getprop(S.getprop(ctx, "point"), "response"), "media")) <> ".")
-    end
+    Transfer.answered_status(ctx, response)
+    type = Transfer.answered_file(ctx, headers, S.getprop(opts, "identity") != false)
+    encoded = Transfer.content_coding(headers) != ""
 
     info = Map.put(info, "type", type)
     etag = header(headers, "etag")
@@ -176,31 +187,31 @@ defmodule ProjectName.BinaryFeature do
     name = disposition_name(header(headers, "content-disposition"))
     info = if name != nil, do: Map.put(info, "name", name), else: info
 
-    cl = String.trim(header(headers, "content-length"))
-    declared = if Regex.match?(~r/^\d+$/, cl) and not encoded, do: String.to_integer(cl), else: nil
+    declared = Transfer.header_integer(headers, "content-length")
+
+    if declared == :unfit and not encoded do
+      fail(ctx, "binary_too_large", "response: body declares a length that does not fit a safe integer")
+    end
+
+    declared = if is_integer(declared) and not encoded, do: declared, else: nil
     range = S.getprop(transfer, "range")
 
     {length, info} =
       cond do
         status == 206 ->
-          m = Regex.run(~r/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i, String.trim(header(headers, "content-range")))
-          {first, last, total} =
-            case m do
-              [_, a, b, t] -> {String.to_integer(a), String.to_integer(b), if(t == "*", do: nil, else: String.to_integer(t))}
-              _ -> {nil, nil, nil}
-            end
+          answered = Transfer.content_range(header(headers, "content-range"))
 
-          if not range_asked?(range, first, last, total) do
+          if not Transfer.range_answered?(range, answered) do
             fail(ctx, "binary_truncated", if(range == nil,
               do: "The server answered part of a file where the whole was asked for.",
               else: "The server answered a range other than the one asked for (" <>
                 String.replace(range_header(range), "bytes=", "") <> ")."))
           end
 
-          r = %{"start" => first, "end" => last}
-          r = if total != nil, do: Map.put(r, "total", total), else: r
+          r = %{"start" => answered.first, "end" => answered.last}
+          r = if answered.total != nil, do: Map.put(r, "total", answered.total), else: r
           info = Map.put(info, "range", r)
-          {last - first + 1, if(total != nil, do: Map.put(info, "size", total), else: info)}
+          {answered.last - answered.first + 1, if(answered.total != nil, do: Map.put(info, "size", answered.total), else: info)}
 
         range != nil and S.getprop(transfer, "acceptWhole") != true ->
           fail(ctx, "binary_range_ignored", "The server answered the whole file where a range was " <>
@@ -215,9 +226,9 @@ defmodule ProjectName.BinaryFeature do
 
     S.setprop(transfer, "total", length)
     memory = mode == "memory"
-    max = S.getprop(S.getprop(ctx, "options"), "maxBuffer")
+    max = ProjectName.Codec.Raw.max_buffer(ctx)
 
-    if memory and length != nil and is_number(max) and length > max do
+    if memory and length != nil and length > max do
       fail(ctx, "binary_too_large", "response: body of #{length} bytes exceeds maxBuffer (#{trunc(max)} bytes)")
     end
 
@@ -225,20 +236,36 @@ defmodule ProjectName.BinaryFeature do
     digest = offered_digest(header(headers, "content-digest")) || offered_digest(offered)
     require = S.getprop(opts, "requireDigest") == true
 
-    if digest == nil and require do
-      fail(ctx, "binary_digest_required", "The server offered no SHA-256 or SHA-512 digest, and this " <>
-        "SDK requires one (option requireDigest).")
+    if digest != nil and digest["invalid"] == true and not encoded do
+      fail(ctx, "binary_digest_mismatch", "The server's " <> digest["algorithm"] <> " digest is not a base64 value.")
     end
 
-    if digest != nil and plugins["digest"] == nil and require do
-      fail(ctx, "binary_feature_inactive", "A digest cannot be verified without the binary feature's " <>
-        "digest plugin, which this SDK does not have active.")
+    cond do
+      encoded and require ->
+        fail(ctx, "binary_digest_required", "The server answered a coded file, whose digest cannot be verified, " <>
+          "and this SDK requires one (option requireDigest).")
+
+      digest == nil and require ->
+        fail(ctx, "binary_digest_required", "The server offered no SHA-256 or SHA-512 digest, and this " <>
+          "SDK requires one (option requireDigest).")
+
+      digest != nil and plugins["digest"] == nil and require ->
+        fail(ctx, "binary_feature_inactive", "A digest cannot be verified without the binary feature's " <>
+          "digest plugin, which this SDK does not have active.")
+
+      true ->
+        :ok
     end
 
+    # RFC 9530 digests are of the coded bytes, which a decoded body is not.
     info =
-      if digest != nil,
-        do: Map.put(info, "digest", %{"algorithm" => digest["algorithm"], "verified" => false}),
-        else: info
+      cond do
+        digest == nil or digest["invalid"] == true -> info
+        encoded -> Map.put(info, "digest", %{"algorithm" => digest["algorithm"], "verified" => false, "reason" => "coded"})
+        true -> Map.put(info, "digest", %{"algorithm" => digest["algorithm"], "verified" => false})
+      end
+
+    digest = if encoded or (digest != nil and digest["invalid"] == true), do: nil, else: digest
 
     S.setprop(transfer, "info", info)
 
@@ -246,26 +273,12 @@ defmodule ProjectName.BinaryFeature do
       length: length,
       cap: cond do
         memory -> max
-        length == nil -> S.getprop(opts, "maxBytes")
+        length == nil -> Transfer.numeric_option(S.getprop(opts, "maxBytes"), 1_073_741_824)
         true -> nil
       end,
       cap_name: if(memory, do: "maxBuffer", else: "maxBytes"),
       digest: if(plugins["digest"] == nil, do: nil, else: digest)
     }
-  end
-
-  defp range_asked?(nil, _first, _last, _total), do: false
-  defp range_asked?(_range, nil, _last, _total), do: false
-
-  defp range_asked?(%{"last" => n}, first, last, total) when n != nil do
-    if total == nil,
-      do: last - first + 1 <= n,
-      else: last == total - 1 and last - first + 1 == min(n, total)
-  end
-
-  defp range_asked?(%{"start" => start, "length" => length}, first, last, total) do
-    first == start and first <= last and
-      (last == start + length - 1 or (total != nil and last == total - 1 and last < start + length - 1))
   end
 
   # The body's chunks, counted and hashed as they pass; the last read fails
@@ -277,17 +290,17 @@ defmodule ProjectName.BinaryFeature do
     S.setprop(transfer, "count", 0)
     tick = S.getprop(transfer, "tick")
 
+    failed = fn e -> raise Transfer.body_failure(ctx, e, S.getprop(transfer, "count"), expect.length) end
+
     Stream.transform(
-      body_chunks(response),
+      Transfer.guarded(body_chunks(response), failed),
       fn -> hasher end,
       fn chunk, h ->
         chunk = if is_binary(chunk), do: chunk, else: to_string(chunk)
         count = S.getprop(transfer, "count") + byte_size(chunk)
         S.setprop(transfer, "count", count)
 
-        if expect.length != nil and count > expect.length do
-          fail(ctx, "binary_truncated", "The server sent more than the #{expect.length} bytes it declared.")
-        end
+        if (err = Transfer.length_failure(ctx, count, expect.length, false)) != nil, do: raise(err)
 
         if is_number(expect.cap) and count > expect.cap do
           fail(ctx, "binary_too_large", "response: body is longer than " <> expect.cap_name <>
@@ -299,10 +312,7 @@ defmodule ProjectName.BinaryFeature do
       end,
       fn h ->
         count = S.getprop(transfer, "count")
-
-        if expect.length != nil and count != expect.length do
-          fail(ctx, "binary_truncated", "The server sent #{count} of the #{expect.length} bytes it declared.")
-        end
+        if (err = Transfer.length_failure(ctx, count, expect.length, true)) != nil, do: raise(err)
 
         if h != nil do
           if h.final.(h) != expect.digest["value"] do
@@ -316,7 +326,8 @@ defmodule ProjectName.BinaryFeature do
 
         {[], h}
       end,
-      fn _h -> :ok end
+      # A body left unfinished is let go.
+      fn _h -> cancel(response) end
     )
   end
 
@@ -338,6 +349,10 @@ defmodule ProjectName.BinaryFeature do
       e ->
         cancel(response)
         {:error, e}
+    catch
+      kind, value ->
+        cancel(response)
+        :erlang.raise(kind, value, __STACKTRACE__)
     end
   end
 
@@ -359,6 +374,11 @@ defmodule ProjectName.BinaryFeature do
         out.abort.(Process.get(key))
         cancel(response)
         {:error, e}
+    catch
+      kind, value ->
+        out.abort.(Process.get(key))
+        cancel(response)
+        :erlang.raise(kind, value, __STACKTRACE__)
     after
       Process.delete(key)
     end

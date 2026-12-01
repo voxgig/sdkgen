@@ -14200,7 +14200,7 @@ const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
-const HARDENED_TARGETS = ['c', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const HARDENED_TARGETS = ['c', 'clojure', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 

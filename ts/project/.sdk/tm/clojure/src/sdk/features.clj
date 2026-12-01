@@ -1583,7 +1583,7 @@
   (let [fa (new-feature "metrics" false "0.0.1")
         bump! (fn [bucket ok dur moved]
                 ;; A bucket gains its byte counts with the first transfer it records.
-                (when moved
+                (when (number? (get moved "bytes"))
                   (let [b (or (mget bucket "bytes") (let [b (vs/jm "read" 0 "written" 0)] (.put ^java.util.Map bucket "bytes" b) b))
                         way (if (= "read" (get moved "direction")) "read" "written")]
                     (.put ^java.util.Map b way (+ (long (mget b way)) (long (get moved "bytes"))))))
@@ -1722,7 +1722,9 @@
                        _ (when-let [action (core/op-action ctx)] (.put ^java.util.Map entry "action" action))
                        _ (when-let [moved (core/transfer-moved ctx)]
                            (.put ^java.util.Map entry "slot" (get moved "slot"))
-                           (.put ^java.util.Map entry "bytes" (get moved "bytes")))
+                           (if (true? (get moved "streamed"))
+                             (.put ^java.util.Map entry "streamed" true)
+                             (.put ^java.util.Map entry "bytes" (get moved "bytes"))))
                        record (core/ucall ctx :clean entry)
                        track (track-ensure! fa "_audit" (vs/jm "records" (vs/jt)))
                        recs (mget track "records")

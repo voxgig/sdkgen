@@ -76,7 +76,19 @@
   (str alg "=:" (.encodeToString (java.util.Base64/getEncoder)
                                   (.digest (java.security.MessageDigest/getInstance (if (= "sha-256" alg) "SHA-256" "SHA-512")) body)) ":"))
 
-(defn- tmpdir [] (str (java.nio.file.Files/createTempDirectory "binary-test-" (make-array java.nio.file.attribute.FileAttribute 0))))
+;; A directory removed when the block that made it ends, whatever happens.
+(def ^:private dirs (atom []))
+
+(defn- tmpdir []
+  (let [d (str (java.nio.file.Files/createTempDirectory "binary-test-" (make-array java.nio.file.attribute.FileAttribute 0)))]
+    (swap! dirs conj d)
+    d))
+
+(defn- rm-tree [d]
+  (let [f (io/file d)]
+    (when (.exists f) (doseq [x (reverse (file-seq f))] (.delete ^java.io.File x)))))
+
+(defn- clean-dirs! [] (doseq [d @dirs] (rm-tree d)) (reset! dirs []))
 
 (defn- ls [dir] (vec (sort (.list (io/file dir)))))
 
@@ -425,14 +437,16 @@
                    (t/is-eq (vs/getprop transfer "direction") "write" "direction")
                    (t/is-eq (vs/getprop transfer "slot") (:slot slot) "slot")
                    (t/is-nil reopen "no reopen")))))
-        (add "a source that breaks mid-send fails the put with its own error"
+        (add "a source that breaks mid-send fails the put, naming its class"
              (fn [_ base]
                (let [c (sdk base [["idle" 5000] ["connect" 5000]])
                      [_ h] (handle-of c slot)
                      broken (map (fn [i] (if (= 1 i) (throw (RuntimeException. "the source broke mid-send")) (byte-array 65536)))
                                  (range 2))
                      e (refused #(handle/put h (client/binary-stream c broken)))]
-                 (t/is-true (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
+                 (t/is-eq (:code e) "binary_source_refused" (:msg e))
+                 (t/is-true (str/includes? (str (:msg e)) "(RuntimeException)") (:msg e))
+                 (t/is-false (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
         (add "a stream moves past maxBuffer"
              (fn [net base]
                (let [c (sdk base [] [["maxBuffer" 1024]])
@@ -544,7 +558,7 @@
 
 (declare run-store)
 
-(declare run-cases)
+(declare run-cases run-block hardening-cases transport-cases)
 
 ;; An SDK built with every feature need not declare a binary slot: the suite
 ;; says so and runs nothing, and the binary lane, which requires the counted
@@ -578,9 +592,11 @@
         (swap! ran inc)
         (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))
                      (str "binary: " nm) #(f net base)))
-      (finally (.stop ^HttpServer server 0)))
+      (finally (.stop ^HttpServer server 0) (clean-dirs!)))
     (println (str "binary: ran " @ran " case(s), " @failed " failed"))
-    (run-store rec has found)))
+    (run-store rec has found)
+    (run-block rec "hardening" "this SDK has a slot to harden" (hardening-cases has found))
+    (run-block rec "transport" "this SDK has a slot to send over the wire" (transport-cases has found))))
 
 
 ;; ---- the store meets the feature, offline ----------------------------------------
@@ -664,7 +680,7 @@
            [nm f] (concat
                    [["put() is conditional, and read back"
                      (fn [] (let [[_ _ h] (offline read)
-                                  content (latin1 (str "put " (:slot slot) "\u0000ÿ"))]
+                                  content (latin1 (str "put " (:slot slot) "\u0000\u00ff"))]
                               (handle/bytes h)
                               (let [etag (get (handle/info h) "etag")]
                                 (t/is-eq (:status (refused #(handle/put h (binary/bytes content) {:ifMatch "\"other\""}))) 412 "if-match")
@@ -710,3 +726,620 @@
                          (t/is-some (core/oget (:_entctx ent) :binary-info) "on the entity")
                          (t/is-some (core/oget (:_entctx ent2) :binary-info) "on the other entity"))))))
     (println (str "binary: store ran " @ran " case(s), " @failed " failed"))))
+
+
+;; ---- hardening and transport -------------------------------------------------
+;;
+;; What the two security reviews found, at the streamed tier, each case a
+;; rule a server, the caller's own code or the local filesystem must not
+;; break. Every case scripts system.fetch unless it says otherwise.
+
+(def ^:private HFILE (.getBytes (str "FILE-" (apply str (repeat 995 "x"))) "UTF-8"))
+
+(def ^:private listeners (atom []))
+
+(defn- htmp [] (tmpdir))
+
+(defn- run-block [rec block guard cases]
+  (let [ran (atom 0) failed (atom 0)]
+    (t/run-check rec (str "binary: " block ": " guard) #(t/is-true (seq cases) "no binary slot was found"))
+    (try
+      (doseq [[nm f] cases]
+        (swap! ran inc)
+        (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))
+                     (str "binary: " block ": " nm) f))
+      (finally
+        (clean-dirs!)
+        (doseq [^java.io.Closeable l @listeners] (try (.close l) (catch Throwable _ nil)))
+        (reset! listeners [])))
+    (println (str "binary: " block " ran " @ran " case(s), " @failed " failed"))))
+
+;; A system.fetch that answers each request from a script, and counts them.
+;; A system.fetch that answers from a script and reads no body.
+(defn- quiet [reply]
+  (let [calls (atom [])]
+    [(fn [url fetchdef] [(reply url fetchdef (count (swap! calls conj {:url url :def fetchdef}))) nil]) calls]))
+
+(defn- scripted [reply]
+  (let [calls (atom [])]
+    [(fn [url fetchdef]
+       (let [body (vs/getprop fetchdef "body")
+             size (cond (nil? body) 0
+                        (bytes? body) (alength ^bytes body)
+                        (string? body) (count body)
+                        (instance? java.io.InputStream body) (alength (.readAllBytes ^java.io.InputStream body))
+                        :else 0)
+             n (count (swap! calls conj {:url url :def fetchdef :size size}))]
+         [(reply url fetchdef n) nil]))
+     calls]))
+
+(defn- answer
+  ([status headers] (answer status headers nil nil))
+  ([status headers body] (answer status headers body nil))
+  ([status headers body extra]
+   (let [m (vs/jm "status" status "statusText" "X" "headers" (jmap headers) "json" (fn [] nil))]
+     (cond (nil? body) nil
+           (string? body) (.put ^java.util.Map m "stream" [(.getBytes ^String body "UTF-8")])
+           (bytes? body) (.put ^java.util.Map m "stream" [body])
+           :else (.put ^java.util.Map m "stream" body))
+     (doseq [[k v] extra] (.put ^java.util.Map m k v))
+     m)))
+
+(defn- json-answer [status text]
+  (vs/jm "status" status "statusText" "X" "headers" (jmap [["content-type" "application/json"]])
+         "json" (fn [] (core/json-parse text)) "body" text))
+
+(defn- via
+  ([fetch] (via fetch [] []))
+  ([fetch opts] (via fetch opts []))
+  ([fetch opts sdkopts] (sdk "http://api.test" opts (cons ["system" (jmap [["fetch" fetch]])] sdkopts))))
+
+(defn- ok-json [_ def _]
+  (let [b (vs/getprop def "body")] (when (instance? java.io.InputStream b) (.readAllBytes ^java.io.InputStream b)))
+  (json-answer 200 "{\"id\":\"p1\"}"))
+
+;; A body that counts its reads and records its close.
+(defn- counted [chunks size]
+  (let [seen (atom {:pulls 0 :closed false})
+        left (atom chunks)]
+    [(proxy [java.io.InputStream] []
+       (read
+         ([] (throw (UnsupportedOperationException.)))
+         ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+         ([b off len]
+          (swap! seen update :pulls inc)
+          (if (<= @left 0) -1 (do (swap! left dec) (min (int len) (int size))))))
+       (close [] (swap! seen assoc :closed true)))
+     seen]))
+
+(defn- partials [d] (filterv #(or (str/ends-with? % ".part") (str/ends-with? % ".tmp")) (ls d)))
+
+(defn- write-file [path ^bytes b] (java.nio.file.Files/write (.toPath (io/file path)) b (make-array java.nio.file.OpenOption 0)))
+
+(defn- mkfifo [path]
+  (try (zero? (.waitFor (.start (ProcessBuilder. ^java.util.List ["mkfifo" (str path)])))) (catch Throwable _ false)))
+
+(defn- utf8 ^String [^bytes b] (String. b "UTF-8"))
+
+(defn- pct [^String s] (str/replace (java.net.URLEncoder/encode s "UTF-8") "+" "%20"))
+
+(defn- hardening-cases [has found]
+  (let [r (first (:read found))
+        w (or (some (fn [x] (when (some #(and (= (:entity %) (:entity x)) (= (:slot %) (:slot x))) (:read found)) x)) (:write found))
+              (first (:write found)))
+        m (first (:multipart found))
+        typed (fn [& extra] (cons ["content-type" (:media r)] extra))
+        h (fn ([c] (second (handle-of c r))) ([c slot] (second (handle-of c slot))))
+        names (fn [table]
+                (doseq [[header want] table]
+                  (let [d (htmp)
+                        [f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-disposition" header]) HFILE)))]
+                    (if (nil? want)
+                      (t/is-eq (:code (refused #(handle/save-into (h (via f)) d))) "binary_path_refused" header)
+                      (do (handle/save-into (h (via f)) d)
+                          (t/is-eq (ls d) [want] header))))))]
+    (vec
+     (concat
+      (when r
+        [["H1: a 204, a 300 and a redirect past the hop limit are their status errors"
+          (fn []
+            (doseq [[status body] [[204 nil] [300 "CHOICES"]]]
+              (let [[f _] (scripted (fn [_ _ _] (answer status (typed) body)))
+                    e (refused #(handle/bytes (h (via f))))]
+                (t/is-eq (:code e) "request_status" (str status))
+                (t/is-eq (core/err-status e) status "status")))
+            (let [[f calls] (scripted (fn [url _ _] (answer 302 (typed ["location" url]) "NOT-THE-FILE")))
+                  e (refused #(handle/bytes (h (via f))))]
+              (t/is-eq (:code e) "request_status" "loop")
+              (t/is-eq (core/err-status e) 302 "status")
+              (t/is-eq (count @calls) 6 "calls")))]
+         ["H2: a Content-Range other than the range asked, or unparsable, is refused"
+          (fn []
+            (doseq [[rg header] [[{:last 10} "bytes 0-9/*"] [{:start 0 :length 10} "bytes 0-9/5"] [{:start 5 :length 3} "bytes 7-5/*"]
+                                 [{:start 0 :length 10} "bytes 0-9/99999999999999999999"] [{:start 0 :length 10} "bytes +0-9/10"]
+                                 [{:start 0 :length 10} "bytes 0x0-9/10"] [{:start 0 :length 10} "Bytes 0-9/10"]
+                                 [{:start 0 :length 10} "bytes  0-9/10"]]]
+              (let [[f _] (scripted (fn [_ _ _] (answer 206 (typed ["content-range" header] ["content-length" "10"]) (slice HFILE 0 10))))]
+                (t/is-eq (:code (refused #(handle/bytes (h (via f)) {:range rg}))) "binary_truncated" header)))
+            (let [[f _] (scripted (fn [_ _ _] (answer 206 (typed ["content-range" "bytes 0-9/1000"] ["content-length" "10"]) (slice HFILE 0 10))))]
+              (t/is-true (same? (handle/bytes (h (via f)) {:range {:start 0 :length 10}}) (slice HFILE 0 10)) "the range")))]
+         ["H3: a Content-Length not all digits is undeclared; one that does not fit is too large"
+          (fn []
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" "0x10"]) HFILE)))]
+              (t/is-true (same? (handle/bytes (h (via f))) HFILE) "0x10 undeclared"))
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" "99999999999999999999"]) HFILE)))]
+              (t/is-eq (:code (refused #(handle/bytes (h (via f))))) "binary_too_large" "20 digits"))
+            (when (has "stream")
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" "99999999999999999999"]) HFILE)))]
+                (t/is-eq (:code (refused #(dorun (handle/stream (h (via f)))))) "binary_too_large" "20 digits, streamed"))))]
+         ["H4: a body that ends before its declared length is binary_truncated, its cause unseen"
+          (fn []
+            (let [body (lazy-seq (cons (byte-array 5) (lazy-seq (throw (java.io.IOException. "terminated at /local/x")))))
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" "10"]) body)))
+                  e (refused #(handle/bytes (h (via f))))]
+              (t/is-eq (:code e) "binary_truncated" (:msg e))
+              (t/is-true (str/includes? (:msg e) "The transfer stopped after 5 of 10 bytes.") (:msg e))
+              (t/is-false (str/includes? (pr-str e) "/local/x") (pr-str e))))]
+         ["H5: a numeric option out of range takes its default; a range past 2^53 is invalid"
+          (fn []
+            (doseq [bad [-1 1.5 9007199254740992]]
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+                (t/is-true (same? (handle/bytes (h (via f [["maxBytes" bad] ["idle" bad] ["connect" bad]]))) HFILE) (str bad)))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+                (t/is-true (same? (handle/bytes (h (via f [] [["maxBuffer" bad]]))) HFILE) (str "maxBuffer " bad))))
+            (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+              (t/is-eq (:code (refused #(handle/bytes (h (via f)) {:range {:start 9007199254740991 :length 2}}))) "binary_range_invalid" "range")
+              (t/is-eq (count @calls) 0 "no request")))]
+         ["H6: a digest that does not parse fails closed; of two, the last counts"
+          (fn []
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["repr-digest" "sha-256=:not base64!:"]) HFILE)))]
+              (t/is-eq (:code (refused #(handle/bytes (h (via f))))) "binary_digest_mismatch" "bad"))
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["repr-digest" (str (sha "sha-256" (.getBytes "x")) ", " (sha "sha-256" HFILE))]) HFILE)))
+                  hh (h (via f))]
+              (t/is-true (same? (handle/bytes hh) HFILE) "bytes")
+              (t/is-eq (get-in (handle/info hh) ["digest" "verified"]) (has "digest") "verified")))]
+         ["H7: an error answer to a file point is read to 64 KiB, the rest let go"
+          (fn []
+            (let [[body seen] (counted 1024 1024)
+                  [f _] (scripted (fn [_ _ _] (answer 500 [["content-type" "application/octet-stream"]] body)))
+                  e (refused #(handle/bytes (h (via f))))]
+              (t/is-eq (core/err-status e) 500 "status")
+              (t/is-true (<= (:pulls @seen) 70) (str "pulled " (:pulls @seen)))
+              (t/is-true (:closed @seen) "the rest was not let go")))]
+         ["H13: the explain record never holds the transfer record"
+          (fn []
+            (let [canary (str "H13-CANARY-" (apply str (repeat 40 "z")))
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed) canary)))
+                  explain (vs/jm)]
+              (handle/bytes (h (via f)) nil {"explain" explain})
+              (let [shown (vs/getprop explain "fetchdef")]
+                (t/is-some shown "no explain record")
+                (t/is-false (or (vs/haskey shown "transfer") (vs/haskey shown "reopen")) "the transfer is shown")
+                (t/is-false (str/includes? (str (vs/jsonify explain) (pr-str explain)) canary) "the content reached the record"))))]
+         ["H16: a refused download releases its body; a stream() is let go by cancel()"
+          (fn []
+            (let [[body seen] (counted 10 100)
+                  [f _] (scripted (fn [_ _ _] (answer 200 [["content-type" "text/html"]] body)))]
+              (t/is-eq (:code (refused #(handle/bytes (h (via f))))) "binary_type_unexpected" "type")
+              (t/is-true (:closed @seen) "the refused body was not let go")))]
+         ["H17: the feature keeps nothing per transfer; a slot's info lives on its entity"
+          (fn []
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))
+                  c (via f)
+                  fa (core/client-track c :_binary)
+                  before (set (keys @fa))]
+              (dotimes [_ 3] (handle/bytes (h c)))
+              (t/is-eq (set (keys @fa)) before "the feature kept something")))]
+         ["H20: a supplied fetch is asked not to follow, and its own redirect is refused"
+          (fn []
+            (let [[f calls] (scripted (fn [_ _ _] (answer 302 (typed ["location" "http://elsewhere.test/f"]) "")))]
+              (t/is-eq (:code (refused #(handle/bytes (h (via f))))) "binary_redirect_refused" "302")
+              (t/is-eq (vs/getprop (:def (first @calls)) "redirect") "manual" "asked to follow"))
+            (doseq [extra [[["redirected" true]] [["url" "http://elsewhere.test/f"]]]]
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE extra)))]
+                (t/is-eq (:code (refused #(handle/bytes (h (via f))))) "binary_redirect_refused" (pr-str extra)))))]
+         ["H22: a progress callback that throws never changes a read"
+          (fn []
+            (doseq [p [(fn [_] (throw (RuntimeException. "CALLER-CALLBACK"))) (fn [_] (throw (AssertionError. "caller")))]]
+              (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+                (t/is-true (same? (handle/bytes (h (via f)) nil {"progress" p}) HFILE) "bytes")
+                (t/is-eq (count @calls) 1 "asked again"))))]
+         ["H29: a coded answer is never digest-verified; identity listed twice is identity"
+          (fn []
+            (let [coded (let [o (java.io.ByteArrayOutputStream.)] (with-open [z (java.util.zip.GZIPOutputStream. o)] (.write z HFILE)) (.toByteArray o))
+                  digests [["content-digest" (sha "sha-256" coded)] ["repr-digest" (sha "sha-256" coded)]]
+                  [f _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))
+                  hh (h (via f [["identity" false]]))]
+              (t/is-true (same? (handle/bytes hh) HFILE) "bytes")
+              (t/is-eq (get (handle/info hh) "digest") {"algorithm" "sha-256" "verified" false "reason" "coded"} "info")
+              (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))]
+                (t/is-eq (:code (refused #(handle/bytes (h (via g [["identity" false] ["requireDigest" true]]))))) "binary_digest_required" "required")))
+            (doseq [listed ["identity, identity" " IDENTITY ,identity"]]
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-encoding" listed] ["repr-digest" (sha "sha-256" HFILE)]) HFILE)))
+                    hh (h (via f))]
+                (t/is-true (same? (handle/bytes hh) HFILE) listed)
+                (t/is-eq (get-in (handle/info hh) ["digest" "verified"]) (has "digest") listed))))]
+         ["A11: a slot name is a name, never a key that changes a table; nor is a digest name"
+          (fn []
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["repr-digest" (str "__proto__=:AAAA:, constructor=x, " (sha "sha-256" HFILE))]) HFILE)))
+                  c (via f)
+                  [ent hh] (handle-of c r)]
+              (handle/bytes hh)
+              (t/is-eq (get-in (handle/info hh) ["digest" "verified"]) (has "digest") "verified")
+              (doseq [nm ["toString" "__proto__" "constructor" "nope"]]
+                (t/is-eq (:code (refused #(handle/info (assoc hh :slot nm :def nil)))) "binary_slot_unknown" nm))))]
+         ["A11: an unread body is released"
+          (fn []
+            (doseq [[status type] [[304 (:media r)] [200 "text/html"] [500 "text/html"]]]
+              (let [[body seen] (counted 3 10)
+                    [f _] (scripted (fn [_ _ _] (answer status [["content-type" type]] body)))]
+                (refused #(handle/bytes (h (via f))))
+                (t/is-true (:closed @seen) (str "the body of a " status " was kept")))))]])
+      (when (and r (has "stream"))
+        [["H42: a stream() that was never read is let go by cancel()"
+          (fn []
+            (doseq [times [1 2]]
+              (let [[body seen] (counted 10 100)
+                    [f _] (scripted (fn [_ _ _] (answer 200 (typed) body)))
+                    reader (handle/stream (h (via f)))]
+                (dotimes [_ times] ((requiring-resolve 'sdk.feature.binary.plugin.stream.stream/cancel) reader))
+                (t/is-true (:closed @seen) (str times ": the response of an unread stream was kept")))))]
+         ["H19: a slow reader holds the download back"
+          (fn []
+            (let [[body seen] (counted 64 1024)
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed) body)))
+                  reader (handle/stream (h (via f)))]
+              (t/is-eq (count (take 3 reader)) 3 "taken")
+              (t/is-true (<= (:pulls @seen) 6) (str "pulled " (:pulls @seen)))))]
+         ["A6: a stream() that fails while it is read is the SDK's error, with its prefix"
+          (fn []
+            (when (has "digest")
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["repr-digest" (sha "sha-256" (.getBytes "other"))]) HFILE)))
+                    e (refused #(dorun (handle/stream (h (via f)))))]
+                (t/is-eq (:code e) "binary_digest_mismatch" (:msg e))
+                (t/is-true (re-find #"^\w+SDK: \w+: The file does not match" (:msg e)) (:msg e)))))]
+         ["A6: a stream() is recorded as handed over, with no byte count"
+          (fn []
+            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
+                  c (client/make-sdk (jmap [["base" "http://api.test"] ["system" (jmap [["fetch" f]])]
+                                            ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
+                                                              ["audit" (jmap [["active" true]])]])]]))
+                  hh (h c)
+                  track (fn [k] (or (core/client-track c k) (core/client-track c (keyword k))))
+                  last-rec (fn [] (let [^java.util.List recs (vs/getprop (track "_audit") "records")] (.get recs (dec (.size recs)))))]
+              (t/is-eq (reduce + (map alength (handle/stream hh))) (alength HFILE) "streamed")
+              (t/is-nil (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "a streamed transfer counted bytes")
+              (t/is-eq (vs/getprop (last-rec) "streamed") true "streamed mark")
+              (t/is-false (vs/haskey (last-rec) "bytes") "bytes on a stream")
+              (handle/bytes hh)
+              (t/is-eq (vs/getprop (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "read") (alength HFILE) "read bytes")
+              (t/is-eq (vs/getprop (last-rec) "bytes") (alength HFILE) "audit bytes")))]])
+      (when (and r (has "fs"))
+        [["H1: a 304 to a conditional save leaves the file and creates nothing"
+          (fn []
+            (let [d (htmp) file (str d "/keep.wav")]
+              (write-file file (.getBytes "PRECIOUS-LOCAL-COPY"))
+              (let [[f _] (scripted (fn [_ _ _] (answer 304 (typed ["etag" "\"v1\""]))))
+                    e (refused #(handle/save (h (via f)) file {:overwrite true :ifNoneMatch "\"v1\""}))]
+                (t/is-eq (:code e) "request_status" "code")
+                (t/is-eq (core/err-status e) 304 "status")
+                (t/is-eq (slurp file) "PRECIOUS-LOCAL-COPY" "the file")
+                (t/is-eq (partials d) [] "partials"))))]
+         ["H8 H9: a missing directory and a long name are refused before any request, naming no path"
+          (fn []
+            (let [d (htmp)]
+              (write-file (str d "/keep.txt") (.getBytes "x"))
+              (doseq [[file secret] [[(str d "/no-such-sub/x.wav") "no-such-sub"] [(str d "/" (apply str (repeat 300 "n")) ".wav") "nnnnnnnnnn"]
+                                     [(str d "/keep.txt/x.wav") "keep.txt"]]]
+                (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))
+                      explain (vs/jm)
+                      e (refused #(handle/save (h (via f)) file nil {"explain" explain}))
+                      text (str (:msg e) (pr-str e) (vs/jsonify explain))]
+                  (t/is-eq (:code e) "binary_path_refused" (:msg e))
+                  (t/is-eq (count @calls) 0 "a request was made")
+                  (t/is-false (or (str/includes? text d) (str/includes? text secret)) text)))))]
+         ["H9: a special file is never a destination, nor a source"
+          (fn []
+            (let [d (htmp) fifo (str d "/pipe")]
+              (if (mkfifo fifo)
+                (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+                  (t/is-eq (:code (refused #(handle/save (h (via f)) fifo {:overwrite true}))) "binary_path_refused" "fifo")
+                  (t/is-eq (count @calls) 0 "no request")
+                  (t/is-eq (:code (refused #(client/binary-path (via f) fifo))) "binary_source_refused" "fifo source"))
+                (println "binary: H9 has no FIFO on this platform"))
+              (when (.exists (io/file "/dev/zero"))
+                (t/is-eq (:code (refused #(client/binary-path (sdk "http://api.test") "/dev/zero"))) "binary_source_refused" "/dev/zero"))))]
+         ["H10: a server name of 250 bytes saves whole; of 300, cut at a character"
+          (fn []
+            (doseq [nm [(str (apply str (repeat 246 "a")) ".wav") (str (apply str (repeat 150 "\u00e9")) ".wav")]
+                    :when (or (.canEncode (.newEncoder (java.nio.charset.Charset/forName (System/getProperty "sun.jnu.encoding" "UTF-8"))) ^String nm)
+                              (do (println "binary: H10 names no multi-byte file here: the JVM's file names are" (System/getProperty "sun.jnu.encoding")) false))]
+              (let [d (htmp)
+                    [f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-disposition" (str "attachment; filename*=UTF-8''" (pct nm))]) HFILE)))]
+                (handle/save-into (h (via f)) d)
+                (let [[saved :as all] (ls d)]
+                  (t/is-eq (count all) 1 "one file")
+                  (t/is-true (<= (alength (.getBytes ^String saved "UTF-8")) 255) saved)
+                  (t/is-true (or (= saved nm) (str/starts-with? nm (str/replace saved #"\.wav$" ""))) saved)))))]
+         ["H11: dotfiles, controls and bidi controls never reach a saved name"
+          (fn []
+            (names [["attachment; filename=\".bashrc\"" "bashrc"]
+                    [(str "attachment; filename*=UTF-8''" (pct "invoice\u202etxt.exe")) "invoicetxt.exe"]
+                    [(str "attachment; filename*=UTF-8''" (pct "a\u0085b\u2028c.wav")) "abc.wav"]
+                    ["attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav" "plain.wav"]
+                    ["attachment; filename*=UTF-8''%E3%80%80" nil]]))]
+         ["A11: format characters never reach a saved name; the header is read parameter by parameter"
+          (fn []
+            (names [["attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe" "invoicetxt.exe"]
+                    ["attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe" "paypal.exe"]
+                    ["attachment; filename*=UTF-8''%EF%BB%BFreport.pdf" "report.pdf"]
+                    ["attachment; filename*=UTF-8''%E2%80%8B" nil]
+                    ["attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"" "safe.txt; filename=UTF-8''evil.exe"]
+                    ["attachment; xfilename=\"chosen.exe\"" nil]
+                    ["attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav" "a.wav"]]))]
+         ["H12: a progress callback that throws is ignored; a body that breaks leaves no partial"
+          (fn []
+            (let [d (htmp)
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+              (handle/save (h (via f)) (str d "/p.wav") nil {"progress" (fn [_] (throw (RuntimeException. "caller")))})
+              (t/is-eq (ls d) ["p.wav"] "saved"))
+            (let [d (htmp)
+                  body (lazy-seq (cons (slice HFILE 0 100) (lazy-seq (throw (java.io.IOException. "cut")))))
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) body)))]
+              (refused #(handle/save (h (via f)) (str d "/p.wav")))
+              (t/is-eq (ls d) [] "a partial was left")))]
+         ["H12: the partial is owner-only from its creation"
+          (fn []
+            (let [d (htmp) seen (atom [])
+                  [f _] (scripted (fn [_ _ _] (answer 200 (typed) [HFILE HFILE])))]
+              (handle/save (h (via f)) (str d "/o.wav") nil
+                           {"progress" (fn [_] (doseq [n (partials d)]
+                                                 (swap! seen conj (java.nio.file.attribute.PosixFilePermissions/toString
+                                                                   (java.nio.file.Files/getPosixFilePermissions (.toPath (io/file d n)) (make-array java.nio.file.LinkOption 0))))))})
+              (t/is-true (seq @seen) "no partial was seen")
+              (t/is-true (every? #(= "rw-------" %) @seen) (pr-str @seen))))]
+         ["H22: a progress callback that throws never changes a save, nor makes it ask again"
+          (fn []
+            (let [d (htmp) file (str d "/g.bin") seen (atom [])
+                  [f calls] (scripted (fn [_ _ _] (answer 200 (typed ["etag" "\"k1\""]) [HFILE HFILE])))
+                  hh (h (via f))]
+              (handle/save hh file nil {"progress" (fn [_] (swap! seen conj (get (handle/info hh) "status")) (throw (RuntimeException. "caller")))})
+              (t/is-eq (count @calls) 1 "asked again")
+              (t/is-eq (last @seen) 200 "the final report came before the record")
+              (t/is-eq (ls d) ["g.bin"] "files")))]
+         ["H27: a name the server gives never replaces a file, whatever overwrite says"
+          (fn []
+            (let [d (htmp)]
+              (write-file (str d "/keep-me.cfg") (.getBytes "LOCAL"))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-disposition" "attachment; filename=\"keep-me.cfg\""]) HFILE)))
+                    e (refused #(handle/save-into (h (via f)) d {:overwrite true :name "mine.bin"}))]
+                (t/is-eq (:code e) "binary_exists" (:msg e))
+                (t/is-true (and (str/includes? (:msg e) "keep-me.cfg") (str/includes? (:msg e) "server")) (:msg e))
+                (t/is-false (str/includes? (:msg e) d) (:msg e))
+                (t/is-eq (slurp (str d "/keep-me.cfg")) "LOCAL" "kept"))
+              (write-file (str d "/mine.bin") (.getBytes "OLD"))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
+                (handle/save-into (h (via f)) d {:overwrite true :name "mine.bin"})
+                (t/is-true (same? (java.nio.file.Files/readAllBytes (.toPath (io/file d "mine.bin"))) HFILE) "replaced"))))]
+         ["H14: a cancel from another thread interrupts a stalled save, and leaves nothing"
+          (fn []
+            (let [d (htmp)
+                  server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+                  flag (atom false)]
+              (.createContext server "/" (reify HttpHandler
+                                           (handle [_ ex]
+                                             (.add (.getResponseHeaders ^HttpExchange ex) "content-type" (str (:media r)))
+                                             (.sendResponseHeaders ^HttpExchange ex 200 70000)
+                                             (let [o (.getResponseBody ^HttpExchange ex)]
+                                               (.write o (byte-array 1000)) (.flush o)
+                                               (try (Thread/sleep 30000) (catch InterruptedException _ nil))
+                                               (try (.close o) (catch Throwable _ nil))))))
+              (.start server)
+              (try
+                (let [began (System/currentTimeMillis)
+                      e (refused #(handle/save (h (sdk (str "http://127.0.0.1:" (.getPort (.getAddress server))))) (str d "/s.wav") nil
+                                               {"signal" (fn [] @flag)
+                                                "progress" (fn [_] (future (Thread/sleep 50) (reset! flag true)))}))]
+                  (t/is-eq (:code e) "request_aborted" (:msg e))
+                  (t/is-true (< (- (System/currentTimeMillis) began) 10000) "not interrupted")
+                  (t/is-eq (ls d) [] "files"))
+                (finally (.stop server 0)))))]])
+      (when w
+        [["H22 B10: a progress callback that throws never changes a put; info() has the bytes sent"
+          (fn []
+            (let [[f _] (scripted ok-json)
+                  c (via f)
+                  hh (h c w)]
+              (handle/put hh (byte-array 300) nil {"progress" (fn [_] (throw (RuntimeException. "caller")))})
+              (t/is-eq (get (handle/info hh) "size") 300 "size")
+              (when (has "stream")
+                (handle/put hh (client/binary-stream c [(byte-array 400)] {:size 400}) nil {"progress" (fn [_] (throw (RuntimeException. "caller")))})
+                (t/is-eq (get (handle/info hh) "size") 400 "stream size"))))]])
+      (when (and w (has "fs"))
+        [["H8: a path source removed after it was made fails naming no path"
+          (fn []
+            (let [d (htmp) src (str d "/secret-source-name.wav")
+                  [f _] (scripted ok-json)
+                  c (via f)]
+              (write-file src HFILE)
+              (let [source (client/binary-path c src)]
+                (.delete (io/file src))
+                (let [e (refused #(handle/put (h c w) source))
+                      text (str (:msg e) (pr-str e))]
+                  (t/is-eq (:code e) "binary_source_refused" (:msg e))
+                  (t/is-false (or (str/includes? text d) (str/includes? text "secret-source-name")) text)))))]
+         ["H37: a path source replaced by a FIFO or another file is refused, without blocking"
+          (fn []
+            (let [d (htmp) src (str d "/src.bin")
+                  [f _] (scripted ok-json)
+                  c (via f)]
+              (write-file src HFILE)
+              (let [same (client/binary-path c src)]
+                (write-file (str src ".new") (byte-array (alength HFILE) (byte 1)))
+                (.renameTo (io/file (str src ".new")) (io/file src))
+                (t/is-eq (:code (refused #(handle/put (h c w) same))) "binary_source_refused" "another file"))
+              (let [fifo (client/binary-path c src)]
+                (.delete (io/file src))
+                (if (mkfifo src)
+                  (let [began (System/currentTimeMillis)]
+                    (t/is-eq (:code (refused #(handle/put (h c w) fifo))) "binary_source_refused" "fifo")
+                    (t/is-true (< (- (System/currentTimeMillis) began) 5000) "the open blocked"))
+                  (println "binary: H37 has no FIFO on this platform")))))]])
+      (when (and w (has "stream"))
+        [["a stream source declaring more bytes than it yields, or fewer, is refused"
+          (fn []
+            (doseq [size [10 3]]
+              (let [[f _] (scripted ok-json) c (via f)]
+                (t/is-eq (:code (refused #(handle/put (h c w) (client/binary-stream c [(byte-array 5)] {:size size})))) "binary_source_refused" (str size)))))]
+         ["H15: an upload answered early releases its stream source"
+          (fn []
+            (let [closed (atom false)
+                  in (proxy [java.io.InputStream] []
+                       (read ([] 0) ([b] (alength ^bytes b)) ([b off len] len))
+                       (close [] (reset! closed true)))
+                  [f _] (quiet (fn [_ _ _] (json-answer 413 "{}")))
+                  c (via f)]
+              (refused #(handle/put (h c w) (client/binary-stream c in)))
+              (t/is-true @closed "the caller's stream was not let go")))]
+         ["H19: a slow transport holds the upload back"
+          (fn []
+            (let [made (atom 0)
+                  [f _] (quiet (fn [_ def _]
+                                    (let [b (vs/getprop def "body")]
+                                      (when (instance? java.io.InputStream b) (.read ^java.io.InputStream b (byte-array 2048))))
+                                    (json-answer 413 "{}")))
+                  c (via f)]
+              (refused #(handle/put (h c w) (client/binary-stream c (repeatedly (fn [] (swap! made inc) (byte-array 1024))))))
+              (t/is-true (<= @made 5) (str "made " @made))))]])
+      (when m
+        [["H21: a multipart create answered 302 is refused; a 303 is followed"
+          (fn []
+            (let [send (fn [f] (let [c (via f) ent ((ens (:entity m) "make") c nil)]
+                                 ((ens (:entity m) (:op m)) ent (jmap (concat (params m) (select m) [[(:field m) (binary/bytes HFILE)]])) nil)))]
+              (doseq [status [302 301]]
+                (let [[f _] (scripted (fn [_ def _] (ok-json nil def nil)
+                                        (if (= "POST" (vs/getprop def "method")) (answer status [["location" "/elsewhere"]] "")
+                                            (json-answer 200 "{\"id\":\"p1\"}"))))]
+                  (t/is-eq (:code (refused #(send f))) "binary_redirect_refused" (str status))))
+              (let [[f calls] (scripted (fn [_ def _] (ok-json nil def nil)
+                                          (if (= "POST" (vs/getprop def "method")) (answer 303 [["location" "/done"]] "")
+                                              (json-answer 200 "{\"id\":\"p1\"}"))))]
+                (send f)
+                (t/is-eq (mapv #(vs/getprop (:def %) "method") @calls) ["POST" "GET"] "methods"))))]])))))
+
+;; What the wire may do to a transfer: a server that closes early, a slow
+;; reader, a suffix range, a redirect to a request that carries a file.
+(def ^:private BIG 1048576)
+(def ^:private CUT 200000)
+
+(defn- raw-listener
+  "Answers /early with a mebibyte declared and the first part of it, then
+  closes; /flood with its whole body at once."
+  [media]
+  (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+        whole (let [b (byte-array BIG)] (dotimes [i BIG] (aset-byte b i (unchecked-byte (+ (* i 13) 5)))) b)]
+    (future
+      (loop []
+        (when-let [s (try (.accept ss) (catch Throwable _ nil))]
+          (future
+            (try
+              (let [in (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream s) "ISO-8859-1"))
+                    line (.readLine in)]
+                (loop [] (let [l (.readLine in)] (when (and l (not= "" l)) (recur))))
+                (let [early (str/includes? (str line) "/early")
+                      o (.getOutputStream s)]
+                  (.write o (.getBytes (str "HTTP/1.1 200 OK\r\ncontent-type: " media "\r\ncontent-length: " (if early BIG CUT)
+                                            "\r\netag: \"t1\"\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+                  (.write o whole 0 CUT)
+                  (.flush o)))
+              (catch Throwable _ nil)
+              (finally (try (.close s) (catch Throwable _ nil)))))
+          (recur))))
+    (swap! listeners conj ss)
+    ss))
+
+(defn- transport-cases [has found]
+  (let [r (first (:read found))
+        w (first (:write found))
+        m (first (:multipart found))
+        typed (fn [& extra] (cons ["content-type" (:media r)] extra))
+        h (fn [c] (second (handle-of c r)))
+        listener (delay (raw-listener (or (:media r) "application/octet-stream")))
+        base (fn [] (str "http://127.0.0.1:" (.getLocalPort ^java.net.ServerSocket @listener)))
+        redirected (fn [send type]
+                     (doseq [status [307 308]]
+                       (let [[f calls] (scripted (fn [url _ _] (if (str/ends-with? url "/moved") (json-answer 200 "{\"id\":\"p1\"}")
+                                                                    (answer status [["location" "/moved"]] ""))))
+                             source (fn [c] (if (has "fs")
+                                              (let [p (str (htmp) "/up.bin")] (write-file p HFILE) (client/binary-path c p {:type type}))
+                                              (binary/bytes HFILE {:type type})))]
+                         (send (via f) source)
+                         (let [[a b] @calls]
+                           (t/is-eq (:url b) "http://api.test/moved" (str status))
+                           (t/is-true (and (= (:size a) (:size b)) (<= (alength HFILE) (:size b))) (str status " sizes " (:size a) " " (:size b)))))
+                       (doseq [location ["https://elsewhere.test/moved" nil]]
+                         (let [[f calls] (scripted (fn [_ _ _] (answer status (if location [["location" location]] []) "")))]
+                           (t/is-eq (:code (refused #(send (via f) (fn [_] (binary/bytes HFILE {:type type}))))) "binary_redirect_refused"
+                                    (str status " " location))
+                           (t/is-eq (count @calls) 1 "calls")))))]
+    (try
+      (vec
+       (concat
+        (when (and r (has "stream"))
+          [["H23: a body closed early under a slow reader fails the call, not the process"
+            (fn []
+              (let [took (atom 0)
+                    e (refused #(handle/pipe (h (sdk (str (base) "/early"))) (fn [^bytes c] (swap! took + (alength c)) (Thread/sleep 15))))]
+                (t/is-eq (:code e) "binary_truncated" (:msg e))
+                (t/is-true (< @took BIG) (str "took " @took))))]
+           ;; The reader holds off far longer than the limit while the bytes
+           ;; are all there; the limit is only waited on for the network.
+           ["H30: the idle limit times the network, not a reader that waits"
+            (fn []
+              (let [slow (fn [reader] (reduce + (map-indexed (fn [i ^bytes c] (when (< i 3) (Thread/sleep 300)) (alength c)) reader)))]
+                (t/is-eq (slow (handle/stream (h (sdk (str (base) "/flood") [["idle" 200]])))) CUT "stream")
+                (let [n (atom 0) i (atom 0)]
+                  (handle/pipe (h (sdk (str (base) "/flood") [["idle" 200]]))
+                               (fn [^bytes c] (swap! n + (alength c)) (when (< (swap! i inc) 4) (Thread/sleep 300))))
+                  (t/is-eq @n CUT "pipe"))
+                (let [unread (handle/stream (h (sdk (str (base) "/flood") [["idle" 200]])))]
+                  (Thread/sleep 500)
+                  (t/is-eq (reduce + (map alength unread)) CUT "unread"))))]])
+        (when (and r (has "fs"))
+          [["H23: a body closed early fails a save and leaves nothing behind"
+            (fn []
+              (let [d (htmp)
+                    e (refused #(handle/save (h (sdk (str (base) "/early"))) (str d "/early.bin")))]
+                (t/is-eq (:code e) "binary_truncated" (:msg e))
+                (t/is-eq (ls d) [] "files")))]])
+        (when r
+          [["H28: a suffix range is answered whole, or refused"
+            (fn []
+              (let [[f _] (scripted (fn [_ _ _] (answer 206 (typed ["content-range" "bytes 998-999/1000"] ["content-length" "2"]) "ab")))]
+                (t/is-eq (:code (refused #(handle/bytes (h (via f)) {:range {:last 100}}))) "binary_truncated" "short"))
+              (let [part (slice HFILE 0 70)
+                    [f _] (scripted (fn [_ _ _] (answer 206 (typed ["content-range" "bytes 0-69/70"] ["content-length" "70"]) part)))]
+                (t/is-true (same? (handle/bytes (h (via f)) {:range {:last 100}}) part) "whole")))]
+           ["A11: a redirect's body is released, followed or refused"
+            (fn []
+              (let [released (atom [])
+                    body (fn [nm] (proxy [java.io.InputStream] [] (read ([] -1) ([b] -1) ([b o l] -1)) (close [] (swap! released conj nm))))
+                    [f _] (scripted (fn [url _ _] (if (str/ends-with? url "/g") (answer 200 (typed) HFILE)
+                                                      (answer 302 [["location" "/g"]] (body "hop")))))]
+                (t/is-true (same? (handle/bytes (h (via f))) HFILE) "followed")
+                (let [[g _] (scripted (fn [_ _ _] (answer 302 [["location" "http://elsewhere.test/f"]] (body "away"))))]
+                  (t/is-eq (:code (refused #(handle/bytes (h (via g))))) "binary_redirect_refused" "refused"))
+                (t/is-eq (vec (distinct @released)) ["hop" "away"] "released")))]])
+        (when m
+          [["H34: a multipart create answered 307 or 308 follows by the upload rule, or fails"
+            (fn []
+              (redirected (fn [c source] (let [ent ((ens (:entity m) "make") c nil)]
+                                           ((ens (:entity m) (:op m)) ent (jmap (concat (params m) (select m) [[(:field m) (source c)]])) nil)))
+                          "application/octet-stream"))]])
+        (when w
+          [["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"
+            (fn []
+              (redirected (fn [c source] (let [ent ((ens (:entity w) "make") c nil)]
+                                           ((ens (:entity w) (:op w)) ent (jmap (concat (params w) (select w) [["$body" (source c)]])) nil)))
+                          "application/octet-stream"))]])))
+      (finally nil))))

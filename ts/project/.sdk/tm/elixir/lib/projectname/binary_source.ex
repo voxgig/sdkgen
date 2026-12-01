@@ -99,7 +99,7 @@ defmodule ProjectName.BodyPlan do
         chunk
       end)
 
-    struct(ProjectName.BodyStream, inner: chunks, failure: plan.failure, plan: plan)
+    struct(ProjectName.BodyStream, inner: chunks, failure: plan.failure, plan: plan, ctx: ctx)
   end
 
   def to_data(%__MODULE__{} = plan) do
@@ -114,7 +114,7 @@ end
 # A plan's body as the transport reads it: an enumerable of binaries that
 # records what a source raised, so the transport's failure can say why.
 defmodule ProjectName.BodyStream do
-  defstruct [:inner, :failure, :plan]
+  defstruct [:inner, :failure, :plan, :ctx]
 
   def to_data(%__MODULE__{plan: plan}), do: ProjectName.BodyPlan.to_data(plan)
 end
@@ -126,16 +126,23 @@ defimpl Enumerable, for: ProjectName.BodyStream do
   def member?(_s, _v), do: {:error, __MODULE__}
   def slice(_s), do: {:error, __MODULE__}
 
-  def reduce(s, acc, fun), do: guarded(fn -> Enumerable.reduce(s.inner, acc, fun) end, s.failure)
+  def reduce(s, acc, fun), do: guarded(fn -> Enumerable.reduce(s.inner, acc, fun) end, s)
 
-  defp guarded(run, failure) do
+  defp guarded(run, s) do
     case run.() do
-      {:suspended, acc, cont} -> {:suspended, acc, fn a -> guarded(fn -> cont.(a) end, failure) end}
+      {:suspended, acc, cont} -> {:suspended, acc, fn a -> guarded(fn -> cont.(a) end, s) end}
       other -> other
     end
   rescue
     e ->
-      S.setprop(failure, "err", e)
+      # A caller's source that fails is named by its class, never quoted.
+      e =
+        if match?(%ProjectName.Error{}, e),
+          do: e,
+          else: %{ProjectName.Context.make_error(s.ctx, "binary_source_refused",
+                  "The stream source failed while it was sent (" <> inspect(e.__struct__) <> ").") | cause: e}
+
+      if S.getprop(s.failure, "err") == nil, do: S.setprop(s.failure, "err", e)
       reraise e, __STACKTRACE__
   end
 end

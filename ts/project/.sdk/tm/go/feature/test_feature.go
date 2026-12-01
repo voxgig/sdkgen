@@ -287,6 +287,8 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 	sleep := func(ms int, fetchdef map[string]any) error {
 		return fwait(net, fsignal(fetchdef), ms)
 	}
+	body, _ := net["body"].(map[string]any)
+	faults := core.BodyFaults(body, func(ms int) error { return fwait(net, nil, ms) })
 
 	return func(ctx *core.Context, url string, fetchdef map[string]any) (any, error) {
 		f.netcalls++
@@ -322,7 +324,11 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 		if err := sleep(pickLatency(), fetchdef); err != nil {
 			return nil, err
 		}
-		return inner(ctx, url, fetchdef)
+		res, err := inner(ctx, url, fetchdef)
+		if nil != err {
+			return res, err
+		}
+		return faults(ctx, res, fetchdef), nil
 	}
 }
 

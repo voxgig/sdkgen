@@ -27,16 +27,16 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       raise Context.make_error(ctx, "binary_source_refused", "Binary.path() takes the path of a file.")
     end
 
-    size =
+    stat =
       case File.stat(path) do
-        {:ok, %File.Stat{type: :regular, size: size}} ->
-          size
+        {:ok, %File.Stat{type: :regular} = st} ->
+          st
 
         {:ok, _} ->
           raise Context.make_error(ctx, "binary_source_refused", "The path given to Binary.path() is not a file.")
 
-        _ ->
-          raise Context.make_error(ctx, "binary_source_refused", "The file given to Binary.path() cannot be read.")
+        {:error, reason} ->
+          raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be opened", reason)
       end
 
     name = ProjectName.Binary.opt(opts, :name)
@@ -46,26 +46,62 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       kind: "path",
       name: if(is_binary(name), do: name, else: Path.basename(path)),
       type: if(is_binary(type) and type != "", do: type, else: nil),
-      size: size,
+      size: stat.size,
       replayable: true,
-      open: fn octx -> read(octx, path, size) end
+      open: fn octx -> read(octx, path, stat) end
     }
   end
 
-  # Exactly the size named at construction, in chunks; a file that changed
-  # size since is refused.
-  defp read(ctx, path, size) do
-    changed = fn ->
-      Context.make_error(ctx, "binary_source_refused", "The file given to Binary.path() changed size since it was named.")
-    end
+  # A filesystem failure as the SDK's error: a fixed message naming the
+  # cause by its errno, never a path.
+  defp failed(ctx, code, what, reason) do
+    errno = if is_atom(reason), do: String.upcase(Atom.to_string(reason)), else: "Error"
+    Context.make_error(ctx, code, what <> " (" <> errno <> ").")
+  end
+
+  # No inode on the platform (0) counts as the same file.
+  defp same_file?(a, b), do: a.inode == 0 or b.inode == 0 or (a.inode == b.inode and a.major_device == b.major_device)
+
+  # Exactly the file named at construction, in chunks. Its type is read
+  # again just before the open, which a FIFO would block, so the remaining
+  # window is the platform's; the open handle is then checked.
+  defp read(ctx, path, named) do
+    refuse = fn msg -> raise Context.make_error(ctx, "binary_source_refused", msg) end
 
     Stream.resource(
       fn ->
-        {:ok, io} = File.open(path, [:read, :binary, :raw])
+        case File.stat(path) do
+          {:ok, %File.Stat{type: :regular}} -> :ok
+          {:ok, _} -> refuse.("The path given to Binary.path() is no longer the file it named.")
+          {:error, reason} -> raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be opened", reason)
+        end
+
+        io =
+          case File.open(path, [:read, :binary]) do
+            {:ok, io} -> io
+            {:error, reason} -> raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be opened", reason)
+          end
 
         case :file.read_file_info(io) do
-          {:ok, info} when elem(info, 1) == size -> {io, size}
-          _ -> File.close(io) && raise(changed.())
+          {:ok, info} ->
+            st = File.Stat.from_record(info)
+
+            cond do
+              st.type != :regular or not same_file?(st, named) ->
+                File.close(io)
+                refuse.("The path given to Binary.path() is no longer the file it named.")
+
+              st.size != named.size ->
+                File.close(io)
+                refuse.("The file given to Binary.path() changed size since it was named.")
+
+              true ->
+                {io, named.size}
+            end
+
+          {:error, reason} ->
+            File.close(io)
+            raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be read", reason)
         end
       end,
       fn
@@ -75,15 +111,17 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
         {io, left} ->
           case :file.read(io, min(@chunk, left)) do
             {:ok, data} -> {[data], {io, left - byte_size(data)}}
-            _ -> raise changed.()
+            :eof -> refuse.("The file given to Binary.path() changed size since it was named.")
+            {:error, reason} -> raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be read", reason)
           end
       end,
       fn {io, _} -> File.close(io) end
     )
   end
 
-  # The caller's destination, checked before any request: a link or a
-  # directory there is refused, and an existing file is kept unless overwrite.
+  # The caller's destination, checked whole before any request: its
+  # directory must be one, and a link, a directory or a special file there
+  # is refused; an existing file is kept unless overwrite.
   def target(ctx, path, opts) do
     if not is_binary(path) or path == "" do
       raise Context.make_error(ctx, "binary_path_refused", "save() takes the path of the file to write.")
@@ -91,9 +129,22 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
 
     file = Path.expand(path)
 
+    case File.stat(Path.dirname(file)) do
+      {:ok, %File.Stat{type: :directory}} ->
+        :ok
+
+      {:ok, _} ->
+        raise Context.make_error(ctx, "binary_path_refused", "The destination's directory is not a directory.")
+
+      {:error, reason} ->
+        raise failed(ctx, "binary_path_refused", "The destination's directory cannot be used", reason)
+    end
+
     case File.lstat(file) do
       {:error, :enoent} ->
-        file
+        if byte_size(Path.basename(file)) > 255,
+          do: raise(failed(ctx, "binary_path_refused", "The destination cannot be inspected", :enametoolong)),
+          else: file
 
       {:ok, %File.Stat{type: :regular}} ->
         if opts["overwrite"] == true,
@@ -105,7 +156,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
           kind_name(type) <> ", which a download never writes through.")
 
       {:error, reason} ->
-        raise Context.make_error(ctx, "binary_path_refused", "The destination cannot be inspected (#{reason}).")
+        raise failed(ctx, "binary_path_refused", "The destination cannot be inspected", reason)
     end
   end
 
@@ -152,38 +203,68 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
 
   # The base inside the partial's name is cut so the whole fits a 255-byte name.
   defp part_name(file) do
-    Path.join(Path.dirname(file), "." <> cut_utf8(Path.basename(file), 232) <> "." <>
+    Path.join(Path.dirname(file), "." <> ProjectName.BinaryFeature.cut_utf8(Path.basename(file), 232) <> "." <>
       Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".part")
   end
 
-  defp cut_utf8(text, max) do
-    text
-    |> String.codepoints()
-    |> Enum.reduce_while({"", 0}, fn c, {out, n} ->
-      n = n + byte_size(c)
-      if n > max, do: {:halt, {out, n}}, else: {:cont, {out <> c, n}}
-    end)
-    |> elem(0)
-  end
-
-  # A temporary file beside the destination, created afresh and owner-only,
-  # moved into place whole or removed. Where the platform has no file mode
-  # (Windows) the chmod changes nothing and exclusive creation still holds.
+  # A temporary file beside the destination, owner-only from its creation:
+  # it is made in a directory of its own that only the owner can enter, and
+  # renamed beside the destination once narrowed, so no other user can ever
+  # open it. It is moved into place whole or removed. Where the platform has
+  # no file mode (Windows) the modes change nothing.
   def sink(ctx, file, opts) do
     part = part_name(file)
-    {:ok, io} = File.open(part, [:write, :exclusive, :binary, :raw])
-    File.chmod(part, 0o600)
+    private = Path.join(Path.dirname(file), "." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".tmp")
+    made = fn r -> if r == :ok, do: :ok, else: raise(failed(ctx, "binary_path_refused", "The partial file cannot be created", elem(r, 1))) end
+
+    io =
+      try do
+        made.(File.mkdir(private))
+        made.(File.chmod(private, 0o700))
+        inner = Path.join(private, "p")
+        {r, io} = case File.open(inner, [:write, :exclusive, :binary, :raw]) do
+          {:ok, io} -> {:ok, io}
+          err -> {err, nil}
+        end
+        made.(r)
+
+        try do
+          made.(File.chmod(inner, 0o600))
+          made.(File.rename(inner, part))
+          io
+        rescue
+          e ->
+            File.close(io)
+            File.rm(inner)
+            reraise e, __STACKTRACE__
+        end
+      after
+        File.rmdir(private)
+      end
 
     %{
       state: io,
       write: fn io, chunk ->
-        :ok = :file.write(io, chunk)
-        io
+        case :file.write(io, chunk) do
+          :ok -> io
+          {:error, reason} -> raise failed(ctx, "binary_path_refused", "The download cannot be written", reason)
+        end
       end,
       commit: fn io ->
-        :ok = :file.sync(io)
-        File.close(io)
-        place(ctx, part, file, opts)
+        try do
+          case :file.sync(io) do
+            :ok -> :ok
+            {:error, reason} -> raise failed(ctx, "binary_path_refused", "The download cannot be written", reason)
+          end
+
+          File.close(io)
+          place(ctx, part, file, opts)
+        rescue
+          e ->
+            File.close(io)
+            File.rm(part)
+            reraise e, __STACKTRACE__
+        end
       end,
       abort: fn io ->
         File.close(io)
@@ -194,13 +275,15 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
   end
 
   defp place(ctx, part, file, opts) do
+    moved = fn r -> if r == :ok, do: :ok, else: raise(failed(ctx, "binary_path_refused", "The download cannot be moved into place", elem(r, 1))) end
+
     if opts["overwrite"] == true do
       case File.lstat(file) do
         {:ok, %File.Stat{type: type}} when type != :regular ->
           raise Context.make_error(ctx, "binary_path_refused", "The destination became a link or a directory.")
 
         _ ->
-          :ok = File.rename(part, file)
+          moved.(File.rename(part, file))
       end
     else
       case File.ln(part, file) do
@@ -212,9 +295,9 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
 
         {:error, reason} ->
           # No hard links here: check, then rename.
-          if reason not in @no_link, do: raise(File.Error, reason: reason, action: "link", path: file)
+          if reason not in @no_link, do: moved.({:error, reason})
           if match?({:ok, _}, File.lstat(file)), do: raise(exists(ctx))
-          :ok = File.rename(part, file)
+          moved.(File.rename(part, file))
       end
     end
   end

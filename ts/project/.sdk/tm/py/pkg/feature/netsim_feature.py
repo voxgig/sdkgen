@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.transfer import body_faults
 
 
 # Network behaviour simulation. Wraps the active transport (the live
@@ -35,6 +36,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
         seed = self.options.get("seed")
         self.seed = int(seed) if isinstance(seed, (int, float)) and int(seed) != 0 else 1
+        self._faults = body_faults(self.options.get("body"),
+            lambda ms: self._wait(ms, self.options.get("sleep")))
 
         if not self.active:
             return
@@ -107,7 +110,10 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
         self._track(ctx, applied)
         if self._sleep(latency, fetchdef):
             return None, self._aborted(ctx)
-        return inner(ctx, url, fetchdef)
+        res, err = inner(ctx, url, fetchdef)
+        if err is not None:
+            return res, err
+        return self._faults(ctx, res, fetchdef), None
 
     # Latency in ms: a fixed number, or a uniform sample from {min,max}.
     def _pick_latency(self):

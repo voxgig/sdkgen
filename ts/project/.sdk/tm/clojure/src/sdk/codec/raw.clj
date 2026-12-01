@@ -12,12 +12,6 @@
                                                        (str "of " declared " bytes exceeds"))
                                 " maxBuffer (" max " bytes)")))
 
-(defn- declared-length [headers]
-  (let [v (some (fn [item] (when (= "content-length" (str/lower-case (str (vs/getprop item 0))))
-                             (str/trim (str (vs/getprop item 1)))))
-                (or (when (vs/ismap headers) (vs/items headers)) []))]
-    (when (and v (re-matches #"\d+" v)) (Long/parseLong v))))
-
 ;; The transport's bytes where it kept them beside the text it decoded; a
 ;; body that arrives in chunks is a stream or a sequence of chunks.
 (defn- chunks [response]
@@ -40,23 +34,40 @@
              body))))
 
 ;; Releases a body left unread.
-(defn cancel [response]
-  (let [c (core/oget response :cancel)] (when (fn? c) (c))))
+(defn cancel [response] (core/cancel-body response))
 
 ;; [bytes nil] or [nil err]: refused by the declared length before a byte is
-;; pulled, else by the count as it arrives.
-(defn read-bounded [ctx response max code]
-  (let [declared (declared-length (core/oget response :headers))]
-    (if (and declared (< max declared))
-      (do (cancel response) [nil (too-large ctx code max declared)])
-      (let [out (java.io.ByteArrayOutputStream.)]
-        (loop [cs (chunks response) n 0]
-          (if-let [^bytes c (first cs)]
-            (let [n (+ n (alength c))]
-              (if (< max n)
-                (do (cancel response) [nil (too-large ctx code max nil)])
-                (do (.write out c 0 (alength c)) (recur (rest cs) n))))
-            [(.toByteArray out) nil]))))))
+;; pulled, else by the count as it arrives. A file (`strict`) is also held to
+;; its declared length, and a read that fails is truncated.
+(defn read-bounded
+  ([ctx response max code] (read-bounded ctx response max code false))
+  ([ctx response max code strict]
+   (let [declared (core/header-integer (core/oget response :headers) "content-length")
+         length (when (and strict (integer? declared)) declared)]
+     (cond
+       (= :unfit declared)
+       (do (cancel response) [nil (core/ctx-error ctx code "response: body declares a length that does not fit a safe integer")])
+
+       (and (integer? declared) (< max declared))
+       (do (cancel response) [nil (too-large ctx code max declared)])
+
+       :else
+       (let [out (java.io.ByteArrayOutputStream.)
+             pull (fn [cs n] (try [(seq cs) nil]
+                                  (catch Throwable e [nil (core/body-failure ctx e n length)])))]
+         (loop [cs (chunks response) n 0]
+           (let [[s err] (pull cs n)]
+             (cond
+               err (do (cancel response) [nil err])
+               s (let [^bytes c (first s)
+                       n (+ n (alength c))]
+                   (cond
+                     (core/length-failure ctx n length false) (do (cancel response) [nil (core/length-failure ctx n length false)])
+                     (< max n) (do (cancel response) [nil (too-large ctx code max nil)])
+                     :else (do (.write out c 0 (alength c)) (recur (rest s) n))))
+               :else (if-let [e (core/length-failure ctx n length true)]
+                       [nil e]
+                       [(.toByteArray out) nil])))))))))
 
 ;; Text into the record under `$body`; bytes only into a binary handle's
 ;; read, never into the record.
@@ -75,7 +86,13 @@
       (true? (vs/getprop (vs/getprop (core/oget ctx :point) "response") "binary"))
       (do (core/oset! result :body nil)
           (when (and (vs/ismap transfer) (= "read" (vs/getprop transfer "direction")))
-            (let [[bs err] (read-bounded ctx response max "binary_too_large")]
+            ;; The rules the binary feature holds a file to, by the same functions.
+            (let [[bs err] (try (core/answered-status ctx response)
+                                (core/answered-file ctx (core/oget response :headers) true)
+                                (read-bounded ctx response max "binary_too_large" true)
+                                (catch clojure.lang.ExceptionInfo e
+                                  (cancel response)
+                                  [nil (or (core/ex->sdk e) (throw e))]))]
               (if err (core/oset! result :err err) (.put ^java.util.Map transfer "bytes" bs)))))
 
       :else

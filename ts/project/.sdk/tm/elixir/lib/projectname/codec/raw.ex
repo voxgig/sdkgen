@@ -7,24 +7,14 @@ defmodule ProjectName.Codec.Raw do
   @default_max 16_777_216
 
   def max_buffer(ctx) do
-    [S.getprop(S.getprop(ctx, "options"), "maxBuffer"), S.getprop(ProjectName.Schema.optspec(), "maxBuffer")]
-    |> Enum.find(@default_max, &(is_number(&1) and &1 >= 0))
-    |> trunc()
+    dflt = ProjectName.Transfer.numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)
+    ProjectName.Transfer.numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)
   end
 
   defp too_large(ctx, code, max, declared) do
     Context.make_error(ctx, code, "response: body " <>
       if(declared == nil, do: "is longer than", else: "of #{declared} bytes exceeds") <>
       " maxBuffer (#{max} bytes)")
-  end
-
-  defp declared_length(headers) do
-    found =
-      Enum.find_value(ProjectName.Helpers.entries(headers), fn {k, v} ->
-        if String.downcase(to_string(k)) == "content-length", do: String.trim(to_string(v))
-      end)
-
-    if is_binary(found) and Regex.match?(~r/^\d+$/, found), do: String.to_integer(found), else: nil
   end
 
   # The transport's bytes where it kept them apart from the text it decoded;
@@ -41,38 +31,58 @@ defmodule ProjectName.Codec.Raw do
   end
 
   # {:ok, bytes} or {:error, err}: refused by the declared length before a
-  # byte is pulled, else by the count as it arrives.
-  def read_bounded(ctx, response, max, code) do
-    declared = declared_length(S.getprop(response, "headers"))
+  # byte is pulled, else by the count as it arrives. A file (`strict`) is
+  # also held to its declared length, and a read that fails is truncated.
+  def read_bounded(ctx, response, max, code, strict \\ false) do
+    alias ProjectName.Transfer
+    declared = Transfer.header_integer(S.getprop(response, "headers"), "content-length")
 
-    if declared != nil and declared > max do
-      cancel(response)
-      {:error, too_large(ctx, code, max, declared)}
-    else
-      body = body_of(response)
-      chunks = if is_binary(body) or body == nil, do: [body || ""], else: body
+    cond do
+      declared == :unfit ->
+        cancel(response)
+        {:error, Context.make_error(ctx, code, "response: body declares a length that does not fit a safe integer")}
 
-      Enum.reduce_while(chunks, {:ok, [], 0}, fn chunk, {:ok, acc, count} ->
-        bytes = if is_binary(chunk), do: chunk, else: to_string(chunk)
-        count = count + byte_size(bytes)
+      declared != nil and declared > max ->
+        cancel(response)
+        {:error, too_large(ctx, code, max, declared)}
 
-        if count > max,
-          do: {:halt, {:error, too_large(ctx, code, max, nil)}},
-          else: {:cont, {:ok, [acc, bytes], count}}
-      end)
-      |> case do
-        {:ok, acc, _count} -> {:ok, IO.iodata_to_binary(acc)}
-        err -> err
-      end
+      true ->
+        length = if strict, do: declared, else: nil
+        body = body_of(response)
+        chunks = if is_binary(body) or body == nil, do: [body || ""], else: body
+        counted = :counters.new(1, [])
+        failed = fn e -> raise Transfer.body_failure(ctx, e, :counters.get(counted, 1), length) end
+
+        try do
+          Enum.reduce_while(Transfer.guarded(chunks, failed), {:ok, [], 0}, fn chunk, {:ok, acc, count} ->
+            bytes = if is_binary(chunk), do: chunk, else: to_string(chunk)
+            count = count + byte_size(bytes)
+            :counters.put(counted, 1, count)
+
+            cond do
+              (err = Transfer.length_failure(ctx, count, length, false)) != nil -> {:halt, {:error, err}}
+              count > max -> {:halt, {:error, too_large(ctx, code, max, nil)}}
+              true -> {:cont, {:ok, [acc, bytes], count}}
+            end
+          end)
+          |> case do
+            {:ok, acc, count} ->
+              case Transfer.length_failure(ctx, count, length, true) do
+                nil -> {:ok, IO.iodata_to_binary(acc)}
+                err -> {:error, err}
+              end
+
+            err ->
+              err
+          end
+        rescue
+          e in ProjectName.Error -> {:error, e}
+        end
     end
   end
 
   # Releases a body left unread.
-  def cancel(response) do
-    cancel = S.getprop(response, "cancel")
-    if is_function(cancel, 0), do: cancel.()
-    :ok
-  end
+  def cancel(response), do: ProjectName.Transfer.cancel_body(response)
 
   # Text into the record under `$body`; bytes only into a binary handle's
   # read, never into the record.
@@ -103,7 +113,19 @@ defmodule ProjectName.Codec.Raw do
       S.setprop(result, "body", nil)
 
       if S.getprop(transfer, "direction") == "read" do
-        case read_bounded(ctx, response, max, "binary_too_large") do
+        # The rules the binary feature holds a file to, by the same functions.
+        checked =
+          try do
+            ProjectName.Transfer.answered_status(ctx, response)
+            ProjectName.Transfer.answered_file(ctx, S.getprop(response, "headers"), true)
+            read_bounded(ctx, response, max, "binary_too_large", true)
+          rescue
+            e in ProjectName.Error ->
+              cancel(response)
+              {:error, e}
+          end
+
+        case checked do
           {:ok, bytes} -> S.setprop(transfer, "bytes", bytes)
           {:error, err} -> S.setprop(result, "err", err)
         end

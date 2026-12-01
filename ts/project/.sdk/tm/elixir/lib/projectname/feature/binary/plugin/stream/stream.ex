@@ -4,7 +4,7 @@
 defmodule ProjectName.Feature.Binary.Plugin.Stream do
   alias ProjectName.{BinarySource, Context}
 
-  def plugin, do: %{name: "stream", source: &source/3, readable: &readable/2, sink: &sink/2}
+  def plugin, do: %{name: "stream", source: &source/3, readable: &readable/3, sink: &sink/2}
 
   # Content read as it is sent, once: an Enumerable of binaries. It is never
   # buffered to be sent again.
@@ -72,7 +72,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
   defmodule Reader do
     # A download as it arrives, one chunk in memory. Its last read verifies
     # the length and the digest; it does not resume.
-    defstruct [:chunks, :transfer]
+    defstruct [:chunks, :transfer, :failed]
 
     def info(%__MODULE__{transfer: t}), do: Voxgig.Struct.getprop(t, "info")
 
@@ -84,9 +84,10 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
     end
   end
 
-  def readable(chunks, transfer) do
+  def readable(chunks, transfer, failed) do
     tick = Voxgig.Struct.getprop(transfer, "tick")
-    %Reader{chunks: Stream.concat(chunks, Stream.flat_map([:end], fn _ -> tick.(true) && [] end)), transfer: transfer}
+    %Reader{chunks: Stream.concat(chunks, Stream.flat_map([:end], fn _ -> tick.(true) && [] end)), transfer: transfer,
+      failed: failed}
   end
 
   # Where pipe() writes: a function called per chunk, or a Collectable.
@@ -115,5 +116,14 @@ defimpl Enumerable, for: ProjectName.Feature.Binary.Plugin.Stream.Reader do
   def count(_r), do: {:error, __MODULE__}
   def member?(_r, _v), do: {:error, __MODULE__}
   def slice(_r), do: {:error, __MODULE__}
-  def reduce(r, acc, fun), do: Enumerable.reduce(r.chunks, acc, fun)
+  def reduce(r, acc, fun), do: told(fn -> Enumerable.reduce(r.chunks, acc, fun) end, r.failed)
+
+  defp told(run, failed) do
+    case run.() do
+      {:suspended, acc, cont} -> {:suspended, acc, fn a -> told(fn -> cont.(a) end, failed) end}
+      other -> other
+    end
+  rescue
+    e in ProjectName.Error -> reraise failed.(e), __STACKTRACE__
+  end
 end

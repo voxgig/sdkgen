@@ -10,6 +10,7 @@ import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.transfer import body_faults
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -379,6 +380,9 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
             return self._wait(ms, vs.getprop(net, "sleep"), signal)
 
+        faults = body_faults(vs.getprop(net, "body"),
+            lambda ms: self._wait(ms, vs.getprop(net, "sleep")))
+
         def netsim_fetcher(fctx, url, fetchdef):
             self._netcalls += 1
             call = self._netcalls
@@ -410,7 +414,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             if sleep(pick_latency(), fetchdef):
                 return None, self._aborted(fctx)
-            return inner(fctx, url, fetchdef)
+            res, err = inner(fctx, url, fetchdef)
+            if err is not None:
+                return res, err
+            return faults(fctx, res, fetchdef), None
 
         return netsim_fetcher
 

@@ -31,6 +31,8 @@
        (when @spent
          (raise octx "binary_source_spent" "A stream source is read once, and this one has been: build a new one to send it again."))
        (reset! spent true)
+       ;; A caller's stream is let go when the request ends, read or not.
+       (when (instance? java.io.InputStream stream) (core/on-release! octx #(.close ^java.io.InputStream stream)))
        (letfn [(step [cs n]
                  (lazy-seq
                   (if-let [cs (seq cs)]

@@ -119,7 +119,7 @@ defmodule ProjectName.Feature.Metrics do
 
   # A bucket gains `bytes` the first time a transfer is recorded in it.
   defp bump(bucket, ok, dur, moved) do
-    if moved != nil do
+    if moved != nil and is_number(moved[:bytes]) do
       bytes = S.getprop(bucket, "bytes") || S.jm(["read", 0, "written", 0])
       way = if moved.direction == "read", do: "read", else: "written"
       S.setprop(bytes, way, S.getprop(bytes, way) + moved.bytes)

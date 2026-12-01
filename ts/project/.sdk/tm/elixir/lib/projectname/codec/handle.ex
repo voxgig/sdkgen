@@ -75,6 +75,8 @@ defmodule ProjectName.BinaryHandle do
 
   # What the server said of the last completed transfer of this slot.
   def info(%__MODULE__{} = h) do
+    if h.def == nil, do: direction(h, "read")
+
     case feature(h) do
       nil -> nil
       f -> S.getprop(f, "info").(h.entity, h.slot)

@@ -116,6 +116,7 @@ defmodule ProjectName.Feature.Audit do
   defp moved_kv(ctx) do
     case ProjectName.Transfer.moved(ctx) do
       nil -> []
+      %{streamed: true} = moved -> ["slot", moved.slot, "streamed", true]
       moved -> ["slot", moved.slot, "bytes", moved.bytes]
     end
   end

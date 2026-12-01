@@ -129,4 +129,5 @@
 
 ;; What the server said of the last completed transfer of this slot.
 (defn info [h]
+  (when (nil? (:def h)) (direction h "read"))
   (when-let [f (feature h)] ((method f "info") (:entity h) (:slot h))))

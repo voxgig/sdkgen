@@ -25,13 +25,220 @@ defmodule ProjectName.Transfer do
     S.getpath(opts, "feature.binary")
   end
 
-  defp limit(v, _dflt) when is_integer(v) and v >= 0 and v <= 9_007_199_254_740_991, do: v
-  defp limit(_v, dflt), do: dflt
+  @safe 9_007_199_254_740_991
+
+  def safe, do: @safe
+
+  # Every numeric option: a whole number from `min` to 2^53 - 1, else the
+  # fallback, never "no limit".
+  def numeric_option(v, fallback, min \\ 0)
+  def numeric_option(v, _fallback, min) when is_integer(v) and v >= min and v <= @safe, do: v
+
+  def numeric_option(v, fallback, min) when is_float(v) do
+    if v == Float.round(v) and v >= min and v <= @safe, do: trunc(v), else: fallback
+  end
+
+  def numeric_option(_v, fallback, _min), do: fallback
 
   # Zero switches a limit off.
   def limits(ctx) do
     o = options(ctx)
-    %{connect: limit(S.getprop(o, "connect"), @connect), idle: limit(S.getprop(o, "idle"), @idle)}
+    %{connect: numeric_option(S.getprop(o, "connect"), @connect), idle: numeric_option(S.getprop(o, "idle"), @idle)}
+  end
+
+  def header(headers, name) do
+    if S.ismap(headers) do
+      Enum.find_value(H.entries(headers), "", fn {k, v} ->
+        if String.downcase(to_string(k)) == name, do: to_string(v)
+      end)
+    else
+      ""
+    end
+  end
+
+  # A numeric header: nil where it is not all digits, :unfit where it does
+  # not fit a safe integer.
+  def header_integer(headers, name) do
+    v = String.trim(header(headers, name))
+
+    cond do
+      not Regex.match?(~r/^[0-9]+\z/, v) -> nil
+      String.to_integer(v) > @safe -> :unfit
+      true -> String.to_integer(v)
+    end
+  end
+
+  def content_range(header) do
+    case Regex.run(~r/^bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)\z/, to_string(header)) do
+      [_, a, b, t] ->
+        first = String.to_integer(a)
+        last = String.to_integer(b)
+        total = if t == "*", do: nil, else: String.to_integer(t)
+
+        cond do
+          first > @safe or last > @safe or (total != nil and total > @safe) -> nil
+          first > last -> nil
+          total != nil and last >= total -> nil
+          true -> %{first: first, last: last, total: total}
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  def range_answered?(nil, _answered), do: false
+  def range_answered?(_asked, nil), do: false
+
+  def range_answered?(%{"last" => n}, %{first: first, last: last, total: total}) when n != nil,
+    do: total != nil and last == total - 1 and first == max(0, total - n)
+
+  def range_answered?(%{"start" => start, "length" => length}, %{first: first, last: last, total: total}),
+    do: first == start and last == if(total == nil, do: start + length - 1, else: min(start + length - 1, total - 1))
+
+  def range_answered?(_asked, _answered), do: false
+
+  # The codings an answer lists, "" where it lists none but identity.
+  def content_coding(headers) do
+    header(headers, "content-encoding")
+    |> String.split(",")
+    |> Enum.map(&String.downcase(String.trim(&1)))
+    |> Enum.reject(&(&1 in ["", "identity"]))
+    |> Enum.join(", ")
+  end
+
+  def essence(type), do: (type || "") |> to_string() |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+
+  # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  def declared_type?(point, answered) do
+    res = S.getprop(point, "response")
+    alts = S.getprop(res, "alternatives")
+    others = if S.islist(alts), do: Enum.map(H.entries(alts), fn {_, a} -> S.getprop(a, "media") end), else: []
+    declared = [S.getprop(res, "media") | others] |> Enum.map(&essence/1) |> Enum.reject(&(&1 == ""))
+
+    answered != "" and
+      Enum.any?(declared, fn media ->
+        media == answered or media == "*/*" or
+          (String.ends_with?(media, "/*") and String.starts_with?(answered, String.slice(media, 0..-2//1)))
+      end)
+  end
+
+  # Only a 200, or a 206, carries a file; anything else is its status error.
+  def answered_status(ctx, response) do
+    status = S.getprop(response, "status")
+
+    if status not in [200, 206] do
+      text = S.getprop(response, "status_text") || S.getprop(response, "statusText") || ""
+      raise Context.make_error(ctx, "request_status", "request: " <> to_string(status) <> ": " <> to_string(text))
+    end
+
+    status
+  end
+
+  # The coding, then the type, of an answer that carries a file: its type's
+  # essence, or a refusal.
+  def answered_file(ctx, headers, identity) do
+    coded = content_coding(headers)
+
+    if identity and coded != "" do
+      raise Context.make_error(ctx, "binary_type_unexpected", "The server answered a file compressed (content-encoding " <>
+        coded <> "), which a file transfer never decodes.")
+    end
+
+    type = essence(header(headers, "content-type"))
+    point = S.getprop(ctx, "point")
+
+    if not declared_type?(point, type) do
+      raise Context.make_error(ctx, "binary_type_unexpected", "The server answered " <>
+        if(type == "", do: "no media type", else: type) <> " where the operation declares " <>
+        essence(S.getprop(S.getprop(point, "response"), "media")) <> ".")
+    end
+
+    type
+  end
+
+  # More than declared as it arrives; short of it at the end.
+  def length_failure(_ctx, _count, nil, _ended), do: nil
+
+  def length_failure(ctx, count, length, false) when count > length,
+    do: Context.make_error(ctx, "binary_truncated", "The server sent more than the #{length} bytes it declared.")
+
+  def length_failure(ctx, count, length, true) when count != length,
+    do: Context.make_error(ctx, "binary_truncated", "The server sent #{count} of the #{length} bytes it declared.")
+
+  def length_failure(_ctx, _count, _length, _ended), do: nil
+
+  # A body read that failed: the SDK's own refusal as it is, anything else
+  # a truncated transfer whose cause is kept and never printed.
+  def body_failure(ctx, err, count, total) do
+    code = if match?(%ProjectName.Error{}, err), do: to_string(err.code), else: ""
+
+    if String.starts_with?(code, "binary_") or code in ["timeout", "request_aborted"] do
+      err
+    else
+      e = Context.make_error(ctx, "binary_truncated", "The transfer stopped after #{count}" <>
+        if(total == nil, do: "", else: " of #{total}") <> " bytes.")
+
+      %{e | cause: err}
+    end
+  end
+
+  # A body's chunks, each pull's failure handed to `failed` to raise; a
+  # body left unfinished is halted, which releases what holds it.
+  def guarded(enum, failed) do
+    Stream.resource(
+      fn -> {:start, enum} end,
+      fn
+        :done ->
+          {:halt, :done}
+
+        {:raise, e} ->
+          failed.(e)
+
+        state ->
+          step =
+            try do
+              case state do
+                {:start, e} -> Enumerable.reduce(e, {:cont, nil}, fn x, _ -> {:suspend, x} end)
+                {:cont, k} -> k.({:cont, nil})
+              end
+            rescue
+              e -> {:failed, e}
+            end
+
+          case step do
+            {:suspended, chunk, k} -> {[chunk], {:cont, k}}
+            {:failed, e} -> {[], {:raise, e}}
+            _ -> {:halt, :done}
+          end
+      end,
+      fn
+        {:cont, k} ->
+          try do
+            k.({:halt, nil})
+          rescue
+            _ -> :ok
+          end
+
+        _ ->
+          :ok
+      end
+    )
+  end
+
+  # Lets an unread or abandoned body go.
+  def cancel_body(response) do
+    cancel = if S.ismap(response), do: S.getprop(response, "cancel")
+
+    if is_function(cancel, 0) do
+      try do
+        cancel.()
+      rescue
+        _ -> :ok
+      end
+    end
+
+    :ok
   end
 
   def hosts(ctx) do
@@ -60,23 +267,31 @@ defmodule ProjectName.Transfer do
       Enum.any?(H.entries(S.getprop(fetchdef, "headers")), fn {k, _} -> String.downcase(to_string(k)) == key end)
   end
 
-  # The bytes a transfer moved, for a record of it; never the bytes themselves.
+  # The bytes a transfer moved, for a record of it; never the bytes
+  # themselves. A stream is handed over, with no count.
   def moved(ctx) do
     t = of(ctx)
 
-    if t != nil do
-      count = S.getprop(t, "count")
-      body = if S.getprop(t, "direction") == "read", do: S.getprop(t, "bytes"), else: S.getprop(S.getprop(ctx, "spec"), "body")
+    cond do
+      t == nil ->
+        nil
 
-      bytes =
-        cond do
-          is_number(count) -> count
-          is_binary(body) -> byte_size(body)
-          is_struct(body, ProjectName.BodyPlan) -> ProjectName.BodyPlan.size(body) || 0
-          true -> 0
-        end
+      S.getprop(t, "streamed") == true ->
+        %{slot: to_string(S.getprop(t, "slot") || ""), direction: to_string(S.getprop(t, "direction") || ""), streamed: true}
 
-      %{slot: to_string(S.getprop(t, "slot") || ""), direction: to_string(S.getprop(t, "direction") || ""), bytes: bytes}
+      true ->
+        count = S.getprop(t, "count")
+        body = if S.getprop(t, "direction") == "read", do: S.getprop(t, "bytes"), else: S.getprop(S.getprop(ctx, "spec"), "body")
+
+        bytes =
+          cond do
+            is_number(count) -> count
+            is_binary(body) -> byte_size(body)
+            is_struct(body, ProjectName.BodyPlan) -> ProjectName.BodyPlan.size(body) || 0
+            true -> 0
+          end
+
+        %{slot: to_string(S.getprop(t, "slot") || ""), direction: to_string(S.getprop(t, "direction") || ""), bytes: bytes}
     end
   end
 

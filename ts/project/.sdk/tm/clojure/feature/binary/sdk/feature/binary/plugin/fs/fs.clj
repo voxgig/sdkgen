@@ -2,7 +2,8 @@
 ;; save-into, atomic writes. The only code in this SDK that opens a file.
 (ns sdk.feature.binary.plugin.fs.fs
   (:require [sdk.core :as core]
-            [sdk.binary-source :as binary])
+            [sdk.binary-source :as binary]
+            [sdk.feature.binary.BinaryFeature :as engine])
   (:import [java.nio.file Files LinkOption Path Paths StandardCopyOption StandardOpenOption
             FileAlreadyExistsException NoSuchFileException]
            [java.nio.file.attribute PosixFilePermissions FileAttribute]))
@@ -15,7 +16,33 @@
 
 (defn- path-of ^Path [^String p] (Paths/get p (make-array String 0)))
 
-(declare read-file)
+;; A filesystem failure as the SDK's error: a fixed message naming the cause
+;; by its errno where Java says which, else by its class, never a path.
+(defn- errno [^Throwable e]
+  (let [reason (when (instance? java.nio.file.FileSystemException e) (str (.getReason ^java.nio.file.FileSystemException e)))]
+    (cond
+      (instance? NoSuchFileException e) "ENOENT"
+      (instance? FileAlreadyExistsException e) "EEXIST"
+      (instance? java.nio.file.AccessDeniedException e) "EACCES"
+      (instance? java.nio.file.NotDirectoryException e) "ENOTDIR"
+      (and reason (re-find #"(?i)name too long" reason)) "ENAMETOOLONG"
+      (and reason (re-find #"(?i)not a directory" reason)) "ENOTDIR"
+      (and reason (re-find #"(?i)no space" reason)) "ENOSPC"
+      :else (.getSimpleName (class e)))))
+
+(defn- failed [ctx code what ^Throwable e]
+  (core/sdk-throw (vary-meta (core/ctx-error ctx code (str what " (" (errno e) ").")) assoc :cause e)))
+
+(defmacro ^:private guard [ctx code what & body]
+  `(try ~@body
+        (catch clojure.lang.ExceptionInfo e# (throw e#))
+        (catch Throwable e# (failed ~ctx ~code ~what e#))))
+
+(defn- attrs [^Path p follow]
+  (Files/readAttributes p java.nio.file.attribute.BasicFileAttributes
+                        ^"[Ljava.nio.file.LinkOption;" (if follow (make-array LinkOption 0) NOFOLLOW)))
+
+(declare read-file place*)
 
 ;; A local file the caller named in their own code. The only reader of a
 ;; path in the SDK: a string anywhere else is content.
@@ -23,33 +50,44 @@
   (when-not (and (string? path) (not= "" path))
     (raise ctx "binary_source_refused" "binary-path takes the path of a file."))
   (let [p (path-of path)
-        size (try
-               (if (Files/isRegularFile p (make-array LinkOption 0))
-                 (Files/size p)
-                 (raise ctx "binary_source_refused" "The path given to binary-path is not a file."))
-               (catch clojure.lang.ExceptionInfo e (throw e))
-               (catch Exception _ (raise ctx "binary_source_refused" "The file given to binary-path cannot be read.")))
+        ^java.nio.file.attribute.BasicFileAttributes named
+        (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened" (attrs p true))
         nm (binary/opt opts "name")
         t (binary/opt opts "type")]
-    (when-not (Files/isReadable p) (raise ctx "binary_source_refused" "The file given to binary-path cannot be read."))
+    (when-not (.isRegularFile named) (raise ctx "binary_source_refused" "The path given to binary-path is not a file."))
     (sdk.binary_source.BinarySource.
-     "path" nil (if (string? nm) nm (str (.getFileName p))) (when (and (string? t) (not= "" t)) t) size true
-     (fn [octx] (read-file octx p size))
+     "path" nil (if (string? nm) nm (str (.getFileName p))) (when (and (string? t) (not= "" t)) t) (.size named) true
+     (fn [octx] (read-file octx p named))
      nil)))
 
-;; Exactly the size named at construction, in chunks; a file that changed
-;; size since is refused.
-(defn- read-file [ctx ^Path p size]
-  (let [changed #(raise ctx "binary_source_refused" "The file given to binary-path changed size since it was named.")]
+;; Exactly the file named at construction, in chunks. Its type is read again
+;; just before the open, which a FIFO would block (the JVM opens no file
+;; without blocking), so the remaining window is the platform's; the file
+;; key and size are read once more after it. The stream is let go when the
+;; request ends, read or not.
+(defn- read-file [ctx ^Path p ^java.nio.file.attribute.BasicFileAttributes named]
+  (let [refuse #(raise ctx "binary_source_refused" %)
+        size (.size named)]
     (lazy-seq
-     (let [in (Files/newInputStream p (make-array java.nio.file.OpenOption 0))]
-       (when (not= size (Files/size p)) (.close in) (changed))
+     (let [^java.nio.file.attribute.BasicFileAttributes before
+           (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened" (attrs p true))
+           _ (when-not (.isRegularFile before) (refuse "The path given to binary-path is no longer the file it named."))
+           in (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened"
+                     (Files/newInputStream p (make-array java.nio.file.OpenOption 0)))
+           _ (core/on-release! ctx #(.close ^java.io.InputStream in))
+           ^java.nio.file.attribute.BasicFileAttributes now
+           (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (attrs p true))]
+       (when-not (and (.isRegularFile now) (= (.fileKey now) (.fileKey named)))
+         (.close in) (refuse "The path given to binary-path is no longer the file it named."))
+       (when (not= size (.size now))
+         (.close in) (refuse "The file given to binary-path changed size since it was named."))
        ((fn step [left]
           (lazy-seq
            (if (zero? left)
              (do (.close in) nil)
-             (let [buf (byte-array (min CHUNK left)) n (.read in buf)]
-               (when (neg? n) (.close in) (changed))
+             (let [buf (byte-array (min CHUNK left))
+                   n (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (.read in buf))]
+               (when (neg? n) (.close in) (refuse "The file given to binary-path changed size since it was named."))
                (cons (java.util.Arrays/copyOf buf n) (step (- left n)))))))
         size)))))
 
@@ -58,14 +96,20 @@
 
 (defn- exists [ctx] (raise ctx "binary_exists" "The destination exists; pass :overwrite true to replace it."))
 
-;; The caller's destination, checked before any request: a link or a
-;; directory there is refused, and an existing file is kept unless overwrite.
+;; The caller's destination, checked whole before any request: its directory
+;; must be one, and a link, a directory or a special file there is refused;
+;; an existing file is kept unless overwrite.
 (defn target [ctx path opts]
   (when-not (and (string? path) (not= "" path))
     (raise ctx "binary_path_refused" "save() takes the path of the file to write."))
-  (let [p (.toAbsolutePath (path-of path))]
+  (let [p (guard ctx "binary_path_refused" "The destination cannot be inspected" (.toAbsolutePath (path-of path)))
+        ^java.nio.file.attribute.BasicFileAttributes parent
+        (guard ctx "binary_path_refused" "The destination's directory cannot be used" (attrs (.getParent p) true))]
+    (when-not (.isDirectory parent) (raise ctx "binary_path_refused" "The destination's directory is not a directory."))
+    (when (< 255 (alength (.getBytes (str (.getFileName p)) "UTF-8")))
+      (raise ctx "binary_path_refused" "The destination cannot be inspected (ENAMETOOLONG)."))
     (cond
-      (not (Files/exists p NOFOLLOW)) p
+      (not (guard ctx "binary_path_refused" "The destination cannot be inspected" (Files/exists p NOFOLLOW))) p
       (or (Files/isSymbolicLink p) (not (Files/isRegularFile p NOFOLLOW)))
       (raise ctx "binary_path_refused" (str "The destination is a " (kind-name p) ", which a download never writes through."))
       (true? (get opts "overwrite")) p
@@ -84,21 +128,11 @@
       (str file)
       (raise ctx "binary_path_refused" "The file name does not stay inside the directory."))))
 
-;; The longest prefix of a name within `max` bytes of UTF-8, never cutting a
-;; character.
-(defn- cut-utf8 [^String text max]
-  (loop [i 0 n 0]
-    (if (>= i (.length text))
-      text
-      (let [cp (.codePointAt text i)
-            w (alength (.getBytes (String. (Character/toChars cp)) "UTF-8"))]
-        (if (> (+ n w) max) (subs text 0 i) (recur (+ i (Character/charCount cp)) (+ n w)))))))
-
 ;; The base inside the partial's name is cut so the whole fits a 255-byte name.
 (defn- part-of ^Path [^Path file]
   (let [bs (byte-array 8)]
     (.nextBytes (java.security.SecureRandom.) bs)
-    (.resolveSibling file (str "." (cut-utf8 (str (.getFileName file)) 232) "." (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
+    (.resolveSibling file (str "." (engine/cut-utf8 (str (.getFileName file)) 232) "." (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
 
 ;; Owner-only where the file system is POSIX; elsewhere (Windows) the mode is
 ;; left to the platform and exclusive creation still holds.
@@ -110,6 +144,9 @@
     (Files/createFile part attrs)))
 
 (defn- place [ctx ^Path part ^Path file opts]
+  (guard ctx "binary_path_refused" "The download cannot be moved into place" (place* ctx part file opts)))
+
+(defn- place* [ctx ^Path part ^Path file opts]
   (if (true? (get opts "overwrite"))
     (do (when (and (Files/exists file NOFOLLOW) (or (Files/isSymbolicLink file) (not (Files/isRegularFile file NOFOLLOW))))
           (raise ctx "binary_path_refused" "The destination became a link or a directory."))
@@ -133,15 +170,18 @@
 (defn sink [ctx file opts]
   (let [^Path file (if (instance? Path file) file (path-of (str file)))
         part (part-of file)
-        _ (create-part part)
-        ch (java.nio.channels.FileChannel/open part (into-array java.nio.file.OpenOption [StandardOpenOption/WRITE]))]
+        _ (guard ctx "binary_path_refused" "The partial file cannot be created" (create-part part))
+        ch (try (java.nio.channels.FileChannel/open part (into-array java.nio.file.OpenOption [StandardOpenOption/WRITE]))
+                (catch Throwable e
+                  (try (Files/deleteIfExists part) (catch Throwable _ nil))
+                  (failed ctx "binary_path_refused" "The partial file cannot be created" e)))]
     {:state ch
      :write (fn [^java.nio.channels.FileChannel ch ^bytes chunk]
-              (let [buf (java.nio.ByteBuffer/wrap chunk)] (while (.hasRemaining buf) (.write ch buf)))
+              (guard ctx "binary_path_refused" "The download cannot be written"
+                     (let [buf (java.nio.ByteBuffer/wrap chunk)] (while (.hasRemaining buf) (.write ch buf))))
               ch)
      :commit (fn [^java.nio.channels.FileChannel ch]
-               (.force ch true)
-               (.close ch)
+               (guard ctx "binary_path_refused" "The download cannot be written" (.force ch true) (.close ch))
                (place ctx part file opts))
      :abort (fn [^java.nio.channels.FileChannel ch]
               (try (.close ch) (catch Throwable _ nil))

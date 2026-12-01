@@ -1,7 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"reflect"
@@ -263,4 +266,171 @@ func ErrorName(err error) string {
 		return "Error"
 	}
 	return kind.Name()
+}
+
+// The transfer record a request carries: the fetch definition's mark, else
+// the call's own.
+func RequestTransfer(ctx *Context, fetchdef map[string]any) *Transfer {
+	if transfer, ok := fetchdef["transfer"].(*Transfer); ok && nil != transfer {
+		return transfer
+	}
+	if nil != ctx && nil != ctx.Transfer {
+		return ctx.Transfer
+	}
+	if nil != ctx && nil != ctx.Ctrl {
+		return ctx.Ctrl.Transfer
+	}
+	return nil
+}
+
+func answerStatus(res map[string]any) int64 {
+	return NumericOption(res["status"], 0, 0)
+}
+
+// Faults inside an answer's body, for a simulated network: the body fails
+// after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+// applies to the next `times` answers (default 1) to a file transfer that
+// have a 2xx status and a body of bytes or a stream; any other answer passes
+// untouched and leaves the count as it was.
+func BodyFaults(spec map[string]any, sleep func(ms int) error) func(*Context, any, map[string]any) any {
+	kinds := []string{"cut", "stall", "corrupt"}
+	left := map[string]int64{}
+	for _, kind := range kinds {
+		fault, _ := spec[kind].(map[string]any)
+		if nil == fault {
+			left[kind] = 0
+		} else {
+			left[kind] = NumericOption(fault["times"], 1, 0)
+		}
+	}
+	return func(ctx *Context, res any, fetchdef map[string]any) any {
+		answer, ok := res.(map[string]any)
+		if nil == spec || !ok || nil == RequestTransfer(ctx, fetchdef) {
+			return res
+		}
+		raw := answer["stream"]
+		if nil == raw {
+			raw = answer["body"]
+		}
+		var source io.Reader
+		switch body := raw.(type) {
+		case io.Reader:
+			source = body
+		case []byte:
+			source = bytes.NewReader(body)
+		}
+		status := answerStatus(answer)
+		if nil == source || status < 200 || 300 <= status {
+			return res
+		}
+		apply := map[string]map[string]any{}
+		for _, kind := range kinds {
+			if 0 < left[kind] {
+				left[kind]--
+				apply[kind], _ = spec[kind].(map[string]any)
+			}
+		}
+		if 0 == len(apply) {
+			return res
+		}
+		faulty := faultyBody(ctx, source, apply, sleep)
+		out := make(map[string]any, len(answer))
+		for k, v := range answer {
+			out[k] = v
+		}
+		out["body"] = faulty
+		if nil != answer["stream"] {
+			out["stream"] = faulty
+		}
+		return out
+	}
+}
+
+type faultReader struct {
+	ctx     *Context
+	source  io.Reader
+	cut     int64
+	stall   int64
+	corrupt int64
+	ms      int
+	sleep   func(ms int) error
+	stalled bool
+	ended   bool
+	at      int64
+	pending []byte
+}
+
+func faultMark(fault map[string]any, key string) int64 {
+	if nil == fault {
+		return -1
+	}
+	return NumericOption(fault[key], 0, 0)
+}
+
+func faultyBody(ctx *Context, source io.Reader, apply map[string]map[string]any,
+	sleep func(ms int) error) io.ReadCloser {
+	return &faultReader{
+		ctx:     ctx,
+		source:  source,
+		cut:     faultMark(apply["cut"], "after"),
+		stall:   faultMark(apply["stall"], "after"),
+		corrupt: faultMark(apply["corrupt"], "at"),
+		ms:      int(faultMark(apply["stall"], "ms")),
+		sleep:   sleep,
+	}
+}
+
+func (r *faultReader) cutError() error {
+	return r.ctx.MakeError("netsim_cut", fmt.Sprintf("Simulated connection cut after %d bytes", r.cut))
+}
+
+// Each chunk split at the marks, so a cut or a stall falls on its byte.
+func (r *faultReader) Read(p []byte) (int, error) {
+	for 0 == len(r.pending) {
+		if r.ended {
+			if 0 <= r.cut && r.cut <= r.at {
+				return 0, r.cutError()
+			}
+			return 0, io.EOF
+		}
+		buf := make([]byte, 65536)
+		n, err := r.source.Read(buf)
+		r.pending = buf[:n]
+		if io.EOF == err {
+			r.ended = true
+		} else if nil != err {
+			return 0, err
+		}
+	}
+	piece := r.pending
+	for _, mark := range []int64{r.cut, r.stall} {
+		if r.at < mark && mark < r.at+int64(len(piece)) {
+			piece = piece[:mark-r.at]
+		}
+	}
+	if 0 <= r.cut && r.cut <= r.at {
+		return 0, r.cutError()
+	}
+	if 0 <= r.stall && !r.stalled && r.stall <= r.at {
+		r.stalled = true
+		if 0 < r.ms {
+			if err := r.sleep(r.ms); nil != err {
+				return 0, err
+			}
+		}
+	}
+	n := copy(p, piece)
+	if r.at <= r.corrupt && r.corrupt < r.at+int64(n) {
+		p[r.corrupt-r.at] ^= 0xff
+	}
+	r.pending = r.pending[n:]
+	r.at += int64(n)
+	return n, nil
+}
+
+func (r *faultReader) Close() error {
+	if closer, ok := r.source.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }

@@ -1757,6 +1757,165 @@ func TestFeatureProxy(t *testing.T) {
 	})
 }
 
+// --- faults inside a body ------------------------------------------------------
+
+// A body in chunks, as a transport that streams gives it.
+type fhChunks struct{ parts [][]byte }
+
+func (c *fhChunks) Read(p []byte) (int, error) {
+	if 0 == len(c.parts) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.parts[0])
+	c.parts[0] = c.parts[0][n:]
+	if 0 == len(c.parts[0]) {
+		c.parts = c.parts[1:]
+	}
+	return n, nil
+}
+
+func fhBodyAnswer(status int, body bool) map[string]any {
+	out := map[string]any{"status": status, "statusText": "OK", "headers": map[string]any{}}
+	if body {
+		out["stream"] = &fhChunks{parts: [][]byte{[]byte("abcde"), []byte("fghij")}}
+	}
+	return out
+}
+
+func fhReadAnswer(res any) (string, error) {
+	got := []byte{}
+	stream, _ := res.(map[string]any)["stream"].(io.Reader)
+	if nil == stream {
+		stream, _ = res.(map[string]any)["body"].(io.Reader)
+	}
+	if nil == stream {
+		return "", nil
+	}
+	buf := make([]byte, 3)
+	for {
+		n, err := stream.Read(buf)
+		got = append(got, buf[:n]...)
+		if io.EOF == err {
+			return string(got), nil
+		}
+		if nil != err {
+			return string(got), err
+		}
+	}
+}
+
+// The wrappers that carry the faults: netsim's, and the one function the
+// test feature's net block wraps its transport with.
+func fhFaultWrappers(opts map[string]any, inner sdk.FetcherFunc) map[string]sdk.FetcherFunc {
+	ctx := &core.Context{Utility: &core.Utility{Fetcher: inner}}
+	nf := feat.NewNetsimFeature()
+	options := map[string]any{"active": true}
+	for k, v := range opts {
+		options[k] = v
+	}
+	nf.Init(ctx, options)
+	body, _ := opts["body"].(map[string]any)
+	faults := core.BodyFaults(body, func(ms int) error {
+		if fn, ok := opts["sleep"].(func(int)); ok {
+			fn(ms)
+		}
+		return nil
+	})
+	return map[string]sdk.FetcherFunc{
+		"netsim": ctx.Utility.Fetcher,
+		"test": func(c *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+			res, err := inner(c, url, fetchdef)
+			return faults(c, res, fetchdef), err
+		},
+	}
+}
+
+func TestFeatureBodyFaults(t *testing.T) {
+	moving := map[string]any{"transfer": &core.Transfer{Direction: "read"}}
+	ok := func(c *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+		return fhBodyAnswer(200, true), nil
+	}
+	ectx := &core.Context{}
+	for _, via := range []string{"netsim", "test"} {
+		t.Run(via+": a cut ends the body with an error after N bytes, K times", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"cut": map[string]any{"after": 4, "times": 1}}}, ok)[via]
+			first, _ := f(ectx, "u", moving)
+			if 200 != first.(map[string]any)["status"] {
+				t.Fatalf("status %v", first.(map[string]any)["status"])
+			}
+			got, err := fhReadAnswer(first)
+			if "abcd" != got || "netsim_cut" != fhErrCode(err) {
+				t.Fatalf("got %q, %v", got, err)
+			}
+			second, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(second); "abcdefghij" != got || nil != err {
+				t.Fatalf("second: %q, %v", got, err)
+			}
+		})
+		t.Run(via+": corrupt flips the byte at an offset", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"corrupt": map[string]any{"at": 6, "times": 2}}}, ok)[via]
+			flipped := "abcdef" + string([]byte{'g' ^ 0xff}) + "hij"
+			for i := 0; i < 3; i++ {
+				res, _ := f(ectx, "u", moving)
+				got, err := fhReadAnswer(res)
+				want := flipped
+				if 2 == i {
+					want = "abcdefghij"
+				}
+				if want != got || nil != err {
+					t.Fatalf("answer %d: %q, %v", i, got, err)
+				}
+			}
+		})
+		t.Run(via+": a stall waits through the injected sleep", func(t *testing.T) {
+			slept := []int{}
+			f := fhFaultWrappers(map[string]any{
+				"sleep": func(ms int) { slept = append(slept, ms) },
+				"body":  map[string]any{"stall": map[string]any{"after": 3, "ms": 250}}}, ok)[via]
+			res, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(res); "abcdefghij" != got || nil != err {
+				t.Fatalf("got %q, %v", got, err)
+			}
+			if !reflect.DeepEqual([]int{250}, slept) {
+				t.Fatalf("slept %v", slept)
+			}
+		})
+		t.Run(via+": a failed answer, one with no body, and a record request are untouched", func(t *testing.T) {
+			for _, c := range []struct {
+				status   int
+				body     bool
+				fetchdef map[string]any
+				want     string
+			}{{404, true, moving, "abcdefghij"}, {200, false, moving, ""}, {200, true, map[string]any{}, "abcdefghij"}} {
+				st, bd := c.status, c.body
+				f := fhFaultWrappers(map[string]any{"body": map[string]any{
+					"cut": map[string]any{"after": 1}}}, func(*sdk.Context, string, map[string]any) (any, error) {
+					return fhBodyAnswer(st, bd), nil
+				})[via]
+				res, _ := f(ectx, "u", c.fetchdef)
+				if got, err := fhReadAnswer(res); c.want != got || nil != err {
+					t.Fatalf("%d %v: %q, %v", c.status, c.body, got, err)
+				}
+				// The count is left as it was: the next transfer takes the fault.
+				res, _ = f(ectx, "u", moving)
+				if _, err := fhReadAnswer(res); c.body && 200 == c.status && "netsim_cut" != fhErrCode(err) {
+					t.Fatalf("the fault was spent on an answer it does not touch: %v", err)
+				}
+			}
+		})
+		t.Run(via+": a negative times counts as one", func(t *testing.T) {
+			f := fhFaultWrappers(map[string]any{"body": map[string]any{
+				"cut": map[string]any{"after": 2, "times": -1}}}, ok)[via]
+			res, _ := f(ectx, "u", moving)
+			if got, err := fhReadAnswer(res); "ab" != got || "netsim_cut" != fhErrCode(err) {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+}
+
 // --- composition ----------------------------------------------------------------
 
 func TestFeatureComposition(t *testing.T) {

@@ -105,6 +105,7 @@ defmodule ProjectName.Feature.Binary do
 
     if S.ismap(transfer) and S.getprop(transfer, "owner") == "binary" and
          S.getprop(transfer, "direction") == "write" do
+      sent(transfer)
       result = S.getprop(ctx, "result")
       status = S.getprop(result, "status")
       etag = BinaryFeature.header(S.getprop(result, "headers"), "etag")
@@ -115,6 +116,14 @@ defmodule ProjectName.Feature.Binary do
     end
 
     nil
+  end
+
+  # A body from memory moved whole in one attempt.
+  defp sent(t) do
+    if S.getprop(t, "attempt") == 0 do
+      S.setprop(t, "attempt", 1)
+      S.setprop(t, "count", S.getprop(t, "total") || 0)
+    end
   end
 
   defp moves(ctx) do
@@ -214,6 +223,7 @@ defmodule ProjectName.Feature.Binary do
     end
 
     t = transfer(c, opts, ctrl)
+    if mode == "defer", do: S.setprop(t, "streamed", true)
     if range != nil, do: S.setprop(t, "range", range)
     S.setprop(t, "acceptWhole", opts["acceptWhole"] == true)
 
@@ -226,9 +236,10 @@ defmodule ProjectName.Feature.Binary do
     t
   end
 
+  # The record is written before the last report, which then sees it.
   defp finish(f, c, t) do
-    S.getprop(t, "tick").(true)
     record(f, c, t)
+    S.getprop(t, "tick").(true)
   end
 
   # A slot's last info is kept on the entity, so it lives exactly as long as
@@ -257,8 +268,16 @@ defmodule ProjectName.Feature.Binary do
     p = plugin(f, c, "stream", "stream()")
     t = read(f, c, opts, ctrl, nil, "defer")
     record(f, c, t)
-    p.readable.(S.getprop(t, "chunks"), t)
+    p.readable.(S.getprop(t, "chunks"), t, fn err -> prefixed(c, err) end)
   end
+
+  # A failure while the caller reads a stream, given the SDK's prefix once.
+  defp prefixed(c, %ProjectName.Error{} = err) do
+    prefix = "ProjectNameSDK: " <> c.op <> ": "
+    if String.starts_with?(to_string(err.msg), "ProjectNameSDK: "), do: err, else: %{err | msg: prefix <> to_string(err.msg)}
+  end
+
+  defp prefixed(_c, err), do: err
 
   defp pipe(f, c, sink, opts, ctrl) do
     p = plugin(f, c, "stream", "pipe()")
@@ -281,14 +300,31 @@ defmodule ProjectName.Feature.Binary do
     into = p.directory.(entctx(c), dir)
 
     read(f, c, opts, ctrl, fn ctx, t ->
-      name = S.getprop(t, "info")["name"] || BinaryFeature.safe_name(opts["name"])
+      given = S.getprop(t, "info")["name"]
+      name = given || BinaryFeature.safe_name(opts["name"])
 
       if name == nil do
         raise Context.make_error(ctx, "binary_path_refused", "The server gave no usable file name, " <>
           "and save_into() was given none in its name option.")
       end
 
-      p.sink.(ctx, p.target.(ctx, p.inside.(ctx, into, name), opts), opts)
+      # A name the server gives never replaces a file.
+      opts = if given != nil, do: Map.put(opts, "overwrite", false), else: opts
+
+      file =
+        try do
+          p.target.(ctx, p.inside.(ctx, into, name), opts)
+        rescue
+          e in ProjectName.Error ->
+            if given != nil and e.code == "binary_exists" do
+              reraise Context.make_error(ctx, "binary_exists", "The server named the file \"" <> name <>
+                "\", and a file of that name exists: a name the server gives never replaces a file."), __STACKTRACE__
+            else
+              reraise e, __STACKTRACE__
+            end
+        end
+
+      p.sink.(ctx, file, opts)
     end, "sink")
 
     c.entity
@@ -309,12 +345,7 @@ defmodule ProjectName.Feature.Binary do
     reqdata = S.clone(c.select)
     S.setprop(reqdata, "$body", source)
     BinaryHandle.run(c, reqdata, ctrl, t)
-
-    if S.getprop(t, "attempt") == 0 do
-      S.setprop(t, "attempt", 1)
-      S.setprop(t, "count", S.getprop(t, "total") || 0)
-    end
-
+    sent(t)
     finish(f, c, t)
     c.entity
   end

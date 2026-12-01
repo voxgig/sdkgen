@@ -809,15 +809,19 @@ defmodule ProjectName.TransferLimitsTest do
     assert System.monotonic_time(:millisecond) - started < 5000
   end
 
+  # The limit is several times the trickle's gap and shorter than the whole
+  # body takes: it is no deadline on the exchange.
   test "a download that trickles within its idle limit arrives whole", %{base: base} do
-    {res, nil} = get(base, "/trickle", %{"idle" => 80})
+    {res, nil} = get(base, "/trickle", %{"idle" => 600})
     assert IO.iodata_to_binary(Enum.to_list(S.getprop(res, "stream"))) == "xxxxxxxx"
   end
 
+  # The reader holds off longer than the limit, then waits on the network
+  # for a fraction of it: a clock that ran while the reader held off fires.
   test "a reader slower than the idle limit is not an idle network", %{base: base} do
-    {res, nil} = get(base, "/trickle", %{"idle" => 80})
-    got = Enum.map(S.getprop(res, "stream"), fn chunk -> Process.sleep(150); chunk end)
-    assert IO.iodata_to_binary(got) == "xxxxxxxx"
+    {res, nil} = get(base, "/late", %{"idle" => 500})
+    got = Enum.map(S.getprop(res, "stream"), fn chunk -> Process.sleep(550); chunk end)
+    assert IO.iodata_to_binary(got) == "xx"
   end
 
   test "a record request is not held to a transfer's limits", %{base: base} do
@@ -896,10 +900,18 @@ defmodule ProjectName.TransferLimitsTest do
         :gen_tcp.send(sock, ok <> "Content-Length: 8\r\nConnection: close\r\n\r\n")
 
         for _ <- 1..8 do
-          Process.sleep(25)
+          Process.sleep(80)
           :gen_tcp.send(sock, "x")
         end
 
+        :gen_tcp.close(sock)
+
+      "/late" ->
+        :gen_tcp.send(sock, ok <> "Content-Length: 2\r\nConnection: close\r\n\r\n")
+        Process.sleep(100)
+        :gen_tcp.send(sock, "x")
+        Process.sleep(600)
+        :gen_tcp.send(sock, "x")
         :gen_tcp.close(sock)
     end
   end
@@ -913,5 +925,122 @@ defmodule ProjectName.TransferLimitsTest do
         _ -> {:ok, acc}
       end
     end
+  end
+end
+
+# A slot's bytes() with the binary feature off: the core read holds the
+# type, identity and length rules by the functions the feature uses.
+defmodule ProjectName.CodecCoreReadTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.BinaryHandle
+
+  @slot (fn ->
+           alias ProjectName.Helpers, as: H
+           ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
+
+           Enum.find_value(Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)), fn {ename, ent} ->
+             Enum.find_value(ents.(S.getpath(ent, "op.load.points")), fn {_, p} ->
+               rs = S.getprop(p, "response")
+
+               if S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true do
+                 parts = Enum.map(ents.(S.getprop(p, "parts")), &to_string(elem(&1, 1)))
+
+                 %{entity: ename, action: S.getprop(S.getprop(p, "select"), "$action"), media: S.getprop(rs, "media"),
+                   params: for(x <- parts, m = Regex.run(~r/^\{(.+)\}$/, x), m != nil, do: Enum.at(m, 1))}
+               end
+             end)
+           end)
+         end).()
+
+  @cases ["an answer whose coding is identity, listed twice, is read; identity is asked for",
+          "a coded answer is refused", "an answer of another type is refused",
+          "a body short of its declared length is truncated", "a read that fails is truncated, its cause unseen"]
+
+  if @slot == nil do
+    @moduletag skip: "this SDK declares no binary slot"
+  end
+
+  setup_all do
+    {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0} end)
+
+    on_exit(fn ->
+      %{ran: ran, passed: passed} = Agent.get(tally, & &1)
+      IO.puts("codec: core read ran #{ran} case(s), #{ran - passed} failed")
+      Agent.stop(tally)
+    end)
+
+    %{tally: tally}
+  end
+
+  for name <- @cases do
+    test name, %{tally: tally} do
+      Agent.update(tally, &%{&1 | ran: &1.ran + 1})
+      run(unquote(name))
+      Agent.update(tally, &%{&1 | passed: &1.passed + 1})
+    end
+  end
+
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+
+  # The bytes() of a client with no binary feature, over a scripted fetch;
+  # {result or error, the request's headers}.
+  defp read(headers, body) do
+    {:ok, seen} = Agent.start_link(fn -> nil end)
+
+    fetch = fn _url, fd ->
+      Agent.update(seen, fn _ -> S.getprop(fd, "headers") end)
+      {S.jm(["status", 200, "statusText", "OK", "headers", jmap(headers), "json", fn -> nil end, "stream", body]), nil}
+    end
+
+    sdk = ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", fetch}])}]))
+    ent = apply(ProjectName, String.to_atom(@slot.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    ids = jmap(Enum.map(@slot.params, &{&1, "p1"}))
+    mod.data_set(ent, ids)
+    mod.match_set(ent, jmap(Enum.map(@slot.params, &{&1, "p1"})))
+    h = if @slot.action == nil, do: mod.binary(ent), else: mod.binary(ent, @slot.action)
+
+    out =
+      try do
+        BinaryHandle.bytes(h)
+      rescue
+        e in ProjectName.Error -> e
+      end
+
+    {out, Agent.get(seen, & &1)}
+  end
+
+  defp typed(extra), do: [{"content-type", @slot.media} | extra]
+
+  defp run("an answer whose coding is identity, listed twice, is read; identity is asked for") do
+    {got, sent} = read(typed([{"content-encoding", "identity, IDENTITY"}]), ["FILE"])
+    assert got == "FILE"
+    assert S.getprop(sent, "accept-encoding") == "identity"
+  end
+
+  defp run("a coded answer is refused") do
+    {err, _} = read(typed([{"content-encoding", "gzip"}]), [:zlib.gzip("FILE")])
+    assert err.code == "binary_type_unexpected"
+    assert err.msg =~ "content-encoding gzip"
+  end
+
+  defp run("an answer of another type is refused") do
+    {err, _} = read([{"content-type", "text/html"}], ["<html>"])
+    assert err.code == "binary_type_unexpected"
+  end
+
+  defp run("a body short of its declared length is truncated") do
+    {err, _} = read(typed([{"content-length", "200"}]), [:binary.copy("x", 100)])
+    assert err.code == "binary_truncated"
+    assert err.msg =~ "100 of the 200 bytes"
+  end
+
+  defp run("a read that fails is truncated, its cause unseen") do
+    body = fn acc, fun -> Enumerable.reduce(Stream.map([1, 2], fn 1 -> :binary.copy("x", 40); 2 -> raise "socket gone at /local/y" end), acc, fun) end
+    {err, _} = read(typed([{"content-length", "100"}]), body)
+    assert err.code == "binary_truncated"
+    refute (err.msg <> inspect(err)) =~ "/local/y"
   end
 end

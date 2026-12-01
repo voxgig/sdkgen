@@ -473,3 +473,116 @@ def transfer_moved(ctx):
         moved = size if isinstance(size, int) else \
             len(body) if isinstance(body, (bytes, bytearray, str)) else 0
     return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "bytes": moved}
+
+
+# Faults inside an answer's body, for a simulated network: the body fails
+# after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+# applies to the next `times` answers (default 1) to a file transfer that
+# have a 2xx status and a body of bytes or a stream; any other answer passes
+# untouched and leaves the count as it was.
+def body_faults(spec, sleep):
+    kinds = ("cut", "stall", "corrupt")
+    left = {}
+    for kind in kinds:
+        fault = spec.get(kind) if isinstance(spec, dict) else None
+        left[kind] = numeric_option(fault.get("times"), 1) if isinstance(fault, dict) else 0
+
+    def apply(ctx, res, fetchdef=None):
+        if not isinstance(spec, dict) or not isinstance(res, dict) or \
+                transfer_of(ctx, fetchdef) is None:
+            return res
+        raw = res.get("stream")
+        if raw is None:
+            raw = res.get("body")
+        bodied = isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None))
+        status = res.get("status")
+        if not bodied or isinstance(status, bool) or not isinstance(status, int) or \
+                not (200 <= status < 300):
+            return res
+        applied = {}
+        for kind in kinds:
+            if 0 < left[kind]:
+                left[kind] -= 1
+                applied[kind] = spec[kind]
+        if not applied:
+            return res
+        body = _FaultyBody(ctx, raw, applied, sleep)
+        out = dict(res)
+        out["body"] = body
+        if res.get("stream") is not None:
+            out["stream"] = body
+        return out
+
+    return apply
+
+
+def _fault_mark(fault, key):
+    return None if not isinstance(fault, dict) else numeric_option(fault.get(key), 0)
+
+
+class _FaultyBody:
+    def __init__(self, ctx, raw, applied, sleep):
+        self._ctx = ctx
+        self._raw = raw
+        self._cut = _fault_mark(applied.get("cut"), "after")
+        self._stall = _fault_mark(applied.get("stall"), "after")
+        self._corrupt = _fault_mark(applied.get("corrupt"), "at")
+        self._ms = _fault_mark(applied.get("stall"), "ms") or 0
+        self._sleep = sleep
+        self._stalled = False
+        self._ended = False
+        self._at = 0
+        self._pending = b""
+
+    def _cut_error(self):
+        return self._ctx.make_error("netsim_cut",
+            "Simulated connection cut after " + str(self._cut) + " bytes")
+
+    def _next(self):
+        if isinstance(self._raw, (bytes, bytearray)):
+            self._ended = True
+            return bytes(self._raw)
+        chunk = self._raw.read(65536)
+        if not chunk:
+            self._ended = True
+            return b""
+        return chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+
+    # Each chunk split at the marks, so a cut or a stall falls on its byte.
+    def read(self, size=-1):
+        while not self._pending:
+            if self._ended:
+                if self._cut is not None and self._cut <= self._at:
+                    raise self._cut_error()
+                return b""
+            self._pending = self._next()
+        piece = self._pending
+        for mark in (self._cut, self._stall):
+            if mark is not None and self._at < mark < self._at + len(piece):
+                piece = piece[:mark - self._at]
+        if self._cut is not None and self._cut <= self._at:
+            raise self._cut_error()
+        if self._stall is not None and not self._stalled and self._stall <= self._at:
+            self._stalled = True
+            self._sleep(self._ms)
+        if 0 <= size < len(piece):
+            piece = piece[:size]
+        if self._corrupt is not None and self._at <= self._corrupt < self._at + len(piece):
+            flipped = bytearray(piece)
+            flipped[self._corrupt - self._at] ^= 0xFF
+            piece = bytes(flipped)
+        self._pending = self._pending[len(piece):]
+        self._at += len(piece)
+        return piece
+
+    def __iter__(self):
+        while True:
+            chunk = self.read(65536)
+            if not chunk:
+                return
+            yield chunk
+
+    def close(self):
+        close = getattr(self._raw, "close", None)
+        if callable(close):
+            close()

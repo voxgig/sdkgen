@@ -116,7 +116,7 @@ defmodule ProjectName.BinaryFeatureTest do
                    else: ["Binary.path names the fs plugin"]) ++
                  if("stream" in @plugins,
                    do: ["put streams a source once, and refuses it spent", "a stream reaches the transport as a write, with no reopen",
-                     "a source that breaks mid-send fails the put with its own error", "a stream moves past maxBuffer"],
+                     "a source that breaks mid-send fails the put, naming its class", "a stream moves past maxBuffer"],
                    else: ["Binary.stream names the stream plugin"])
 
   @cases (for s <- @found.read, c <- @read_cases, do: {:read, c, s}) ++
@@ -136,10 +136,13 @@ defmodule ProjectName.BinaryFeatureTest do
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listen)
     spawn(fn -> accept(listen, net) end)
+    root = Path.join(System.tmp_dir!(), "binary-test-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    :persistent_term.put({__MODULE__, :root}, root)
 
     on_exit(fn ->
       %{ran: ran, passed: passed} = Agent.get(net, & &1)
       IO.puts("binary: ran #{ran} case(s), #{ran - passed} failed")
+      File.rm_rf(root)
       :gen_tcp.close(listen)
       Agent.stop(net)
     end)
@@ -209,8 +212,9 @@ defmodule ProjectName.BinaryFeatureTest do
     alg <> "=:" <> Base.encode64(:crypto.hash(if(alg == "sha-256", do: :sha256, else: :sha512), body)) <> ":"
   end
 
+  # A directory under the block's own, removed when the block ends.
   defp tmpdir do
-    dir = Path.join(System.tmp_dir!(), "binary-test-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    dir = Path.join(:persistent_term.get({__MODULE__, :root}), Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
     File.mkdir_p!(dir)
     dir
   end
@@ -457,8 +461,10 @@ defmodule ProjectName.BinaryFeatureTest do
       assert byte_size(name) == 255
       BinaryHandle.save(h, Path.join(dir, name))
       assert File.read!(Path.join(dir, name)) == file(slot.url)
-      # Listed by count: a runtime whose file names are latin1 lists the name re-encoded.
+      # Listed by count: a runtime whose file names are latin1 lists the name
+      # re-encoded, and could not remove it by that name.
       assert length(File.ls!(dir)) == 1
+      File.rm!(Path.join(dir, name))
     end
   end
 
@@ -651,7 +657,7 @@ defmodule ProjectName.BinaryFeatureTest do
     assert Agent.get(seen, & &1) == content
   end
 
-  defp write("a source that breaks mid-send fails the put with its own error", slot, _net, base, _content) do
+  defp write("a source that breaks mid-send fails the put, naming its class", slot, _net, base, _content) do
     sdk = client(base, [{"idle", 5000}, {"connect", 5000}])
     {_, _, h} = handle(sdk, slot)
 
@@ -662,7 +668,9 @@ defmodule ProjectName.BinaryFeatureTest do
       end)
 
     err = refused(fn -> BinaryHandle.put(h, Binary.stream(sdk, broken)) end)
-    assert err.msg =~ "the source broke mid-send", err.msg
+    assert err.code == "binary_source_refused", err.msg
+    assert err.msg =~ "(RuntimeError)", err.msg
+    refute err.msg =~ "the source broke mid-send", err.msg
   end
 
   defp write("a stream moves past maxBuffer", slot, net, base, _content) do
@@ -1005,9 +1013,13 @@ defmodule ProjectName.BinaryStoreTest do
     dir = Path.join(System.tmp_dir!(), "binary-store-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
     File.mkdir_p!(dir)
     path = Path.join(dir, "seed.bin")
-    assert BinaryHandle.save(h, path) == ent
-    assert File.read!(path) == seed(slot)
-    File.rm_rf!(dir)
+
+    try do
+      assert BinaryHandle.save(h, path) == ent
+      assert File.read!(path) == seed(slot)
+    after
+      File.rm_rf!(dir)
+    end
   end
 
   defp run("put is conditional, and read back", slot) do
@@ -1067,6 +1079,1217 @@ defmodule ProjectName.BinaryStoreTest do
       flunk("expected a refusal")
     rescue
       e in ProjectName.Error -> e
+    end
+  end
+end
+
+# The slots the hardening and transport blocks drive, read as they compile.
+defmodule ProjectName.BinaryTestSlots do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.Helpers, as: H
+
+  def found do
+    ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
+    sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
+    bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
+
+    all =
+      for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+          {opname, op} <- sorted.(S.getprop(ent, "op")),
+          {_, point} <- ents.(S.getprop(op, "points")) do
+        action = S.getprop(S.getprop(point, "select"), "$action")
+        rb = S.getprop(point, "body")
+        file = Enum.find(Enum.map(ents.(S.getprop(rb, "fields")), &elem(&1, 1)), &(S.getprop(&1, "binary") == true))
+        parts = Enum.map(ents.(S.getprop(point, "parts")), &to_string(elem(&1, 1)))
+
+        %{
+          entity: ename,
+          op: opname,
+          slot: action || "",
+          action: action,
+          params: for(p <- parts, m = Regex.run(~r/^\{(.+)\}$/, p), m != nil, do: Enum.at(m, 1)),
+          read: opname == "load" and bin?.(S.getprop(point, "response")),
+          write: opname in ["update", "patch", "create"] and bin?.(rb),
+          multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
+          field: if(file, do: S.getprop(file, "name")),
+          fieldmedia: if(file, do: S.getprop(file, "media")),
+          media: S.getprop(S.getprop(point, "response"), "media"),
+          bodymedia: S.getprop(rb, "media")
+        }
+      end
+
+    plugins =
+      if function_exported?(ProjectName.Config, :feature_plugins, 1),
+        do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
+        else: []
+
+    featured = fn name ->
+      try do
+        function_exported?(ProjectName.Config, :make_feature, 1) and ProjectName.Config.make_feature(name) != nil
+      rescue
+        _ -> false
+      end
+    end
+
+    %{
+      read: Enum.find(all, & &1.read),
+      write: Enum.find(all, & &1.write),
+      multipart: Enum.find(all, & &1.multipart),
+      plugins: plugins,
+      metrics: featured.("metrics") and featured.("audit")
+    }
+  end
+end
+
+# What the two security reviews found, at the streamed tier: each case a
+# rule a server, the caller's own code or the local filesystem must not
+# break. Every case scripts system.fetch unless it says otherwise.
+defmodule ProjectName.BinaryHardeningTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, BinaryHandle}
+
+  @found ProjectName.BinaryTestSlots.found()
+  @plugins @found.plugins
+  @r @found.read
+  @w @found.write
+  @m @found.multipart
+  @file_ "FILE-" <> String.duplicate("x", 995)
+
+  @cases (if(@r != nil,
+            do: [
+              "H1: a 204, a 300 and a redirect past the hop limit are their status errors",
+              "H2: a Content-Range other than the range asked, or unparsable, is refused",
+              "H3: a Content-Length not all digits is undeclared; one that does not fit is too large",
+              "H4: a body that ends before its declared length is binary_truncated, its cause unseen",
+              "H5: a numeric option out of range takes its default; a range past 2^53 is invalid",
+              "H6: a digest that does not parse fails closed; of two, the last counts",
+              "H7: an error answer to a file point is read to 64 KiB, the rest let go",
+              "H13: the explain record never holds the transfer record",
+              "H16: a refused or abandoned download releases its body",
+              "H17: the feature keeps nothing per transfer; a slot's info lives on its entity",
+              "H20: a supplied fetch is asked not to follow, and its own redirect is refused",
+              "H22: a progress callback that raises, throws or exits never changes a read",
+              "H29: a coded answer is never digest-verified; identity listed twice is identity",
+              "A11: a slot name is a name, never a key that changes a table; nor is a digest name",
+              "A11: an unread body is released"
+            ] ++
+              if("stream" in @plugins,
+                do: ["H19: a slow reader holds the download back", "H42: a stream() that was never read is let go by cancel()"] ++
+                  if("digest" in @plugins, do: ["A6: a stream() that fails while it is read is the SDK's error, with its prefix"], else: []) ++
+                  if(@found.metrics, do: ["A6: a stream() is recorded as handed over, with no byte count"], else: []),
+                else: []) ++
+              if("fs" in @plugins,
+                do: [
+                  "H1: a 304 to a conditional save leaves the file and creates nothing",
+                  "H8 H9: a missing directory and a long name are refused before any request, naming no path",
+                  "H9: a special file is never a destination, nor a source",
+                  "H10: a server name of 250 bytes saves whole; of 300, cut at a character",
+                  "H11: dotfiles, controls and bidi controls never reach a saved name",
+                  "A11: format characters never reach a saved name; the header is read parameter by parameter",
+                  "H12: a progress callback that throws is ignored; a body that breaks leaves no partial",
+                  "H12: the partial is owner-only from its creation",
+                  "H14: a cancel from another process interrupts a stalled save, and leaves nothing",
+                  "H22: a progress callback that raises never changes a save, nor makes it ask again",
+                  "H27: a name the server gives never replaces a file, whatever overwrite says"
+                ],
+                else: []),
+            else: []) ++
+            if(@w != nil,
+              do: ["H22 B10: a progress callback that raises never changes a put; info() has the bytes sent"] ++
+                if("fs" in @plugins,
+                  do: ["H8: a path source removed after it was made fails naming no path",
+                    "H37: a path source replaced by a FIFO or another file is refused, without blocking"],
+                  else: []) ++
+                if("stream" in @plugins,
+                  do: ["a stream source declaring more bytes than it yields, or fewer, is refused",
+                    "H8: a stream source that fails mid-send is named by its class, never quoted",
+                    "H15: an upload answered early releases its stream source",
+                    "H19: a slow transport holds the upload back"],
+                  else: []),
+              else: []) ++
+            if(@m != nil, do: ["H21: a multipart create answered 302 is refused; a 303 is followed"], else: []))
+
+  if @found.read == nil and @found.write == nil and @found.multipart == nil do
+    @moduletag skip: "this SDK declares no binary slot"
+  end
+
+  setup_all do
+    {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0, dirs: []} end)
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    spawn(fn -> accept(listen) end)
+
+    on_exit(fn ->
+      %{ran: ran, passed: passed, dirs: dirs} = Agent.get(tally, & &1)
+      IO.puts("binary: hardening ran #{ran} case(s), #{ran - passed} failed")
+      Enum.each(dirs, &File.rm_rf/1)
+      :gen_tcp.close(listen)
+      Agent.stop(tally)
+    end)
+
+    %{tally: tally, base: "http://127.0.0.1:#{port}"}
+  end
+
+  test "this SDK has a slot to harden" do
+    assert @cases != [], "no binary slot was found"
+  end
+
+  for name <- @cases do
+    @tag timeout: 60_000
+    test name, %{tally: tally, base: base} do
+      Agent.update(tally, &%{&1 | ran: &1.ran + 1})
+      Process.put(:tally, tally)
+      run(unquote(name), base)
+      Agent.update(tally, &%{&1 | passed: &1.passed + 1})
+    end
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp has(p), do: p in @plugins
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+
+  # A system.fetch that answers each request from a script, and counts them.
+  defp scripted(reply) do
+    {:ok, calls} = Agent.start_link(fn -> [] end)
+
+    fetch = fn url, fetchdef ->
+      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: fetchdef}]} end)
+      {reply.(url, fetchdef, n), nil}
+    end
+
+    {fetch, calls}
+  end
+
+  defp calls(agent), do: Agent.get(agent, & &1)
+
+  # A lazy body as a reducing function: a Stream struct inside a node would
+  # be read as a map.
+  defp lazy(enum), do: fn acc, fun -> Enumerable.reduce(enum, acc, fun) end
+
+  defp answer(status, headers, body \\ nil, extra \\ []) do
+    hs = jmap(Enum.map(headers, fn {k, v} -> {k, v} end))
+    base = ["status", status, "statusText", "X", "headers", hs, "json", fn -> nil end]
+
+    body =
+      cond do
+        body == nil -> []
+        is_binary(body) -> ["stream", [body]]
+        true -> ["stream", body]
+      end
+
+    S.jm(base ++ body ++ Enum.flat_map(extra, fn {k, v} -> [k, v] end))
+  end
+
+  defp json(status, text) do
+    S.jm(["status", status, "statusText", "X", "headers", jmap([{"content-type", "application/json"}]),
+      "json", fn -> ProjectName.Json.parse(text) end, "body", text])
+  end
+
+  defp typed(extra \\ []), do: [{"content-type", @r.media} | extra]
+
+  defp client(base, opts \\ [], sdkopts \\ []) do
+    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+  end
+
+  defp via(fetch, opts \\ [], sdkopts \\ []), do: client("http://api.test", opts, [{"system", jmap([{"fetch", fetch}])} | sdkopts])
+
+  defp handle(sdk, slot, name \\ nil) do
+    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    ids = jmap(Enum.map(slot.params, &{&1, "p1"}))
+    mod.data_set(ent, ids)
+    mod.match_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
+    name = name || slot.slot
+    {ent, mod, if(name == "", do: mod.binary(ent), else: mod.binary(ent, name))}
+  end
+
+  defp h(sdk, slot \\ @r), do: elem(handle(sdk, slot), 2)
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
+    end
+  end
+
+  defp sha(alg, body) do
+    alg <> "=:" <> Base.encode64(:crypto.hash(if(alg == "sha-256", do: :sha256, else: :sha512), body)) <> ":"
+  end
+
+  # A directory removed when the block ends, whatever happens.
+  defp tmpdir do
+    dir = Path.join(System.tmp_dir!(), "binary-test-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(dir)
+    Agent.update(Process.get(:tally), &%{&1 | dirs: [dir | &1.dirs]})
+    dir
+  end
+
+  defp partials(dir), do: Enum.filter(File.ls!(dir), &(String.ends_with?(&1, ".part") or String.ends_with?(&1, ".tmp")))
+
+  # A body that counts its pulls and records its release.
+  defp counted(chunks, size) do
+    {:ok, seen} = Agent.start_link(fn -> %{pulls: 0, released: false} end)
+
+    stream =
+      Stream.resource(
+        fn -> 0 end,
+        fn n ->
+          Agent.update(seen, &%{&1 | pulls: &1.pulls + 1})
+          if n >= chunks, do: {:halt, n}, else: {[:binary.copy(<<rem(n, 256)>>, size)], n + 1}
+        end,
+        fn _ -> Agent.update(seen, &%{&1 | released: true}) end
+      )
+
+    {stream, seen}
+  end
+
+  defp flag do
+    {:ok, f} = Agent.start_link(fn -> false end)
+    {f, fn -> Agent.update(f, fn _ -> true end) end}
+  end
+
+  defp up?(f), do: Agent.get(f, & &1)
+
+  defp ok_json(_url, def, _n) do
+    body = S.getprop(def, "body")
+    if body != nil and not is_binary(body), do: Enum.to_list(body)
+    json(200, ~s({"id":"p1"}))
+  end
+
+  defp unix?, do: match?({:unix, _}, :os.type())
+
+  # ---- read cases -----------------------------------------------------------
+
+  defp run("H1: a 204, a 300 and a redirect past the hop limit are their status errors", _base) do
+    for {status, body} <- [{204, nil}, {300, "CHOICES"}] do
+      {f, _} = scripted(fn _, _, _ -> answer(status, typed(), body) end)
+      err = refused(fn -> BinaryHandle.bytes(h(via(f))) end)
+      assert err.code == "request_status", inspect(err)
+      assert ProjectName.Error.status(err) == status
+    end
+
+    {f, c} = scripted(fn url, _, _ -> answer(302, typed([{"location", url}]), "NOT-THE-FILE") end)
+    err = refused(fn -> BinaryHandle.bytes(h(via(f))) end)
+    assert err.code == "request_status"
+    assert ProjectName.Error.status(err) == 302
+    assert length(calls(c)) == 6
+  end
+
+  defp run("H2: a Content-Range other than the range asked, or unparsable, is refused", _base) do
+    table = [
+      {[last: 10], "bytes 0-9/*"},
+      {[start: 0, length: 10], "bytes 0-9/5"},
+      {[start: 5, length: 3], "bytes 7-5/*"},
+      {[start: 0, length: 10], "bytes 0-9/99999999999999999999"},
+      {[start: 0, length: 10], "bytes +0-9/10"},
+      {[start: 0, length: 10], "bytes 0x0-9/10"},
+      {[start: 0, length: 10], "Bytes 0-9/10"},
+      {[start: 0, length: 10], "bytes  0-9/10"}
+    ]
+
+    for {range, header} <- table do
+      {f, _} = scripted(fn _, _, _ -> answer(206, typed([{"content-range", header}, {"content-length", "10"}]), binary_part(@file_, 0, 10)) end)
+      assert refused(fn -> BinaryHandle.bytes(h(via(f)), range: range) end).code == "binary_truncated", header
+    end
+
+    {f, _} = scripted(fn _, _, _ -> answer(206, typed([{"content-range", "bytes 0-9/1000"}, {"content-length", "10"}]), binary_part(@file_, 0, 10)) end)
+    assert BinaryHandle.bytes(h(via(f)), range: [start: 0, length: 10]) == binary_part(@file_, 0, 10)
+  end
+
+  defp run("H3: a Content-Length not all digits is undeclared; one that does not fit is too large", _base) do
+    {hex, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "0x10"}]), @file_) end)
+    assert BinaryHandle.bytes(h(via(hex))) == @file_
+    {big, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "99999999999999999999"}]), @file_) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(big))) end).code == "binary_too_large"
+
+    # Outside memory no maxBuffer stands in for the rule.
+    if has("stream") do
+      {far, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "99999999999999999999"}]), @file_) end)
+      assert refused(fn -> Enum.to_list(BinaryHandle.stream(h(via(far)))) end).code == "binary_too_large"
+    end
+  end
+
+  defp run("H4: a body that ends before its declared length is binary_truncated, its cause unseen", _base) do
+    body = lazy(Stream.map([1, 2], fn
+      1 -> <<0, 0, 0, 0, 0>>
+      2 -> raise "terminated at /local/x"
+    end))
+
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "10"}]), body) end)
+    err = refused(fn -> BinaryHandle.bytes(h(via(f))) end)
+    assert err.code == "binary_truncated"
+    assert err.msg =~ "The transfer stopped after 5 of 10 bytes."
+    refute String.contains?(inspect(err) <> Exception.message(err), "/local/x")
+  end
+
+  defp run("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", _base) do
+    for bad <- [-1, 1.5, 9_007_199_254_740_992] do
+      {f, _} = scripted(fn _, _, _ -> answer(200, typed(), [@file_]) end)
+      assert BinaryHandle.bytes(h(via(f, [{"maxBytes", bad}, {"idle", bad}, {"connect", bad}]))) == @file_, inspect(bad)
+      {g, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+      assert BinaryHandle.bytes(h(via(g, [], [{"maxBuffer", bad}]))) == @file_, inspect(bad)
+    end
+
+    {f, c} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(f)), range: [start: 9_007_199_254_740_991, length: 2]) end).code ==
+             "binary_range_invalid"
+    assert calls(c) == []
+  end
+
+  defp run("H6: a digest that does not parse fails closed; of two, the last counts", _base) do
+    {bad, _} = scripted(fn _, _, _ -> answer(200, typed([{"repr-digest", "sha-256=:not base64!:"}]), @file_) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(bad))) end).code == "binary_digest_mismatch"
+    two = sha("sha-256", "x") <> ", " <> sha("sha-256", @file_)
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"repr-digest", two}]), @file_) end)
+    hh = h(via(f))
+    assert BinaryHandle.bytes(hh) == @file_
+    assert BinaryHandle.info(hh)["digest"]["verified"] == has("digest")
+  end
+
+  defp run("H7: an error answer to a file point is read to 64 KiB, the rest let go", _base) do
+    {body, seen} = counted(1024, 1024)
+    {f, _} = scripted(fn _, _, _ -> answer(500, [{"content-type", "application/octet-stream"}], body) end)
+    err = refused(fn -> BinaryHandle.bytes(h(via(f))) end)
+    assert ProjectName.Error.status(err) == 500
+    s = Agent.get(seen, & &1)
+    assert s.pulls <= 64 + 3, "pulled #{s.pulls} chunks of the error body"
+    assert s.released
+  end
+
+  defp run("H13: the explain record never holds the transfer record", _base) do
+    canary = "H13-CANARY-" <> String.duplicate("z", 40)
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed(), canary) end)
+    explain = S.jm([])
+    assert BinaryHandle.bytes(h(via(f)), nil, explain: explain) == canary
+    shown = S.getprop(explain, "fetchdef")
+    assert shown != nil, "no explain record"
+    refute S.haskey(shown, "transfer") or S.haskey(shown, "reopen")
+    refute String.contains?(S.jsonify(explain), canary)
+  end
+
+  defp run("H16: a refused or abandoned download releases its body", _base) do
+    {cancelled, cancel} = flag()
+    {f, _} = scripted(fn _, _, _ -> answer(200, [{"content-type", "text/html"}], ["x"], [{"cancel", cancel}]) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(f))) end).code == "binary_type_unexpected"
+    assert up?(cancelled), "the refused body was not let go"
+
+    if has("stream") do
+      {body, seen} = counted(10, 100)
+      {gone, cancel} = flag()
+      {g, _} = scripted(fn _, _, _ -> answer(200, typed(), body, [{"cancel", cancel}]) end)
+      assert length(Enum.take(BinaryHandle.stream(h(via(g))), 1)) == 1
+      assert up?(gone), "an abandoned stream() did not let its response go"
+      assert Agent.get(seen, & &1).released
+    end
+  end
+
+  defp run("H17: the feature keeps nothing per transfer; a slot's info lives on its entity", _base) do
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+    sdk = via(f)
+    feature = S.getprop(sdk, "_binary")
+    before = S.keysof(feature)
+    {ent, _, hh} = handle(sdk, @r)
+    BinaryHandle.bytes(hh)
+    {ent2, _, hh2} = handle(sdk, @r)
+    BinaryHandle.bytes(hh2)
+    assert S.keysof(feature) == before
+    assert S.getprop(ent, "_binary_info") != nil and S.getprop(ent2, "_binary_info") != nil
+  end
+
+  defp run("H20: a supplied fetch is asked not to follow, and its own redirect is refused", _base) do
+    {hop, c} = scripted(fn _, _, _ -> answer(302, typed([{"location", "http://elsewhere.test/f"}]), "") end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(hop))) end).code == "binary_redirect_refused"
+    assert S.getprop(hd(calls(c)).def, "redirect") == "manual"
+
+    for extra <- [[{"redirected", true}], [{"url", "http://elsewhere.test/f"}]] do
+      {f, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_, extra) end)
+      assert refused(fn -> BinaryHandle.bytes(h(via(f))) end).code == "binary_redirect_refused"
+    end
+  end
+
+  defp run("H22: a progress callback that raises, throws or exits never changes a read", _base) do
+    for p <- [fn _ -> raise "CALLER-CALLBACK" end, fn _ -> throw(:caller) end, fn _ -> exit(:caller) end] do
+      {f, c} = scripted(fn _, _, _ -> answer(200, typed(), [@file_]) end)
+      assert BinaryHandle.bytes(h(via(f)), nil, progress: p) == @file_
+      assert length(calls(c)) == 1
+
+      if has("stream") do
+        {g, _} = scripted(fn _, _, _ -> answer(200, typed(), [@file_]) end)
+        assert IO.iodata_to_binary(Enum.to_list(BinaryHandle.stream(h(via(g)), nil, progress: p))) == @file_
+      end
+    end
+  end
+
+  defp run("H29: a coded answer is never digest-verified; identity listed twice is identity", _base) do
+    coded = :zlib.gzip(@file_)
+    digests = [{"content-digest", sha("sha-256", coded)}, {"repr-digest", sha("sha-256", coded)}]
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-encoding", "gzip"} | digests]), @file_) end)
+    hh = h(via(f, [{"identity", false}]))
+    assert BinaryHandle.bytes(hh) == @file_
+    assert BinaryHandle.info(hh)["digest"] == %{"algorithm" => "sha-256", "verified" => false, "reason" => "coded"}
+    {g, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-encoding", "gzip"} | digests]), @file_) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(g, [{"identity", false}, {"requireDigest", true}]))) end).code ==
+             "binary_digest_required"
+
+    for listed <- ["identity, identity", " IDENTITY ,identity"] do
+      {t, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-encoding", listed}, {"repr-digest", sha("sha-256", @file_)}]), @file_) end)
+      one = h(via(t))
+      assert BinaryHandle.bytes(one) == @file_, listed
+      assert BinaryHandle.info(one)["digest"]["verified"] == has("digest"), listed
+    end
+  end
+
+  defp run("A11: a slot name is a name, never a key that changes a table; nor is a digest name", _base) do
+    header = "__proto__=:AAAA:, constructor=x, " <> sha("sha-256", @file_)
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"repr-digest", header}]), @file_) end)
+    sdk = via(f)
+    hh = h(sdk)
+    BinaryHandle.bytes(hh)
+    assert BinaryHandle.info(hh)["digest"]["verified"] == has("digest")
+
+    {ent, _, _} = handle(sdk, @r)
+
+    for name <- ["toString", "__proto__", "constructor", "nope"] do
+      other = BinaryHandle.new(ent, %{}, name)
+      assert refused(fn -> BinaryHandle.info(other) end).code == "binary_slot_unknown", name
+    end
+  end
+
+  defp run("A11: an unread body is released", _base) do
+    for {status, type} <- [{304, @r.media}, {200, "text/html"}, {500, "text/html"}] do
+      {released, cancel} = flag()
+      {body, seen} = counted(3, 10)
+      {f, _} = scripted(fn _, _, _ -> answer(status, [{"content-type", type}], body, [{"cancel", cancel}]) end)
+      refused(fn -> BinaryHandle.bytes(h(via(f))) end)
+      assert up?(released) or Agent.get(seen, & &1).released, "the body of a #{status} was kept"
+    end
+  end
+
+  defp run("H19: a slow reader holds the download back", _base) do
+    {body, seen} = counted(64, 1024)
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed(), body) end)
+    taken = BinaryHandle.stream(h(via(f))) |> Stream.each(fn _ -> Process.sleep(1) end) |> Enum.take(3)
+    assert length(taken) == 3
+    assert Agent.get(seen, & &1).pulls <= 3 + 3
+  end
+
+  defp run("H42: a stream() that was never read is let go by cancel()", _base) do
+    for times <- [1, 2] do
+      {cancelled, cancel} = flag()
+      {f, _} = scripted(fn _, _, _ -> answer(200, typed(), [@file_], [{"cancel", cancel}]) end)
+      reader = BinaryHandle.stream(h(via(f)))
+      for _ <- 1..times, do: reader.__struct__.cancel(reader)
+      assert up?(cancelled), "#{times}: the response of an unread stream was kept"
+    end
+  end
+
+  defp run("A6: a stream() that fails while it is read is the SDK's error, with its prefix", _base) do
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"repr-digest", sha("sha-256", "other")}]), @file_) end)
+    reader = BinaryHandle.stream(h(via(f)))
+    err = refused(fn -> Enum.to_list(reader) end)
+    assert err.code == "binary_digest_mismatch"
+    assert Regex.match?(~r/^\w+SDK: \w+: The file does not match/, err.msg), err.msg
+  end
+
+  defp run("A6: a stream() is recorded as handed over, with no byte count", _base) do
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "#{byte_size(@file_)}"}]), @file_) end)
+
+    sdk =
+      ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", f}])},
+        {"feature", jmap([{"binary", jmap([{"active", true}])}, {"metrics", jmap([{"active", true}])},
+          {"audit", jmap([{"active", true}])}])}]))
+
+    hh = h(sdk)
+    assert IO.iodata_to_binary(Enum.to_list(BinaryHandle.stream(hh))) == @file_
+    total = S.getprop(S.getprop(sdk, "_metrics"), "total")
+    records = S.getprop(S.getprop(sdk, "_audit"), "records")
+    last = fn -> S.getelem(records, S.size(records) - 1) end
+    assert S.getprop(total, "bytes") == nil
+    assert S.getprop(last.(), "streamed") == true
+    refute S.haskey(last.(), "bytes")
+    assert BinaryHandle.bytes(hh) == @file_
+    assert S.getprop(S.getprop(total, "bytes"), "read") == byte_size(@file_)
+    assert S.getprop(last.(), "bytes") == byte_size(@file_)
+    refute S.haskey(last.(), "streamed")
+  end
+
+  defp run("H1: a 304 to a conditional save leaves the file and creates nothing", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "keep.wav")
+    File.write!(file, "PRECIOUS-LOCAL-COPY")
+    {f, _} = scripted(fn _, _, _ -> answer(304, typed([{"etag", "\"v1\""}])) end)
+    err = refused(fn -> BinaryHandle.save(h(via(f)), file, overwrite: true, ifNoneMatch: "\"v1\"") end)
+    assert err.code == "request_status"
+    assert ProjectName.Error.status(err) == 304
+    assert File.read!(file) == "PRECIOUS-LOCAL-COPY"
+    assert partials(dir) == []
+  end
+
+  defp run("H8 H9: a missing directory and a long name are refused before any request, naming no path", _base) do
+    dir = tmpdir()
+
+    for {file, secret} <- [{Path.join([dir, "no-such-sub", "x.wav"]), "no-such-sub"},
+                           {Path.join(dir, String.duplicate("n", 300) <> ".wav"), "nnnnnnnnnn"},
+                           {Path.join([dir, "keep.txt", "x.wav"]), "keep.txt"}] do
+      File.write!(Path.join(dir, "keep.txt"), "x")
+      {f, c} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+      explain = S.jm([])
+      err = refused(fn -> BinaryHandle.save(h(via(f)), file, nil, explain: explain) end)
+      assert err.code == "binary_path_refused", err.msg
+      assert calls(c) == []
+      text = err.msg <> inspect(err) <> S.jsonify(explain)
+      refute String.contains?(text, dir) or String.contains?(text, secret), text
+    end
+  end
+
+  defp run("H9: a special file is never a destination, nor a source", _base) do
+    dir = tmpdir()
+    fifo = Path.join(dir, "pipe")
+
+    if System.find_executable("mkfifo") != nil and match?({_, 0}, System.cmd("mkfifo", [fifo])) do
+      {f, c} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+      assert refused(fn -> BinaryHandle.save(h(via(f)), fifo, overwrite: true) end).code == "binary_path_refused"
+      assert calls(c) == []
+      assert refused(fn -> Binary.path(via(f), fifo) end).code == "binary_source_refused"
+    else
+      IO.puts("binary: H9 has no FIFO on this platform")
+    end
+
+    if File.exists?("/dev/zero") do
+      assert refused(fn -> Binary.path(client("http://api.test"), "/dev/zero") end).code == "binary_source_refused"
+    end
+  end
+
+  defp run("H10: a server name of 250 bytes saves whole; of 300, cut at a character", _base) do
+    for name <- [String.duplicate("a", 246) <> ".wav", String.duplicate(<<0xE9::utf8>>, 150) <> ".wav"] do
+      dir = tmpdir()
+      header = "attachment; filename*=UTF-8''" <> URI.encode(name, &URI.char_unreserved?/1)
+      {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-disposition", header}]), @file_) end)
+      BinaryHandle.save_into(h(via(f)), dir)
+      # Listed by count where the runtime reads file names as latin1.
+      [saved] = File.ls!(dir)
+      if String.valid?(name) and byte_size(name) <= 255, do: assert(saved == name)
+      expected = ProjectName.BinaryFeature.safe_name(name)
+      assert byte_size(expected) <= 255 and String.valid?(expected)
+      assert File.read!(Path.join(dir, expected)) == @file_
+      File.rm!(Path.join(dir, expected))
+    end
+  end
+
+  defp run("H11: dotfiles, controls and bidi controls never reach a saved name", _base) do
+    names([
+      {"attachment; filename=\".bashrc\"", "bashrc"},
+      {"attachment; filename*=UTF-8''" <> URI.encode("invoice" <> <<0x202E::utf8>> <> "txt.exe", &URI.char_unreserved?/1), "invoicetxt.exe"},
+      {"attachment; filename*=UTF-8''" <> URI.encode("a" <> <<0x85::utf8>> <> "b" <> <<0x2028::utf8>> <> "c.wav", &URI.char_unreserved?/1), "abc.wav"},
+      {"attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav"},
+      {"attachment; filename*=UTF-8''%E3%80%80", nil}
+    ])
+  end
+
+  defp run("A11: format characters never reach a saved name; the header is read parameter by parameter", _base) do
+    names([
+      {"attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe", "invoicetxt.exe"},
+      {"attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe", "paypal.exe"},
+      {"attachment; filename*=UTF-8''%EF%BB%BFreport.pdf", "report.pdf"},
+      {"attachment; filename*=UTF-8''%E2%80%8B", nil},
+      {"attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"},
+      {"attachment; xfilename=\"chosen.exe\"", nil},
+      {"attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav"}
+    ])
+  end
+
+  defp run("H12: a progress callback that throws is ignored; a body that breaks leaves no partial", _base) do
+    dir = tmpdir()
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+    BinaryHandle.save(h(via(f)), Path.join(dir, "p.wav"), nil, progress: fn _ -> throw(:caller) end)
+    assert File.ls!(dir) == ["p.wav"]
+    broken = tmpdir()
+    body = lazy(Stream.map([1, 2], fn 1 -> binary_part(@file_, 0, 100); 2 -> raise "cut" end))
+    {g, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "#{byte_size(@file_)}"}]), body) end)
+    refused(fn -> BinaryHandle.save(h(via(g)), Path.join(broken, "p.wav")) end)
+    assert File.ls!(broken) == []
+  end
+
+  defp run("H12: the partial is owner-only from its creation", _base) do
+    dir = tmpdir()
+    {:ok, seen} = Agent.start_link(fn -> [] end)
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed(), [@file_, @file_]) end)
+
+    BinaryHandle.save(h(via(f)), Path.join(dir, "o.wav"), nil, progress: fn _ ->
+      modes = for n <- File.ls!(dir), String.ends_with?(n, ".part"), do: Bitwise.band(File.stat!(Path.join(dir, n)).mode, 0o777)
+      Agent.update(seen, &(&1 ++ modes))
+    end)
+
+    modes = Agent.get(seen, & &1)
+    assert modes != [], "no partial was seen"
+    if unix?(), do: assert(Enum.all?(modes, &(&1 == 0o600)), inspect(modes, base: :octal))
+    assert File.ls!(dir) == ["o.wav"]
+  end
+
+  defp run("H14: a cancel from another process interrupts a stalled save, and leaves nothing", base) do
+    dir = tmpdir()
+    flagged = :atomics.new(1, [])
+    began = System.monotonic_time(:millisecond)
+
+    err =
+      refused(fn ->
+        BinaryHandle.save(h(client(base)), Path.join(dir, "s.wav"), nil,
+          signal: fn -> :atomics.get(flagged, 1) == 1 end,
+          progress: fn _ -> spawn(fn -> Process.sleep(50); :atomics.put(flagged, 1, 1) end) end)
+      end)
+
+    assert err.code == "request_aborted", err.msg
+    assert System.monotonic_time(:millisecond) - began < 10_000
+    assert File.ls!(dir) == []
+  end
+
+  defp run("H22: a progress callback that raises never changes a save, nor makes it ask again", _base) do
+    dir = tmpdir()
+    file = Path.join(dir, "g.bin")
+    {f, c} = scripted(fn _, _, _ -> answer(200, typed([{"etag", "\"k1\""}]), [@file_, @file_]) end)
+    hh = h(via(f))
+    {:ok, seen} = Agent.start_link(fn -> [] end)
+
+    BinaryHandle.save(hh, file, nil, progress: fn _ ->
+      Agent.update(seen, &(&1 ++ [(BinaryHandle.info(hh) || %{})["status"]]))
+      raise "CALLER-CALLBACK"
+    end)
+
+    assert File.read!(file) == @file_ <> @file_
+    assert length(calls(c)) == 1
+    assert List.last(Agent.get(seen, & &1)) == 200, "the final report came before the record"
+    assert File.ls!(dir) == ["g.bin"]
+  end
+
+  defp run("H27: a name the server gives never replaces a file, whatever overwrite says", _base) do
+    dir = tmpdir()
+    File.write!(Path.join(dir, "keep-me.cfg"), "LOCAL")
+    {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-disposition", "attachment; filename=\"keep-me.cfg\""}]), @file_) end)
+    err = refused(fn -> BinaryHandle.save_into(h(via(f)), dir, overwrite: true, name: "mine.bin") end)
+    assert err.code == "binary_exists"
+    assert err.msg =~ "keep-me.cfg" and err.msg =~ "server"
+    refute String.contains?(err.msg, dir)
+    assert File.read!(Path.join(dir, "keep-me.cfg")) == "LOCAL"
+    assert File.ls!(dir) == ["keep-me.cfg"]
+    File.write!(Path.join(dir, "mine.bin"), "OLD")
+    {g, _} = scripted(fn _, _, _ -> answer(200, typed(), @file_) end)
+    BinaryHandle.save_into(h(via(g)), dir, overwrite: true, name: "mine.bin")
+    assert File.read!(Path.join(dir, "mine.bin")) == @file_
+  end
+
+  # ---- write cases ----------------------------------------------------------
+
+  defp run("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent", _base) do
+    for p <- [fn _ -> raise "CALLER-CALLBACK" end, fn _ -> throw(:caller) end] do
+      {f, _} = scripted(&ok_json/3)
+      sdk = via(f)
+      hh = h(sdk, @w)
+      BinaryHandle.put(hh, :binary.copy(<<0>>, 300), nil, progress: p)
+      assert BinaryHandle.info(hh)["size"] == 300
+
+      if has("stream") do
+        BinaryHandle.put(hh, Binary.stream(sdk, [:binary.copy(<<0>>, 400)], size: 400), nil, progress: p)
+        assert BinaryHandle.info(hh)["size"] == 400
+      end
+    end
+  end
+
+  defp run("H8: a path source removed after it was made fails naming no path", _base) do
+    dir = tmpdir()
+    src = Path.join(dir, "secret-source-name.wav")
+    File.write!(src, @file_)
+    {f, _} = scripted(&ok_json/3)
+    sdk = via(f)
+    source = Binary.path(sdk, src)
+    File.rm!(src)
+    err = refused(fn -> BinaryHandle.put(h(sdk, @w), source) end)
+    assert err.code == "binary_source_refused", err.msg
+    text = err.msg <> inspect(err)
+    refute String.contains?(text, dir) or String.contains?(text, "secret-source-name"), text
+  end
+
+  defp run("H37: a path source replaced by a FIFO or another file is refused, without blocking", _base) do
+    dir = tmpdir()
+    src = Path.join(dir, "src.bin")
+    {f, _} = scripted(&ok_json/3)
+    sdk = via(f)
+    File.write!(src, @file_)
+    same = Binary.path(sdk, src)
+    File.write!(src <> ".new", :binary.copy(<<1>>, byte_size(@file_)))
+    File.rename!(src <> ".new", src)
+    assert refused(fn -> BinaryHandle.put(h(sdk, @w), same) end).code == "binary_source_refused"
+    fifo = Binary.path(sdk, src)
+    File.rm!(src)
+
+    if System.find_executable("mkfifo") != nil and match?({_, 0}, System.cmd("mkfifo", [src])) do
+      began = System.monotonic_time(:millisecond)
+      assert refused(fn -> BinaryHandle.put(h(sdk, @w), fifo) end).code == "binary_source_refused"
+      assert System.monotonic_time(:millisecond) - began < 5000, "the open blocked"
+    else
+      IO.puts("binary: H37 has no FIFO on this platform")
+    end
+  end
+
+  defp run("a stream source declaring more bytes than it yields, or fewer, is refused", _base) do
+    for size <- [10, 3] do
+      {f, _} = scripted(&ok_json/3)
+      sdk = via(f)
+      err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, [<<0, 0, 0, 0, 0>>], size: size)) end)
+      assert err.code == "binary_source_refused", "size #{size}"
+    end
+  end
+
+  defp run("H8: a stream source that fails mid-send is named by its class, never quoted", _base) do
+    {f, _} = scripted(&ok_json/3)
+    sdk = via(f)
+    broken = Stream.map([1, 2], fn 1 -> "x"; 2 -> raise "the caller's /secret/path" end)
+    err = refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, broken)) end)
+    assert err.code == "binary_source_refused", err.msg
+    assert err.msg =~ "The stream source failed while it was sent (RuntimeError)."
+    refute String.contains?(err.msg <> inspect(err), "/secret/path")
+  end
+
+  defp run("H15: an upload answered early releases its stream source", base) do
+    {:ok, gone} = Agent.start_link(fn -> false end)
+    sdk = client(base)
+
+    source =
+      Stream.resource(fn -> 0 end, fn n -> {[:binary.copy("u", 65536)], n + 1} end,
+        fn _ -> Agent.update(gone, fn _ -> true end) end)
+
+    # :httpc sends a body whole before it reads an answer, so the early 413
+    # reaches it as a closed connection: the call fails either way.
+    refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, source)) end)
+    assert Agent.get(gone, & &1), "the caller's stream was not let go"
+  end
+
+  defp run("H19: a slow transport holds the upload back", _base) do
+    {:ok, made} = Agent.start_link(fn -> 0 end)
+
+    {f, _} =
+      scripted(fn _, def, _ ->
+        Enum.take(S.getprop(def, "body"), 2)
+        json(413, "{}")
+      end)
+
+    sdk = via(f)
+    source = Stream.repeatedly(fn -> Agent.update(made, &(&1 + 1)); :binary.copy(<<0>>, 1024) end)
+    refused(fn -> BinaryHandle.put(h(sdk, @w), Binary.stream(sdk, source)) end)
+    assert Agent.get(made, & &1) <= 2 + 3
+  end
+
+  defp run("H21: a multipart create answered 302 is refused; a 303 is followed", _base) do
+    send = fn f ->
+      sdk = via(f)
+      ent = apply(ProjectName, String.to_atom(@m.entity), [sdk, nil])
+      mod = S.getprop(ent, "_module")
+      sel = if @m.action == nil, do: [], else: [{"$action", @m.action}]
+      apply(mod, String.to_atom(@m.op), [ent, jmap(Enum.map(@m.params, &{&1, "p1"}) ++ sel ++ [{@m.field, Binary.bytes(@file_)}])])
+    end
+
+    for status <- [302, 301] do
+      {f, _} = scripted(fn _, def, _ ->
+        ok_json(nil, def, nil)
+        if S.getprop(def, "method") == "POST", do: answer(status, [{"location", "/elsewhere"}], ""), else: json(200, ~s({"id":"p1"}))
+      end)
+
+      assert refused(fn -> send.(f) end).code == "binary_redirect_refused", "#{status}"
+    end
+
+    {see, c} = scripted(fn _, def, _ ->
+      ok_json(nil, def, nil)
+      if S.getprop(def, "method") == "POST", do: answer(303, [{"location", "/done"}], ""), else: json(200, ~s({"id":"p1"}))
+    end)
+
+    send.(see)
+    assert Enum.map(calls(c), &S.getprop(&1.def, "method")) == ["POST", "GET"]
+  end
+
+  # ---- shared ---------------------------------------------------------------
+
+  defp names(table) do
+    for {header, want} <- table do
+      dir = tmpdir()
+      {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-disposition", header}]), @file_) end)
+
+      if want == nil do
+        assert refused(fn -> BinaryHandle.save_into(h(via(f)), dir) end).code == "binary_path_refused", header
+      else
+        BinaryHandle.save_into(h(via(f)), dir)
+        assert length(File.ls!(dir)) == 1, header
+        assert File.read!(Path.join(dir, want)) == @file_, header
+      end
+    end
+  end
+
+  # A listener that stalls a download after its first bytes, and answers an
+  # upload 413 without reading it.
+  defp accept(listen) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        pid = spawn(fn -> receive(do: (:go -> serve(sock))) end)
+        :gen_tcp.controlling_process(sock, pid)
+        send(pid, :go)
+        accept(listen)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp serve(sock) do
+    head = read_head(sock, "")
+
+    if String.starts_with?(head, "GET") do
+      media = if @r != nil, do: @r.media, else: "application/octet-stream"
+      :gen_tcp.send(sock, "HTTP/1.1 200 OK\r\nContent-Type: #{media}\r\nContent-Length: 70000\r\n\r\n")
+      Process.sleep(100)
+      :gen_tcp.send(sock, :binary.copy(<<0>>, 1000))
+      Process.sleep(30_000)
+    else
+      :gen_tcp.send(sock, "HTTP/1.1 413 X\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+      Process.sleep(200)
+    end
+
+    :gen_tcp.close(sock)
+  end
+
+  defp read_head(sock, acc) do
+    if String.contains?(acc, "\r\n\r\n") do
+      acc
+    else
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_head(sock, acc <> data)
+        _ -> acc
+      end
+    end
+  end
+end
+
+# What the wire may do to a transfer: a server that closes early, a slow
+# reader, a suffix range, a redirect to a request that carries a file. None
+# of it may end a process or resolve a call wrongly.
+defmodule ProjectName.BinaryTransportTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, BinaryHandle}
+
+  @found ProjectName.BinaryTestSlots.found()
+  @plugins @found.plugins
+  @r @found.read
+  @w @found.write
+  @m @found.multipart
+  @file_ "FILE-" <> String.duplicate("y", 995)
+  @big 1_048_576
+  @cut 200_000
+
+  @cases (if(@r != nil,
+            do:
+              if("stream" in @plugins, do: ["H23: a body closed early under a slow reader fails the call, not the process",
+                "H30: the idle limit times the network, not a reader that waits"], else: []) ++
+                if("fs" in @plugins, do: ["H23: a body closed early fails a save and leaves nothing behind"], else: []) ++
+                ["H28: a suffix range is answered whole, or refused",
+                 "A11: a redirect's body is released, followed or refused"],
+            else: []) ++
+            if(@m != nil, do: ["H34: a multipart create answered 307 or 308 follows by the upload rule, or fails"], else: []) ++
+            if(@w != nil, do: ["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"], else: []))
+
+  if @found.read == nil and @found.write == nil and @found.multipart == nil do
+    @moduletag skip: "this SDK declares no binary slot"
+  end
+
+  setup_all do
+    whole()
+    {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0, dirs: []} end)
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    spawn(fn -> accept(listen) end)
+
+    on_exit(fn ->
+      %{ran: ran, passed: passed, dirs: dirs} = Agent.get(tally, & &1)
+      IO.puts("binary: transport ran #{ran} case(s), #{ran - passed} failed")
+      Enum.each(dirs, &File.rm_rf/1)
+      :gen_tcp.close(listen)
+      Agent.stop(tally)
+    end)
+
+    %{tally: tally, base: "http://127.0.0.1:#{port}"}
+  end
+
+  test "this SDK has a slot to send over the wire" do
+    assert @cases != [], "no binary slot was found"
+  end
+
+  for name <- @cases do
+    @tag timeout: 120_000
+    test name, %{tally: tally, base: base} do
+      Agent.update(tally, &%{&1 | ran: &1.ran + 1})
+      Process.put(:tally, tally)
+      contained(fn -> run(unquote(name), base) end)
+      Agent.update(tally, &%{&1 | passed: &1.passed + 1})
+    end
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp has(p), do: p in @plugins
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+  defp whole do
+    case :persistent_term.get({__MODULE__, :whole}, nil) do
+      nil ->
+        bytes = for(i <- 0..(@big - 1), into: <<>>, do: <<rem(i * 13 + 5, 256)>>)
+        :persistent_term.put({__MODULE__, :whole}, bytes)
+        bytes
+
+      bytes ->
+        bytes
+    end
+  end
+
+  # Runs a case with the exits of the processes linked to it trapped: one
+  # that crashed anywhere but in the call's own result fails the case.
+  defp contained(run) do
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      run.()
+      Process.sleep(50)
+      crashed = for {:EXIT, _pid, reason} <- drain([]), reason not in [:normal, :shutdown], do: reason
+      assert crashed == [], "a process crashed: " <> inspect(crashed)
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+  end
+
+  defp drain(acc) do
+    receive do
+      {:EXIT, _, _} = e -> drain([e | acc])
+    after
+      0 -> acc
+    end
+  end
+
+  defp scripted(reply) do
+    {:ok, calls} = Agent.start_link(fn -> [] end)
+
+    fetch = fn url, fetchdef ->
+      body = S.getprop(fetchdef, "body")
+      size = if body == nil, do: 0, else: byte_size(IO.iodata_to_binary(if(is_binary(body), do: body, else: Enum.to_list(body))))
+      n = Agent.get_and_update(calls, fn c -> {length(c) + 1, c ++ [%{url: url, def: fetchdef, size: size}]} end)
+      {reply.(url, fetchdef, n), nil}
+    end
+
+    {fetch, calls}
+  end
+
+  defp calls(agent), do: Agent.get(agent, & &1)
+
+  defp answer(status, headers, body \\ nil, extra \\ []) do
+    body = cond do
+      body == nil -> []
+      is_binary(body) -> ["stream", [body]]
+      true -> ["stream", body]
+    end
+
+    S.jm(["status", status, "statusText", "X", "headers", jmap(headers), "json", fn -> nil end] ++ body ++
+      Enum.flat_map(extra, fn {k, v} -> [k, v] end))
+  end
+
+  defp json(text) do
+    S.jm(["status", 200, "statusText", "OK", "headers", jmap([{"content-type", "application/json"}]),
+      "json", fn -> ProjectName.Json.parse(text) end, "body", text])
+  end
+
+  defp typed(extra \\ []), do: [{"content-type", @r.media} | extra]
+
+  defp client(base, opts \\ [], sdkopts \\ []) do
+    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+  end
+
+  defp via(fetch), do: client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
+
+  defp h(sdk, slot \\ @r) do
+    ent = apply(ProjectName, String.to_atom(slot.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    mod.data_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(slot.params, &{&1, "p1"})))
+    if slot.slot == "", do: mod.binary(ent), else: mod.binary(ent, slot.slot)
+  end
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
+    end
+  end
+
+  defp tmpdir do
+    dir = Path.join(System.tmp_dir!(), "binary-test-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(dir)
+    Agent.update(Process.get(:tally), &%{&1 | dirs: [dir | &1.dirs]})
+    dir
+  end
+
+  # ---- cases ------------------------------------------------------------------
+
+  defp run("H23: a body closed early under a slow reader fails the call, not the process", base) do
+    {:ok, took} = Agent.start_link(fn -> 0 end)
+
+    err =
+      refused(fn ->
+        BinaryHandle.pipe(h(client(base <> "/early")), fn chunk ->
+          Agent.update(took, &(&1 + byte_size(chunk)))
+          Process.sleep(15)
+        end)
+      end)
+
+    assert err.code == "binary_truncated", err.msg
+    assert Agent.get(took, & &1) < @big
+  end
+
+  defp run("H23: a body closed early fails a save and leaves nothing behind", base) do
+    dir = tmpdir()
+    err = refused(fn -> BinaryHandle.save(h(client(base <> "/early")), Path.join(dir, "early.bin")) end)
+    assert err.code == "binary_truncated", err.msg
+    assert File.ls!(dir) == []
+  end
+
+  defp run("H28: a suffix range is answered whole, or refused", _base) do
+    {short, _} = scripted(fn _, _, _ -> answer(206, typed([{"content-range", "bytes 998-999/1000"}, {"content-length", "2"}]), "ab") end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(short)), range: [last: 100]) end).code == "binary_truncated"
+    part = binary_part(@file_, 0, 70)
+    {all, _} = scripted(fn _, _, _ -> answer(206, typed([{"content-range", "bytes 0-69/70"}, {"content-length", "70"}]), part) end)
+    assert BinaryHandle.bytes(h(via(all)), range: [last: 100]) == part
+  end
+
+  # The reader holds off far longer than the limit while the bytes are all
+  # there; the limit is only ever waited on when a read waits for the network.
+  defp run("H30: the idle limit times the network, not a reader that waits", base) do
+    opts = [{"idle", 200}]
+    slow = fn chunks -> Stream.with_index(chunks) |> Stream.map(fn {c, i} -> if i < 3, do: Process.sleep(300); c end) end
+    got = BinaryHandle.stream(h(client(base <> "/flood", opts))) |> slow.() |> Enum.reduce(0, &(byte_size(&1) + &2))
+    assert got == @cut
+    {:ok, piped} = Agent.start_link(fn -> {0, 0} end)
+
+    BinaryHandle.pipe(h(client(base <> "/flood", opts)), fn chunk ->
+      {_, n} = Agent.get_and_update(piped, fn {b, n} -> {{b, n}, {b + byte_size(chunk), n + 1}} end)
+      if n < 3, do: Process.sleep(300)
+    end)
+
+    assert elem(Agent.get(piped, & &1), 0) == @cut
+    unread = BinaryHandle.stream(h(client(base <> "/flood", opts)))
+    Process.sleep(500)
+    assert Enum.reduce(unread, 0, &(byte_size(&1) + &2)) == @cut
+  end
+
+  defp run("A11: a redirect's body is released, followed or refused", _base) do
+    {:ok, released} = Agent.start_link(fn -> [] end)
+    gone = fn name -> fn -> Agent.update(released, &(&1 ++ [name])) end end
+
+    {hop, _} = scripted(fn url, _, _ ->
+      if String.ends_with?(url, "/g"),
+        do: answer(200, typed(), @file_),
+        else: answer(302, [{"location", "/g"}], "x", [{"cancel", gone.("hop")}])
+    end)
+
+    assert BinaryHandle.bytes(h(via(hop))) == @file_
+    {away, _} = scripted(fn _, _, _ -> answer(302, [{"location", "http://elsewhere.test/f"}], "x", [{"cancel", gone.("away")}]) end)
+    assert refused(fn -> BinaryHandle.bytes(h(via(away))) end).code == "binary_redirect_refused"
+    assert Agent.get(released, & &1) == ["hop", "away"]
+  end
+
+  defp run("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", _base) do
+    redirected(fn sdk, source ->
+      ent = apply(ProjectName, String.to_atom(@m.entity), [sdk, nil])
+      mod = S.getprop(ent, "_module")
+      sel = if @m.action == nil, do: [], else: [{"$action", @m.action}]
+      apply(mod, String.to_atom(@m.op), [ent, jmap(Enum.map(@m.params, &{&1, "p1"}) ++ sel ++ [{@m.field, source.(sdk)}])])
+    end, @m.fieldmedia || "application/octet-stream")
+  end
+
+  defp run("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", _base) do
+    redirected(fn sdk, source ->
+      ent = apply(ProjectName, String.to_atom(@w.entity), [sdk, nil])
+      mod = S.getprop(ent, "_module")
+      sel = if @w.action == nil, do: [], else: [{"$action", @w.action}]
+      apply(mod, String.to_atom(@w.op), [ent, jmap(Enum.map(@w.params, &{&1, "p1"}) ++ sel ++ [{"$body", source.(sdk)}])])
+    end, @w.bodymedia || "application/octet-stream")
+  end
+
+  defp redirected(send, type) do
+    for status <- [307, 308] do
+      {near, c} = scripted(fn url, _, _ ->
+        if String.ends_with?(url, "/moved"), do: json(~s({"id":"p1"})), else: answer(status, [{"location", "/moved"}], "")
+      end)
+
+      source = fn sdk ->
+        if has("fs") do
+          path = Path.join(tmpdir(), "up.bin")
+          File.write!(path, @file_)
+          Binary.path(sdk, path, type: type)
+        else
+          Binary.bytes(@file_, type: type)
+        end
+      end
+
+      send.(via(near), source)
+      [first, second] = calls(c)
+      assert second.url == "http://api.test/moved", "#{status}"
+      assert second.size == first.size and second.size >= byte_size(@file_), "#{status}"
+
+      for location <- ["https://elsewhere.test/moved", nil] do
+        {far, fc} = scripted(fn _, _, _ -> answer(status, if(location == nil, do: [], else: [{"location", location}]), "") end)
+        err = refused(fn -> send.(via(far), fn _ -> Binary.bytes(@file_, type: type) end) end)
+        assert err.code == "binary_redirect_refused", "#{status} #{inspect(location)}"
+        assert length(calls(fc)) == 1
+      end
+    end
+  end
+
+  # ---- the listener -----------------------------------------------------------
+
+  defp accept(listen) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        pid = spawn(fn -> receive(do: (:go -> serve(sock))) end)
+        :gen_tcp.controlling_process(sock, pid)
+        send(pid, :go)
+        accept(listen)
+
+      _ ->
+        :ok
+    end
+  end
+
+  # /early declares a mebibyte and closes after the first part of it; /flood
+  # sends its whole body at once.
+  defp serve(sock) do
+    head = read_head(sock, "")
+    media = if @r != nil, do: @r.media, else: "application/octet-stream"
+    early = String.contains?(hd(String.split(head, "\r\n")), "/early")
+    size = if early, do: @big, else: @cut
+    :gen_tcp.send(sock, "HTTP/1.1 200 OK\r\nContent-Type: #{media}\r\nContent-Length: #{size}\r\nETag: \"t1\"\r\n" <>
+      "Connection: close\r\n\r\n")
+    :gen_tcp.send(sock, binary_part(whole(), 0, @cut))
+    :gen_tcp.close(sock)
+  end
+
+  defp read_head(sock, acc) do
+    if String.contains?(acc, "\r\n\r\n") do
+      acc
+    else
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_head(sock, acc <> data)
+        _ -> acc
+      end
     end
   end
 end

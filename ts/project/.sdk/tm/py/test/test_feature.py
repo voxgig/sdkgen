@@ -103,6 +103,112 @@ class TestNetsimFeature:
         assert (time.time() - start) * 1000 >= 8
 
 
+# --- faults inside a body ----------------------------------------------------
+class _FaultCtx:
+    ctrl = None
+
+    def make_error(self, code, msg):
+        from projectname_sdk.core.error import ProjectNameError
+        return ProjectNameError(code, msg, self)
+
+
+class _Chunks:
+    def __init__(self):
+        self.parts = [b"abcde", b"fghij"]
+
+    def read(self, size=-1):
+        if not self.parts:
+            return b""
+        part = self.parts[0]
+        n = len(part) if size < 0 else min(size, len(part))
+        self.parts[0] = part[n:]
+        if not self.parts[0]:
+            self.parts.pop(0)
+        return part[:n]
+
+
+def _fault_answer(status=200, body=True):
+    out = {"status": status, "statusText": "OK", "headers": {}}
+    if body:
+        out["body"] = _Chunks()
+    return out
+
+
+def _fault_read(res):
+    body = res.get("stream") or res.get("body")
+    got = b""
+    if body is None:
+        return got, None
+    try:
+        while True:
+            chunk = body.read(3)
+            if not chunk:
+                return got, None
+            got += chunk
+    except Exception as err:
+        return got, err
+
+
+# The wrappers that carry the faults: netsim's, and the test feature's net.
+def _fault_wrappers(opts, inner):
+    from types import SimpleNamespace
+    from projectname_sdk.feature.netsim_feature import ProjectNameNetsimFeature
+    from projectname_sdk.feature.test_feature import ProjectNameTestFeature
+    ctx = SimpleNamespace(client=SimpleNamespace(), utility=SimpleNamespace(fetcher=inner))
+    ProjectNameNetsimFeature().init(ctx, dict(opts, active=True))
+    return {"netsim": ctx.utility.fetcher,
+            "test": ProjectNameTestFeature().make_netsim(opts, inner)}
+
+
+_MOVING = {"transfer": {"slot": "", "direction": "read"}}
+
+
+@pytest.mark.parametrize("via", ["netsim", "test"])
+class TestBodyFaults:
+
+    def test_a_cut_ends_the_body_after_n_bytes_k_times(self, via):
+        f = _fault_wrappers({"body": {"cut": {"after": 4, "times": 1}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        res, err = f(_FaultCtx(), "u", _MOVING)
+        assert err is None and res["status"] == 200
+        got, failed = _fault_read(res)
+        assert got == b"abcd" and getattr(failed, "code", None) == "netsim_cut"
+        assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (b"abcdefghij", None)
+
+    def test_corrupt_flips_the_byte_at_an_offset(self, via):
+        f = _fault_wrappers({"body": {"corrupt": {"at": 6, "times": 2}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        flipped = b"abcdef" + bytes([ord("g") ^ 0xFF]) + b"hij"
+        for want in (flipped, flipped, b"abcdefghij"):
+            assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (want, None)
+
+    def test_a_stall_waits_through_the_injected_sleep(self, via):
+        slept = []
+        f = _fault_wrappers({"sleep": slept.append,
+                             "body": {"stall": {"after": 3, "ms": 250}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (b"abcdefghij", None)
+        assert slept == [250]
+
+    def test_a_failure_no_body_or_a_record_request_is_untouched(self, via):
+        for status, body, fetchdef, want in ((404, True, _MOVING, b"abcdefghij"),
+                                             (200, False, _MOVING, b""),
+                                             (200, True, {}, b"abcdefghij")):
+            f = _fault_wrappers({"body": {"cut": {"after": 1}}},
+                                lambda c, u, d, s=status, b=body: (_fault_answer(s, b), None))[via]
+            assert _fault_read(f(_FaultCtx(), "u", fetchdef)[0]) == (want, None)
+            if 200 == status and body:
+                got, failed = _fault_read(f(_FaultCtx(), "u", _MOVING)[0])
+                assert getattr(failed, "code", None) == "netsim_cut", \
+                    "the fault was spent on an answer it does not touch"
+
+    def test_a_negative_times_counts_as_one(self, via):
+        f = _fault_wrappers({"body": {"cut": {"after": 2, "times": -1}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        got, failed = _fault_read(f(_FaultCtx(), "u", _MOVING)[0])
+        assert got == b"ab" and getattr(failed, "code", None) == "netsim_cut"
+
+
 # --- retry ------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
 class TestRetryFeature:

@@ -1422,7 +1422,13 @@ defmodule ProjectName.Utility do
         else
           ctrl = S.getprop(ctx, "ctrl")
           explain = S.getprop(ctrl, "explain")
-          if explain != nil, do: S.setprop(explain, "fetchdef", fetchdef)
+
+          # The transfer record later holds a download's bytes: never shown.
+          if explain != nil do
+            shown = S.jm([])
+            Enum.each(H.entries(fetchdef), fn {k, v} -> if k not in ["transfer", "reopen"], do: S.setprop(shown, k, v) end)
+            S.setprop(explain, "fetchdef", shown)
+          end
 
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
@@ -1717,6 +1723,18 @@ defmodule ProjectName.Utility do
 
         transfer = S.getprop(ctx, "transfer")
         if S.ismap(transfer), do: S.setprop(fetchdef, "transfer", transfer)
+
+        # The core read of a file asks for the bytes as stored.
+        if S.ismap(transfer) and S.getprop(transfer, "direction") == "read" and S.getprop(transfer, "receive") == nil do
+          headers = S.jm([])
+
+          Enum.each(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {k, v} ->
+            if String.downcase(to_string(k)) != "accept-encoding", do: S.setprop(headers, k, v)
+          end)
+
+          S.setprop(headers, "accept-encoding", "identity")
+          S.setprop(fetchdef, "headers", headers)
+        end
         signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
         if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
 
@@ -2699,10 +2717,46 @@ defmodule ProjectName.Utility do
          is_integer(status) and status < 400 do
       raw.(ctx)
     else
+      if is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
+           binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type")),
+         do: error_preview(response)
+
       json_body(ctx, response, result)
     end
 
     result
+  end
+
+  @error_body_max 65536
+
+  # An error answer to a file point, read to a small bound for its preview
+  # and the rest let go. A body the transport read whole (:httpc gives any
+  # status but a 200 or a 206 whole) is bounded by maxBuffer alone.
+  defp error_preview(response) do
+    taken =
+      try do
+        Enum.reduce_while(response |> S.getprop("stream") |> ProjectName.Transfer.guarded(& raise(&1)), {[], 0}, fn chunk, {acc, n} ->
+          chunk = if is_binary(chunk), do: chunk, else: to_string(chunk)
+          room = @error_body_max - n
+
+          if byte_size(chunk) >= room,
+            do: {:halt, {[acc, binary_part(chunk, 0, room)], @error_body_max}},
+            else: {:cont, {[acc, chunk], n + byte_size(chunk)}}
+        end)
+        |> elem(0)
+        |> IO.iodata_to_binary()
+      rescue
+        _ -> ""
+      end
+
+    ProjectName.Transfer.cancel_body(response)
+    text = lossy_text(taken)
+    S.setprop(response, "body", text)
+
+    case safe_json(text) do
+      {:ok, v} -> S.setprop(response, "json_func", fn -> v end)
+      _ -> :ok
+    end
   end
 
   defp json_body(ctx, response, result) do
@@ -2925,19 +2979,37 @@ defmodule ProjectName.Utility do
       else
         sys_fetch = S.getpath(options, "system.fetch")
 
+        # A request that moves a file asks any fetch not to follow, and the
+        # hop rule below decides each redirect, unless the caller set one.
+        governed = governed?(ctx, fetchdef)
+        follows = S.getprop(fetchdef, "redirect") in [nil, "follow"]
+        if governed, do: S.setprop(fetchdef, "redirect", "manual")
+
         cond do
           sys_fetch == nil ->
             case tls_trust(options) do
-              {:error, msg} -> {nil, Context.make_error(ctx, "fetch_tls", msg)}
-              trust -> getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, trust)
+              {:error, msg} ->
+                {nil, Context.make_error(ctx, "fetch_tls", msg)}
+
+              trust ->
+                send = fn u, d -> default_http_fetch(ctx, u, d, trust) end
+                getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, send, governed, follows)
             end
 
-          S.isfunc(sys_fetch) -> timed_supplied(ctx, sys_fetch, fullurl, fetchdef)
-          true -> {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
+          S.isfunc(sys_fetch) ->
+            send = fn u, d -> timed_supplied(ctx, sys_fetch, u, d) end
+            if governed, do: follow_redirects(ctx, fullurl, fetchdef, 0, send, true, follows), else: send.(fullurl, fetchdef)
+
+          true ->
+            {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
         end
       end
     end
   end
+
+  # A request that moves a file: a transfer's, or one whose body carries one.
+  defp governed?(ctx, fetchdef),
+    do: ProjectName.Transfer.of(ctx, fetchdef) != nil or map_size(S.getprop(ctx, "sources") || %{}) > 0
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.
   def getonly_error(ctx, method, url) do
@@ -2977,7 +3049,8 @@ defmodule ProjectName.Utility do
   end
 
   # A response stream read in a process of its own, so a chunk that does not
-  # come within `idle` fails the read waiting on it.
+  # come within `idle` fails the read waiting on it. A reader that stops
+  # early stops the producer, which halts the stream and so releases it.
   defp idle_stream(_ctx, res, idle) when idle <= 0, do: res
 
   defp idle_stream(ctx, res, idle) do
@@ -2995,9 +3068,13 @@ defmodule ProjectName.Utility do
             pid =
               spawn(fn ->
                 try do
-                  Enum.each(stream, fn chunk ->
+                  Enumerable.reduce(stream, {:cont, nil}, fn chunk, _ ->
                     send(me, {ref, :chunk, chunk})
-                    receive do: ({^ref, :more} -> :ok)
+
+                    receive do
+                      {^ref, :more} -> {:cont, nil}
+                      {^ref, :stop} -> {:halt, nil}
+                    end
                   end)
 
                   send(me, {ref, :end})
@@ -3023,7 +3100,16 @@ defmodule ProjectName.Utility do
               idle -> raise ProjectName.Transfer.timeout_error(ctx, "idle", idle)
             end
           end,
-          fn {_ref, pid} -> Process.exit(pid, :kill) end
+          fn {ref, pid} ->
+            watch = Process.monitor(pid)
+            send(pid, {ref, :stop})
+
+            receive do
+              {:DOWN, ^watch, _, _, _} -> :ok
+            after
+              1000 -> Process.exit(pid, :kill)
+            end
+          end
         )
 
       S.setprop(res, "stream", timed)
@@ -3058,19 +3144,32 @@ defmodule ProjectName.Utility do
   # instead, where :httpc followed: each hop passes the GET-only guard; past
   # @redirect_max hops, or where a body would go to another origin, the 3xx
   # is the answer.
-  defp follow_redirects(ctx, url, fetchdef, hops, trust) do
-    {res, err} = default_http_fetch(ctx, url, fetchdef, trust)
+  defp follow_redirects(ctx, url, fetchdef, hops, send, governed, follows) do
+    {res, err} = send.(url, fetchdef)
 
     hop =
-      if ProjectName.Transfer.of(ctx, fetchdef) != nil,
-        do: transfer_hop(ctx, url, fetchdef, res, err, hops),
-        else: next_hop(ctx, url, fetchdef, res, err, hops)
+      cond do
+        not governed -> next_hop(ctx, url, fetchdef, res, err, hops)
+        err == nil and S.ismap(res) and followed_itself?(url, res) ->
+          ProjectName.Transfer.cancel_body(res)
+          {:refused, ProjectName.Transfer.redirect_refused(ctx, S.getprop(res, "status"),
+            "the transport followed a redirect itself")}
+        follows -> transfer_hop(ctx, url, fetchdef, res, err, hops)
+        true -> nil
+      end
 
     case hop do
       nil -> {res, err}
       {:refused, refusal} -> {nil, refusal}
-      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, trust)
+      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, send, governed, follows)
     end
+  end
+
+  # An answer that shows its fetch followed a redirect: marked so, or from
+  # another origin than the one asked.
+  defp followed_itself?(url, res) do
+    final = S.getprop(res, "url")
+    S.getprop(res, "redirected") == true or (is_binary(final) and final != "" and origin_of(final) != origin_of(url))
   end
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
@@ -3223,41 +3322,52 @@ defmodule ProjectName.Utility do
     end
   end
 
-  # A file transfer's redirect, which this loop reads itself (autoredirect is
-  # off): another origin's Location is a secret before anything records it,
-  # an upload never leaves its origin unless the hosts option names the host,
-  # and a streamed body is sent again only from its reopen.
+  @transfer_redirects [301, 302, 303, 307, 308]
+
+  # A file transfer's redirect, which this loop reads itself (no fetch
+  # follows one): another origin's Location is a secret before anything
+  # records it, an upload never leaves its origin unless the hosts option
+  # names the host, a streamed body is sent again only from its reopen, and
+  # a request that carries a file never loses it to a hop nor takes a 3xx as
+  # its answer. A read's unfollowed 3xx is the answer, refused by its status.
   defp transfer_hop(ctx, url, fetchdef, res, err, hops) do
     status = if err == nil and S.ismap(res), do: S.getprop(res, "status")
     location = if status != nil, do: S.getprop(S.getprop(res, "headers"), "location")
     method = H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.upcase()
-    next = if status in @redirect_status and is_binary(location) and location != "", do: resolve_location(url, location)
+    transfer = ProjectName.Transfer.of(ctx, fetchdef) || S.jm(["direction", "write"])
+    filed = ProjectName.Transfer.upload?(transfer, fetchdef) and method not in ["GET", "HEAD"]
+    next = if is_binary(location) and location != "", do: resolve_location(url, location)
+    toget = status == 303 or (method == "POST" and status in [301, 302])
+
+    refuse = fn why ->
+      ProjectName.Transfer.cancel_body(res)
+      {:refused, ProjectName.Transfer.redirect_refused(ctx, status, why)}
+    end
 
     cond do
-      next == nil or S.getprop(fetchdef, "redirect") == "manual" ->
-        nil
+      status not in @transfer_redirects -> nil
+      not is_binary(location) or location == "" -> if filed, do: refuse.("it names no location"), else: nil
+      next == nil -> if filed, do: refuse.("its location is not a URL"), else: nil
+      hops >= @redirect_max -> if filed, do: refuse.("it is past the redirect limit"), else: nil
+      filed and toget and status != 303 -> refuse.("it would send the request again without its file")
 
       true ->
         cross = origin_of(next) != origin_of(url)
         if cross, do: ProjectName.Transfer.register_capability(ctx, next)
-        transfer = ProjectName.Transfer.of(ctx, fetchdef)
         why = ProjectName.Transfer.hop_refusal(ctx, transfer, fetchdef, url, next)
-        toget = status == 303 or (method == "POST" and status in [301, 302])
         body = if toget, do: nil, else: S.getprop(fetchdef, "body")
         reopen = S.getprop(fetchdef, "reopen")
         stream = ProjectName.Transfer.streamed?(body)
 
         cond do
           why != nil ->
-            {:refused, ProjectName.Transfer.redirect_refused(ctx, status, why)}
-
-          hops >= @redirect_max ->
-            nil
+            refuse.(why)
 
           stream and not is_function(reopen, 0) ->
-            {:refused, ProjectName.Transfer.redirect_refused(ctx, status, "its body, a stream, cannot be sent again")}
+            refuse.("its body, a stream, cannot be sent again")
 
           true ->
+            ProjectName.Transfer.cancel_body(res)
             headers = S.jm([])
 
             Enum.each(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {name, value} ->
@@ -3447,10 +3557,12 @@ defmodule ProjectName.Utility do
     clock = if transferring, do: new_clock(ctx), else: nil
     sized = Enum.any?(pairs, fn {k, _} -> String.downcase(to_string(k)) == "content-length" end)
 
+    {fed, feeder} = if with_body and streamed, do: body_feed(body, failure, sized, clock), else: {nil, nil}
+
     request =
       cond do
         not with_body -> {url, hlist}
-        streamed -> {url, hlist, String.to_charlist(ctype), body_feed(body, failure, sized, clock)}
+        streamed -> {url, hlist, String.to_charlist(ctype), fed}
         true -> {url, hlist, String.to_charlist(ctype), body}
       end
 
@@ -3463,7 +3575,11 @@ defmodule ProjectName.Utility do
     tlsopts = if ssl == nil, do: [], else: [ssl: ssl]
 
     if streamed or reading or transferring do
-      exchange(ctx, method, request, fetchdef, failure, reading, tlsopts, profile, clock)
+      try do
+        exchange(ctx, method, request, fetchdef, failure, reading, tlsopts, profile, clock)
+      after
+        release_feed(feeder)
+      end
     else
       # A bound in milliseconds, for a caller beneath the timeout feature.
       bound = S.getprop(fetchdef, "timeout")
@@ -3519,38 +3635,83 @@ defmodule ProjectName.Utility do
 
   @poll_ms 50
 
-  # A streamed body as :httpc reads it, one chunk per call, in its own
-  # process: a sized body is sent as it is, an unsized one chunked. What a
-  # source raises cannot stop :httpc from there, so it is recorded for the
-  # exchange to cancel on.
+  # A streamed body as :httpc reads it, one chunk per call, from a process
+  # that holds its reduction: a sized body is sent as it is, an unsized one
+  # chunked. What a source raises cannot stop :httpc from there, so it is
+  # recorded for the exchange to cancel on; a body the request did not
+  # finish is halted there when the exchange ends (release_feed), which
+  # releases the source.
   defp body_feed(body, failure, sized, clock) do
+    {:ok, feeder} = Agent.start(fn -> {:start, body} end)
+
     feed = fn
       :done ->
         :eof
 
-      state ->
-        try do
-          step =
-            case state do
-              {:start, enum} -> Enumerable.reduce(enum, {:cont, nil}, fn x, _ -> {:suspend, x} end)
-              {:cont, k} -> k.({:cont, nil})
-            end
+      :go ->
+        case Agent.get_and_update(feeder, &feed_pull/1, :infinity) do
+          {:chunk, chunk} ->
+            moved(clock)
+            {:ok, chunk, :go}
 
-          case step do
-            {:suspended, chunk, k} ->
-              moved(clock)
-              {:ok, chunk, {:cont, k}}
-
-            _ -> :eof
-          end
-        rescue
-          e ->
+          {:failed, e} ->
             if S.getprop(failure, "err") == nil, do: S.setprop(failure, "err", e)
+            :eof
+
+          :eof ->
             :eof
         end
     end
 
-    if sized, do: {feed, {:start, body}}, else: {:chunkify, feed, {:start, body}}
+    {if(sized, do: {feed, :go}, else: {:chunkify, feed, :go}), feeder}
+  end
+
+  defp feed_pull(:done), do: {:eof, :done}
+
+  defp feed_pull(state) do
+    step =
+      case state do
+        {:start, enum} -> Enumerable.reduce(enum, {:cont, nil}, fn x, _ -> {:suspend, x} end)
+        {:cont, k} -> k.({:cont, nil})
+      end
+
+    case step do
+      {:suspended, chunk, k} -> {{:chunk, chunk}, {:cont, k}}
+      _ -> {:eof, :done}
+    end
+  rescue
+    e -> {{:failed, e}, :done}
+  catch
+    kind, value -> {{:failed, %RuntimeError{message: "source #{kind}: #{inspect(value)}"}}, :done}
+  end
+
+  defp release_feed(nil), do: :ok
+
+  defp release_feed(feeder) do
+    halt = fn
+      {:cont, k} ->
+        try do
+          k.({:halt, nil})
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+
+        {:ok, :done}
+
+      st ->
+        {:ok, st}
+    end
+
+    try do
+      Agent.get_and_update(feeder, halt, :infinity)
+      Agent.stop(feeder)
+    catch
+      :exit, _ -> :ok
+    end
+
+    :ok
   end
 
   # An exchange that streams a request body or a file's response body:

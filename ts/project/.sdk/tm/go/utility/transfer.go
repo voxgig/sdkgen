@@ -24,16 +24,7 @@ var loopbackHosts = []string{"127.0.0.1", "[::1]", "::1", "localhost"}
 // The transfer record a request carries: the fetch definition's mark, else
 // the call's own.
 func transferOf(ctx *core.Context, fetchdef map[string]any) *core.Transfer {
-	if transfer, ok := fetchdef["transfer"].(*core.Transfer); ok && nil != transfer {
-		return transfer
-	}
-	if nil != ctx && nil != ctx.Transfer {
-		return ctx.Transfer
-	}
-	if nil != ctx && nil != ctx.Ctrl {
-		return ctx.Ctrl.Transfer
-	}
-	return nil
+	return core.RequestTransfer(ctx, fetchdef)
 }
 
 // The binary feature's options as the client was given them: the rule holds

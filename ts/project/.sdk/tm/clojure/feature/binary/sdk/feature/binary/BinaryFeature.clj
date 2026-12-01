@@ -13,50 +13,79 @@
 
 (def ^:private CHUNK 65536)
 
-(defn- cut [^String base]
-  (if (<= (alength (.getBytes base "UTF-8")) 255) base (recur (subs base 0 (dec (count base))))))
+;; At most `max` bytes of UTF-8, cut at a character boundary.
+(defn cut-utf8 [^String text max]
+  (loop [i 0 n 0]
+    (if (>= i (.length text))
+      text
+      (let [cp (.codePointAt text i)
+            w (alength (.getBytes (String. (Character/toChars cp)) "UTF-8"))]
+        (if (> (+ n w) max) (subs text 0 i) (recur (+ i (Character/charCount cp)) (+ n w)))))))
 
-;; The name a server gives a file, made safe to join to a directory: its
-;; base name, without control or reserved characters, never `.` or `..`.
+;; Controls, line and paragraph separators, format characters (the
+;; bidirectional ones among them) and the characters a file system reserves.
+(def ^:private UNSAFE-NAME #"[\x00-\x1f\x7f-\x9f\u2028\u2029\p{Cf}:*?\"<>|]")
+
+;; The name a server gives a file, made safe to join to a directory: its base
+;; name, without unsafe characters or leading dots, never `.` or `..`, at
+;; most 255 bytes cut at a character.
 (defn safe-name [name]
   (when (string? name)
     (let [base (-> (or (last (str/split name #"[\\/]" -1)) "")
-                   (str/replace #"[\x00-\x1f\x7f:*?\"<>|]" "")
+                   (str/replace UNSAFE-NAME "")
+                   (str/replace #"^\.+" "")
                    (str/replace #"[. ]+$" ""))]
-      (when-not (= "" (str/trim (str/replace base "." "")))
-        (cut (if (re-find #"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)" base) (str "_" base) base))))))
+      (when-not (= "" (str/replace base #"(?U)[\s.]" ""))
+        (cut-utf8 (if (re-find #"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)" base) (str "_" base) base) 255)))))
 
-;; RFC 6266: an extended `filename*` wins over a plain `filename`.
+;; The parameters after the type, each a token or a quoted string; the first
+;; of a name wins.
+(defn disposition-params [header]
+  (let [h (str header)
+        at (.indexOf h ";")]
+    (loop [text (if (neg? at) "" (subs h at)) acc {}]
+      (if-let [[whole nm quoted plain] (re-find #"^\s*;\s*([^=;\s]+)\s*=\s*(?:\"((?:[^\"\\]|\\.)*)\"|([^;]*))" text)]
+        (recur (subs text (count whole))
+               (let [k (str/lower-case nm)]
+                 (if (contains? acc k) acc
+                     (assoc acc k (if (some? quoted) (str/replace quoted #"\\(.)" "$1") (str/trim plain))))))
+        (let [i (.indexOf ^String text ";" 1)]
+          (if (neg? i) acc (recur (subs text i) acc)))))))
+
+;; RFC 6266: an extended `filename*` in UTF-8 wins over a plain `filename`;
+;; one that does not decode falls back to it.
 (defn disposition-name [header]
-  (let [header (str header)]
-    (or (when-let [[_ v] (re-find #"(?i)filename\*\s*=\s*[^']*'[^']*'([^;]*)" header)]
-          (try (safe-name (java.net.URLDecoder/decode (str/replace (str/trim v) "+" "%2B") "UTF-8"))
-               (catch Exception _ nil)))
-        (when-let [[_ quoted plain] (re-find #"(?i)filename\s*=\s*(?:\"((?:[^\"\\]|\\.)*)\"|([^;]*))" header)]
-          (safe-name (if (some? quoted) (str/replace quoted #"\\(.)" "$1") (str/trim plain)))))))
+  (let [p (disposition-params header)
+        ext (when-let [[_ v] (re-matches #"(?is)utf-8'[^']*'(.*)" (or (get p "filename*") ""))]
+              (when (re-matches #"(?s)(?:[^%]|%[0-9A-Fa-f]{2})*" v)
+                (let [bytes (java.io.ByteArrayOutputStream.)]
+                  (loop [i 0]
+                    (when (< i (count v))
+                      (if (= \% (.charAt ^String v i))
+                        (do (.write bytes (Integer/parseInt (subs v (inc i) (+ i 3)) 16)) (recur (+ i 3)))
+                        (let [b (.getBytes (str (.charAt ^String v i)) "UTF-8")] (.write bytes b 0 (alength b)) (recur (inc i))))))
+                  (let [dec (-> (java.nio.charset.StandardCharsets/UTF_8) .newDecoder
+                                (.onMalformedInput java.nio.charset.CodingErrorAction/REPORT)
+                                (.onUnmappableCharacter java.nio.charset.CodingErrorAction/REPORT))]
+                    (try (safe-name (str (.decode dec (java.nio.ByteBuffer/wrap (.toByteArray bytes)))))
+                         (catch java.nio.charset.CharacterCodingException _ nil))))))]
+    (or ext (when-let [f (get p "filename")] (safe-name f)))))
 
-;; Digest fields: the strongest SHA-2 digest offered, if any.
+(def ^:private DIGEST-VALUE #"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+
+;; Digest fields: the strongest SHA-2 digest offered, the last of an algorithm
+;; counting; one whose value does not parse is {"invalid" true}.
 (defn offered-digest [header]
   (let [found (into {} (keep (fn [item]
-                               (when-let [[_ alg value] (re-matches #"(?i)\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+/=]*):\s*" item)]
-                                 [(str/lower-case alg) value]))
+                               (let [[alg value] (str/split item #"=" 2)]
+                                 (when (some? value) [(str/lower-case (str/trim alg)) (str/trim value)])))
                              (str/split (str header) #",")))]
     (when-let [alg (some #(when (contains? found %) %) DIGESTS)]
-      {"algorithm" alg "value" (get found alg)})))
-
-(defn essence [t] (-> (str (or t "")) (str/split #";" 2) first (or "") str/trim str/lower-case))
-
-;; A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-(defn declared-type? [point answered]
-  (let [res (vs/getprop point "response")
-        alts (vs/getprop res "alternatives")
-        declared (remove #(= "" %) (map essence (cons (vs/getprop res "media")
-                                                     (when (vs/islist alts) (map #(vs/getprop % "media") alts)))))]
-    (and (not= "" answered)
-         (boolean (some (fn [media] (or (= media answered) (= "*/*" media)
-                                        (and (str/ends-with? media "/*")
-                                             (str/starts-with? answered (subs media 0 (dec (count media)))))))
-                        declared)))))
+      (let [v (get found alg)]
+        (if (and (str/starts-with? v ":") (str/ends-with? v ":") (< 1 (count v))
+                 (re-matches DIGEST-VALUE (subs v 1 (dec (count v)))))
+          {"algorithm" alg "value" (subs v 1 (dec (count v)))}
+          {"algorithm" alg "invalid" true})))))
 
 (defn range-header [r]
   (if (some? (get r "last"))
@@ -64,19 +93,18 @@
     (str "bytes=" (get r "start") "-" (+ (get r "start") (get r "length") -1))))
 
 (defn valid-range? [r]
-  (let [whole (fn [n m] (and (integer? n) (>= n m)))]
+  (let [whole (fn [n m] (and (integer? n) (<= m n core/SAFE)))]
     (and (map? r)
          (or (and (whole (get r "last") 1) (nil? (get r "start")) (nil? (get r "length")))
-             (and (whole (get r "start") 0) (whole (get r "length") 1) (nil? (get r "last")))))))
+             (and (whole (get r "start") 0) (whole (get r "length") 1) (nil? (get r "last"))
+                  (<= (+ (bigint (get r "start")) (get r "length") -1) core/SAFE))))))
 
-(defn header [headers nm]
-  (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
-            (or (when (vs/ismap headers) (vs/items headers)) []))
-      ""))
+(defn header [headers nm] (core/header headers nm))
 
 (defn- read-stream [^java.io.InputStream in]
   (lazy-seq
-   (let [buf (byte-array CHUNK) n (.read in buf)]
+   (let [buf (byte-array CHUNK)
+         n (try (.read in buf) (catch Throwable e (try (.close in) (catch Throwable _ nil)) (throw e)))]
      (if (neg? n)
        (do (.close in) nil)
        (cons (java.util.Arrays/copyOf buf n) (read-stream in))))))
@@ -94,22 +122,9 @@
       (string? body) [(.getBytes ^String body "UTF-8")]
       :else [])))
 
-(defn cancel [response]
-  (let [c (core/oget response :cancel)] (when (fn? c) (try (c) (catch Throwable _ nil)))))
+(defn cancel [response] (core/cancel-body response))
 
 (defn- fail [ctx code msg] (core/sdk-throw (core/ctx-error ctx code msg)))
-
-(defn- range-asked? [r first last total]
-  (cond
-    (or (nil? r) (nil? first)) false
-    (some? (get r "last"))
-    (if (nil? total)
-      (<= (inc (- last first)) (get r "last"))
-      (and (= last (dec total)) (= (inc (- last first)) (min (get r "last") total))))
-    :else
-    (and (= first (get r "start")) (<= first last)
-         (or (= last (+ (get r "start") (get r "length") -1))
-             (and (some? total) (= last (dec total)) (< last (+ (get r "start") (get r "length") -1)))))))
 
 ;; The checks an answer must pass before a byte of it is taken, and what its
 ;; body must then add up to.
@@ -119,37 +134,31 @@
         headers (core/oget response :headers)
         status (core/oget response :status)
         _ (.put transfer "status" status)
-        encoding (essence (header headers "content-encoding"))
-        encoded (and (not= "" encoding) (not= "identity" encoding))
-        _ (when (and encoded (not= false (vs/getprop opts "identity")))
-            (fail ctx "binary_type_unexpected" (str "The server answered a file compressed (content-encoding "
-                                                    encoding "), which a file transfer never decodes.")))
-        type (essence (header headers "content-type"))
-        _ (when-not (declared-type? (core/oget ctx :point) type)
-            (fail ctx "binary_type_unexpected"
-                  (str "The server answered " (if (= "" type) "no media type" type) " where the operation declares "
-                       (essence (vs/getprop (vs/getprop (core/oget ctx :point) "response") "media")) ".")))
+        _ (core/answered-status ctx response)
+        type (core/answered-file ctx headers (not= false (vs/getprop opts "identity")))
+        encoded (not= "" (core/content-coding headers))
         etag (header headers "etag")
         dname (disposition-name (header headers "content-disposition"))
         info (cond-> {"status" status "type" type}
                (not= "" etag) (assoc "etag" etag)
                (some? dname) (assoc "name" dname))
-        cl (str/trim (header headers "content-length"))
-        declared (when (and (re-matches #"\d+" cl) (not encoded)) (Long/parseLong cl))
+        cl (core/header-integer headers "content-length")
+        _ (when (and (= :unfit cl) (not encoded))
+            (fail ctx "binary_too_large" "response: body declares a length that does not fit a safe integer"))
+        declared (when (and (integer? cl) (not encoded)) cl)
         r (get transfer "range")
         [length info]
         (cond
           (= 206 status)
-          (let [m (re-matches #"(?i)bytes\s+(\d+)-(\d+)/(\d+|\*)" (str/trim (header headers "content-range")))
-                [a b t] (if m [(Long/parseLong (m 1)) (Long/parseLong (m 2)) (when-not (= "*" (m 3)) (Long/parseLong (m 3)))]
-                            [nil nil nil])]
-            (when-not (range-asked? r a b t)
+          (let [answered (core/content-range (header headers "content-range"))]
+            (when-not (core/range-answered? r answered)
               (fail ctx "binary_truncated"
                     (if (nil? r) "The server answered part of a file where the whole was asked for."
                         (str "The server answered a range other than the one asked for ("
                              (str/replace (range-header r) "bytes=" "") ")."))))
-            [(inc (- b a)) (cond-> (assoc info "range" (cond-> {"start" a "end" b} (some? t) (assoc "total" t)))
-                             (some? t) (assoc "size" t))])
+            (let [{a :first b :last t :total} answered]
+              [(inc (- b a)) (cond-> (assoc info "range" (cond-> {"start" a "end" b} (some? t) (assoc "total" t)))
+                               (some? t) (assoc "size" t))]))
 
           (and (some? r) (not (true? (get transfer "acceptWhole"))))
           (fail ctx "binary_range_ignored" (str "The server answered the whole file where a range was asked for; "
@@ -159,23 +168,33 @@
           :else [nil info])
         _ (.put transfer "total" length)
         memory (= "memory" mode)
-        mx (vs/getprop (core/oget ctx :options) "maxBuffer")
-        _ (when (and memory (some? length) (number? mx) (> length mx))
+        mx (core/buffer-max ctx)
+        _ (when (and memory (some? length) (> length mx))
             (fail ctx "binary_too_large" (str "response: body of " length " bytes exceeds maxBuffer (" (long mx) " bytes)")))
         offered (if (= 206 status) "" (header headers "repr-digest"))
         digest (or (offered-digest (header headers "content-digest")) (offered-digest offered))
         require (true? (vs/getprop opts "requireDigest"))]
-    (when (and (nil? digest) require)
+    (when (and (get digest "invalid") (not encoded))
+      (fail ctx "binary_digest_mismatch" (str "The server's " (get digest "algorithm") " digest is not a base64 value.")))
+    (cond
+      (and encoded require)
+      (fail ctx "binary_digest_required" (str "The server answered a coded file, whose digest cannot be verified, "
+                                              "and this SDK requires one (option requireDigest)."))
+      (and (nil? digest) require)
       (fail ctx "binary_digest_required" (str "The server offered no SHA-256 or SHA-512 digest, and this SDK "
-                                              "requires one (option requireDigest).")))
-    (when (and (some? digest) (nil? (get plugins "digest")) require)
+                                              "requires one (option requireDigest)."))
+      (and (some? digest) (nil? (get plugins "digest")) require)
       (fail ctx "binary_feature_inactive" (str "A digest cannot be verified without the binary feature's digest "
                                                "plugin, which this SDK does not have active.")))
-    (.put transfer "info" (if (some? digest) (assoc info "digest" {"algorithm" (get digest "algorithm") "verified" false}) info))
+    ;; RFC 9530 digests are of the coded bytes, which a decoded body is not.
+    (.put transfer "info" (cond
+                            (or (nil? digest) (get digest "invalid")) info
+                            encoded (assoc info "digest" {"algorithm" (get digest "algorithm") "verified" false "reason" "coded"})
+                            :else (assoc info "digest" {"algorithm" (get digest "algorithm") "verified" false})))
     {:length length
-     :cap (cond memory mx (nil? length) (vs/getprop opts "maxBytes") :else nil)
+     :cap (cond memory mx (nil? length) (core/numeric-option (vs/getprop opts "maxBytes") 1073741824) :else nil)
      :cap-name (if memory "maxBuffer" "maxBytes")
-     :digest (when (some? (get plugins "digest")) digest)}))
+     :digest (when (and (some? (get plugins "digest")) (not encoded) (not (get digest "invalid"))) digest)}))
 
 ;; The body's chunks, counted and hashed as they pass; the last read fails
 ;; when the count or the digest is not what the answer declared.
@@ -184,22 +203,25 @@
         tick (.get transfer "tick")]
     (.put transfer "attempt" (inc (long (or (.get transfer "attempt") 0))))
     (.put transfer "count" 0)
-    (letfn [(step [cs]
+    (letfn [(pull [cs]
+              ;; A read that fails is a truncated transfer, its cause unseen.
+              (try (seq cs)
+                   (catch Throwable e
+                     (core/sdk-throw (core/body-failure ctx e (.get transfer "count") (:length ex))))))
+            (step [cs]
               (lazy-seq
-               (if-let [cs (seq cs)]
+               (if-let [cs (pull cs)]
                  (let [^bytes chunk (first cs)
                        n (+ (long (.get transfer "count")) (alength chunk))]
                    (.put transfer "count" n)
-                   (when (and (:length ex) (> n (:length ex)))
-                     (fail ctx "binary_truncated" (str "The server sent more than the " (:length ex) " bytes it declared.")))
+                   (when-let [e (core/length-failure ctx n (:length ex) false)] (core/sdk-throw e))
                    (when (and (number? (:cap ex)) (> n (:cap ex)))
                      (fail ctx "binary_too_large" (str "response: body is longer than " (:cap-name ex) " (" (long (:cap ex)) " bytes)")))
                    (when hasher ((:update hasher) chunk))
                    (when (fn? tick) (tick false))
                    (cons chunk (step (rest cs))))
                  (let [n (.get transfer "count")]
-                   (when (and (:length ex) (not= n (:length ex)))
-                     (fail ctx "binary_truncated" (str "The server sent " n " of the " (:length ex) " bytes it declared.")))
+                   (when-let [e (core/length-failure ctx n (:length ex) true)] (core/sdk-throw e))
                    (when hasher
                      (when (not= ((:final hasher)) (get (:digest ex) "value"))
                        (fail ctx "binary_digest_mismatch" (str "The file does not match its " (get (:digest ex) "algorithm") " digest.")))
@@ -207,8 +229,11 @@
                    nil))))]
       (step (body-chunks response)))))
 
+;; A platform failure is named by its class: its message can name a path.
 (defn- error-of [ctx e]
-  (or (core/ex->sdk e) (core/ctx-error ctx "fetch_transport" (str (.getMessage ^Throwable e)))))
+  (or (core/ex->sdk e)
+      (vary-meta (core/ctx-error ctx "fetch_transport" (str "The transfer failed (" (.getSimpleName (class e)) ")."))
+                 assoc :cause e)))
 
 (defn- copy [ctx response chunks sink]
   (let [signal (core/oget (core/oget ctx :ctrl) :signal)

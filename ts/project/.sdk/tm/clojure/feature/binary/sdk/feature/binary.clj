@@ -77,10 +77,17 @@
 
       :else nil)))
 
+;; A body from memory moved whole in one attempt.
+(defn- sent [^java.util.Map t]
+  (when (zero? (long (or (get t "attempt") 0)))
+    (.put t "attempt" 1)
+    (.put t "count" (or (get t "total") 0))))
+
 ;; What an upload's answer says of the stored version.
 (defn- pre-done [_fa ctx]
   (let [^java.util.Map t (core/oget ctx :transfer)]
     (when (and (mine? t) (= "write" (get t "direction")))
+      (sent t)
       (let [result (core/oget ctx :result)
             status (core/oget result :status)
             etag (engine/header (core/oget result :headers) "etag")]
@@ -117,9 +124,10 @@
   (when-let [info (get t "info")]
     (core/oupd! (:_entctx (:entity c)) :binary-info assoc (:slot c) info)))
 
+;; The record is written before the last report, which then sees it.
 (defn- finish [fa c t]
-  ((get t "tick") true)
-  (record fa c t))
+  (record fa c t)
+  ((get t "tick") true))
 
 (defn- read [fa c opts ctrl sink mode]
   (allowed fa c)
@@ -128,6 +136,7 @@
       (raise (entctx c) "binary_range_invalid"
              "A range is {:start s :length n} or {:last n}, in whole bytes, with length and last at least 1."))
     (let [^java.util.Map t (transfer c opts ctrl)]
+      (when (= "defer" mode) (.put t "streamed" true))
       (when (some? r) (.put t "range" r))
       (.put t "acceptWhole" (true? (get opts "acceptWhole")))
       (.put t "receive" (fn [ctx response] (engine/receive-body fa ctx response t sink mode)))
@@ -144,11 +153,26 @@
 (defn- bytes* [fa c opts ctrl]
   (or (get (read fa c opts ctrl memory-sink "memory") "bytes") (byte-array 0)))
 
+(declare prefixed)
+
 (defn- stream* [fa c opts ctrl]
   (let [p (plugin fa c "stream" "stream()")
         t (read fa c opts ctrl nil "defer")]
     (record fa c t)
-    ((:readable p) (get t "chunks") t)))
+    ((:readable p) (prefixed c (get t "chunks")) t)))
+
+;; A failure while the caller reads a stream, given the SDK's prefix once.
+(defn- prefixed [c chunks]
+  (letfn [(step [cs]
+            (lazy-seq
+             (let [cs (try (seq cs)
+                           (catch clojure.lang.ExceptionInfo e
+                             (let [err (core/ex->sdk e)]
+                               (if (and err (not (str/starts-with? (str (:msg err)) "ProjectNameSDK: ")))
+                                 (core/sdk-throw (assoc err :msg (str "ProjectNameSDK: " (:op c) ": " (:msg err))))
+                                 (throw e)))))]
+               (when cs (cons (first cs) (step (rest cs)))))))]
+    (step chunks)))
 
 (defn- pipe* [fa c sink opts ctrl]
   (let [p (plugin fa c "stream" "pipe()")
@@ -169,11 +193,20 @@
     (let [into ((:directory p) (entctx c) dir)]
       (read fa c opts ctrl
             (fn [ctx t]
-              (let [nm (or (get (get t "info") "name") (engine/safe-name (get opts "name")))]
+              (let [given (get (get t "info") "name")
+                    nm (or given (engine/safe-name (get opts "name")))
+                    ;; A name the server gives never replaces a file.
+                    opts (if (some? given) (assoc opts "overwrite" false) opts)]
                 (when (nil? nm)
                   (raise ctx "binary_path_refused"
                          "The server gave no usable file name, and save-into() was given none in its name option."))
-                ((:sink p) ctx ((:target p) ctx ((:inside p) ctx into nm) opts) opts)))
+                (let [file (try ((:target p) ctx ((:inside p) ctx into nm) opts)
+                                (catch clojure.lang.ExceptionInfo e
+                                  (if (and (some? given) (= "binary_exists" (:code (core/ex->sdk e))))
+                                    (raise ctx "binary_exists" (str "The server named the file \"" nm "\", and a file of that "
+                                                                    "name exists: a name the server gives never replaces a file."))
+                                    (throw e))))]
+                  ((:sink p) ctx file opts))))
             "sink")
       (:entity c))))
 
@@ -202,9 +235,7 @@
     (let [arg (vs/clone (:select c))]
       (.put ^java.util.Map arg "$body" source)
       (run-handle c arg ctrl t))
-    (when (zero? (long (get t "attempt")))
-      (.put t "attempt" 1)
-      (.put t "count" (or (get t "total") 0)))
+    (sent t)
     (finish fa c t)
     (:entity c)))
 

@@ -275,6 +275,8 @@
 
 (declare run-origins run-limits)
 
+(declare run-core-read)
+
 (defn run [rec]
   (let [all (into (cases) (store-cases))
         net {:answer (atom {}) :arrivals (atom [])}
@@ -295,7 +297,8 @@
       (finally (.stop ^HttpServer server 0)))
     (println (str "codec: ran " @ran " case(s), " @failed " failed"))
     (run-origins rec)
-    (run-limits rec)))
+    (run-limits rec)
+    (run-core-read rec)))
 
 
 ;; ---- other origins -------------------------------------------------------------
@@ -539,7 +542,7 @@
                               "/stall-headers" (do (.flush (head 10)) (forever))
                               "/stall-body" (let [out (head 10)] (.flush out) (Thread/sleep 100) (.write out (bytes-of "abc")) (.flush out) (forever))
                               "/trickle" (with-open [out (head 8)]
-                                           (dotimes [_ 8] (Thread/sleep 25) (.write out (bytes-of "x")) (.flush out))))
+                                           (dotimes [_ 8] (Thread/sleep 80) (.write out (bytes-of "x")) (.flush out))))
                             (catch InterruptedException _ nil)
                             (catch java.io.IOException _ nil))))))
     (.start server)
@@ -582,9 +585,11 @@
                                          "transfer" (vs/jm "slot" "file" "direction" "write")))]
                  (timed-out e "idle" 100)
                  (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at once"))))
+;; The limit is several times the trickle's gap and shorter than the
+      ;; whole body takes: it is no deadline on the exchange.
       (check "a download that trickles within its idle limit arrives whole"
              (fn []
-               (let [[res _] (get-transfer "/trickle" {"idle" 80})]
+               (let [[res _] (get-transfer "/trickle" {"idle" 600})]
                  (t/is-eq (String. (.readAllBytes ^java.io.InputStream (vs/getprop res "stream")) "UTF-8") "xxxxxxxx" "body"))))
       (check "a record request is not held to a transfer's limits"
              (fn []
@@ -594,3 +599,62 @@
       (finally
         (.stop ^HttpServer server 0)
         (.shutdownNow pool)))))
+
+;; ---- the core read --------------------------------------------------------------
+;;
+;; A slot's bytes() with the binary feature off: the core read holds the
+;; type, identity and length rules by the functions the feature uses.
+
+(defn- core-slot []
+  (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/make-config) "entity")))
+               p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
+               :let [rs (vs/getprop p "response")]
+               :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")))]
+           {:entity ename :action (vs/getprop (vs/getprop p "select") "$action") :media (vs/getprop rs "media")
+            :params (vec (keep #(second (re-matches #"^\{(.+)\}$" (str %))) (let [x (vs/getprop p "parts")] (if (vs/islist x) x []))))})))
+
+(defn- core-read [slot headers body]
+  (let [sent (atom nil)
+        fetch (fn [_ fd]
+                (reset! sent (vs/getprop fd "headers"))
+                [(vs/jm "status" 200 "statusText" "OK" "headers" (apply vs/jm (mapcat identity headers))
+                        "json" (fn [] nil) "stream" body) nil])
+        c (client/make-sdk (vs/jm "base" "http://api.test" "system" (vs/jm "fetch" fetch)))
+        ens (fn [sym] (requiring-resolve (symbol (str "sdk.entity." (:entity slot)) sym)))
+        ent ((ens "make") c nil)
+        ids (apply vs/jm (mapcat (fn [p] [p "p1"]) (:params slot)))]
+    ((:data-set ent) ids)
+    ((:match-set ent) (apply vs/jm (mapcat (fn [p] [p "p1"]) (:params slot))))
+    (let [h (if (nil? (:action slot)) ((ens "binary") ent) ((ens "binary") ent (:action slot)))
+          out (try ((requiring-resolve 'sdk.codec.handle/bytes) h)
+                   (catch clojure.lang.ExceptionInfo e (or (core/ex->sdk e) (throw e))))]
+      [out @sent])))
+
+(defn- run-core-read [rec]
+  (when-let [slot (core-slot)]
+    (let [ran (atom 0) failed (atom 0)
+          typed (fn [& extra] (cons ["content-type" (:media slot)] extra))
+          utf8 (fn [^String s] (.getBytes s "UTF-8"))
+          cases [["an answer whose coding is identity, listed twice, is read; identity is asked for"
+                  (fn [] (let [[got sent] (core-read slot (typed ["content-encoding" "identity, IDENTITY"]) [(utf8 "FILE")])]
+                           (t/is-eq (String. ^bytes got "UTF-8") "FILE" "the bytes")
+                           (t/is-eq (vs/getprop sent "accept-encoding") "identity" "identity asked")))]
+                 ["a coded answer is refused"
+                  (fn [] (let [[e _] (core-read slot (typed ["content-encoding" "gzip"]) [(utf8 "FILE")])]
+                           (t/is-eq (:code e) "binary_type_unexpected" (pr-str e))
+                           (t/is-true (str/includes? (:msg e) "content-encoding gzip") (:msg e))))]
+                 ["an answer of another type is refused"
+                  (fn [] (t/is-eq (:code (first (core-read slot [["content-type" "text/html"]] [(utf8 "<html>")]))) "binary_type_unexpected" "type"))]
+                 ["a body short of its declared length is truncated"
+                  (fn [] (let [[e _] (core-read slot (typed ["content-length" "200"]) [(byte-array 100)])]
+                           (t/is-eq (:code e) "binary_truncated" (pr-str e))
+                           (t/is-true (str/includes? (:msg e) "100 of the 200 bytes") (:msg e))))]
+                 ["a read that fails is truncated, its cause unseen"
+                  (fn [] (let [body (lazy-seq (cons (byte-array 40) (lazy-seq (throw (java.io.IOException. "socket gone at /local/y")))))
+                               [e _] (core-read slot (typed ["content-length" "100"]) body)]
+                           (t/is-eq (:code e) "binary_truncated" (pr-str e))
+                           (t/is-false (str/includes? (pr-str e) "/local/y") (pr-str e))))]]]
+      (doseq [[nm f] cases]
+        (swap! ran inc)
+        (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg)) (str "codec: core read: " nm) f))
+      (println (str "codec: core read ran " @ran " case(s), " @failed " failed")))))
