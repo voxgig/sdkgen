@@ -166,6 +166,10 @@ A corpus case each for original names, both spellings and an unknown field.
 - D7. The constructor fails when the API declares security and the
   credential its scheme needs is absent or empty. For Basic that is both
   `apikey` and `secret`: a key with an empty secret is refused too.
+  By ruling this covers static credentials only: Basic, an API key and a
+  bearer token given at construction. A client of an API whose scheme is
+  OAuth or a cookie constructs as it does today, since its credential is
+  obtained afterwards.
 - D8. It does not fail when `auth` is `null`, when the `test` feature is
   active, or when the `secrets` feature is active, since that feature
   supplies the credential later.
@@ -345,9 +349,13 @@ integrator sees none of this until the SDK is regenerated.
 
 ## 8. Open points
 
-- The entity-name ruling of section 7.
-- Whether `validate` should check nested objects, array elements and
-  enums. It needs the model to carry them first, which apidef does not yet
-  emit; not planned here.
-- D7 to D9 define "no credential" for Basic and key schemes. OAuth and
-  cookie schemes need the same definition written before WP2 starts.
+- The entity names of the regenerated SDK, section 7. The maintainer asked
+  for a route-by-route comparison of the two models before ruling.
+- The options-customisation design, which the maintainer will supply.
+
+Settled since the first draft:
+
+- Deeper validation, of nested objects, array elements and enums, is a
+  capability for a later delivery: #572, blocked on voxgig/apidef#265.
+- The refusal at construction covers static credentials only (D7).
+- No implementation starts until this plan's pull request is reviewed.
