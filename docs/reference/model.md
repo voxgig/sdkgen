@@ -61,6 +61,26 @@ name of a field marked `ro`. Pinned by `ts/test/actionstrip.test.ts`, and
 through every target's own SDK by the media probe in
 `ts/test/generatedcompile.test.ts`.
 
+A point's request transform `t.req` can map each body field to one field of
+the request data, as `` { cardSettings: '`reqdata.card_setting`' } `` does.
+The key is the API's original name and the reference holds the SDK's
+canonical name. On such a point the SDK reads each field under its canonical
+name, else under its original name, and sends it under the original. Given
+both, the canonical value is sent, once. A key of the data that the transform
+does not name goes into a JSON body under the name the caller gave, unless
+it is a name, in either spelling, of a path parameter or of a header, cookie
+or query argument, the entity's id alias, or a key starting with `$`. So a
+field the model does not declare reaches the API, and so does an entity
+field the body leaves out, such as `id` on a create. A field nested inside a
+body field is sent as given and never renamed. A function transform, a
+transform of any other shape, and a form or multipart body send only what
+the transform names. Pinned by `ts/test/bodyfields.test.ts`, and through
+every target's own SDK by the media probe.
+
+With the `validate` feature on and `strict: true`, a key the model does not
+declare is refused before the request is built, an original spelling among
+them: the check reads the canonical names alone.
+
 ### Request and response bodies
 
 A point's `rb` is its request body and `rs` its success response, when either
