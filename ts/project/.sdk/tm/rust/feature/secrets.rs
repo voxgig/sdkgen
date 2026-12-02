@@ -648,9 +648,9 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         return;
     }
 
-    let (options, on, basic) = {
+    let (options, cleancfg, on, basic) = {
         let s = state.borrow();
-        (s.options.clone(), authon(&s), s.basic)
+        (s.options.clone(), s.cleancfg.clone(), authon(&s), s.basic)
     };
 
     let name = match getpath(&["auth", "name"], &options) {
@@ -665,7 +665,7 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
     }
 
     let value = if basic && matches!(getpath(&["auth", "basic"], &options), Value::Bool(true)) {
-        pair(&options, token)
+        pair(&options, &cleancfg, token)
     } else {
         token.to_string()
     };
@@ -684,13 +684,13 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
 }
 
 // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
-fn pair(options: &Value, token: &str) -> String {
+fn pair(options: &Value, cleancfg: &Value, token: &str) -> String {
     let secret = match getp(options, "secret") {
         Value::Str(s) => s,
         _ => String::new(),
     };
     let pair = crate::utility::clean::base64_encode(format!("{}:{}", token, secret).as_bytes());
-    register(options, &pair);
+    register(cleancfg, &pair);
     pair
 }
 
