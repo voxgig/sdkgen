@@ -1611,6 +1611,53 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 }
 
 
+// Bluefin PayConex's payment iframe: every operation is nested under
+// an account, whose `{accountId}` is renamed `account_id`. The flow passes it
+// in the data, so the generated tests reach the other route themselves.
+function nestedEntity(): string {
+  const param = (n: string, or: string) => `{ k: "param", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
+  const body = `{ currency: "\`reqdata.currency\`", label: "\`reqdata.label\`" }`
+  const point = (m: string, own: boolean, bf: boolean) => `{${bf ? `
+      bf: ["currency", "label"]` : ''}
+      g: { params: [ ${param('account_id', 'accountId')}${own ? ', ' + param('id', 'iframeId') : ''} ] }
+      m: "${m}", o: "/accounts/{accountId}/payment-iframe${own ? '/{iframeId}' : ''}"
+      r: { param: { accountId: "account_id"${own ? ', iframeId: "id"' : ''} } }
+      s: [{ lit: "accounts" }, { var: "account_id" }, { lit: "payment-iframe" }${own ? ', { var: "id" }' : ''}]
+      t: { req: ${bf ? body : '"`reqdata`"'}, res: "\`body\`" }
+      q: { exist: ["account_id"${own ? ', "id"' : ''}] } }`
+  return entityOnly(`
+main: kit: entity: iframe: {
+  alias: field: {}
+  name: "iframe"
+  id: { field: "id", name: "id" }
+  fields: {
+    "account_id": { h: 'AccountId', n: "account_id", r: false, t: "\`$STRING\`" }
+    "currency": { h: 'Currency', n: "currency", r: false, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ ${point('POST', false, true)} ] }
+    list: { name: "list", points: [ ${point('GET', false, false)} ] }
+    load: { name: "load", points: [ ${point('GET', true, false)} ] }
+    update: { name: "update", points: [ ${point('PUT', true, true)} ] }
+    patch: { name: "patch", points: [ ${point('PATCH', true, true)} ] }
+    remove: { name: "remove", points: [ ${point('DELETE', true, false)} ] }
+  }
+}
+
+main: kit: flow: BasicIframeFlow: {
+  entity: "iframe", kind: "basic", name: "BasicIframeFlow"
+  step: [
+    { o: "create", i: { ref: "iframe_ref01" } }
+    { o: "list", i: { ref: "iframe_ref01" } }
+    { o: "load", i: { ref: "iframe_ref01", srcdatavar: "iframe_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`)
+}
+
+
 // openSenseMap's box: CRUD on a record keyed by `_id`, its `{boxId}` renamed `id`.
 function underscoreKeyed(): string {
   const byId = (m: string) => `{${'PUT' === m ? '\n      bf: ["exposure", "name"]' : ''}
@@ -2575,6 +2622,7 @@ export {
   shadowedLoad,
   actionList,
   parentedCreate,
+  nestedEntity,
   underscoreKeyed,
   idlessUpdate,
   parentKeyedUpdate,

@@ -20,9 +20,19 @@ class EntyClass
     private $_entctx;
     private bool $_deleted = false;
 
-    public function __construct($client, ?array $entopts = null)
+    // `active` is the one entity option; any other member of the accessor's
+    // argument starts the match, so `$client->Moon(["planet_id" => ...])` names the parent.
+    public function __construct($client, ?array $entarg = null)
     {
-        $entopts = $entopts ?? [];
+        $entopts = [];
+        $match = [];
+        foreach ($entarg ?? [] as $k => $v) {
+            if ("active" === $k) {
+                $entopts[$k] = $v;
+            } else {
+                $match[$k] = $v;
+            }
+        }
         if (!isset($entopts["active"])) {
             $entopts["active"] = true;
         } elseif ($entopts["active"] === false) {
@@ -36,7 +46,7 @@ class EntyClass
         $this->_utility = $client->get_utility();
         $this->_entopts = $entopts;
         $this->_data = [];
-        $this->_match = [];
+        $this->_match = [] === $match ? [] : (ProjectNameHelpers::to_map(Struct::clone($match)) ?? []);
 
         $this->_entctx = ($this->_utility->make_context)([
             "entity" => $this,

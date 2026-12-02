@@ -18,8 +18,8 @@ const MainEntity = cmp(async function MainEntity(props: any) {
 
   Content(`
   // Entity access: \`client.${entity.Name}().list()\` / \`client.${entity.Name}().load({ id })\`.
-  // The argument is the entity OPTIONS object (passed to the entity
-  // constructor as entopts), not initial entity data.
+  // The argument holds the entity option \`active\` and, under any other
+  // name, the match the entity starts with: a parent path parameter.
   ${entity.Name}(entopts) {
     const self = this
     return new ${cls}(self, entopts)
