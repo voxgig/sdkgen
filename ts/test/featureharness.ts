@@ -460,6 +460,7 @@ export {
   UTILITY_DIR,
   struct,
   sandboxLoad,
+  transformRequest,
   loadFeature,
   loadFeatureModule,
   loadBase,
