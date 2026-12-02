@@ -1722,10 +1722,17 @@ neither does this. It catches a number where a string belongs, a required
 field left out, and — with `strict` — a misspelled key. It is not a
 substitute for the server's own validation.
 
-The check reads the canonical field names. A field given under the API's
-original name, which the request body also accepts, is not checked against
-its type, a required field given only that way reads as missing, and with
-`strict` the original name is refused as undeclared.
+A body field may be given under its canonical name or under the API's
+original name, and the check reads it the way the request body does. Where
+the point's request transform maps each body field to one field of the
+request data, a field given only under its original name is checked as its
+canonical field, and given both ways the canonical value is the one
+checked. So a required field given under its original name is present, its
+type is checked, and `strict` accepts the original spelling of a declared
+field while it still refuses a key that is neither spelling of one. The
+check reads a copy, so neither the caller's data nor the request it sends
+changes. A point whose transform has another shape is checked by the
+canonical names alone.
 
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a

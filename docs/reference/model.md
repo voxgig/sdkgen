@@ -77,9 +77,10 @@ transform of any other shape, and a form or multipart body send only what
 the transform names. Pinned by `ts/test/bodyfields.test.ts`, and through
 every target's own SDK by the media probe.
 
-With the `validate` feature on and `strict: true`, a key the model does not
-declare is refused before the request is built, an original spelling among
-them: the check reads the canonical names alone.
+With the `validate` feature on, the check reads a body the same way: a field
+given under its original name is checked as its canonical field, and with
+`strict: true` a key that is neither spelling of a declared field is refused
+before the request is built.
 
 ### Request and response bodies
 
