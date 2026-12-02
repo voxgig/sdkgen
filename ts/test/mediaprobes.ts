@@ -108,6 +108,23 @@ const ROUTED_ARGS = `
 
 const ROUTED_BODY = 'bf: ["lang", "locale", "theme", "title", "version"]'
 
+function cardPoint(method: string, path: string, param: string, segs: string, args: string) {
+  return `{
+        g: { params: [${param}] ${args} }
+        m: "${method}", o: "${path}"
+        s: ${segs}
+        t: {
+          req: {
+            cardSettings: "\`reqdata.card_setting\`"
+            allowedPaymentMethods: "\`reqdata.allowed_payment_method\`"
+            label: "\`reqdata.label\`"
+          }
+          res: "\`body\`"
+        }
+        ${JSON_RS}
+      }`
+}
+
 // cataas: JPEG, PNG, HTML and JSON, which the server picks between by Accept.
 const CATAAS_RS = `rs: { kind: "json", media: "application/json", alternatives: [
           { kind: "raw", media: "image/jpeg", binary: true }
@@ -150,6 +167,16 @@ const MEDIA_MODEL =
     load: point('POST', '/finding/{id}/read', 'bf: ["id", "detail"]'),
     remove: point('POST', '/finding/delete', 'bf: ["id"]'),
   }) +
+  // Bodies that send each field under the API's own name, as a closed request
+  // body does, routed by path parameters whose API names differ from the SDK's.
+  entity('card', {
+    create: cardPoint('POST', '/account/{accountId}/card',
+      '{ k: "param", n: "account_id", or: "accountId", r: true, t: "`$STRING`", ex: "a01" }',
+      '[{ lit: "account" }, { var: "account_id" }, { lit: "card" }]', ''),
+    update: cardPoint('PUT', '/card/{resourceId}',
+      '{ k: "param", n: "id", or: "resourceId", r: true, t: "`$STRING`", ex: "k01" }',
+      '[{ lit: "card" }, { var: "id" }]', `header: [${arg('header', 'trace', 'X-Trace')}]`),
+  }, ['label', 'card_setting', 'allowed_payment_method']) +
   // A list whose route requires a path and a query parameter, which the test mock matches.
   entity('search', {
     list: point('GET', '/engine/{engine}/search', JSON_RS, '`reqdata`',
@@ -324,6 +351,57 @@ const MEDIA_CASES: MediaCase[] = [
     },
   },
   {
+    name: 'a body field given under its original name is sent under it',
+    entity: 'card', op: 'create',
+    input: { account_id: 'a01', label: 'L', cardSettings: { theme: 'dark' }, allowedPaymentMethods: ['visa', 'amex'] },
+    expect: {
+      method: 'POST', path: '/account/a01/card', accept: 'application/json', contentType: 'application/json',
+      json: { label: 'L', cardSettings: { theme: 'dark' }, allowedPaymentMethods: ['visa', 'amex'] },
+      absent: ['account_id', 'accountId', 'card_setting', 'allowed_payment_method'],
+    },
+  },
+  {
+    name: 'a body field given under its canonical name is sent under the original',
+    entity: 'card', op: 'create',
+    input: { account_id: 'a01', label: 'L', card_setting: { theme: 'dark' }, allowed_payment_method: ['visa'] },
+    expect: {
+      method: 'POST', path: '/account/a01/card', accept: 'application/json', contentType: 'application/json',
+      json: { label: 'L', cardSettings: { theme: 'dark' }, allowedPaymentMethods: ['visa'] },
+      absent: ['account_id', 'card_setting', 'allowed_payment_method'],
+    },
+  },
+  {
+    name: 'a body field given under both names is sent once, from the canonical',
+    entity: 'card', op: 'create',
+    input: { account_id: 'a01', card_setting: { theme: 'canonical' }, cardSettings: { theme: 'original' } },
+    expect: {
+      method: 'POST', path: '/account/a01/card', accept: 'application/json', contentType: 'application/json',
+      json: { cardSettings: { theme: 'canonical' } },
+      absent: ['account_id', 'card_setting', 'label', 'allowedPaymentMethods'],
+    },
+  },
+  {
+    name: 'a body field the model does not know is sent under the name given',
+    entity: 'card', op: 'create',
+    input: { account_id: 'a01', label: 'L', googlePaySettings: { enabled: true }, google_pay_setting: 'g' },
+    expect: {
+      method: 'POST', path: '/account/a01/card', accept: 'application/json', contentType: 'application/json',
+      json: { label: 'L', googlePaySettings: { enabled: true }, google_pay_setting: 'g' },
+      absent: ['account_id'],
+    },
+  },
+  {
+    name: 'path parameters and routed arguments stay out of a body that passes fields through',
+    entity: 'card', op: 'update',
+    input: { id: 'k01', resourceId: 'k01', label: 'L', trace: 't1', mystery: 'm' },
+    expect: {
+      method: 'PUT', path: '/card/k01', accept: 'application/json', contentType: 'application/json',
+      json: { label: 'L', mystery: 'm' },
+      absent: ['id', 'resourceId', 'trace', 'X-Trace'],
+      headers: { 'x-trace': 't1' },
+    },
+  },
+  {
     name: 'a body with no declared type is JSON, as before',
     entity: 'planet', op: 'create', input: { title: 'Mars' },
     expect: {
@@ -380,6 +458,16 @@ function baseMedia(type: string | undefined): string {
 }
 
 
+// JSON text with object keys sorted, so that two values compare whatever
+// order a target serialised their keys in.
+function sortedJson(value: any): string {
+  const sorted = (v: any): any => Array.isArray(v) ? v.map(sorted) :
+    null != v && 'object' === typeof v ?
+      Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v
+  return JSON.stringify(sorted(value)) ?? 'undefined'
+}
+
+
 // What a case sent, against what it should have: an empty list when they agree.
 function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
   const out: string[] = []
@@ -430,7 +518,7 @@ function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
       try { json = JSON.parse(Buffer.from(r.bodyHex, 'hex').toString('utf8')) }
       catch (_e) { json = undefined }
       for (const [key, value] of Object.entries(c.expect.json || {})) {
-        if (value !== json?.[key]) fail('JSON body ' + key, json, c.expect.json)
+        if (sortedJson(value) !== sortedJson(json?.[key])) fail('JSON body ' + key, json, c.expect.json)
       }
       for (const key of c.expect.absent || []) {
         if (null == json || 'object' !== typeof json || key in json) {
@@ -594,6 +682,8 @@ func TestMediaProbe(t *testing.T) {
 			ent = client.Planet(nil)
 		case "finding":
 			ent = client.Finding(nil)
+		case "card":
+			ent = client.Card(nil)
 		}
 		ctrl, _ := c["ctrl"].(map[string]any)
 		var cerr error
@@ -823,6 +913,7 @@ public class MediaProbe {
           case "cat" -> client.cat(null);
           case "picture" -> client.picture(null);
           case "finding" -> client.finding(null);
+          case "card" -> client.card(null);
           default -> client.planet(null);
         };
         var ctrl = (Map<String, Object>) c.get("ctrl");
@@ -876,6 +967,7 @@ class MediaProbe {
           "cat" -> client.cat(null)
           "picture" -> client.picture(null)
           "finding" -> client.finding(null)
+          "card" -> client.card(null)
           else -> client.planet(null)
         }
         val ctrl = c["ctrl"] as MutableMap<String, Any?>?
@@ -928,6 +1020,7 @@ object MediaProbeMain {
           case "cat" => client.cat(null)
           case "picture" => client.picture(null)
           case "finding" => client.finding(null)
+          case "card" => client.card(null)
           case _ => client.planet(null)
         }
         val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
@@ -988,6 +1081,7 @@ public static class MediaProbe
                     "cat" => client.Cat(),
                     "picture" => client.Picture(),
                     "finding" => client.Finding(),
+                    "card" => client.Card(),
                     _ => client.Planet(),
                 };
                 var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
@@ -1047,6 +1141,7 @@ final class MediaProbeTest: XCTestCase {
         case "cat": ent = client.Cat(nil)
         case "picture": ent = client.Picture(nil)
         case "finding": ent = client.Finding(nil)
+        case "card": ent = client.Card(nil)
         default: ent = client.Planet(nil)
         }
         let ctrl = gp(c, "ctrl").asMap
@@ -1097,6 +1192,7 @@ defmodule Demo.MediaProbeTest do
             "cat" -> {Demo.cat(client), Demo.Entity.Cat}
             "picture" -> {Demo.picture(client), Demo.Entity.Picture}
             "finding" -> {Demo.finding(client), Demo.Entity.Finding}
+            "card" -> {Demo.card(client), Demo.Entity.Card}
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
@@ -1119,7 +1215,8 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.cat :as e-cat]
          '[sdk.entity.picture :as e-picture]
          '[sdk.entity.planet :as e-planet]
-         '[sdk.entity.finding :as e-finding])
+         '[sdk.entity.finding :as e-finding]
+         '[sdk.entity.card :as e-card])
 
 (def cases (core/json-parse (slurp "media-cases.json")))
 (def base (System/getenv "MEDIA_BASE"))
@@ -1143,6 +1240,7 @@ const CLOJURE_PROBE = String.raw`
                   "cat" (api/cat client nil)
                   "picture" (api/picture client nil)
                   "finding" (api/finding client nil)
+                  "card" (api/card client nil)
                   (api/planet client nil))
             f (case [entity op]
                 ["cat" "load"] e-cat/load
@@ -1157,6 +1255,8 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "list"] e-finding/list
                 ["finding" "load"] e-finding/load
                 ["finding" "remove"] e-finding/remove
+                ["card" "create"] e-card/create
+                ["card" "update"] e-card/update
                 e-planet/create)]
         (f ent data (or (vs/getprop c "ctrl") (vs/jm))))
       (catch Throwable e (println (str "media-probe: case " i ": " (.getMessage e)))))))
@@ -1219,6 +1319,8 @@ fn media_probe() {
             ("finding", "list") => call!(client.finding(Value::Noval), list, data, getp(&c, "ctrl")),
             ("finding", "load") => call!(client.finding(Value::Noval), load, data, getp(&c, "ctrl")),
             ("finding", "remove") => call!(client.finding(Value::Noval), remove, data, getp(&c, "ctrl")),
+            ("card", "create") => call!(client.card(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("card", "update") => call!(client.card(Value::Noval), update, data, getp(&c, "ctrl")),
             _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
         };
         if let Err(e) = res {
@@ -1291,7 +1393,8 @@ int main(void) {
     const char* op = get_str(c, "op");
     Entity* e = 0 == strcmp(entity, "cat") ? demo_cat(sdk, NULL) :
       0 == strcmp(entity, "picture") ? demo_picture(sdk, NULL) :
-      0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) : demo_planet(sdk, NULL);
+      0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) :
+      0 == strcmp(entity, "card") ? demo_card(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
     voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
     if (0 == strcmp(op, "load")) e->vt->load(e, input, ctrl, &err);
@@ -1377,7 +1480,8 @@ int main() {
     try {
       SdkEntityPtr ent = "cat" == entity ? SdkEntityPtr(client->cat()) :
         "picture" == entity ? SdkEntityPtr(client->picture()) :
-        "finding" == entity ? SdkEntityPtr(client->finding()) : SdkEntityPtr(client->planet());
+        "finding" == entity ? SdkEntityPtr(client->finding()) :
+        "card" == entity ? SdkEntityPtr(client->card()) : SdkEntityPtr(client->planet());
       Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
       if ("load" == op) ent->load(data, ctrl);
       else if ("list" == op) ent->list(data, ctrl);
@@ -1490,6 +1594,8 @@ test "media probe" {
         if (is(u8, entity, "finding") and is(u8, op, "list")) report(i, client.finding(vnull()).list(data, ctrl));
         if (is(u8, entity, "finding") and is(u8, op, "load")) report(i, client.finding(vnull()).load(data, ctrl));
         if (is(u8, entity, "finding") and is(u8, op, "remove")) report(i, client.finding(vnull()).remove(data, ctrl));
+        if (is(u8, entity, "card") and is(u8, op, "create")) report(i, client.card(vnull()).create(data, ctrl));
+        if (is(u8, entity, "card") and is(u8, op, "update")) report(i, client.card(vnull()).update(data, ctrl));
         if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));
     }
     std.debug.print("media-probe: ran {d} cases\n", .{cases.array.data.items.len});
@@ -1548,6 +1654,7 @@ let () =
         | Str "cat" -> Sdk_client.cat client Noval
         | Str "picture" -> Sdk_client.picture client Noval
         | Str "finding" -> Sdk_client.finding client Noval
+        | Str "card" -> Sdk_client.card client Noval
         | _ -> Sdk_client.planet client Noval in
       let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
       try run ent (getp c "op") input ctrl
