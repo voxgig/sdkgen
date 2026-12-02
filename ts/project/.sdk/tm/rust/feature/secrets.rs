@@ -6,6 +6,7 @@ pub mod sekreto;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
@@ -42,14 +43,22 @@ fn errval(msg: &str) -> Value {
 /// every later decision is an Option check.
 #[derive(Clone)]
 struct SecretsExchange {
+    grant: String,
     path: String,
     method: String,
     request: String,
     response: String,
+    scope: String,
     statuses: Vec<i64>,
     retries: i64,
     redirect: String,
 }
+
+const GRANT_CLIENT: &str = "client_credentials";
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID: &str = "client.id";
+const CLIENT_SECRET: &str = "client.secret";
 
 /// Everything the transport closure needs, behind one RefCell.
 ///
@@ -78,6 +87,12 @@ pub struct SecretsState {
 
     cred: String,
     refresh: String,
+    clientid: String,
+    clientsecret: String,
+
+    /// When a token that stated its life is bought again; None when it
+    /// stated none.
+    renewat: Option<Instant>,
 
     /// A settled SUCCESSFUL resolution, kept only while caching is on and
     /// never set by a FAILURE, so a vault outage cannot poison the client.
@@ -107,6 +122,9 @@ impl SecretsState {
             basic: false,
             cred: String::new(),
             refresh: String::new(),
+            clientid: String::new(),
+            clientsecret: String::new(),
+            renewat: None,
             resolved: false,
             initerr: None,
             refused: Rc::new(RefCell::new(None)),
@@ -256,10 +274,16 @@ impl Feature for SecretsFeature {
                 statuses.push(401);
             }
             state.exchange = Some(SecretsExchange {
+                grant: if GRANT_CLIENT == fopt_str(&xopts, "grant", "") {
+                    GRANT_CLIENT.to_string()
+                } else {
+                    "refresh_token".to_string()
+                },
                 path: fopt_str(&xopts, "path", "auth/token"),
                 method: fopt_str(&xopts, "method", "POST"),
                 request: fopt_str(&xopts, "request", "refresh_token"),
                 response: fopt_str(&xopts, "response", "access_token"),
+                scope: fopt_str(&xopts, "scope", ""),
                 statuses,
                 retries: fopt_int(&xopts, "retries", 1),
                 redirect: if "same-origin" == fopt_str(&xopts, "redirect", "refuse") {
@@ -270,32 +294,45 @@ impl Feature for SecretsFeature {
             });
         }
 
-        let explicit = if state.exchange.is_none() {
-            match getp(&state.options, "apikey") {
-                Value::Str(s) => s,
-                _ => String::new(),
-            }
-        } else {
-            fopt_str(&xopts, "refresh", "")
+        // The client grant seats its client id and secret where the
+        // refresh grant seats `exchange.refresh`.
+        let seated: Vec<(String, String)> = match &state.exchange {
+            None => vec![(
+                state.secretname.clone(),
+                match getp(&state.options, "apikey") {
+                    Value::Str(s) => s,
+                    _ => String::new(),
+                },
+            )],
+            Some(x) if GRANT_CLIENT == x.grant => vec![
+                (CLIENT_ID.to_string(), fopt_str(&xopts, "clientid", "")),
+                (CLIENT_SECRET.to_string(), fopt_str(&xopts, "clientsecret", "")),
+            ],
+            Some(_) => vec![(state.secretname.clone(), fopt_str(&xopts, "refresh", ""))],
         };
 
         let mut specs: Vec<ProviderSpec> = Vec::new();
 
-        if !explicit.is_empty() {
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for (name, explicit) in seated {
+            if explicit.is_empty() {
+                continue;
+            }
             register(&state.cleancfg, &explicit);
-            match envkey(&state.secretname, "") {
+            match envkey(&name, "") {
                 Ok(key) => {
-                    let mut values: BTreeMap<String, String> = BTreeMap::new();
                     values.insert(key, explicit);
-                    specs.push(ProviderSpec {
-                        kind: "memory".to_string(),
-                        name: "options".to_string(),
-                        values,
-                        ..Default::default()
-                    });
                 }
                 Err(err) => state.initerr = Some(format!("{}", err)),
             }
+        }
+        if !values.is_empty() {
+            specs.push(ProviderSpec {
+                kind: "memory".to_string(),
+                name: "options".to_string(),
+                values,
+                ..Default::default()
+            });
         }
 
         if let Value::List(l) = fopt_list(options, "providers") {
@@ -465,34 +502,29 @@ fn resolve(state: &Rc<RefCell<SecretsState>>) -> Result<(), ProjectNameError> {
 // the whole of what resolve needs to tell a cacheable HIT from a miss it
 // must not keep.
 fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
-    let name = {
+    let (name, client) = {
         let s = state.borrow();
         if s.sek.is_none() || !authon(&s) {
             return Ok(false);
         }
-        s.secretname.clone()
+        let client = s.exchange.as_ref().map_or(false, |x| GRANT_CLIENT == x.grant);
+        (s.secretname.clone(), client)
     };
 
-    // The chain lookup runs under a mutable borrow (Sekreto::trysecret
-    // takes &mut self for its cache), so nothing here may re-enter the
-    // feature. The borrow ends before anything else is touched.
-    let refused = state.borrow().refused.clone();
-    refused.borrow_mut().take();
-    let found = {
-        let mut s = state.borrow_mut();
-        let sek = s.sek.as_mut().expect("chain checked above");
-        sek.trysecret(&name)
-    };
-
-    // A provider ERROR fails the op (via the transport gate); only a MISS
-    // falls through.
-    let found = found.map_err(|err| {
-        refused.borrow_mut().take().unwrap_or_else(|| fail(&format!("{}", err)))
-    })?;
-
-    if let Some(value) = &found {
-        register(&state.borrow().cleancfg, value);
+    // The client-credentials grant asks the chain for the client's pair, not
+    // for `name`.
+    if client {
+        let id = secret(state, CLIENT_ID)?.unwrap_or_default();
+        let clientsecret = secret(state, CLIENT_SECRET)?.unwrap_or_default();
+        {
+            let mut s = state.borrow_mut();
+            s.clientid = id;
+            s.clientsecret = clientsecret;
+        }
+        return hold(state);
     }
+
+    let found = secret(state, &name)?;
 
     {
         let mut s = state.borrow_mut();
@@ -508,6 +540,39 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
         // `apikey` may already hold a usable access token, and the API is
         // what gets to say whether it does.
         s.refresh = found.unwrap_or_default();
+    }
+
+    hold(state)
+}
+
+// The chain lookup runs under a mutable borrow (Sekreto::trysecret takes
+// &mut self for its cache), so nothing here may re-enter the feature. The
+// borrow ends before anything else is touched.
+fn secret(state: &Rc<RefCell<SecretsState>>, name: &str) -> Result<Option<String>, ProjectNameError> {
+    let refused = state.borrow().refused.clone();
+    refused.borrow_mut().take();
+    let found = {
+        let mut s = state.borrow_mut();
+        let sek = s.sek.as_mut().expect("chain checked above");
+        sek.trysecret(name)
+    };
+
+    // A provider ERROR fails the op (via the transport gate); only a MISS
+    // falls through.
+    let found = found.map_err(|err| {
+        refused.borrow_mut().take().unwrap_or_else(|| fail(&format!("{}", err)))
+    })?;
+
+    if let Some(value) = &found {
+        register(&state.borrow().cleancfg, value);
+    }
+
+    Ok(found)
+}
+
+fn hold(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
+    {
+        let mut s = state.borrow_mut();
 
         if s.cred.is_empty() {
             s.cred = match getp(&s.options, "apikey") {
@@ -527,6 +592,16 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
     buy(state).map(|_| true)
 }
 
+// A token past the life its purchase stated is replaced before it is sent.
+// A failed purchase leaves it held for the API to judge, as a failed
+// purchase on a refusal does.
+fn renew(state: &Rc<RefCell<SecretsState>>) {
+    let due = state.borrow().renewat.map_or(false, |at| Instant::now() >= at);
+    if due {
+        let _ = buy(state);
+    }
+}
+
 
 fn transport(
     state: &Rc<RefCell<SecretsState>>,
@@ -536,6 +611,7 @@ fn transport(
     inner: &FetcherFn,
 ) -> Result<Value, ProjectNameError> {
     resolve(state)?;
+    renew(state);
 
     let (token, exchanging) = {
         let s = state.borrow();
@@ -727,7 +803,7 @@ fn register(cleancfg: &Value, value: &str) {
 }
 
 fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
-    let (refresh, exchange, options, secretname, rootctx) = {
+    let (refresh, exchange, options, secretname, rootctx, clientid, clientsecret, cleancfg) = {
         let s = state.borrow();
         (
             s.refresh.clone(),
@@ -735,6 +811,9 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
             s.options.clone(),
             s.secretname.clone(),
             s.rootctx.upgrade(),
+            s.clientid.clone(),
+            s.clientsecret.clone(),
+            s.cleancfg.clone(),
         )
     };
 
@@ -743,7 +822,22 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
         None => return Err(fail("secrets: no exchange configured")),
     };
 
-    if refresh.is_empty() {
+    let client = GRANT_CLIENT == x.grant;
+
+    if client {
+        for (held, name, option) in [
+            (&clientid, CLIENT_ID, "clientid"),
+            (&clientsecret, CLIENT_SECRET, "clientsecret"),
+        ] {
+            if held.is_empty() {
+                return Err(fail(&format!(
+                    "secrets: no client credentials: the provider chain has no '{}', \
+                     and feature.secrets.exchange.{} is unset",
+                    name, option
+                )));
+            }
+        }
+    } else if refresh.is_empty() {
         return Err(fail(&format!(
             "secrets: no refresh token: the provider chain has no '{}', \
              and feature.secrets.exchange.refresh is unset",
@@ -761,20 +855,39 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
         x.path.trim_start_matches('/')
     );
 
-    let body = vs::jsonify(
-        &jo(vec![(x.request.as_str(), Value::str(refresh))]),
-        Some(&JsonFlags {
-            indent: 0,
-            offset: 0,
-        }),
-    );
+    let (headers, body) = if client {
+        // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+        let basic = crate::utility::clean::base64_encode(
+            format!("{}:{}", form_part(&clientid), form_part(&clientsecret)).as_bytes(),
+        );
+        register(&cleancfg, &basic);
+        let mut body = format!("grant_type={}", GRANT_CLIENT);
+        if !x.scope.is_empty() {
+            body.push_str(&format!("&scope={}", form_part(&x.scope)));
+        }
+        (
+            jo(vec![
+                ("content-type", Value::str("application/x-www-form-urlencoded")),
+                ("authorization", Value::str(format!("Basic {}", basic))),
+            ]),
+            body,
+        )
+    } else {
+        (
+            jo(vec![("content-type", Value::str("application/json"))]),
+            vs::jsonify(
+                &jo(vec![(x.request.as_str(), Value::str(refresh))]),
+                Some(&JsonFlags {
+                    indent: 0,
+                    offset: 0,
+                }),
+            ),
+        )
+    };
 
     let fetchdef = jo(vec![
         ("method", Value::str(x.method.clone())),
-        (
-            "headers",
-            jo(vec![("content-type", Value::str("application/json"))]),
-        ),
+        ("headers", headers),
         ("body", Value::str(body)),
         ("redirect", Value::str("manual")),
         // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -826,7 +939,41 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
         )));
     }
 
+    if client {
+        state.borrow_mut().renewat = expiry(&getp(&body, "expires_in"));
+    }
+
     Ok(token)
+}
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. No expires_in sets no expiry.
+fn expiry(expires: &Value) -> Option<Instant> {
+    let seconds = match expires {
+        Value::Num(n) => *n,
+        Value::Str(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    if !(0.0 < seconds) {
+        return None;
+    }
+    Some(Instant::now() + Duration::from_secs_f64((seconds - 60.0).max(1.0)))
+}
+
+// The form codec's serialisation, repeated: that codec ships only with a
+// model whose points send a form body, and the grant is chosen at run time.
+fn form_part(value: &str) -> String {
+    let mut out = String::new();
+    for b in value.bytes() {
+        match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
 }
 
 const REDIRECT_MAX: usize = 5;

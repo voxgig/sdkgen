@@ -105,13 +105,20 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   private var xstatuses: List[Int] = List(401)
   private var xretries: Int = 1
   private var xredirect: String = "refuse"
+  private var xclient: Boolean = false
+  private var xscope: String = ""
 
-  // The refresh credential the chain resolved, for every later purchase.
+  // The refresh credential, or the client's own id and secret, the chain
+  // resolved, for every later purchase.
   private var refresh: String = ""
+  private var clientid: String = ""
+  private var clientsecret: String = ""
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam and never written into the shared options map.
+  // seam and never written into the shared options map; and when a token
+  // bought is to be renewed, 0 for never.
   private var cred: String = ""
+  private var renewat: Long = 0L
 
   // Has a SUCCESSFUL resolution been kept? Only ever set when caching is on:
   // `cache: false` means every resolve asks the chain again, and a FAILURE
@@ -170,6 +177,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       this.xrequest = FeatureOptions.foptStr(xopts, "request", "refresh_token")
       this.xresponse = FeatureOptions.foptStr(xopts, "response", "access_token")
       this.xretries = FeatureOptions.foptInt(xopts, "retries", 1)
+      this.xclient = SecretsFeature.GRANT_CLIENT == FeatureOptions.foptStr(xopts, "grant", "refresh_token")
+      this.xscope = FeatureOptions.foptStr(xopts, "scope", "")
       this.xredirect =
         if ("same-origin" == FeatureOptions.foptStr(xopts, "redirect", "refuse")) "same-origin"
         else "refuse"
@@ -190,34 +199,39 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     //
     // WHICH option that is depends on the exchange. Without one, the secret
     // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolveonce).
-    val explicit =
-      if (!this.xactive) optstr(this.liveopts, "apikey")
-      else FeatureOptions.foptStr(xopts, "refresh", "")
+    // it. With one, the secret is a REFRESH token, or the client's own id and
+    // secret, and `apikey` means the opposite thing - an access token the
+    // caller already holds - so the explicit seats belong to the exchange's
+    // options, and apikey is left alone to serve as the starting access
+    // token (see hold).
+    val seats =
+      if (!this.xactive) List(this.secretname -> optstr(this.liveopts, "apikey"))
+      else if (this.xclient) List(
+        SecretsFeature.CLIENT_ID -> FeatureOptions.foptStr(xopts, "clientid", ""),
+        SecretsFeature.CLIENT_SECRET -> FeatureOptions.foptStr(xopts, "clientsecret", ""),
+      )
+      else List(this.secretname -> FeatureOptions.foptStr(xopts, "refresh", ""))
 
     // Widened to Any: an entry sekreto cannot use is handed to it anyway, so
     // the refusal is SEKRETO'S own ("not a provider or a provider spec"),
     // naming the entry. Dropping it here would leave a chain quietly shorter
     // than the one the caller wrote.
     val entries = ListBuffer.empty[Any]
+    var seated = ListMap.empty[String, String]
 
-    if ("" != explicit) {
+    for ((seat, explicit) <- seats if "" != explicit) {
       register(explicit)
-      try
-        entries += ProviderSpec(
-          kind = "memory",
-          name = Some("options"),
-          values = Some(Map(com.voxgig.sekreto.envkey(this.secretname, None) -> explicit)),
-        )
+      try seated = seated.updated(com.voxgig.sekreto.envkey(seat, None), explicit)
       catch {
         // An unusable secret NAME. Not fatal here: the same name is about to
         // be asked of the chain, where checkname raises it again and the
         // transport gate turns it into a refusal.
         case _: RuntimeException =>
       }
+    }
+
+    if (seated.nonEmpty) {
+      entries += ProviderSpec(kind = "memory", name = Some("options"), values = Some(seated))
     }
 
     val plist = FeatureOptions.foptList(options, "providers")
@@ -291,6 +305,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // unauthenticated send.
     if (this.initerr != null) throw this.initerr
     resolve()
+    renew()
 
     // Inject the resolved credential into THIS request's header. The header
     // was built by prepareAuth from the options apikey; the chain-resolved
@@ -322,6 +337,16 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
   }
 
+  // Replaces a token past the life its purchase stated. A failed purchase
+  // leaves the token held for the API to judge, as a failed purchase on a
+  // refusal does.
+  private def renew(): Unit = lock.synchronized {
+    if (0L != this.renewat && System.currentTimeMillis() >= this.renewat) {
+      try buyonce()
+      catch { case _: RuntimeException => }
+    }
+  }
+
   // prepareAuth's decision: auth the config declares, not suppressed by
   // `auth: null`.
   private def authon(): Boolean =
@@ -332,6 +357,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // from a miss it must not keep.
   private def resolveonce(): Boolean = {
     if (this.sek == null || !authon()) return false
+
+    if (this.xactive && this.xclient) {
+      this.clientid = secret(SecretsFeature.CLIENT_ID)
+      this.clientsecret = secret(SecretsFeature.CLIENT_SECRET)
+      return hold()
+    }
 
     // tryget returns None for a MISS and RAISES for an ERROR. That is the
     // whole miss-vs-error rule, and it is sekreto's, not this feature's.
@@ -354,6 +385,16 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // say whether it does.
     this.refresh = found.getOrElse("")
 
+    hold()
+  }
+
+  private def secret(name: String): String = {
+    val found = this.sek.tryget(name)
+    register(found.orNull)
+    found.getOrElse("")
+  }
+
+  private def hold(): Boolean = {
     if ("" == this.cred) this.cred = optstr(this.liveopts, "apikey")
 
     // A starting access token was supplied. Spend it: if it is stale the API
@@ -495,7 +536,17 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       return this.cred
     }
 
-    if ("" == this.refresh) {
+    if (this.xclient) {
+      for ((held, name, option) <- List(
+        (this.clientid, SecretsFeature.CLIENT_ID, "clientid"),
+        (this.clientsecret, SecretsFeature.CLIENT_SECRET, "clientsecret"),
+      ) if "" == held) {
+        throw new SekretoError(
+          "secrets: no client credentials: the provider chain has no '" + name +
+            "', and feature.secrets.exchange." + option + " is unset")
+      }
+    }
+    else if ("" == this.refresh) {
       throw new SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
           this.secretname + "', and feature.secrets.exchange.refresh is unset")
@@ -515,12 +566,16 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     flags.put("indent", java.lang.Integer.valueOf(0))
 
     val headers = new LinkedHashMap[String, Object]()
-    headers.put("content-type", "application/json")
+    if (this.xclient) {
+      headers.put("content-type", "application/x-www-form-urlencoded")
+      headers.put("authorization", "Basic " + clientpair())
+    }
+    else headers.put("content-type", "application/json")
 
     val fetchdef = new LinkedHashMap[String, Object]()
     fetchdef.put("method", this.xmethod)
     fetchdef.put("headers", headers)
-    fetchdef.put("body", Struct.jsonify(bodymap, flags))
+    fetchdef.put("body", if (this.xclient) grantbody() else Struct.jsonify(bodymap, flags))
     // Never followed by the client: a redirect would carry the refresh token on.
     fetchdef.put("redirect", "manual")
     // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -573,8 +628,26 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     register(token)
     this.cred = token
+    if (this.xclient) {
+      this.renewat = body match {
+        case m: JMap[_, _] => SecretsFeature.expiry(m.get("expires_in"))
+        case _ => 0L
+      }
+    }
     token
   }
+
+  // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  private def clientpair(): String = {
+    val joined = SecretsFeature.formPart(this.clientid) + ":" + SecretsFeature.formPart(this.clientsecret)
+    val pair = Base64.getEncoder.encodeToString(joined.getBytes(StandardCharsets.UTF_8))
+    register(pair)
+    pair
+  }
+
+  private def grantbody(): String =
+    "grant_type=" + SecretsFeature.GRANT_CLIENT +
+      (if ("" == this.xscope) "" else "&scope=" + SecretsFeature.formPart(this.xscope))
 
   // The SDK's own transport, beneath every feature's wrapper: it holds the
   // test feature's block and the GET-only guard, and the wrapped one would
@@ -653,4 +726,26 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
 object SecretsFeature {
   private val REDIRECT_MAX = 5
+
+  private val GRANT_CLIENT = "client_credentials"
+
+  // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  private val CLIENT_ID = "client.id"
+  private val CLIENT_SECRET = "client.secret"
+
+  // Renewed a minute early, as sekreto renews its own tokens, and never
+  // within a second of the purchase. A response without expires_in sets no
+  // expiry.
+  private def expiry(expires: Object): Long = {
+    val seconds = expires match {
+      case n: java.lang.Number => n.doubleValue()
+      case s: String => s.trim.toDoubleOption.getOrElse(0.0)
+      case _ => 0.0
+    }
+    if (0 < seconds) System.currentTimeMillis() + (math.max(seconds - 60, 1) * 1000).toLong else 0L
+  }
+
+  // The form codec ships only with a model whose points send a form body, and
+  // the grant is chosen at run time, so its serialisation is repeated here.
+  private def formPart(value: String): String = java.net.URLEncoder.encode(value, StandardCharsets.UTF_8)
 }

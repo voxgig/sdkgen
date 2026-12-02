@@ -3,6 +3,7 @@
 from __future__ import annotations
 import base64
 import json
+import time
 import urllib.parse
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
@@ -108,9 +109,14 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._cred = None
 
         # Exchange state. `_exchange` is the resolved config (None when
-        # off) and `_refresh` the credential the chain gave us.
+        # off) and `_refresh` the credential the chain gave us; the client
+        # grant holds the client's pair instead. `_renewat` is when a token
+        # that stated its life is bought again, in epoch seconds.
         self._exchange = None
         self._refresh = None
+        self._clientid = None
+        self._clientsecret = None
+        self._renewat = None
 
     # Sync by contract: build the chain only, never look anything up here.
     def init(self, ctx, fopts):
@@ -136,6 +142,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         xopts = fopts.get("exchange")
         if isinstance(xopts, dict) and xopts.get("active") is True:
             self._exchange = {
+                "grant": _GRANT_CLIENT
+                if _GRANT_CLIENT == xopts.get("grant") else "refresh_token",
                 "path": xopts.get("path")
                 if isinstance(xopts.get("path"), str) else "auth/token",
                 "method": xopts.get("method")
@@ -144,6 +152,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 if isinstance(xopts.get("request"), str) else "refresh_token",
                 "response": xopts.get("response")
                 if isinstance(xopts.get("response"), str) else "access_token",
+                "scope": xopts.get("scope")
+                if isinstance(xopts.get("scope"), str) else "",
                 "statuses": xopts.get("statuses")
                 if isinstance(xopts.get("statuses"), list) else [401],
                 "retries": xopts.get("retries")
@@ -166,19 +176,25 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # `apikey` means the opposite thing - an access token the caller
         # already holds - so the explicit seat belongs to
         # `exchange.refresh`, and apikey is left alone to serve as the
-        # starting access token (see _resolve_once below).
-        if self._exchange is None:
-            explicit = options.get("apikey")
-        else:
-            explicit = xopts.get("refresh") if isinstance(xopts, dict) else None
+        # starting access token (see _resolve_once below). The client grant
+        # seats its client id and secret there instead.
+        given = {}
 
-        if isinstance(explicit, str) and "" != explicit:
-            self._register(explicit)
-            providers.append({
-                "kind": "memory",
-                "name": "options",
-                "values": {envkey(self._secretname): explicit},
-            })
+        def give(name, value):
+            if isinstance(value, str) and "" != value:
+                self._register(value)
+                given[envkey(name)] = value
+
+        if self._exchange is None:
+            give(self._secretname, options.get("apikey"))
+        elif _GRANT_CLIENT == self._exchange["grant"]:
+            give(_CLIENT_ID, xopts.get("clientid"))
+            give(_CLIENT_SECRET, xopts.get("clientsecret"))
+        else:
+            give(self._secretname, xopts.get("refresh"))
+
+        if given:
+            providers.append({"kind": "memory", "name": "options", "values": given})
 
         for p in (fopts.get("providers") or []):
             providers.append(_provider_entry(p))
@@ -258,9 +274,20 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # late - would never be picked up for the life of the client. `cache`
     # is about caching a HIT; it was never a promise to keep saying no.
     def resolve(self):
-        if self._resolved and self._cache:
+        if not (self._resolved and self._cache):
+            self._resolved = self._resolve_once()
+        self._renew()
+
+    # A token past the life its purchase stated is replaced before it is
+    # placed. A failed purchase leaves it held for the API to judge, as a
+    # failed purchase on a refusal does.
+    def _renew(self):
+        if self._renewat is None or time.time() < self._renewat:
             return
-        self._resolved = self._resolve_once()
+        try:
+            self._cred = self._buy()
+        except Exception:
+            pass
 
     # Resolve once, reporting whether a credential came out of it. That
     # bool is the whole of what resolve() needs to tell a cacheable HIT
@@ -268,6 +295,13 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     def _resolve_once(self):
         if self._sekreto is None or not self._authon():
             return False
+
+        # The client-credentials grant asks the chain for the client's pair,
+        # not for `name`.
+        if self._exchange is not None and _GRANT_CLIENT == self._exchange["grant"]:
+            self._clientid = self._secret(_CLIENT_ID)
+            self._clientsecret = self._secret(_CLIENT_SECRET)
+            return self._hold()
 
         # Miss-vs-error: `try_` answers None for "no store has it" and
         # RAISES for "a store could not answer" - only the miss falls
@@ -290,6 +324,14 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # what gets to say whether it does.
         self._refresh = None if found is None else str(found)
 
+        return self._hold()
+
+    def _secret(self, name):
+        found = self._sekreto.try_(name)
+        self._register(found)
+        return None if found is None else str(found)
+
+    def _hold(self):
         if isinstance(self._cred, str) and "" != self._cred:
             return True
 
@@ -303,7 +345,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         return True
 
-    # Buy an access token with the refresh token. (ts shares one in-flight
+    # Buy an access token by the exchange's grant. (ts shares one in-flight
     # purchase between concurrent async callers; python resolves
     # synchronously, so the sharing that remains observable is the
     # spend-what-is-current rule in _with_refresh.)
@@ -324,8 +366,18 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
     def _buy_once(self):
         x = self._exchange
+        client = _GRANT_CLIENT == x["grant"]
 
-        if self._refresh is None or "" == self._refresh:
+        if client:
+            for value, name, option in (
+                    (self._clientid, _CLIENT_ID, "clientid"),
+                    (self._clientsecret, _CLIENT_SECRET, "clientsecret")):
+                if value is None or "" == value:
+                    raise Exception(
+                        "secrets: no client credentials: the provider chain has no '"
+                        + name + "', and feature.secrets.exchange." + option
+                        + " is unset")
+        elif self._refresh is None or "" == self._refresh:
             raise Exception(
                 "secrets: no refresh token: the provider chain has no '"
                 + self._secretname
@@ -349,8 +401,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         fetchdef = {
             "method": x["method"],
-            "headers": {"content-type": "application/json"},
-            "body": json.dumps({x["request"]: self._refresh}),
+            "headers": {
+                "content-type": "application/x-www-form-urlencoded",
+                "authorization": "Basic " + self._clientpair(),
+            } if client else {"content-type": "application/json"},
+            "body": self._grantbody() if client
+            else json.dumps({x["request"]: self._refresh}),
             # Never followed by the client: a redirect would carry the
             # refresh token on.
             "redirect": "manual",
@@ -406,7 +462,23 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         self._register(token)
 
+        if client:
+            self._renewat = _expiry(body.get("expires_in"))
+
         return token
+
+    # RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+    def _clientpair(self):
+        pair = base64.b64encode(
+            (_form_part(self._clientid) + ":" + _form_part(self._clientsecret))
+            .encode("ascii")).decode("ascii")
+        self._register(pair)
+        return pair
+
+    def _grantbody(self):
+        scope = self._exchange["scope"]
+        return "grant_type=" + _GRANT_CLIENT + \
+            ("" if "" == scope else "&scope=" + _form_part(scope))
 
     # Buy a token and try the request again when the API says the current
     # one is spent. Wraps the transport; installed only when exchanging.
@@ -503,6 +575,40 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
 
 _REDIRECT_MAX = 5
+
+_GRANT_CLIENT = "client_credentials"
+
+# An env store holds these as CLIENT_ID and CLIENT_SECRET.
+_CLIENT_ID = "client.id"
+_CLIENT_SECRET = "client.secret"
+
+
+def _expiry(expires):
+    """Renewed a minute early, as sekreto renews its own tokens, and never
+    within a second of the purchase. No expires_in sets no expiry."""
+    try:
+        seconds = float(expires)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(expires, bool) or not 0 < seconds:
+        return None
+    return time.time() + max(seconds - 60, 1)
+
+
+def _form_part(value):
+    """The form codec's serialisation, repeated: that codec ships only with
+    a model whose points send a form body, and the grant is chosen at run
+    time."""
+    out = []
+    for byte in str(value).encode("utf-8"):
+        char = chr(byte)
+        if char.isascii() and (char.isalnum() or char in "*-._"):
+            out.append(char)
+        elif 0x20 == byte:
+            out.append("+")
+        else:
+            out.append("%%%02X" % byte)
+    return "".join(out)
 
 
 def _origin(parts):

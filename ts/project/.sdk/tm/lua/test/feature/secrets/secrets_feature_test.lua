@@ -78,6 +78,8 @@ local function make_wire(script)
     tokens = script.tokens or { "ACCESS01", "ACCESS02", "ACCESS03" },
     tokenpath = "auth/token",
     respfield = script.respfield or "access_token",
+    tokenfail = script.tokenfail,
+    expires = script.expires,
     issued = 0,
     apicalls = 0,
   }
@@ -95,12 +97,16 @@ local function make_wire(script)
     w.calls[#w.calls + 1] = {
       url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"),
       body = fetchdef.body, method = fetchdef.method, redirect = fetchdef.redirect,
+      ctype = headers["content-type"], authz = headers["authorization"],
     }
 
     if is_token(url) then
       local token = w.tokens[math.min(w.issued + 1, #w.tokens)]
       w.issued = w.issued + 1
-      local payload = { [w.respfield] = token }
+      if w.tokenfail ~= nil and w.issued >= w.tokenfail then
+        return { status = 500, statusText = "ERR", headers = {}, json = function() return {} end }, nil
+      end
+      local payload = { [w.respfield] = token, expires_in = w.expires }
       return {
         status = 200, statusText = "OK", headers = {},
         json = function() return payload end,
@@ -1077,6 +1083,159 @@ describe("secrets", function()
       assert.are.equal(3, refused)
       -- A redirect to itself stops at the hop limit.
       assert.are.equal(6, looped)
+    end)
+
+    -- The client-credentials grant: a form body, the client's own Basic
+    -- credentials, and the token renewed on a refusal or once its life is
+    -- spent.
+    it("the client credentials grant", function()
+      local CLIENTID = "CLIENT01"
+      -- Each half is form-encoded before the pair is joined: the colon, the
+      -- slash and the space must not reach the Basic value as they are.
+      local CLIENTSECRET = "S3CR:ET/01 x"
+      local PAIR = "CLIENT01:S3CR%3AET%2F01+x"
+      local GRANT = "grant_type=client_credentials"
+      local seen = { bought = 0, refusal = 0, expiry = 0, getonly = 0 }
+
+      -- A store of its own, so the options the caller set do not carry the pair.
+      local store = custom_provider(function(name)
+        if name == "client.id" then return CLIENTID end
+        if name == "client.secret" then return CLIENTSECRET end
+        return nil
+      end, "client")
+
+      local function grant_client(w, xextra, providers, sdkextra)
+        local exchange = { active = true, grant = "client_credentials" }
+        for k, v in pairs(xextra or {}) do exchange[k] = v end
+        local sdkopts = {
+          feature = { secrets = { active = true, providers = providers or { store }, exchange = exchange } },
+        }
+        for k, v in pairs(sdkextra or {}) do sdkopts[k] = v end
+        return secrets_client(w, sdkopts)
+      end
+
+      -- Every purchase was the grant: this form body, and the client's own
+      -- Basic credentials.
+      local function granted(w, body, basic, what)
+        for _, t in ipairs(w.token()) do
+          assert.are.equal("application/x-www-form-urlencoded", t.ctype, what .. ": form-encoded")
+          assert.are.equal("Basic " .. base64(basic), t.authz, what .. ": the client's Basic credentials")
+          assert.are.equal(body, t.body, what .. ": the form body")
+          assert.are.equal("manual", t.redirect, what .. ": no redirect followed")
+        end
+        seen.bought = seen.bought + #w.token()
+      end
+
+      local w = make_wire()
+      local res = grant_client(w, { scope = "payments:read accounts" }):direct({ path = "/probe" })
+      assert.is_true(res.ok, tostring(res.err))
+      assert.are.equal(1, #w.token())
+      granted(w, GRANT .. "&scope=payments%3Aread+accounts", PAIR, "with a scope")
+      assert_credential(w.api()[1].auth, "ACCESS01")
+
+      w = make_wire({ expires = 3600 })
+      local client = grant_client(w)
+      client:direct({ path = "/probe" })
+      client:direct({ path = "/probe" })
+      assert.are.equal(1, #w.token(), "a token still in its life is not rebought")
+      granted(w, GRANT, PAIR, "without a scope")
+      assert_credential(w.api()[2].auth, "ACCESS01")
+
+      w = make_wire()
+      client = grant_client(w, { clientid = "EXPLICITID01", clientsecret = "EXPLICITSECRET01" })
+      client:direct({ path = "/probe" })
+      granted(w, GRANT, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+      assert.are.equal("EXPLICITID01",
+        secrets_feature_of(client):sekreto():getfrom("options", "client.id"))
+
+      w = make_wire({ apistatus = { 401, 200 } })
+      res = grant_client(w):direct({ path = "/probe" })
+      assert.is_true(res.ok, tostring(res.err))
+      assert.are.equal(2, #w.token(), "a refusal buys another token")
+      assert.are.equal(2, #w.api(), "the request is retried")
+      assert_credential(w.api()[2].auth, "ACCESS02")
+      granted(w, GRANT, PAIR, "on a refusal")
+      seen.refusal = #w.token() - 1
+
+      w = make_wire({ expires = 1 })
+      client = grant_client(w)
+      client:direct({ path = "/probe" })
+      local ok, socket = pcall(require, "socket")
+      if ok and type(socket.sleep) == "function" then
+        socket.sleep(1.1)
+      else
+        local target = os.clock() + 1.1
+        while os.clock() < target do end
+      end
+      client:direct({ path = "/probe" })
+      assert.are.equal(2, #w.token(), "an expired token is renewed before it is sent")
+      assert.are.equal(2, #w.api(), "the renewal waits for no refusal")
+      assert_credential(w.api()[2].auth, "ACCESS02")
+      granted(w, GRANT, PAIR, "on expiry")
+      seen.expiry = #w.token() - 1
+
+      w = make_wire()
+      res = grant_client(w, nil, { { kind = "memory", values = {} } }):direct({ path = "/probe" })
+      assert.is_false(res.ok)
+      assert.is_truthy(tostring(res.err):find("no client credentials: the provider chain has no " ..
+        "'client.id', and feature.secrets.exchange.clientid is unset", 1, true), tostring(res.err))
+      assert.are.equal(0, #w.calls)
+
+      -- No system.fetch: a supplied one is the caller's, and is not guarded.
+      -- Nothing listens on port 9, so a purchase the guard let through fails
+      -- there. Lua cannot set its own environment, so the test answers for
+      -- os.getenv.
+      local getenv = os.getenv
+      os.getenv = function(name)
+        if name == "VOXGIG_GETONLY_GUARD" then
+          return "TRUE"
+        end
+        return getenv(name)
+      end
+      local passed, guarded = pcall(function()
+        return grant_client(nil, nil, nil, { base = "http://127.0.0.1:9/api" }):direct({ path = "/probe" })
+      end)
+      os.getenv = getenv
+      if not passed then
+        error(guarded, 0)
+      end
+      assert.is_false(guarded.ok)
+      assert.is_truthy(tostring(guarded.err):find("[GET-ONLY GUARD] blocked POST /api/auth/token", 1, true),
+        tostring(guarded.err))
+      seen.getonly = 1
+
+      -- Bought, refused, and the second purchase fails: the refusal is the
+      -- answer. Then the first purchase fails.
+      w = make_wire({ apistatus = { 401 }, tokenfail = 2 })
+      client = grant_client(w)
+      local failed = client:direct({ path = "/probe" })
+      assert.are.equal(2, #w.token())
+      assert.is_false(failed.ok)
+      local broken = grant_client(make_wire({ tokenfail = 1 })):direct({ path = "/probe" })
+      assert.is_truthy(tostring(broken.err):find("token exchange failed: 500", 1, true), tostring(broken.err))
+
+      local basic = base64(PAIR)
+      local rootctx = secrets_feature_of(client)._rootctx
+      local cleaned = rootctx.utility.clean(rootctx,
+        "id " .. CLIENTID .. ", secret " .. CLIENTSECRET .. ", basic " .. basic)
+      local options = require("dkjson").encode(client:options_map(), {
+        exception = function() return "null" end,
+      })
+      local surfaces = { options, tostring(failed.err), tostring(broken.err), tostring(cleaned) }
+      local leaks = 0
+      for _, text in ipairs(surfaces) do
+        for _, held in ipairs({ CLIENTID, CLIENTSECRET, basic }) do
+          if text:find(held, 1, true) then
+            leaks = leaks + 1
+            break
+          end
+        end
+      end
+      assert.are.equal(0, leaks, "a client credential was carried out: " .. table.concat(surfaces, " | "))
+
+      print("\nsecrets: client credentials grant bought " .. seen.bought .. " token(s), renewed " ..
+        seen.refusal .. " on a refusal and " .. seen.expiry .. " on expiry, refused " ..
+        seen.getonly .. " under GET-only, " .. leaks .. " leak(s)")
     end)
 
     it("test mode buys nothing", function()
