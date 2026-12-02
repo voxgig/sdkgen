@@ -14730,7 +14730,7 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
         }
         const suite = npmRun(['test', '--ignore-scripts'], sdkroot, nestedTestEnv())
         ok(suite.ok, target + ': the suite failed alone:\n' + suiteFailure(suite.out))
-        ok(/^# pass [1-9]\d*$/m.test(suite.out) && /^# fail 0$/m.test(suite.out),
+        ok(/^\s*(?:#|ℹ) pass [1-9]\d*$/m.test(suite.out) && /^\s*(?:#|ℹ) fail 0$/m.test(suite.out),
           target + ': the suite ran no test:\n' + tail(suite.out))
       })
 
