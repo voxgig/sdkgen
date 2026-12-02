@@ -342,15 +342,33 @@ integrator sees none of this until the SDK is regenerated.
 
 - Regenerate bluefin-payconex-sdk on the release that carries R1, with its
   copies updated by `package update` and its test corpus refreshed.
-- Decide the entity names: accept apidef 8.36's, or pin the 4.34 names in
-  the project's guide. This is the maintainer's ruling to give.
 - Add `googlePaySettings` and `savePaymentOption` to the API definition,
   if the vendor's schema is to be corrected locally.
 
+**Entity names.** apidef 8.36 assigns 20 of the definition's 44 operations
+to a different entity or operation than 8.25 did. The maintainer ruled on
+them route by route on 2026-12-02. Two groups are pinned in the SDK's
+guide; the rest take apidef's output.
+
+| Routes | 4.34 SDK | Regenerated SDK | How |
+| --- | --- | --- | --- |
+| `payment-iframe`, `payment-iframe/{iframeId}` | `Iframe` (list, create, load, patch), `PaymentIframe` (remove) | `Iframe`, all five operations | guide: name `i_frame` as `iframe` |
+| `.../instance/init`, `.../instance/{iframeInstanceId}` | `IFrameCreateInstance.create`, `IFrameInstance.load` | `IframeInstance`, create and load | guide: both routes to one entity |
+| `account-updater/{kind}/subscribe` | create on `AccountUpdaterSchedule` and `...ScheduleWithResult` | `Account.create` with `$action` per kind | apidef |
+| `account-updater/subscriptions/{subscriptionId}` | `AccountUpdater.remove`, `...SubscriptionWithResult` load and patch | `Subscription` load, patch, remove | apidef |
+| `.../subscriptions/{subscriptionId}/records/{recordId}` | `AccountUpdater.remove` | `Record.remove` | apidef |
+| `3DS/{resourceId}/status` | `ThreeDSecureStatus.load` | `N3D.load` with `$action: 'status'` | apidef |
+| `3DS/{resourceId}/browser-authenticate` | `ThreeDSecureAuth.create` | `ThreeDSecureBrowserAuthenticate.create` | apidef |
+| `payments/init` | `Init.create` | `TransactionMeta.create` | apidef |
+| `api-key-scopes` | `ListApiKeyScopesEntry.list` | `ApiKeyScope.list` | apidef |
+| `applePay/enrollment` GET | `ApplePayMerchantDetail.list` | `ApplePayMerchantDetail.load` | apidef |
+| `account-updater/updates/{updateId}` | `AccountUpdaterUpdate.load` | `AccountUpdaterUpdate.list` | apidef |
+
+The regenerated SDK is a breaking release for the integrator, and its
+changelog carries this table.
+
 ## 8. Open points
 
-- The entity names of the regenerated SDK, section 7. The maintainer asked
-  for a route-by-route comparison of the two models before ruling.
 - The options-customisation design, which the maintainer will supply.
 
 Settled since the first draft:
@@ -358,4 +376,5 @@ Settled since the first draft:
 - Deeper validation, of nested objects, array elements and enums, is a
   capability for a later delivery: #572, blocked on voxgig/apidef#265.
 - The refusal at construction covers static credentials only (D7).
+- The entity names of the regenerated SDK, section 7.
 - No implementation starts until this plan's pull request is reviewed.
