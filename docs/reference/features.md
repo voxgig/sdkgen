@@ -1449,24 +1449,30 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. Uses [pino](https://getpino.io) with pretty printing by default,
-and takes any pino-compatible logger instead.
+logger. The logger is chosen when the feature starts: the `logger` option
+if given, else [pino](https://getpino.io) where it is installed (pretty
+printed where `pino-pretty` is installed too), else a built-in logger that
+writes one JSON line per record to standard output, in pino's line shape
+and level numbers.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `level` | `'info'` | Log level. |
-| `logger` | pino + pino-pretty | Supply your own logger instead. |
+| `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `logger` | pino, else the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
 
-**Notes.** This is the one feature with runtime dependencies: it declares
-`pino` and `pino-pretty` as peers for the `ts` and `js` targets, and
-`collectDeps` flows them into the generated `package.json`. It is verbose
+**Notes.** It declares `pino` and `pino-pretty` as OPTIONAL peers for the
+`ts` and `js` targets, so the generated `package.json` names them under
+`peerDependenciesMeta` and an install neither fetches nor demands them. An
+SDK installed alone loads, logs and passes its own tests; nothing is loaded
+until the feature starts. Every other target writes its log lines with its
+standard library alone. It is verbose
 by design, so it is a development and diagnosis tool rather than a
 production logger; for production, prefer [`telemetry`](#telemetry),
 [`metrics`](#metrics) or [`audit`](#audit), which emit structured records
