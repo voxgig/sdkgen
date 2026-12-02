@@ -458,7 +458,7 @@ function baseMedia(type: string | undefined): string {
 }
 
 
-// JSON text with object keys sorted, so that two values compare whatever
+// JSON text with object keys sorted, so that values compare whatever
 // order a target serialised their keys in.
 function sortedJson(value: any): string {
   const sorted = (v: any): any => Array.isArray(v) ? v.map(sorted) :

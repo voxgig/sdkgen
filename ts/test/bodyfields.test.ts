@@ -40,7 +40,7 @@ const IMPL: [string, any][] = [
 const arg = (k: string, n: string, or: string) => ({ k, n, or, t: '`$STRING`' })
 
 
-// A body that sends three fields under the API's own names, routed to an
+// A body that sends its fields under the API's own names, routed to an
 // account by a path parameter whose API name differs, with a header argument
 // beside it: the runtime point every generated config holds.
 const CARD_REQ = {
