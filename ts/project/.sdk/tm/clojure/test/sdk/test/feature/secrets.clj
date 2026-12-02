@@ -88,7 +88,9 @@
                                              "")
                                    :method (vs/getprop fetchdef "method")
                                    :body (vs/getprop fetchdef "body")
-                                   :redirect (vs/getprop fetchdef "redirect")})
+                                   :redirect (vs/getprop fetchdef "redirect")
+                                   :ctype (when (vs/ismap headers) (vs/getprop headers "content-type"))
+                                   :authz (when (vs/ismap headers) (vs/getprop headers "authorization"))})
                 (if reply
                   (reply n url fetchdef)
                   [(response 200 (vs/jm "ok" true "n" n)) nil])))))))
@@ -286,6 +288,190 @@
       {:ok true :data ((core/uget ctx :done) ctx)}
       (catch clojure.lang.ExceptionInfo e
         {:ok false :err (core/ex->sdk e) :msg (.getMessage e)}))))
+
+
+;; ---------------------------------------------------------------------------
+;; The client-credentials grant: a form body, the client's own Basic
+;; credentials, and the token renewed on a refusal or once its life is spent.
+;; ---------------------------------------------------------------------------
+
+(def ^:private CLIENTID "CLIENT01")
+;; Each half is form-encoded before the pair is joined: the colon, the slash
+;; and the space must not reach the Basic value as they are.
+(def ^:private CLIENTSECRET "S3CR:ET/01 x")
+(def ^:private CLIENTPAIR "CLIENT01:S3CR%3AET%2F01+x")
+(def ^:private GRANTFORM "grant_type=client_credentials")
+
+;; A store of its own, so the options the caller set do not carry the pair.
+(defn- client-store []
+  (reify provider/Provider
+    (lookup [_ n] (get {"client.id" CLIENTID "client.secret" CLIENTSECRET} n))
+    (describe [_] "client:test")))
+
+(defn- grant-secrets [xextra store]
+  (let [exchange (vs/jm "active" true "grant" "client_credentials")]
+    (doseq [[k v] xextra] (vs/setprop exchange k v))
+    (sekopts "providers" (vs/jt store) "exchange" exchange)))
+
+;; The token endpoint answers ACCESS0<k> to the k-th purchase, stating
+;; `expires` when set and answering 500 from purchase `fail`; the API answers
+;; `api` of its call number.
+(defn- grant-fetch [& {:keys [expires fail api] :or {api (constantly 200)}}]
+  (let [issued (atom 0)
+        apicalls (atom 0)]
+    (counting-fetch
+     (fn [_n url _fd]
+       (if (str/ends-with? url "auth/token")
+         (let [k (swap! issued inc)
+               answer (vs/jm "access_token" (str "ACCESS0" k))]
+           (when expires (vs/setprop answer "expires_in" expires))
+           (if (and fail (>= k fail))
+             [(response 500 (vs/jm)) nil]
+             [(response 200 answer) nil]))
+         (let [status (api (swap! apicalls inc))]
+           [(response status (vs/jm "ok" (< status 400))) nil]))))))
+
+(defn- token-calls [stub]
+  (filterv #(str/ends-with? (str (:url %)) "auth/token") (deref (:calls stub))))
+
+(defn- api-calls [stub]
+  (filterv #(not (str/ends-with? (str (:url %)) "auth/token")) (deref (:calls stub))))
+
+;; Every purchase was the grant: this form body, and the client's own Basic
+;; credentials. Answers how many there were.
+(defn- granted [stub body pair what]
+  (doseq [c (token-calls stub)]
+    (t/is-eq (:ctype c) "application/x-www-form-urlencoded" (str what ": form-encoded"))
+    (t/is-eq (:authz c) (str "Basic " (.encodeToString (java.util.Base64/getEncoder)
+                                                       (.getBytes ^String pair "UTF-8")))
+             (str what ": the client's Basic credentials"))
+    (t/is-eq (:body c) body (str what ": the form body"))
+    (t/is-eq (:redirect c) "manual" (str what ": no redirect followed")))
+  (count (token-calls stub)))
+
+;; Every string a value holds, wherever it sits: the options carry a provider
+;; and a transport, which no serialiser takes.
+(defn- flat [v]
+  (cond
+    (string? v) v
+    (instance? java.util.Map v) (str/join "," (map (fn [[k x]] (str k ":" (flat x))) v))
+    (instance? java.util.List v) (str/join "," (map flat v))
+    :else (str v)))
+
+;; A grant client with no system.fetch, asked once: the refusal it gets.
+(defn grant-getonly-probe []
+  (let [res (client/direct (client/make-sdk
+                            (vs/jm "base" "http://127.0.0.1:9/api"
+                                   "allow" (vs/jm "op" ALLOWOP)
+                                   "feature" (vs/jm "secrets" (grant-secrets {} (client-store)))))
+                           (vs/jm "path" "/thing"))]
+    (str (core/err-msg (vs/getprop res "err")))))
+
+;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+(defn- grant-getonly-child []
+  (let [pb (ProcessBuilder. ^java.util.List
+            [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
+             (str "(require 'sdk.test.feature.secrets) "
+                  "(print (sdk.test.feature.secrets/grant-getonly-probe)) (flush) (System/exit 0)")])
+        _ (.put (.environment pb) "VOXGIG_GETONLY_GUARD" "TRUE")
+        _ (.redirectError pb java.lang.ProcessBuilder$Redirect/INHERIT)
+        proc (.start pb)
+        text (slurp (.getInputStream proc))]
+    (t/is-eq (.waitFor proc) 0 text)
+    text))
+
+(defn- client-grant [rec]
+  (t/run-check
+   rec "secrets-exchange-the-client-credentials-grant"
+   (fn []
+     (let [probe (vs/jm "path" "/thing")
+           grant-sdk (fn [stub xextra] (live-sdk stub :secrets (grant-secrets xextra (client-store))))
+           bought (atom 0)]
+
+       (let [stub (grant-fetch)
+             res (client/direct (grant-sdk stub {"scope" "payments:read accounts"}) probe)]
+         (t/is-eq (vs/getprop res "ok") true (brief res))
+         (t/is-eq (count (token-calls stub)) 1 "one purchase")
+         (swap! bought + (granted stub (str GRANTFORM "&scope=payments%3Aread+accounts") CLIENTPAIR
+                                  "with a scope"))
+         (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the bought token"))
+
+       (let [stub (grant-fetch :expires 3600)
+             sdk (grant-sdk stub {})]
+         (client/direct sdk probe)
+         (client/direct sdk probe)
+         (t/is-eq (count (token-calls stub)) 1 "a token still in its life is not rebought")
+         (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
+         (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))
+
+       (let [stub (grant-fetch)
+             sdk (grant-sdk stub {"clientid" "EXPLICITID01" "clientsecret" "EXPLICITSECRET01"})]
+         (client/direct sdk probe)
+         (swap! bought + (granted stub GRANTFORM "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
+         (t/is-eq (sekreto/getfrom (secrets/sek (secrets/of sdk)) "options" "client.id") "EXPLICITID01"
+                  "the explicit id seats in the options store"))
+
+       (let [stub (grant-fetch :api (fn [n] (if (= 1 n) 401 200)))
+             res (client/direct (grant-sdk stub {}) probe)
+             refusal (dec (count (token-calls stub)))]
+         (t/is-eq (vs/getprop res "ok") true (brief res))
+         (t/is-eq (count (token-calls stub)) 2 "a refusal buys another token")
+         (t/is-eq (count (api-calls stub)) 2 "the request is retried")
+         (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
+         (swap! bought + (granted stub GRANTFORM CLIENTPAIR "on a refusal"))
+
+         (let [stub (grant-fetch :expires 1)
+               sdk (grant-sdk stub {})]
+           (client/direct sdk probe)
+           (Thread/sleep 1100)
+           (client/direct sdk probe)
+           (t/is-eq (count (token-calls stub)) 2 "an expired token is renewed before it is sent")
+           (t/is-eq (count (api-calls stub)) 2 "the renewal waits for no refusal")
+           (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the renewed token")
+           (swap! bought + (granted stub GRANTFORM CLIENTPAIR "on expiry"))
+
+           (let [expiry (dec (count (token-calls stub)))
+                 stub (counting-fetch)
+                 res (client/direct (live-sdk stub :secrets (grant-secrets {} (miss-provider))) probe)]
+             (t/is-eq (vs/getprop res "ok") false (brief res))
+             (t/is-true (str/includes? (str (core/err-msg (vs/getprop res "err")))
+                                       (str "no client credentials: the provider chain has no 'client.id', "
+                                            "and feature.secrets.exchange.clientid is unset"))
+                        (brief res))
+             (t/is-eq (sent stub) 0 (str "nothing went out: " (wire stub)))
+
+             ;; No system.fetch: a supplied one is the caller's, and is not
+             ;; guarded. Nothing listens on port 9, so a purchase the guard
+             ;; let through fails there.
+             (let [out (if (= "TRUE" (System/getenv "VOXGIG_GETONLY_GUARD"))
+                         (grant-getonly-probe)
+                         (grant-getonly-child))
+                   getonly (if (str/includes? out "[GET-ONLY GUARD] blocked POST /api/auth/token") 1 0)]
+               (t/is-eq getonly 1 out)
+
+               ;; Bought, refused, and the second purchase fails: the refusal
+               ;; is the answer. Then the first purchase fails.
+               (let [stub (grant-fetch :api (constantly 401) :fail 2)
+                     sdk (grant-sdk stub {})
+                     failed (client/direct sdk probe)
+                     broken (client/direct (grant-sdk (grant-fetch :fail 1) {}) probe)
+                     basic (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String CLIENTPAIR "UTF-8"))
+                     cleaned (core/ucall (core/client-root-ctx sdk) :clean
+                                         (str "id " CLIENTID ", secret " CLIENTSECRET ", basic " basic))
+                     surfaces [(flat (core/client-options-map sdk))
+                               (brief failed)
+                               (brief broken)
+                               (str cleaned)]
+                     leaks (count (filter (fn [text] (some #(str/includes? text %) [CLIENTID CLIENTSECRET basic]))
+                                          surfaces))]
+                 (t/is-eq (count (token-calls stub)) 2 "bought, then the second purchase failed")
+                 (t/is-eq (vs/getprop failed "ok") false "the refusal is the answer")
+                 (t/is-true (str/includes? (brief broken) "token exchange failed: 500") (brief broken))
+                 (t/is-eq leaks 0 (str "a client credential was carried out: " (pr-str surfaces)))
+                 (println (str "secrets: client credentials grant bought " @bought " token(s), renewed "
+                               refusal " on a refusal and " expiry " on expiry, refused " getonly
+                               " under GET-only, " leaks " leak(s)")))))))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -761,7 +947,9 @@
                (t/is-eq (sent stub) 0
                         (str "nothing may reach the wire without a credential: " (wire stub)))
                (t/is-true (str/includes? (core/err-msg (vs/getprop res "err")) "no refresh token")
-                          "the missing-refresh-token message")))))))
+                          "the missing-refresh-token message")))))
+
+    (client-grant rec)))
 
 
 ;; Off by the config where it declares no auth, else by `auth: nil`: either

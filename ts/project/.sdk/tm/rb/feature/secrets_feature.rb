@@ -57,6 +57,35 @@ require_relative 'secrets/voxgig_sekreto'
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
   REDIRECT_MAX = 5
 
+  GRANT_CLIENT = "client_credentials"
+
+  # An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  CLIENT_ID = "client.id"
+  CLIENT_SECRET = "client.secret"
+
+  # Renewed a minute early, as sekreto renews its own tokens, and never
+  # within a second of the purchase. No expires_in sets no expiry.
+  def self.expiry(expires)
+    seconds = expires.is_a?(Numeric) ? expires.to_f : Float(expires.to_s, exception: false)
+    return nil if seconds.nil? || seconds <= 0
+    Time.now.to_f + [seconds - 60, 1].max
+  end
+
+  # The form codec's serialisation, repeated: that codec ships only with a
+  # model whose points send a form body, and the grant is chosen at run time.
+  def self.form_part(value)
+    value.to_s.b.each_byte.map do |byte|
+      if (48..57).cover?(byte) || (65..90).cover?(byte) || (97..122).cover?(byte) ||
+         [42, 45, 46, 95].include?(byte)
+        byte.chr
+      elsif 32 == byte
+        "+"
+      else
+        format("%%%02X", byte)
+      end
+    end.join
+  end
+
   # Where a method-keeping redirect points, when that is on the exchange's
   # own origin. Any other redirect would drop the body or leave the origin.
   def self.moved(url, at, res)
@@ -91,9 +120,14 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @initerr = nil
 
     # Exchange state: nil config when off, so every later decision is a nil
-    # check; `@refresh` is the credential the chain resolved.
+    # check; `@refresh` is the credential the chain resolved, and the client
+    # grant holds the client's pair instead. `@renewat` is when a token that
+    # stated its life is bought again, in epoch seconds.
     @exchange = nil
     @refresh = nil
+    @clientid = nil
+    @clientsecret = nil
+    @renewat = nil
 
     # The RESOLVED credential, held in FEATURE STATE and injected into each
     # request at the transport seam. prepare_auth reads it through
@@ -139,10 +173,12 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         xopts["statuses"].select { |s| s.is_a?(Numeric) }.map(&:to_i) : []
       statuses = [401] if statuses.empty?
       @exchange = {
+        "grant" => GRANT_CLIENT == xopts["grant"] ? GRANT_CLIENT : "refresh_token",
         "path" => _str(xopts["path"], "auth/token"),
         "method" => _str(xopts["method"], "POST"),
         "request" => _str(xopts["request"], "refresh_token"),
         "response" => _str(xopts["response"], "access_token"),
+        "scope" => xopts["scope"].is_a?(String) ? xopts["scope"] : "",
         "statuses" => statuses,
         "retries" => xopts["retries"].is_a?(Numeric) ? xopts["retries"].to_i : 1,
         "redirect" => "same-origin" == xopts["redirect"] ? "same-origin" : "refuse",
@@ -156,18 +192,32 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # it. With one, the secret is a REFRESH token and `apikey` means the
     # opposite thing - an access token the caller already holds - so the
     # explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    # to serve as the starting access token (see _resolve_once).
-    explicit = @exchange.nil? ? @liveopts["apikey"] : xopts["refresh"]
+    # to serve as the starting access token (see _resolve_once). The client
+    # grant seats its client id and secret there instead.
+    given =
+      if @exchange.nil?
+        { @secretname => @liveopts["apikey"] }
+      elsif GRANT_CLIENT == @exchange["grant"]
+        { CLIENT_ID => xopts["clientid"], CLIENT_SECRET => xopts["clientsecret"] }
+      else
+        { @secretname => xopts["refresh"] }
+      end
 
     begin
       specs = []
 
-      if explicit.is_a?(String) && !explicit.empty?
+      values = {}
+      given.each do |name, explicit|
+        next unless explicit.is_a?(String) && !explicit.empty?
         _register(explicit)
+        values[VoxgigSekreto.envkey(name)] = explicit
+      end
+
+      unless values.empty?
         specs << {
           "kind" => "memory",
           "name" => "options",
-          "values" => { VoxgigSekreto.envkey(@secretname) => explicit },
+          "values" => values,
         }
       end
 
@@ -235,6 +285,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     unless err.nil?
       return nil, ctx.make_error("secrets_provider", err.to_s)
     end
+
+    _renew
 
     # Inject the resolved credential into THIS request's header, the way
     # prepare_auth built it, from the same options.auth.prefix so the two
@@ -304,6 +356,14 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def _resolve_once
     return false if @sekreto.nil? || !_authon
 
+    # The client-credentials grant asks the chain for the client's pair, not
+    # for `name`.
+    if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
+      @clientid = _secret(CLIENT_ID)
+      @clientsecret = _secret(CLIENT_SECRET)
+      return _hold
+    end
+
     # Miss-vs-error: `try` answers nil for "no store has it" and RAISES for
     # "a store could not answer" - only the miss falls through.
     found = @sekreto.try(@secretname)
@@ -327,6 +387,17 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # say whether it does.
     @refresh = found
 
+    _hold
+  end
+
+  def _secret(name)
+    found = @sekreto.try(name)
+    found = nil unless found.is_a?(String)
+    _register(found)
+    found
+  end
+
+  def _hold
     apikey = credential
     if apikey.nil? || apikey.empty?
       starting = @liveopts["apikey"]
@@ -342,6 +413,20 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     _buy
 
     true
+  end
+
+  # A token past the life its purchase stated is replaced before it is
+  # sent. A failed purchase leaves it held for the API to judge, as a failed
+  # purchase on a refusal does.
+  def _renew
+    renewat = @statelock.synchronize { @renewat }
+    return if renewat.nil? || Time.now.to_f < renewat
+
+    begin
+      _buy
+    rescue StandardError
+      nil
+    end
   end
 
   # Buy a token and try the request again when the API says the current one
@@ -401,7 +486,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @exchange["statuses"].include?(status.to_i)
   end
 
-  # Buy an access token with the refresh token. Concurrent callers
+  # Buy an access token by the exchange's grant. Concurrent callers
   # serialise on @buylock, and a caller that finds the credential already
   # replaced while it waited takes that one rather than buying a second.
   def _buy
@@ -436,8 +521,17 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   def _buy_once
     x = @exchange
+    client = GRANT_CLIENT == x["grant"]
 
-    if @refresh.nil? || @refresh.empty?
+    if client
+      [[@clientid, CLIENT_ID, "clientid"], [@clientsecret, CLIENT_SECRET, "clientsecret"]]
+        .each do |value, name, option|
+          next unless value.nil? || value.empty?
+          raise VoxgigSekreto::SekretoError,
+            "secrets: no client credentials: the provider chain has no '#{name}'," \
+            " and feature.secrets.exchange.#{option} is unset"
+        end
+    elsif @refresh.nil? || @refresh.empty?
       raise VoxgigSekreto::SekretoError,
         "secrets: no refresh token: the provider chain has no '#{@secretname}'," \
         " and feature.secrets.exchange.refresh is unset"
@@ -460,8 +554,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # must arrive as that literal value, not as malformed JSON.
     fetchdef = {
       "method" => x["method"],
-      "headers" => { "content-type" => "application/json" },
-      "body" => JSON.generate({ x["request"] => @refresh }),
+      "headers" => client ? {
+        "content-type" => "application/x-www-form-urlencoded",
+        "authorization" => "Basic " + _clientpair,
+      } : { "content-type" => "application/json" },
+      "body" => client ? _grantbody : JSON.generate({ x["request"] => @refresh }),
       # Never followed by the client: a redirect would carry the refresh token on.
       "redirect" => "manual",
       # Its own bound, in milliseconds: the timeout feature's wrapper is above.
@@ -513,7 +610,26 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _register(token)
 
+    if client
+      renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
+      @statelock.synchronize { @renewat = renewat }
+    end
+
     token
+  end
+
+  # RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+  def _clientpair
+    pair = [ProjectNameSecretsFeature.form_part(@clientid) + ":" +
+      ProjectNameSecretsFeature.form_part(@clientsecret)].pack("m0")
+    _register(pair)
+    pair
+  end
+
+  def _grantbody
+    scope = @exchange["scope"]
+    "grant_type=" + GRANT_CLIENT +
+      (scope.empty? ? "" : "&scope=" + ProjectNameSecretsFeature.form_part(scope))
   end
 
   # An empty value RETRACTS: the transport then removes the header, and

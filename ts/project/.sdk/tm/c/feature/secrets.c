@@ -83,15 +83,24 @@
 #include <string.h>
 
 typedef struct {
+  // The client-credentials grant; else the refresh-token grant.
+  bool client;
   const char* path;
   const char* method;
   const char* request;
   const char* response;
+  const char* scope;
   int64_t* statuses;
   size_t nstatuses;
   int64_t retries;
   bool sameorigin;
 } SecretsExchange;
+
+#define SECRETS_GRANT_CLIENT "client_credentials"
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+#define SECRETS_CLIENT_ID "client.id"
+#define SECRETS_CLIENT_SECRET "client.secret"
 
 typedef struct {
   int64_t resolves; // chain resolutions that completed (hit or miss)
@@ -136,6 +145,11 @@ typedef struct {
 
   SecretsExchange* exchange;
   char* refresh;
+  char* clientid;
+  char* clientsecret;
+  // When a token that stated its life is bought again, in now_ms() time;
+  // zero when it stated none.
+  int64_t renewat;
   // The transport's refusal of the last purchase, which the gate answers
   // in place of a resolution error.
   PNError* refused;
@@ -456,7 +470,68 @@ static const char* secrets_send(SecretsFeature* f, Context* ctx,
   return sek_strdup(f->pool, ferr->msg ? ferr->msg : "secrets: transport failed");
 }
 
-// Buy an access token with the refresh token. Answers sekreto-style: a
+// The form codec's serialisation, repeated: that codec ships only with a
+// model whose points send a form body, and the grant is chosen at run time.
+static char* secrets_form_part(sek_pool* pool, const char* in) {
+  static const char HEX[] = "0123456789ABCDEF";
+  size_t n = strlen(in);
+  char* out = (char*)sek_alloc(pool, 3 * n + 1);
+  size_t len = 0;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char b = (unsigned char)in[i];
+    if (('0' <= b && b <= '9') || ('A' <= b && b <= 'Z') || ('a' <= b && b <= 'z') ||
+        '*' == b || '-' == b || '.' == b || '_' == b) {
+      out[len++] = (char)b;
+    } else if (' ' == b) {
+      out[len++] = '+';
+    } else {
+      out[len++] = '%';
+      out[len++] = HEX[b >> 4];
+      out[len++] = HEX[b & 15];
+    }
+  }
+  out[len] = '\0';
+  return out;
+}
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. No expires_in sets no expiry.
+static int64_t secrets_expiry(voxgig_value* expires) {
+  double seconds = 0;
+  if (voxgig_is_number(expires)) {
+    seconds = (double)to_int(expires);
+  } else if (voxgig_is_string(expires)) {
+    seconds = strtod(voxgig_as_string(expires), NULL);
+  }
+  if (!(0 < seconds)) return 0;
+  double life = seconds - 60 < 1 ? 1 : seconds - 60;
+  return now_ms() + (int64_t)(life * 1000);
+}
+
+// The client grant's request: RFC 6749 section 2.3.1 Basic, each half
+// form-encoded before the pair is joined, and the grant as a form body.
+static voxgig_value* secrets_grantdef(SecretsFeature* f) {
+  SecretsExchange* x = f->exchange;
+  char* pair = sek_fmt(f->pool, "%s:%s", secrets_form_part(f->pool, f->clientid),
+                       secrets_form_part(f->pool, f->clientsecret));
+  char* basic = clean_base64(pair);
+  if (NULL != basic) clean_add_cfg(f->cleancfg, basic);
+  char* authz = sek_fmt(f->pool, "Basic %s", NULL == basic ? "" : basic);
+  free(basic);
+  char* body = '\0' == x->scope[0]
+    ? sek_fmt(f->pool, "grant_type=%s", SECRETS_GRANT_CLIENT)
+    : sek_fmt(f->pool, "grant_type=%s&scope=%s", SECRETS_GRANT_CLIENT,
+              secrets_form_part(f->pool, x->scope));
+  return cmap(4,
+    "method", v_str(x->method),
+    "headers", cmap(2,
+      "content-type", v_str("application/x-www-form-urlencoded"),
+      "authorization", v_str(authz)),
+    "body", v_str(body),
+    "redirect", v_str("manual"));
+}
+
+// Buy an access token by the exchange's grant. Answers sekreto-style: a
 // pool-owned message, or NULL for success with the token in f->cred.
 static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   SecretsExchange* x = f->exchange;
@@ -478,7 +553,19 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
     return NULL;
   }
 
-  if (NULL == f->refresh || '\0' == f->refresh[0]) {
+  if (x->client) {
+    const char* held[2][3] = {
+      {f->clientid, SECRETS_CLIENT_ID, "clientid"},
+      {f->clientsecret, SECRETS_CLIENT_SECRET, "clientsecret"},
+    };
+    for (int i = 0; i < 2; i++) {
+      if (NULL == held[i][0] || '\0' == held[i][0][0]) {
+        return sek_fmt(f->pool,
+          "secrets: no client credentials: the provider chain has no '%s', and "
+          "feature.secrets.exchange.%s is unset", held[i][1], held[i][2]);
+      }
+    }
+  } else if (NULL == f->refresh || '\0' == f->refresh[0]) {
     return sek_fmt(f->pool,
       "secrets: no refresh token: the provider chain has no '%s', and "
       "feature.secrets.exchange.refresh is unset", f->secretname);
@@ -500,16 +587,21 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
   // configured request-field name) carrying a quote, backslash or newline
   // must arrive as that literal value, not as malformed JSON. sekreto's
   // own JSON writer does it.
-  sek_json* body = sek_json_obj(f->pool);
-  sek_json_set(f->pool, body, x->request, sek_json_str(f->pool, f->refresh));
-  char* bodytext = sek_json_stringify(f->pool, body);
+  voxgig_value* fetchdef;
+  if (x->client) {
+    fetchdef = secrets_grantdef(f);
+  } else {
+    sek_json* body = sek_json_obj(f->pool);
+    sek_json_set(f->pool, body, x->request, sek_json_str(f->pool, f->refresh));
+    char* bodytext = sek_json_stringify(f->pool, body);
 
-  // Never followed: a redirect would carry the refresh token on.
-  voxgig_value* fetchdef = cmap(4,
-    "method", v_str(x->method),
-    "headers", cmap(1, "content-type", v_str("application/json")),
-    "body", v_str(bodytext),
-    "redirect", v_str("manual"));
+    // Never followed: a redirect would carry the refresh token on.
+    fetchdef = cmap(4,
+      "method", v_str(x->method),
+      "headers", cmap(1, "content-type", v_str("application/json")),
+      "body", v_str(bodytext),
+      "redirect", v_str("manual"));
+  }
 
   voxgig_value* res = NULL;
   const char* sent = secrets_send(f, ctx, url, fetchdef, &res);
@@ -546,6 +638,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
                    x->response, url);
   }
 
+  if (x->client) f->renewat = secrets_expiry(getp(parsed, "expires_in"));
   secrets_setcred(f, token);
   f->track.buys++;
   return NULL;
@@ -577,10 +670,34 @@ static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, con
 // own cache is off with it); a FAILURE is never kept, so a transient vault
 // outage never poisons the client - the next request asks again. Answers
 // the provider's own message, or NULL.
+static const char* secrets_hold(SecretsFeature* f, Context* ctx);
+
+// A value the chain resolved, held by the feature and registered.
+static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
+  free(*slot);
+  *slot = strdup(NULL == value ? "" : value);
+  if ('\0' != (*slot)[0]) clean_add_cfg(f->cleancfg, *slot);
+}
+
 static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   if (NULL != f->initerr) return f->initerr;
   if (f->cache && f->resolved) return NULL;
   if (NULL == f->sek || !secrets_authon(f)) return NULL;
+
+  // The client-credentials grant asks the chain for the client's pair, not
+  // for `name`.
+  if (NULL != f->exchange && f->exchange->client) {
+    char* id = NULL;
+    char* secret = NULL;
+    f->refused = NULL;
+    sek_err cerr = sek_try(f->sek, SECRETS_CLIENT_ID, &id);
+    if (NULL == cerr) cerr = sek_try(f->sek, SECRETS_CLIENT_SECRET, &secret);
+    if (NULL != cerr) return cerr;
+    f->track.resolves++;
+    secrets_held(f, &f->clientid, id);
+    secrets_held(f, &f->clientsecret, secret);
+    return secrets_hold(f, ctx);
+  }
 
   char* found = NULL;
   f->refused = NULL;
@@ -611,6 +728,10 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   f->refresh = strdup(found ? found : "");
   if ('\0' != f->refresh[0]) clean_add_cfg(f->cleancfg, f->refresh);
 
+  return secrets_hold(f, ctx);
+}
+
+static const char* secrets_hold(SecretsFeature* f, Context* ctx) {
   if ('\0' == f->cred[0]) {
     // A starting access token supplied as the OPTION: read from the frozen
     // options map (no feature ever writes it).
@@ -628,6 +749,14 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   if (NULL != berr) return berr;
   f->resolved = true;
   return NULL;
+}
+
+// A token past the life its purchase stated is replaced before it is sent.
+// A failed purchase leaves it held for the API to judge, as a failed
+// purchase on a refusal does.
+static void secrets_renew(SecretsFeature* f, Context* ctx) {
+  if (0 == f->renewat || now_ms() < f->renewat) return;
+  if (NULL != secrets_buy(f, ctx)) f->refused = NULL;
 }
 
 // ---- the transport wrapper --------------------------------------------------
@@ -656,6 +785,8 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     f->refused = NULL;
     return NULL;
   }
+
+  secrets_renew(f, ctx);
 
   // Inject the resolved credential into THIS request's header (the header
   // was built by prepare_auth from the options apikey; the chain-resolved
@@ -763,6 +894,8 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   voxgig_value* xopts = fopt_map(options, "exchange");
   if (fopt_bool(xopts, "active", false)) {
     SecretsExchange* x = (SecretsExchange*)calloc(1, sizeof(SecretsExchange));
+    x->client = 0 == strcmp(SECRETS_GRANT_CLIENT, fopt_str(xopts, "grant", "refresh_token"));
+    x->scope = fopt_str(xopts, "scope", "");
     x->path = fopt_str(xopts, "path", "auth/token");
     x->method = fopt_str(xopts, "method", "POST");
     x->request = fopt_str(xopts, "request", "refresh_token");
@@ -795,14 +928,25 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // to serve as the starting access token (see secrets_resolve).
   //
   // Read DIRECTLY, not through fopt_str, which answers its default for an
-  // empty string: an explicitly EMPTY apikey means "defer to the chain".
-  const char* explicit = NULL;
+  // empty string: an explicitly EMPTY apikey means "defer to the chain". The
+  // client grant seats its client id and secret there instead.
+  const char* seatname[2] = {f->secretname, NULL};
+  const char* seatvalue[2] = {NULL, NULL};
   if (NULL == f->exchange) {
-    explicit = get_str(f->liveopts, "apikey");
+    seatvalue[0] = get_str(f->liveopts, "apikey");
+  } else if (f->exchange->client) {
+    seatname[0] = SECRETS_CLIENT_ID;
+    seatvalue[0] = get_str(xopts, "clientid");
+    seatname[1] = SECRETS_CLIENT_SECRET;
+    seatvalue[1] = get_str(xopts, "clientsecret");
   } else {
-    explicit = get_str(xopts, "refresh");
+    seatvalue[0] = get_str(xopts, "refresh");
   }
-  if (NULL != explicit && '\0' != explicit[0]) clean_add_cfg(f->cleancfg, explicit);
+  for (int i = 0; i < 2; i++) {
+    if (NULL != seatvalue[i] && '\0' != seatvalue[i][0]) {
+      clean_add_cfg(f->cleancfg, seatvalue[i]);
+    }
+  }
 
   size_t cap = 4;
   size_t count = 0;
@@ -812,19 +956,21 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     specs[count++] = (s); \
   } while (0)
 
-  if (NULL != explicit && '\0' != explicit[0]) {
+  sek_spec seat = sek_spec_new("memory");
+  seat.name = "options";
+  for (int i = 0; i < 2; i++) {
+    const char* explicit = seatvalue[i];
+    if (NULL == explicit || '\0' == explicit[0]) continue;
     char* key = NULL;
-    sek_err kerr = sek_envkey(f->pool, f->secretname, "", &key);
+    sek_err kerr = sek_envkey(f->pool, seatname[i], "", &key);
     if (NULL != kerr) {
       secrets_fail(f, kerr);
-    } else {
-      sek_spec seat = sek_spec_new("memory");
-      seat.name = "options";
-      seat.values = sek_map_new(f->pool);
-      sek_map_set(seat.values, key, sek_own(f->pool, explicit));
-      SPEC_PUSH(seat);
+      continue;
     }
+    if (NULL == seat.values) seat.values = sek_map_new(f->pool);
+    sek_map_set(seat.values, key, sek_own(f->pool, explicit));
   }
+  if (NULL != seat.values) SPEC_PUSH(seat);
 
   voxgig_value* providers = fopt_list(options, "providers");
   if (voxgig_is_list(providers)) {
@@ -925,6 +1071,8 @@ Feature* feature_secrets_new(void) {
   f->options = voxgig_new_undef();
   f->cred = strdup("");
   f->refresh = strdup("");
+  f->clientid = strdup("");
+  f->clientsecret = strdup("");
   return (Feature*)f;
 }
 

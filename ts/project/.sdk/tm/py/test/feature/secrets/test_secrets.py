@@ -29,6 +29,7 @@ import json
 import os
 import http.server
 import threading
+import time
 import unittest
 
 import pytest
@@ -193,20 +194,31 @@ class StubFetch:
     API by a script of statuses whose last repeats. Each call keeps a copy
     of its headers, since a retry rewrites them in place."""
 
-    def __init__(self, statuses=None):
+    def __init__(self, statuses=None, expires=None, tokenok=None):
         self.calls = []
         self.statuses = statuses or [200]
         self.tokens = ["ACCESS01", "ACCESS02", "ACCESS03"]
         self.issued = 0
         self.apicalls = 0
+        # expires_in on each token, when set; past `tokenok` purchases the
+        # token endpoint answers 500.
+        self.expires = expires
+        self.tokenok = tokenok
 
     def __call__(self, url, fetchdef):
-        self.calls.append({"url": url, "headers": dict(fetchdef.get("headers") or {})})
+        self.calls.append({"url": url, "headers": dict(fetchdef.get("headers") or {}),
+                           "body": fetchdef.get("body"), "redirect": fetchdef.get("redirect")})
         if url.endswith("/auth/token"):
+            if self.tokenok is not None and self.tokenok <= self.issued:
+                return {"status": 500, "statusText": "X", "headers": {},
+                        "json": lambda: {}, "body": ""}, None
             token = self.tokens[min(self.issued, len(self.tokens) - 1)]
             self.issued += 1
+            payload = {"access_token": token}
+            if self.expires is not None:
+                payload["expires_in"] = self.expires
             return {"status": 200, "statusText": "OK", "headers": {},
-                    "json": lambda: {"access_token": token}, "body": ""}, None
+                    "json": lambda: payload, "body": ""}, None
         status = self.statuses[min(self.apicalls, len(self.statuses) - 1)]
         self.apicalls += 1
         return {"status": status, "statusText": "X", "headers": {},
@@ -780,6 +792,173 @@ class TestSecretsReviewPins(unittest.TestCase):
 # Off by the config where it declares no auth, else by `auth: None`: either
 # way the feature places no credential, buys no token and retries nothing.
 AUTHOFF = ("config", {}) if NOAUTH else ("option", {"auth": None})
+
+
+_CLIENTID = "CLIENT01"
+# Each half is form-encoded before the pair is joined: the colon, the slash
+# and the space must not reach the Basic value as they are.
+_CLIENTSECRET = "S3CR:ET/01 x"
+_PAIR = base64.b64encode(b"CLIENT01:S3CR%3AET%2F01+x").decode("ascii")
+_GRANT = "grant_type=client_credentials"
+
+
+@placing
+class TestSecretsClientCredentials(unittest.TestCase):
+
+    seen = {"bought": 0, "refusal": 0, "expiry": 0, "getonly": 0, "leaks": 0}
+
+    def setUp(self):
+        os.environ[ENVPREFIX + "CLIENT_ID"] = _CLIENTID
+        os.environ[ENVPREFIX + "CLIENT_SECRET"] = _CLIENTSECRET
+
+    def tearDown(self):
+        os.environ.pop(ENVPREFIX + "CLIENT_ID", None)
+        os.environ.pop(ENVPREFIX + "CLIENT_SECRET", None)
+
+    @classmethod
+    def tearDownClass(cls):
+        seen = cls.seen
+        print("secrets: client credentials grant bought %d token(s), renewed %d on a refusal "
+              "and %d on expiry, refused %d under GET-only, %d leak(s)"
+              % (seen["bought"], seen["refusal"], seen["expiry"], seen["getonly"], seen["leaks"]))
+
+    def _sdk(self, stub, exchange=None, base="http://grant.test/api"):
+        opts = {
+            "base": base,
+            "feature": {"secrets": {
+                "active": True,
+                "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                "exchange": dict({"active": True, "grant": "client_credentials"},
+                                 **(exchange or {})),
+            }},
+        }
+        if stub is not None:
+            opts["system"] = {"fetch": stub}
+        return secrets_sdk(opts)
+
+    def _granted(self, stub, body, pair=_PAIR):
+        """Every purchase was the grant: this form body, and the client's own
+        Basic credentials."""
+        for call in stub.token():
+            self.assertEqual("application/x-www-form-urlencoded",
+                             call["headers"].get("content-type"))
+            self.assertEqual("Basic " + pair, call["headers"].get("authorization"))
+            self.assertEqual(body, call["body"])
+            self.assertEqual("manual", call["redirect"])
+        TestSecretsClientCredentials.seen["bought"] += len(stub.token())
+
+    def test_the_grant_posts_a_form_body_with_basic_client_authentication(self):
+        stub = StubFetch()
+        self._sdk(stub, {"scope": "payments:read accounts"}).direct({"path": "/thing"})
+
+        self.assertEqual(1, len(stub.token()))
+        self._granted(stub, _GRANT + "&scope=payments%3Aread+accounts")
+        self.assertEqual(1, len(stub.api()))
+        self.assertEqual(credential("ACCESS01"), stub.api()[0]["headers"].get(CREDHEADER))
+
+    def test_without_a_scope_a_token_with_a_life_serves_the_next_request(self):
+        stub = StubFetch(expires=3600)
+        sdk = self._sdk(stub)
+        sdk.direct({"path": "/one"})
+        sdk.direct({"path": "/two"})
+
+        self.assertEqual(1, len(stub.token()), "a token still in its life was rebought")
+        self._granted(stub, _GRANT)
+        self.assertEqual(credential("ACCESS01"), stub.api()[1]["headers"].get(CREDHEADER))
+
+    def test_an_explicit_clientid_and_clientsecret_win_over_the_chain(self):
+        stub = StubFetch()
+        sdk = self._sdk(stub, {"clientid": "EXPLICITID01", "clientsecret": "EXPLICITSECRET01"})
+        sdk.direct({"path": "/thing"})
+
+        self._granted(stub, _GRANT,
+                      base64.b64encode(b"EXPLICITID01:EXPLICITSECRET01").decode("ascii"))
+        self.assertEqual("EXPLICITID01", sdk._secrets.sekreto().getfrom("options", "client.id"))
+
+    def test_a_401_buys_another_token_with_the_grant_and_retries(self):
+        stub = StubFetch([401, 200])
+        res = self._sdk(stub).direct({"path": "/thing"})
+
+        self.assertEqual(2, len(stub.token()), "expected a second purchase")
+        self._granted(stub, _GRANT)
+        self.assertEqual(2, len(stub.api()), "expected the request to be retried")
+        self.assertEqual(credential("ACCESS02"), stub.api()[1]["headers"].get(CREDHEADER))
+        self.assertTrue(res.get("ok"))
+        TestSecretsClientCredentials.seen["refusal"] += 1
+
+    def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent(self):
+        stub = StubFetch(expires=1)
+        sdk = self._sdk(stub)
+        sdk.direct({"path": "/one"})
+        before = len(stub.token())
+
+        time.sleep(1.1)
+        sdk.direct({"path": "/two"})
+
+        self.assertGreater(len(stub.token()), before,
+                           "an expired token went out instead of a new one")
+        self._granted(stub, _GRANT)
+        self.assertEqual(2, len(stub.api()), "the renewal waited for a refusal")
+        self.assertEqual(credential("ACCESS0%d" % len(stub.token())),
+                         stub.api()[1]["headers"].get(CREDHEADER))
+        TestSecretsClientCredentials.seen["expiry"] += 1
+
+    def test_no_client_credentials_anywhere_is_an_error(self):
+        os.environ.pop(ENVPREFIX + "CLIENT_SECRET", None)
+        stub = StubFetch()
+        res = self._sdk(stub).direct({"path": "/thing"})
+
+        self.assertFalse(res.get("ok"))
+        self.assertIn("no client credentials: the provider chain has no 'client.secret'",
+                      str(res.get("err")))
+        self.assertEqual(0, len(stub.calls), "a request went out without the client credentials")
+
+    def test_a_getonly_run_refuses_the_purchase_before_anything_is_sent(self):
+        kept = os.environ.get("VOXGIG_GETONLY_GUARD")
+        os.environ["VOXGIG_GETONLY_GUARD"] = "TRUE"
+        try:
+            # No system.fetch: a supplied one is the caller's, and is not
+            # guarded. Nothing listens on port 9, so a purchase the guard let
+            # through fails there.
+            res = self._sdk(None, base="http://127.0.0.1:9/api").direct({"path": "/thing"})
+        finally:
+            if kept is None:
+                os.environ.pop("VOXGIG_GETONLY_GUARD", None)
+            else:
+                os.environ["VOXGIG_GETONLY_GUARD"] = kept
+
+        err = res.get("err")
+        self.assertFalse(res.get("ok"))
+        self.assertEqual("fetch_getonly_block", getattr(err, "code", None), str(err))
+        self.assertIn("blocked POST /api/auth/token", str(err))
+        TestSecretsClientCredentials.seen["getonly"] += 1
+
+    def test_the_client_credentials_stay_in_the_feature(self):
+        # Bought, refused, and the second purchase fails: the refusal is the answer.
+        stub = StubFetch([401], tokenok=1)
+        sdk = self._sdk(stub)
+        failed = sdk.direct({"path": "/thing"})
+        self.assertEqual(2, len(stub.token()))
+        self.assertFalse(failed.get("ok"))
+
+        # The first purchase fails: that error is the answer.
+        broken = self._sdk(StubFetch(tokenok=0)).direct({"path": "/thing"})
+        self.assertFalse(broken.get("ok"))
+        self.assertIn("token exchange failed: 500", str(broken.get("err")))
+
+        surfaces = [
+            json.dumps(sdk.options_map(), default=str),
+            json.dumps(failed, default=str),
+            json.dumps(broken, default=str),
+            str(broken.get("err")),
+            repr(broken.get("err")),
+            str(sdk._utility.clean(sdk.get_root_ctx(), "id " + _CLIENTID + ", secret "
+                                   + _CLIENTSECRET + ", basic " + _PAIR)),
+        ]
+        leaked = [s for s in surfaces
+                  if any(held in s for held in (_CLIENTID, _CLIENTSECRET, _PAIR))]
+        TestSecretsClientCredentials.seen["leaks"] += len(leaked)
+        self.assertEqual([], leaked, "a client credential was carried out")
 
 
 class TestSecretsAuthOff(unittest.TestCase):

@@ -102,6 +102,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -175,14 +176,23 @@ public:
   using Fetcher = std::function<Value(CtxPtr, const std::string&, const Value&)>;
 
   struct Exchange {
+    // The client-credentials grant; else the refresh-token grant.
+    bool client = false;
     std::string path = "auth/token";
     std::string method = "POST";
     std::string request = "refresh_token";
     std::string response = "access_token";
+    std::string scope;
     std::vector<int> statuses;
     int retries = 1;
     bool sameorigin = false;
   };
+
+  static constexpr const char* GRANT_CLIENT = "client_credentials";
+
+  // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  static constexpr const char* CLIENT_ID = "client.id";
+  static constexpr const char* CLIENT_SECRET = "client.secret";
 
   struct Track {
     long long resolves = 0; // chain resolutions that completed (hit or miss)
@@ -234,6 +244,8 @@ public:
     Value xopts = fopt::foptMap(options, "exchange");
     if (fopt::foptBool(xopts, "active", false)) {
       auto x = std::make_shared<Exchange>();
+      x->client = GRANT_CLIENT == fopt::foptStr(xopts, "grant", "refresh_token");
+      x->scope = as_str(getp(xopts, "scope"));
       x->path = fopt::foptStr(xopts, "path", "auth/token");
       x->method = fopt::foptStr(xopts, "method", "POST");
       x->request = fopt::foptStr(xopts, "request", "refresh_token");
@@ -261,30 +273,35 @@ public:
     //
     // Read with mapget, not foptStr: an explicitly EMPTY apikey means
     // "defer to the chain", and foptStr would answer its default for it.
-    std::string explicitcred;
+    // The client grant seats its client id and secret there instead.
+    std::vector<std::pair<std::string, Value>> seated;
     if (!exchange_) {
-      Value a = mapget(liveopts_, "apikey");
-      if (a.is_string()) explicitcred = a.as_string();
+      seated.push_back({secretname_, mapget(liveopts_, "apikey")});
+    } else if (exchange_->client) {
+      seated.push_back({CLIENT_ID, getp(xopts, "clientid")});
+      seated.push_back({CLIENT_SECRET, getp(xopts, "clientsecret")});
     } else {
-      Value r = getp(xopts, "refresh");
-      if (r.is_string()) explicitcred = r.as_string();
+      seated.push_back({secretname_, getp(xopts, "refresh")});
     }
 
     std::vector<sekreto::ProviderSpec> specs;
 
-    if (!explicitcred.empty()) {
+    sekreto::ProviderSpec seat;
+    seat.kind = "memory";
+    seat.name = "options";
+    bool seats = false;
+    for (const auto& given : seated) {
+      if (!given.second.is_string() || given.second.as_string().empty()) continue;
+      std::string explicitcred = given.second.as_string();
       registerSecret(explicitcred);
       try {
-        std::string key = sekreto::envkey(secretname_, "");
-        sekreto::ProviderSpec seat;
-        seat.kind = "memory";
-        seat.name = "options";
-        seat.values.set(key, explicitcred);
-        specs.push_back(seat);
+        seat.values.set(sekreto::envkey(given.first, ""), explicitcred);
+        seats = true;
       } catch (const std::exception& e) {
         fail(e.what());
       }
     }
+    if (seats) specs.push_back(seat);
 
     Value providers = fopt::foptList(options, "providers");
     if (providers.is_list()) {
@@ -433,6 +450,11 @@ private:
 
   std::shared_ptr<Exchange> exchange_;
   std::string refresh_;
+  std::string clientid_;
+  std::string clientsecret_;
+  // When a token that stated its life is bought again, in steady-clock
+  // milliseconds; zero when it stated none.
+  long long renewat_ = 0;
   // The transport's refusal of the last purchase, which the gate throws in
   // place of a resolution error.
   SdkErrorPtr refused_;
@@ -574,7 +596,70 @@ private:
 
   // ---- the exchange -----------------------------------------------------------
 
-  // Buy an access token with the refresh token. Answers sekreto-style: a
+  static long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  // Renewed a minute early, as sekreto renews its own tokens, and never
+  // within a second of the purchase. No expires_in sets no expiry.
+  static long long expiry(const Value& expires) {
+    double seconds = 0;
+    if (expires.is_number()) {
+      seconds = static_cast<double>(expires.as_int());
+    } else if (expires.is_string()) {
+      seconds = std::strtod(expires.as_string().c_str(), nullptr);
+    }
+    if (!(0 < seconds)) return 0;
+    return nowMs() + static_cast<long long>((seconds - 60 < 1 ? 1 : seconds - 60) * 1000);
+  }
+
+  // The form codec's serialisation, repeated: that codec ships only with a
+  // model whose points send a form body, and the grant is chosen at run time.
+  static std::string formPart(const std::string& in) {
+    static const char* HEX = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char b : in) {
+      if (('0' <= b && b <= '9') || ('A' <= b && b <= 'Z') || ('a' <= b && b <= 'z') ||
+          '*' == b || '-' == b || '.' == b || '_' == b) {
+        out += static_cast<char>(b);
+      } else if (' ' == b) {
+        out += '+';
+      } else {
+        out += '%';
+        out += HEX[b >> 4];
+        out += HEX[b & 15];
+      }
+    }
+    return out;
+  }
+
+  static std::string base64(const std::string& in) {
+    static const char* ALPHABET =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((in.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < in.size(); i += 3) {
+      unsigned int v = static_cast<unsigned char>(in[i]) << 16;
+      if (i + 1 < in.size()) v |= static_cast<unsigned int>(static_cast<unsigned char>(in[i + 1])) << 8;
+      if (i + 2 < in.size()) v |= static_cast<unsigned int>(static_cast<unsigned char>(in[i + 2]));
+      out += ALPHABET[(v >> 18) & 0x3f];
+      out += ALPHABET[(v >> 12) & 0x3f];
+      out += (i + 1 < in.size()) ? ALPHABET[(v >> 6) & 0x3f] : '=';
+      out += (i + 2 < in.size()) ? ALPHABET[v & 0x3f] : '=';
+    }
+    return out;
+  }
+
+  // A token past the life its purchase stated is replaced before it is
+  // sent. A failed purchase leaves it held for the API to judge, as a failed
+  // purchase on a refusal does. Called under mu_.
+  void renew() {
+    if (0 == renewat_ || nowMs() < renewat_) return;
+    if (!buy().empty()) refused_ = nullptr;
+  }
+
+  // Buy an access token by the exchange's grant. Answers sekreto-style: a
   // message, or "" for success with the token in cred_. Called under mu_.
   std::string buy() {
     const Exchange& x = *exchange_;
@@ -593,7 +678,17 @@ private:
       return "";
     }
 
-    if (refresh_.empty()) {
+    if (x.client) {
+      const std::string* held[2] = {&clientid_, &clientsecret_};
+      const char* names[2] = {CLIENT_ID, CLIENT_SECRET};
+      const char* given[2] = {"clientid", "clientsecret"};
+      for (int i = 0; i < 2; i++) {
+        if (held[i]->empty()) {
+          return std::string("secrets: no client credentials: the provider chain has no '") +
+                 names[i] + "', and feature.secrets.exchange." + given[i] + " is unset";
+        }
+      }
+    } else if (refresh_.empty()) {
       return "secrets: no refresh token: the provider chain has no '" + secretname_ +
              "', and feature.secrets.exchange.refresh is unset";
     }
@@ -612,11 +707,25 @@ private:
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
     std::string bodytext = vs::jsonify(vmap({{x.request, Value(refresh_)}}), 0);
+    std::vector<std::pair<std::string, std::string>> hdrs{{"content-type", "application/json"}};
+
+    if (x.client) {
+      // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+      std::string basic = base64(formPart(clientid_) + ":" + formPart(clientsecret_));
+      registerSecret(basic);
+      bodytext = std::string("grant_type=") + GRANT_CLIENT +
+                 (x.scope.empty() ? "" : "&scope=" + formPart(x.scope));
+      hdrs = {{"content-type", "application/x-www-form-urlencoded"},
+              {"authorization", "Basic " + basic}};
+    }
+
+    Value headers = vmap();
+    for (const auto& h : hdrs) map_put(headers, h.first, Value(h.second));
 
     // Never followed: a redirect would carry the refresh token on.
     Value fetchdef = vmap({
       {"method", Value(x.method)},
-      {"headers", vmap({{"content-type", Value(std::string("application/json"))}})},
+      {"headers", headers},
       {"body", Value(bodytext)},
       {"redirect", Value(std::string("manual"))}});
 
@@ -645,7 +754,6 @@ private:
       // client of its own, so only the guard is applied before sekreto's.
       refused_ = util::getOnlyRefusal(client->rootctx, at, fetchdef);
       if (refused_) return refused_->msg;
-      std::vector<std::pair<std::string, std::string>> hdrs{{"content-type", "application/json"}};
       SecretsRawResponse raw = secrets_rawfetch(x.method, at, hdrs, bodytext);
       if (!raw.ok) return raw.err;
       // The vendored client reports no headers, so no Location: nothing is followed.
@@ -686,6 +794,7 @@ private:
       return "secrets: token exchange returned no '" + x.response + "' field from " + url;
     }
 
+    if (x.client) renewat_ = expiry(getp(parsed, "expires_in"));
     cred_ = token.as_string();
     registerSecret(cred_);
     track_.buys++;
@@ -772,6 +881,26 @@ private:
     if (cache_ && resolved_) return "";
     if (!sek_ || authSuppressed()) return "";
 
+    // The client-credentials grant asks the chain for the client's pair, not
+    // for `name`.
+    if (exchange_ && exchange_->client) {
+      std::optional<std::string> id;
+      std::optional<std::string> secret;
+      refused_ = nullptr;
+      try {
+        id = sek_->tryget(CLIENT_ID);
+        secret = sek_->tryget(CLIENT_SECRET);
+      } catch (const std::exception& e) {
+        return e.what();
+      }
+      track_.resolves++;
+      clientid_ = id.value_or("");
+      clientsecret_ = secret.value_or("");
+      if (!clientid_.empty()) registerSecret(clientid_);
+      if (!clientsecret_.empty()) registerSecret(clientsecret_);
+      return hold();
+    }
+
     std::optional<std::string> found;
     refused_ = nullptr;
     try {
@@ -801,6 +930,10 @@ private:
     // say whether it does.
     refresh_ = found.has_value() ? found.value() : "";
 
+    return hold();
+  }
+
+  std::string hold() {
     if (cred_.empty()) {
       // A starting access token supplied as the OPTION: read from the frozen
       // options map (no feature ever writes it).
@@ -846,6 +979,8 @@ private:
         if (refused) throw refused;
         throw ctx->makeError("secrets_resolve", rerr);
       }
+
+      if (exchange_) renew();
 
       // Inject the resolved credential into THIS request's header (the
       // header was built by prepareAuth from the options apikey; the

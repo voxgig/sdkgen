@@ -39,6 +39,7 @@ use FindBin;
 use lib "$FindBin::Bin/../../../lib";
 use MIME::Base64 ();
 use Scalar::Util ();
+use Time::HiRes ();
 
 use ProjectNameSDK;
 
@@ -83,6 +84,7 @@ sub counting_fetch {
       'auth' => $headers->{'authorization'},
       'values' => join("\n", map { defined $_ ? "$_" : '' } values %$headers),
       'redirect' => $fetchdef->{redirect},
+      'ctype' => $headers->{'content-type'},
     };
 
     if ($stub->{istoken}->($url)) {
@@ -91,10 +93,17 @@ sub counting_fetch {
         'json' => sub { { 'error' => 'nope' } }, 'body' => '{}',
       }, undef) if $opt{tokenfails};
 
+      # Past `tokenok` purchases the token endpoint answers 500.
+      return ({
+        'status' => 500, 'statusText' => 'ERR', 'headers' => {},
+        'json' => sub { {} }, 'body' => '{}',
+      }, undef) if defined $opt{tokenok} && $opt{tokenok} <= $stub->{issued};
+
       my $i = $stub->{issued};
       $i = $#tokens if $i > $#tokens;
       $stub->{issued}++;
       my $body = { $respfield => $tokens[$i] };
+      $body->{expires_in} = $opt{expires} if defined $opt{expires};
       return ({
         'status' => 200, 'statusText' => 'OK', 'headers' => {},
         'json' => sub { $body }, 'body' => '{}',
@@ -1261,6 +1270,164 @@ SKIP: {
   is($refused, 3, 'exchange opt-in: three redirects refused');
   # A redirect to itself is followed up to the hop limit and no more.
   is($looped, 6, 'exchange opt-in: the loop asked the exchange six times');
+}
+
+# --- The client-credentials grant ------------------------------------------
+#
+# A form body, the client's own Basic credentials, and the token renewed on
+# a refusal or once its life is spent.
+
+{
+  clear_env();
+  my $clientid = 'CLIENT01';
+  # Each half is form-encoded before the pair is joined: the colon, the
+  # slash and the space must not reach the Basic value as they are.
+  my $clientsecret = 'S3CR:ET/01 x';
+  my $pair = MIME::Base64::encode_base64('CLIENT01:S3CR%3AET%2F01+x', '');
+  my $grant = 'grant_type=client_credentials';
+  $ENV{$ENVPREFIX . 'CLIENT_ID'} = $clientid;
+  $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = $clientsecret;
+  my %seen = ('bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0);
+
+  my $grant_sdk = sub {
+    my ($stub, $x) = @_;
+    return secrets_sdk($stub, {
+      'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
+      'exchange' => { 'active' => 1, 'grant' => 'client_credentials', %{ $x || {} } },
+    }, { 'base' => 'http://grant.test/api' });
+  };
+
+  # Every purchase was the grant: this form body, and the client's own Basic
+  # credentials.
+  my $granted = sub {
+    my ($stub, $body, $basic, $what) = @_;
+    for my $call (@{ token_calls($stub) }) {
+      is($call->{ctype}, 'application/x-www-form-urlencoded', "grant: $what: form-encoded");
+      is($call->{auth}, 'Basic ' . (defined $basic ? $basic : $pair),
+        "grant: $what: the client's Basic credentials");
+      is($call->{body}, $body, "grant: $what: the form body");
+      is($call->{redirect}, 'manual', "grant: $what: no redirect followed");
+    }
+    $seen{bought} += scalar @{ token_calls($stub) };
+  };
+
+  my $stub = counting_fetch();
+  $grant_sdk->($stub, { 'scope' => 'payments:read accounts' })->direct({ 'path' => '/thing' });
+  is(scalar @{ token_calls($stub) }, 1, 'grant: one purchase');
+  $granted->($stub, $grant . '&scope=payments%3Aread+accounts', undef, 'with a scope');
+  is(scalar @{ api_calls($stub) }, 1, 'grant: one API call');
+  credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01', 'grant: the request carries the token');
+
+  $stub = counting_fetch('expires' => 3600);
+  my $sdk = $grant_sdk->($stub);
+  $sdk->direct({ 'path' => '/one' });
+  $sdk->direct({ 'path' => '/two' });
+  is(scalar @{ token_calls($stub) }, 1, 'grant: a token still in its life is not rebought');
+  $granted->($stub, $grant, undef, 'without a scope');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS01', 'grant: the token serves the next request');
+
+  $stub = counting_fetch();
+  $sdk = $grant_sdk->($stub, { 'clientid' => 'EXPLICITID01', 'clientsecret' => 'EXPLICITSECRET01' });
+  $sdk->direct({ 'path' => '/thing' });
+  $granted->($stub, $grant, MIME::Base64::encode_base64('EXPLICITID01:EXPLICITSECRET01', ''),
+    'explicit client credentials');
+  is($sdk->{_secrets}->sekreto->getfrom('options', 'client.id'), 'EXPLICITID01',
+    'grant: an explicit client id is the options store\'s');
+
+  $stub = counting_fetch('apistatus' => [401, 200]);
+  my $res = $grant_sdk->($stub)->direct({ 'path' => '/thing' });
+  is(scalar @{ token_calls($stub) }, 2, 'grant: a 401 buys another token');
+  $granted->($stub, $grant, undef, 'on a refusal');
+  is(scalar @{ api_calls($stub) }, 2, 'grant: the request is retried');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'grant: the retry carries the new token');
+  ok($res->{ok}, 'grant: the caller sees the successful retry');
+  $seen{refusal}++;
+
+  $stub = counting_fetch('expires' => 1);
+  $sdk = $grant_sdk->($stub);
+  $sdk->direct({ 'path' => '/one' });
+  my $before = scalar @{ token_calls($stub) };
+  Time::HiRes::sleep(1.1);
+  $sdk->direct({ 'path' => '/two' });
+  my $bought = scalar @{ token_calls($stub) };
+  ok($bought > $before, 'grant: a token past its expires_in is renewed before it is sent');
+  $granted->($stub, $grant, undef, 'on expiry');
+  is(scalar @{ api_calls($stub) }, 2, 'grant: the renewal waited for no refusal');
+  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$bought", 'grant: the renewed token is sent');
+  $seen{expiry}++;
+
+  delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
+  $stub = counting_fetch();
+  $res = $grant_sdk->($stub)->direct({ 'path' => '/thing' });
+  my $msg = ref $res->{err} ? $res->{err}->msg : "$res->{err}";
+  ok(!$res->{ok} && 0 <= index($msg,
+    "no client credentials: the provider chain has no 'client.secret'"),
+    "grant: no client credentials is an error: $msg");
+  is($stub->{sent}, 0, 'grant: nothing went out without the client credentials');
+  $ENV{$ENVPREFIX . 'CLIENT_SECRET'} = $clientsecret;
+
+  # No system.fetch: a supplied one is the caller's, and is not guarded.
+  # Nothing listens on port 9, so a purchase the guard let through fails there.
+  {
+    local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
+    my $guarded = ProjectNameSDK->new({
+      'base' => 'http://127.0.0.1:9/api',
+      'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
+      'feature' => { 'secrets' => {
+        'active' => 1,
+        'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
+        'exchange' => { 'active' => 1, 'grant' => 'client_credentials' },
+      } },
+    });
+    $res = $guarded->direct({ 'path' => '/thing' });
+  }
+  my $refusal = $res->{err};
+  ok(!$res->{ok} && Scalar::Util::blessed($refusal) && 'fetch_getonly_block' eq $refusal->code
+    && 0 <= index($refusal->msg, 'blocked POST /api/auth/token'),
+    'grant: a GET-only run refuses the purchase before anything is sent');
+  $seen{getonly}++;
+
+  # Bought, refused, and the second purchase fails: the refusal is the
+  # answer. Then the first purchase fails.
+  $stub = counting_fetch('apistatus' => [401], 'tokenok' => 1);
+  $sdk = $grant_sdk->($stub);
+  my $failed = $sdk->direct({ 'path' => '/thing' });
+  is(scalar @{ token_calls($stub) }, 2, 'grant: bought, then the second purchase failed');
+  ok(!$failed->{ok}, 'grant: the refusal is the answer');
+
+  my $broken = $grant_sdk->(counting_fetch('tokenok' => 0))->direct({ 'path' => '/thing' });
+  my $brokenmsg = ref $broken->{err} ? $broken->{err}->msg : "$broken->{err}";
+  ok(!$broken->{ok} && 0 <= index($brokenmsg, 'token exchange failed: 500'),
+    "grant: a failed first purchase is the error: $brokenmsg");
+
+  my $plain = sub {
+    my ($v) = @_;
+    my $out = eval { Voxgig::Struct::jsonify($v) };
+    return defined $out ? $out : '';
+  };
+  my $rootctx = $sdk->get_root_ctx;
+  my @surfaces = (
+    $plain->($sdk->options_map),
+    $plain->($failed),
+    $plain->($broken),
+    $brokenmsg,
+    '' . $sdk->get_utility->{clean}->($rootctx,
+      "id $clientid, secret $clientsecret, basic $pair"),
+  );
+  my @leaked = grep {
+    my $surface = $_;
+    grep { 0 <= index($surface, $_) } ($clientid, $clientsecret, $pair)
+  } @surfaces;
+  $seen{leaks} += scalar @leaked;
+  is_deeply(\@leaked, [], 'grant: no client credential is carried out');
+
+  print STDERR 'secrets: client credentials grant bought ' . $seen{bought}
+    . ' token(s), renewed ' . $seen{refusal} . ' on a refusal and ' . $seen{expiry}
+    . ' on expiry, refused ' . $seen{getonly} . ' under GET-only, ' . $seen{leaks}
+    . " leak(s)\n";
+
+  delete $ENV{$ENVPREFIX . 'CLIENT_ID'};
+  delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
 }
 
 clear_env();

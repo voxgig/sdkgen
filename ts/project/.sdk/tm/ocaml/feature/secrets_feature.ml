@@ -76,16 +76,46 @@ open Sdk_types
 open Sdk_helpers
 open Sdk_features
 
-(* The normalised exchange configuration; None when off. *)
+(* The normalised exchange configuration; None when off. `xclient` is the
+ * client-credentials grant, else the refresh-token grant. *)
 type xchg = {
+  xclient : bool;
   xpath : string;
   xmethod : string;
   xrequest : string;
   xresponse : string;
+  xscope : string;
   xstatuses : int list;
   xretries : int;
   xsameorigin : bool;
 }
+
+let grant_client = "client_credentials"
+
+(* An env store holds these as CLIENT_ID and CLIENT_SECRET. *)
+let client_id = "client.id"
+let client_secret = "client.secret"
+
+(* Renewed a minute early, as sekreto renews its own tokens, and never within
+ * a second of the purchase. No expires_in sets no expiry (zero). *)
+let expiry (expires : value) : float =
+  let seconds = match expires with
+    | Num n -> n
+    | Str s -> (try float_of_string (String.trim s) with _ -> 0.)
+    | _ -> 0. in
+  if seconds > 0. then Unix.gettimeofday () +. Float.max (seconds -. 60.) 1. else 0.
+
+(* The form codec's serialisation, repeated: that codec ships only with a
+ * model whose points send a form body, and the grant is chosen at run time. *)
+let form_part (text : string) : string =
+  let out = Buffer.create (String.length text) in
+  String.iter (fun c ->
+      match c with
+      | '0' .. '9' | 'A' .. 'Z' | 'a' .. 'z' | '*' | '-' | '.' | '_' -> Buffer.add_char out c
+      | ' ' -> Buffer.add_char out '+'
+      | c -> Buffer.add_string out (Printf.sprintf "%%%02X" (Char.code c)))
+    text;
+  Buffer.contents out
 
 (* The message an exception carries, whichever library raised it: sekreto's
  * own for a Sekreto_error (the wording the shipped suite pins), the plugin
@@ -221,8 +251,13 @@ let make ?(plugins : Defs.definition list = [])
    * state and injected into each request at the seam - never written into
    * the shared options map. *)
   let cred = ref "" in
-  (* The refresh credential the chain resolved, for every later purchase. *)
+  (* The refresh credential the chain resolved, for every later purchase, or
+   * the client grant's pair; and when a token that stated its life is bought
+   * again, zero when it stated none. *)
   let refresh = ref "" in
+  let clientid = ref "" in
+  let clientsecret = ref "" in
+  let renewat = ref 0. in
   (* What prepare_auth was generated from: the config declares auth only
    * where it places a credential, and Basic only where it composes one. *)
   let declared = ref false in
@@ -309,17 +344,40 @@ let make ?(plugins : Defs.definition list = [])
    * would recurse on the first expiry - and route the exchange through
    * the test mock, which knows nothing about it. *)
   let buyonce (x : xchg) : (string, string) Stdlib.result =
-    if "" = !refresh then
-      Error ("secrets: no refresh token: the provider chain has no '" ^ !secretname
-             ^ "', and feature.secrets.exchange.refresh is unset")
-    else begin
+    let missing =
+      if x.xclient then
+        List.find_map (fun (held, name, option) ->
+            if "" = held then
+              Some ("secrets: no client credentials: the provider chain has no '" ^ name
+                    ^ "', and feature.secrets.exchange." ^ option ^ " is unset")
+            else None)
+          [ (!clientid, client_id, "clientid"); (!clientsecret, client_secret, "clientsecret") ]
+      else if "" = !refresh then
+        Some ("secrets: no refresh token: the provider chain has no '" ^ !secretname
+              ^ "', and feature.secrets.exchange.refresh is unset")
+      else None in
+    match missing with
+    | Some m -> Error m
+    | None -> begin
       let opts = live_options () in
       let base = trim_slashes_right (match getp opts "base" with Str s -> s | _ -> "") in
       let url = base ^ "/" ^ trim_slashes_left x.xpath in
+      let (headers, body) =
+        if x.xclient then begin
+          (* RFC 6749 section 2.3.1: each half form-encoded before the pair is joined. *)
+          let basic = base64_encode (form_part !clientid ^ ":" ^ form_part !clientsecret) in
+          register basic;
+          (jo [("content-type", Str "application/x-www-form-urlencoded");
+               ("authorization", Str ("Basic " ^ basic))],
+           "grant_type=" ^ grant_client
+           ^ (if "" = x.xscope then "" else "&scope=" ^ form_part x.xscope))
+        end
+        else (jo [("content-type", Str "application/json")],
+              jsonify (jo [(x.xrequest, Str !refresh)])) in
       let fetchdef = jo [
         ("method", Str x.xmethod);
-        ("headers", jo [("content-type", Str "application/json")]);
-        ("body", Str (jsonify (jo [(x.xrequest, Str !refresh)])));
+        ("headers", headers);
+        ("body", Str body);
         (* Never followed by the client: a redirect would carry the refresh token on. *)
         ("redirect", Str "manual")] in
       let sysfetch = getpath_s opts "system.fetch" in
@@ -364,13 +422,15 @@ let make ?(plugins : Defs.definition list = [])
                   | Str s -> (try Sdk_json.json_read s with _ -> Noval)
                   | b -> b in
                 match getp body x.xresponse with
-                | Str t when "" <> t -> Ok t
+                | Str t when "" <> t ->
+                  if x.xclient then renewat := expiry (getp body "expires_in");
+                  Ok t
                 | _ -> Error ("secrets: token exchange returned no '" ^ x.xresponse
                               ^ "' field from " ^ url)
               end))
     end in
 
-  (* Buy an access token with the refresh token. TEST MODE BUYS NOTHING:
+  (* Buy an access token by the exchange's grant. TEST MODE BUYS NOTHING:
    * the test feature replaces the transport so no request leaves the
    * process; an exchange here would be the one call it could not stop. A
    * deterministic, obviously-fake token instead - the same answer
@@ -394,10 +454,28 @@ let make ?(plugins : Defs.definition list = [])
    * the chain is asked once per REQUEST, which is that option's meaning. A
    * provider ERROR is the caller's to refuse with; only a MISS falls
    * through. *)
+  let hold (x : xchg) : (unit, string) Stdlib.result =
+    if "" = !cred then
+      cred := (match getp (live_options ()) "apikey" with Str s -> s | _ -> "");
+    if "" <> !cred then Ok ()
+    else (match buy x with Ok _ -> Ok () | Error m -> Error m) in
+
   let resolve () : (unit, string) Stdlib.result =
     match !sek with
     | None -> Ok ()
     | Some _ when not (authon ()) -> Ok ()
+    | Some s when (match !exchange with Some x -> x.xclient | None -> false) ->
+      (* The client-credentials grant asks the chain for the client's pair,
+       * not for `name`. *)
+      bump_num (bucket ()) "resolves" 1.;
+      refused := None;
+      (match (Sekreto.tryget s client_id, Sekreto.tryget s client_secret) with
+       | exception e -> Error (exn_message e)
+       | (id, secret) ->
+         clientid := Option.value id ~default:"";
+         clientsecret := Option.value secret ~default:"";
+         List.iter (fun v -> if "" <> v then register v) [ !clientid; !clientsecret ];
+         (match !exchange with Some x -> hold x | None -> Ok ()))
     | Some s ->
       bump_num (bucket ()) "resolves" 1.;
       refused := None;
@@ -422,10 +500,16 @@ let make ?(plugins : Defs.definition list = [])
              * does: if it is stale the API answers with an expiry status
              * and the wrapper buys another, the same path expiry takes. *)
             refresh := (match found with Some v -> v | None -> "");
-            if "" = !cred then
-              cred := (match getp (live_options ()) "apikey" with Str s -> s | _ -> "");
-            if "" <> !cred then Ok ()
-            else (match buy x with Ok _ -> Ok () | Error m -> Error m))) in
+            hold x)) in
+
+  (* A token past the life its purchase stated is replaced before it is
+   * sent. A failed purchase leaves it held for the API to judge, as a failed
+   * purchase on a refusal does. *)
+  let renew () : unit =
+    match !exchange with
+    | Some x when !renewat > 0. && Unix.gettimeofday () >= !renewat ->
+      (match buy x with Ok _ -> () | Error _ -> refused := None)
+    | _ -> () in
 
   (* Buy a token and try the request again when the API says the current
    * one is spent. The retry rewrites the credential header IN PLACE on
@@ -478,6 +562,7 @@ let make ?(plugins : Defs.definition list = [])
             | Some e -> e
             | None -> ctx_make_error fctx "secrets_provider" msg))
        | Ok () ->
+         renew ();
          if "" <> !cred then reauth fetchdef !cred;
          (match !exchange with
           | None -> inner fctx url fetchdef
@@ -507,10 +592,12 @@ let make ?(plugins : Defs.definition list = [])
                | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
                | _ -> [] in
              Some {
+               xclient = getp xopts "grant" = Str grant_client;
                xpath = opt_str xopts "path" ~default:"auth/token";
                xmethod = opt_str xopts "method" ~default:"POST";
                xrequest = opt_str xopts "request" ~default:"refresh_token";
                xresponse = opt_str xopts "response" ~default:"access_token";
+               xscope = (match getp xopts "scope" with Str s -> s | _ -> "");
                xstatuses = (if [] = statuses then [401] else statuses);
                xretries = opt_int xopts "retries" ~default:1;
               xsameorigin = getp xopts "redirect" = Str "same-origin";
@@ -536,23 +623,29 @@ let make ?(plugins : Defs.definition list = [])
          * `apikey` means the opposite thing - an access token the caller
          * already holds - so the explicit seat belongs to `exchange.refresh`
          * and apikey is left alone to serve as the starting access token. *)
-        let explicit = match !exchange with
-          | None -> (match getp c.cl_options "apikey" with Str s -> s | _ -> "")
-          | Some _ -> (match getp xopts "refresh" with Str s -> s | _ -> "") in
+        let text v = match v with Str s -> s | _ -> "" in
+        let seated = match !exchange with
+          | None -> [ (!secretname, text (getp c.cl_options "apikey")) ]
+          | Some x when x.xclient ->
+            [ (client_id, text (getp xopts "clientid"));
+              (client_secret, text (getp xopts "clientsecret")) ]
+          | Some _ -> [ (!secretname, text (getp xopts "refresh")) ] in
 
         let specs : Provider.spec list ref = ref [] in
         let synthesized : Defs.definition list ref = ref [] in
 
-        if "" <> explicit then begin
-          register explicit;
-          match Secret.envkey !secretname with
-          | key ->
-            specs := [ { Provider.nospec with Provider.kind = "memory"; name = "options";
-                         values = [ (key, explicit) ] } ]
-          (* An invalid secret `name` is a misconfiguration, and sekreto's
-           * own message says which. Refused at the gate rather than skipped. *)
-          | exception e -> refuse (exn_message e)
-        end;
+        let values = List.filter_map (fun (name, explicit) ->
+            if "" = explicit then None
+            else begin
+              register explicit;
+              match Secret.envkey name with
+              | key -> Some (key, explicit)
+              (* An invalid secret `name` is a misconfiguration, and sekreto's
+               * own message says which. Refused at the gate rather than skipped. *)
+              | exception e -> refuse (exn_message e); None
+            end) seated in
+        if [] <> values then
+          specs := [ { Provider.nospec with Provider.kind = "memory"; name = "options"; values } ];
 
         (* The chain, entry by entry - see the header for the three shapes.
          * A list hole (Null) is refused like any other non-provider, so it
