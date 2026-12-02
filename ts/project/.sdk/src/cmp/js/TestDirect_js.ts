@@ -138,13 +138,14 @@ ${exampleIdLine}
     return { client, calls, live, idmap }
   }
 
+  const body = JSON.stringify(null != mockres ? mockres : { id: 'direct01' })
   const mockFetch = async (url, init) => {
     calls.push({ url, init })
     return {
       status: 200,
       statusText: 'OK',
       headers: {},
-      json: async () => (null != mockres ? mockres : { id: 'direct01' }),
+      text: async () => body,
     }
   }
 
@@ -153,7 +154,7 @@ ${exampleIdLine}
     system: { fetch: mockFetch },
   })
 
-  return { client, calls, live, idmap: {} }
+  return { client, calls, live, idmap: {}, body }
 }
   `)
         })
@@ -285,6 +286,7 @@ ${liveChecks('load', 'null != result.data', 'no data', `      assert(result.ok =
       assert(result.status === 200)
       assert(null != result.data)
       assert(result.data.id === 'direct01')
+      assert(result.text === setup.body)
       assert(calls.length === 1)
       assert(calls[0].init.method === 'GET')
 ${paramAsserts}`)}
@@ -357,6 +359,7 @@ ${liveChecks('list', 'Array.isArray(result.data)', 'no list', `      assert(resu
       assert(result.status === 200)
       assert(Array.isArray(result.data))
       assert(result.data.length === 2)
+      assert(result.text === setup.body)
       assert(calls.length === 1)
       assert(calls[0].init.method === 'GET')
 ${paramAsserts}`)}

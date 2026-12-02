@@ -40,6 +40,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
   func testDirectMock() {
     final class CallBox: @unchecked Sendable { var count = 0; var lastUrl = "" }
     let box = CallBox()
+    let body = #"{"id":"direct01"}"#
     let fetch: SystemFetch = { url, _ in
       box.count += 1
       box.lastUrl = url
@@ -48,7 +49,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
       m.entries["statusText"] = .string("OK")
       m.entries["headers"] = .map(VMap())
       m.entries["json"] = .nat({ () -> Value in .map(vm(("id", .string("direct01")))) } as NativeCall0)
-      m.entries["body"] = .string("not-used")
+      m.entries["body"] = .string(body)
       return .map(m)
     }
 
@@ -66,6 +67,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
 
     XCTAssertEqual(gp(.map(result), "ok"), .bool(true))
     XCTAssertEqual(gp(.map(result), "status"), .int(200))
+    XCTAssertEqual(gp(.map(result), "text"), .string(body))
     XCTAssertEqual(box.count, 1)
     if let data = gp(.map(result), "data").asMap {
       XCTAssertEqual(data.entries["id"], .string("direct01"))

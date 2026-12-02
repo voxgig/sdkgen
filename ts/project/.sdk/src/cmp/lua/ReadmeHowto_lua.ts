@@ -55,7 +55,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
 -- ${'list' === primaryOp ? 'result is an array of entities, one per mock record'
     : 'result is the entity; data_get() reads its mock record'}; err is set on failure`
     : `local result, err = client:direct({ path = "/api/resource", method = "GET" })
--- result holds ok, status, headers and data; err is set on failure`
+-- result holds ok, status, headers, data and text; err is set on failure`
 
   const apikeyEnvLine = isAuthActive(model)
     ? `\n${ENVVAR.apikey}=<your-key>${fact(model.main[KIT], 'auth').secret ? `\n${ENVVAR.secret}=<your-secret>` : ''}`

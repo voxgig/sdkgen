@@ -156,7 +156,7 @@ Return a copy of the SDK utility object.
 
 #### \`(api/direct client fetchargs) -> map\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`map\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never raises — branch on \`(vs/getprop result "ok")\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`map\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never raises — branch on \`(vs/getprop result "ok")\`.
 
 **Fetch args:**
 

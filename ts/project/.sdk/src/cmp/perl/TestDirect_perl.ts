@@ -204,6 +204,7 @@ use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Cwd ();
+use JSON::PP ();
 
 use ${N}SDK;
 require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
@@ -274,6 +275,7 @@ ${listLiveQueryLines ? '  if ($setup->{live}) {\n' + listLiveQueryLines + '  }\n
     is(${N}Helpers::to_int($result->{status}), 200, '${label}: status');
     ok(Voxgig::Struct::islist($result->{data}), '${label}: data is array');
     is(scalar @{ $result->{data} }, 2, '${label}: data length');
+    is($result->{text}, $setup->{body}, '${label}: text is the body sent');
     is(scalar @{ $setup->{calls} }, 1, '${label}: 1 call');
   }
 }
@@ -392,6 +394,7 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
     if (Voxgig::Struct::ismap($result->{data})) {
       is($result->{data}{id}, 'direct01', '${label}: id');
     }
+    is($result->{text}, $setup->{body}, '${label}: text is the body sent');
     is(scalar @{ $setup->{calls} }, 1, '${label}: 1 call');
   }
 }
@@ -432,6 +435,9 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     };
   }
 
+  $mockres = { 'id' => 'direct01' } unless defined $mockres;
+  my $body = JSON::PP->new->canonical->encode($mockres);
+
   my $mock_fetch = sub {
     my ($url, $init) = @_;
     push @$calls, { 'url' => $url, 'init' => $init };
@@ -439,10 +445,8 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
       'status' => 200,
       'statusText' => 'OK',
       'headers' => {},
-      'json' => sub {
-        return defined $mockres ? $mockres : { 'id' => 'direct01' };
-      },
-      'body' => 'mock',
+      'json' => sub { return $mockres; },
+      'body' => $body,
     }, undef);
   };
 
@@ -458,6 +462,7 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     'calls' => $calls,
     'live' => 0,
     'idmap' => {},
+    'body' => $body,
   };
 }
 

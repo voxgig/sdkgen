@@ -157,7 +157,7 @@ Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for no initial options.
     Content(`#### \`Sdk_client.direct client fetchargs : value\`
 
 Make a direct HTTP request to any API endpoint. Returns a result \`value\` map
-with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This
+with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This
 escape hatch never raises — branch on \`getp result "ok"\`.
 
 **Parameters:**

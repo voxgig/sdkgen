@@ -198,6 +198,7 @@ import org.junit.jupiter.api.Test;
 import ${javapackage}.core.Helpers;
 import ${javapackage}.core.${SDK};
 import ${javapackage}.utility.Json;
+import ${javapackage}.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked", "unused"})
 public class ${entity.Name}DirectTest {
@@ -319,6 +320,7 @@ ${listLiveQueryLines ? '    if (setup.live) {\n' + listLiveQueryLines + '    }\n
       assertTrue(result.get("data") instanceof List,
           "expected data to be an array, got " + result.get("data"));
       assertEquals(2, ((List<Object>) result.get("data")).size(), "expected 2 items");
+      assertEquals(setup.body, result.get("text"), "expected text to be the body sent");
 
       assertEquals(1, setup.calls.size(), "expected 1 call");
 `)
@@ -505,6 +507,7 @@ ${loadSkipBlock}    if (setup.live) {
       if (dataMap != null) {
         assertEquals("direct01", dataMap.get("id"), "expected data.id to be direct01");
       }
+      assertEquals(setup.body, result.get("text"), "expected text to be the body sent");
 
       assertEquals(1, setup.calls.size(), "expected 1 call");
       Map<String, Object> call = setup.calls.get(0);
@@ -532,6 +535,7 @@ ${loadSkipBlock}    if (setup.live) {
     List<Map<String, Object>> calls;
     boolean live;
     Map<String, Object> idmap;
+    String body;
   }
 
   static DirectSetup directSetup(Object mockres) {
@@ -576,6 +580,7 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent("${key}", ${javaLiteral
     }
 
     final Object mockdata = mockres != null ? mockres : jm("id", "direct01");
+    final String body = Struct.jsonify(mockdata);
     BiFunction<String, Map<String, Object>, Map<String, Object>> mockFetch =
         (url, init) -> {
           calls.add(jm("url", url, "init", init));
@@ -583,7 +588,8 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent("${key}", ${javaLiteral
               "status", 200,
               "statusText", "OK",
               "headers", new LinkedHashMap<>(),
-              "json", (Supplier<Object>) () -> mockdata);
+              "json", (Supplier<Object>) () -> mockdata,
+              "body", body);
         };
 
     setup.client = new ${SDK}(jm(
@@ -591,6 +597,7 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent("${key}", ${javaLiteral
         "system", jm("fetch", mockFetch)));
     setup.live = false;
     setup.idmap = new LinkedHashMap<>();
+    setup.body = body;
     return setup;
   }
 }

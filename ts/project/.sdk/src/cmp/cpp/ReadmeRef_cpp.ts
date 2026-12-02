@@ -150,7 +150,7 @@ Return a copy of the SDK utility object.
 
 #### \`direct(fetchargs) -> Value\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never throws — branch on \`getp(result, "ok")\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never throws — branch on \`getp(result, "ok")\`.
 
 **Parameters:**
 

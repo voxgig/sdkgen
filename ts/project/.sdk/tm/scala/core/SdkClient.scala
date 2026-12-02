@@ -342,6 +342,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
         out.put("status", java.lang.Integer.valueOf(status))
         out.put("headers", headers)
         out.put("data", jsonData)
+        // Bytes are not text: decoding them would invent characters.
+        val text: Object = if (noBody) "" else Struct.getprop(fm, "body")
+        val bytes = Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))
+        if (text.isInstanceOf[String] && !bytes) out.put("text", text)
         if (bodyErr != null) out.put("err", cleanErr(ctx, bodyErr))
         out
       case _ =>

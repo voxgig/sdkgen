@@ -166,7 +166,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs: Value) Value\`
 
 Make a direct HTTP request to any API endpoint. Returns a result \`Value\`
-map with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure).
+map with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure).
 This escape hatch returns a map even on a non-2xx response — branch on
 \`h.get_bool(result, "ok")\`.
 

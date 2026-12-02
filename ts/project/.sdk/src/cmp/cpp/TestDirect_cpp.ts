@@ -116,22 +116,25 @@ struct ${entity.Name}DirectSetup {
   std::shared_ptr<${ProjectName}SDK> client;
   Value calls;
   bool live = false;
+  std::string body;
 };
 
 static ${entity.Name}DirectSetup ${evar}_direct_setup(const Value& mockres) {
   Value calls = vlist();
   Value cshared = calls;
+  Value data = is_nullish(mockres) ? vmap({{"id", Value("direct01")}}) : mockres;
+  std::string body = Struct::jsonify(data);
 
-  vs::Injector mock_fetch = [cshared, mockres](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+  vs::Injector mock_fetch = [cshared, data, body](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
     Value url = vs::getelem(args, Value(int64_t(0)));
     Value init = vs::getelem(args, Value(int64_t(1)));
     cshared.as_list()->push_back(vmap({{"url", url}, {"init", init}}));
-    Value data = is_nullish(mockres) ? vmap({{"id", Value("direct01")}}) : mockres;
     Value out = vmap();
     map_put(out, "status", Value(200));
     map_put(out, "statusText", Value("OK"));
     map_put(out, "headers", vmap());
     map_put(out, "json", json_thunk(data));
+    map_put(out, "body", Value(body));
     return out;
   };
 
@@ -145,6 +148,7 @@ static ${entity.Name}DirectSetup ${evar}_direct_setup(const Value& mockres) {
   s.client = client;
   s.calls = calls;
   s.live = false;
+  s.body = body;
   return s;
 }
 `)
@@ -188,6 +192,7 @@ static void ${evar}_direct_list() {
   Value data = getp(result, "data");
   ASSERT_TRUE(data.is_list(), "expected data to be an array");
   ASSERT_EQ((int)Struct::size(data), 2, "expected 2 items");
+  ASSERT_EQ_VAL(getp(result, "text"), Value(setup.body), "expected text to be the body sent");
   ASSERT_EQ((int)setup.calls.as_list()->size(), 1, "expected 1 call");
 `)
       if (listParams.length > 0) {
@@ -245,6 +250,7 @@ static void ${evar}_direct_load() {
     if (data.is_map()) {
       ASSERT_EQ_VAL(getp(data, "id"), Value("direct01"), "expected data.id to be direct01");
     }
+    ASSERT_EQ_VAL(getp(result, "text"), Value(setup.body), "expected text to be the body sent");
     ASSERT_EQ((int)setup.calls.as_list()->size(), 1, "expected 1 call");
     Value call = (*setup.calls.as_list())[0];
     ASSERT_EQ_VAL(getp(getp(call, "init"), "method"), Value("GET"), "expected method GET");

@@ -260,6 +260,7 @@ ${listLiveQueryLines ? '        if ($setup["live"]) {\n' + listLiveQueryLines + 
             $this->assertEquals(200, Helpers::to_int($result["status"]));
             $this->assertIsArray($result["data"]);
             $this->assertCount(2, $result["data"]);
+            $this->assertSame($setup["body"], $result["text"]);
             $this->assertCount(1, $setup["calls"]);
         }
     }
@@ -371,6 +372,7 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
             if (is_array($result["data"]) && isset($result["data"]["id"])) {
                 $this->assertEquals("direct01", $result["data"]["id"]);
             }
+            $this->assertSame($setup["body"], $result["text"]);
             $this->assertCount(1, $setup["calls"]);
         }
     }
@@ -412,7 +414,10 @@ ${0 === exampleIds.length ? '' : `        // A path parameter's example stands i
         ];
     }
 
-    $mock_fetch = function ($url, $init) use ($calls, $mockres) {
+    $mockres = $mockres ?? ["id" => "direct01"];
+    $body = json_encode($mockres);
+
+    $mock_fetch = function ($url, $init) use ($calls, $mockres, $body) {
         $calls[] = ["url" => $url, "init" => $init];
         return [
             [
@@ -420,12 +425,9 @@ ${0 === exampleIds.length ? '' : `        // A path parameter's example stands i
                 "statusText" => "OK",
                 "headers" => [],
                 "json" => function () use ($mockres) {
-                    if ($mockres !== null) {
-                        return $mockres;
-                    }
-                    return ["id" => "direct01"];
+                    return $mockres;
                 },
-                "body" => "mock",
+                "body" => $body,
             ],
             null,
         ];
@@ -443,6 +445,7 @@ ${0 === exampleIds.length ? '' : `        // A path parameter's example stands i
         "calls" => $calls,
         "live" => false,
         "idmap" => [],
+        "body" => $body,
     ];
 }
 `)
