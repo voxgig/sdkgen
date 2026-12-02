@@ -2559,11 +2559,12 @@ pub fn transform_request_util(ctx: *Context) Value {
     const reqform = h.getp(transform, "req");
     if (h.is_noval(reqform)) return strip_action(reqdata);
 
-    const store = h.jo(&.{.{ "reqdata", reqdata }});
+    const fields = body_fields(reqform);
+    const store = h.jo(&.{.{ "reqdata", canonical_data(reqdata, fields) }});
     // transform now reports collected injection errors beside the value; .out
     // is what it used to return on its own, errors or not.
     const tres = vs.transform(h.A(), store, reqform) catch return strip_action(reqdata);
-    return strip_action(tres.out);
+    return strip_action(pass_through(point, reqdata, tres.out, fields));
 }
 
 fn field_arg(ctx: *Context, name: []const u8) bool {
@@ -2577,6 +2578,102 @@ fn field_arg(ctx: *Context, name: []const u8) bool {
         }
     }
     return false;
+}
+
+const BodyField = struct { orig: []const u8, canon: []const u8 };
+
+// The field a `reqdata.<name>` reference reads, where the name is an identifier.
+fn field_ref(val: Value) ?[]const u8 {
+    if (val != .string) return null;
+    const ref = val.string;
+    const prefix = "`reqdata.";
+    if (ref.len < prefix.len + 2 or !std.mem.startsWith(u8, ref, prefix) or ref[ref.len - 1] != '`') return null;
+    const name = ref[prefix.len .. ref.len - 1];
+    if (std.ascii.isDigit(name[0])) return null;
+    for (name) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return null;
+    }
+    return name;
+}
+
+// The (original, canonical) name pairs of a request transform that maps each
+// top-level body field to one request data field; null for any other shape.
+fn body_fields(reqform: Value) ?[]const BodyField {
+    if (reqform != .object or reqform.object.count() == 0) return null;
+    var fields: std.ArrayList(BodyField) = .empty;
+    var it = reqform.object.iterator();
+    while (it.next()) |kv| {
+        const canon = field_ref(kv.value_ptr.*) orelse return null;
+        fields.append(h.A(), .{ .orig = kv.key_ptr.*, .canon = canon }) catch {};
+    }
+    return fields.toOwnedSlice(h.A()) catch null;
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+fn canonical_data(data: Value, fields: ?[]const BodyField) Value {
+    const list = fields orelse return data;
+    if (data != .object) return data;
+    var out: ?Value = null;
+    for (list) |f| {
+        const given = h.getp(data, f.orig);
+        if (!std.mem.eql(u8, f.orig, f.canon) and h.getp(data, f.canon) == .null and given != .null) {
+            if (out == null) {
+                const copy = h.omap();
+                var it = data.object.iterator();
+                while (it.next()) |kv| h.setp(copy, kv.key_ptr.*, kv.value_ptr.*);
+                out = copy;
+            }
+            h.setp(out.?, f.canon, given);
+        }
+    }
+    return out orelse data;
+}
+
+// Whether a key is a name, in either spelling, of a point's arguments or its
+// id alias.
+fn point_name(point: Value, key: []const u8) bool {
+    for ([_][]const u8{ "params", "header", "cookie", "query" }) |kind| {
+        const defs: Value = h.getpath(&.{ "args", kind }, point);
+        if (defs != .array) continue;
+        for (defs.array.data.items) |ad| {
+            for ([_][]const u8{ "name", "orig" }) |prop| {
+                const n = h.getp(ad, prop);
+                if (n == .string and std.mem.eql(u8, n.string, key)) return true;
+            }
+        }
+    }
+    const alias = h.getp(point, "alias");
+    if (alias != .object) return false;
+    var it = alias.object.iterator();
+    while (it.next()) |kv| {
+        if (std.mem.eql(u8, kv.key_ptr.*, key)) return true;
+        const v = kv.value_ptr.*;
+        if (v == .string and std.mem.eql(u8, v.string, key)) return true;
+    }
+    return false;
+}
+
+fn field_name(fields: []const BodyField, key: []const u8) bool {
+    for (fields) |f| {
+        if (std.mem.eql(u8, f.orig, key) or std.mem.eql(u8, f.canon, key)) return true;
+    }
+    return false;
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+fn pass_through(point: Value, data: Value, body: Value, fields: ?[]const BodyField) Value {
+    const list = fields orelse return body;
+    const kind = h.getpath(&.{ "body", "kind" }, point);
+    if (kind == .string and (std.mem.eql(u8, kind.string, "form") or std.mem.eql(u8, kind.string, "multipart"))) return body;
+    if (data != .object or body != .object) return body;
+    var it = data.object.iterator();
+    while (it.next()) |kv| {
+        const key = kv.key_ptr.*;
+        if (key.len == 0 or key[0] == '$' or field_name(list, key) or point_name(point, key)) continue;
+        if (body.object.get(key) == null) h.setp(body, key, kv.value_ptr.*);
+    }
+    return body;
 }
 
 pub fn transform_response_util(ctx: *Context) Value {

@@ -16,10 +16,12 @@ object TransformRequest {
     val reqform = Struct.getprop(transform, "req", null)
     if (reqform == null) return stripAction(reqdata)
 
-    val data = new LinkedHashMap[String, Object]()
-    data.put("reqdata", reqdata)
+    val fields = bodyFields(reqform)
 
-    stripAction(Struct.transform(data, reqform))
+    val data = new LinkedHashMap[String, Object]()
+    data.put("reqdata", canonical(reqdata, fields))
+
+    stripAction(passThrough(ctx, reqdata, Struct.transform(data, reqform), fields))
   }
 
   // `$action` selects the point (see MakePoint); it is never an API field, so
@@ -54,6 +56,81 @@ object TransformRequest {
         body
       case _ => reqdata
     }
+  }
+
+  private val FieldRef = "^`reqdata\\.([A-Za-z_][A-Za-z0-9_]*)`$".r
+
+  // The (original, canonical) name pairs of a request transform that maps each
+  // top-level body field to one request data field; null for any other shape.
+  private def bodyFields(reqform: Object): Seq[(String, String)] = reqform match {
+    case form: JMap[_, _] if !form.isEmpty =>
+      val fields = form.entrySet().toArray.toSeq.map { e =>
+        val entry = e.asInstanceOf[JMap.Entry[_, _]]
+        entry.getValue match {
+          case ref: String => ref match {
+            case FieldRef(canon) => Some((String.valueOf(entry.getKey), canon))
+            case _ => None
+          }
+          case _ => None
+        }
+      }
+      if (fields.forall(_.isDefined)) fields.flatten else null
+    case _ => null
+  }
+
+  // The request data with each field given only under its original name copied
+  // to its canonical name, which the transform reads.
+  private def canonical(data: Object, fields: Seq[(String, String)]): Object = data match {
+    case src: JMap[_, _] if fields != null =>
+      val map = src.asInstanceOf[JMap[String, Object]]
+      var out: LinkedHashMap[String, Object] = null
+      for ((orig, canon) <- fields) {
+        if (orig != canon && map.get(canon) == null && map.get(orig) != null) {
+          if (out == null) out = new LinkedHashMap[String, Object](map)
+          out.put(canon, map.get(orig))
+        }
+      }
+      if (out == null) data else out
+    case _ => data
+  }
+
+  // A field the point neither sends nor routes keeps the name the caller gave.
+  private def passThrough(ctx: Context, data: Object, body: Object, fields: Seq[(String, String)]): Object = {
+    val kind = if (ctx.point == null) null else Struct.getpath(ctx.point, java.util.List.of("body", "kind"))
+    (data, body) match {
+      case (src: JMap[_, _], out: JMap[_, _]) if fields != null && kind != "form" && kind != "multipart" =>
+        val known = pointNames(ctx.point) ++ fields.flatMap { case (o, c) => Seq(o, c) }
+        val dst = out.asInstanceOf[JMap[String, Object]]
+        val it = src.asInstanceOf[JMap[String, Object]].entrySet().iterator()
+        while (it.hasNext) {
+          val e = it.next()
+          if (!dst.containsKey(e.getKey) && !known.contains(e.getKey) && !e.getKey.startsWith("$")) {
+            dst.put(e.getKey, e.getValue)
+          }
+        }
+        dst
+      case _ => body
+    }
+  }
+
+  // Every name, in either spelling, of a point's arguments and its id alias.
+  private def pointNames(point: Object): Set[String] = {
+    if (point == null) return Set.empty
+    val args = Seq("params", "header", "cookie", "query").flatMap { kind =>
+      Struct.getpath(point, java.util.List.of("args", kind)) match {
+        case l: java.util.List[_] => l.toArray.toSeq.flatMap(ad =>
+          Seq(Struct.getprop(ad, "name"), Struct.getprop(ad, "orig")).collect { case s: String => s })
+        case _ => Seq.empty
+      }
+    }
+    val alias = Struct.getprop(point, "alias") match {
+      case m: JMap[_, _] => m.entrySet().toArray.toSeq.flatMap { e =>
+        val entry = e.asInstanceOf[JMap.Entry[_, _]]
+        Seq(String.valueOf(entry.getKey)) ++ (entry.getValue match { case s: String => Seq(s); case _ => Seq.empty })
+      }
+      case _ => Seq.empty
+    }
+    (args ++ alias).toSet
   }
 }
 

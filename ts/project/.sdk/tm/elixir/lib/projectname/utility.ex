@@ -2782,11 +2782,102 @@ defmodule ProjectName.Utility do
         if reqform == nil do
           data
         else
-          S.transform(S.jm(["reqdata", data]), reqform)
+          fields = body_fields(reqform)
+          body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
+          pass_through(point, data, body, fields)
         end
       end
 
     strip_action(reqdata)
+  end
+
+  # The {original, canonical} name pairs of a request transform that maps each
+  # top-level body field to one request data field; nil for any other shape.
+  defp body_fields(reqform) do
+    pairs =
+      if S.ismap(reqform) do
+        Enum.map(H.entries(reqform), fn {key, val} ->
+          case is_binary(val) && Regex.run(~r/\A`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`\z/, val) do
+            [_, canon] -> {key, canon}
+            _ -> nil
+          end
+        end)
+      else
+        []
+      end
+
+    if pairs != [] and Enum.all?(pairs, &(&1 != nil)), do: pairs, else: nil
+  end
+
+  # The request data with each field given only under its original name copied
+  # to its canonical name, which the transform reads.
+  defp canonical_data(data, fields) do
+    given =
+      if fields != nil and S.ismap(data) do
+        Enum.filter(fields, fn {orig, canon} ->
+          orig != canon and S.getprop(data, canon) == nil and S.getprop(data, orig) != nil
+        end)
+      else
+        []
+      end
+
+    if given == [] do
+      data
+    else
+      out = S.jm([])
+      Enum.each(H.entries(data), fn {key, val} -> S.setprop(out, key, val) end)
+      Enum.each(given, fn {orig, canon} -> S.setprop(out, canon, S.getprop(data, orig)) end)
+      out
+    end
+  end
+
+  # Every name, in either spelling, of a point's arguments and its id alias.
+  defp arg_alias_names(point) do
+    args =
+      Enum.flat_map(["params", "header", "cookie", "query"], fn kind ->
+        defs = if point != nil, do: S.getpath(point, "args." <> kind)
+
+        if S.islist(defs) and S.size(defs) > 0 do
+          Enum.flat_map(0..(S.size(defs) - 1), fn i ->
+            ad = S.getelem(defs, i)
+            [S.getprop(ad, "name"), S.getprop(ad, "orig")]
+          end)
+        else
+          []
+        end
+      end)
+
+    alias_map = if point != nil, do: S.getprop(point, "alias")
+
+    aliases =
+      if S.ismap(alias_map),
+        do: Enum.flat_map(H.entries(alias_map), fn {key, val} -> [key, val] end),
+        else: []
+
+    MapSet.new(Enum.filter(args ++ aliases, &is_binary/1))
+  end
+
+  # A field the point neither sends nor routes keeps the name the caller gave.
+  defp pass_through(point, data, body, fields) do
+    kind = if point != nil, do: S.getpath(point, "body.kind")
+
+    if fields == nil or not S.ismap(data) or not S.ismap(body) or kind in ["form", "multipart"] do
+      body
+    else
+      known =
+        Enum.reduce(fields, arg_alias_names(point), fn {orig, canon}, acc ->
+          acc |> MapSet.put(orig) |> MapSet.put(canon)
+        end)
+
+      Enum.each(H.entries(data), fn {key, val} ->
+        if is_binary(key) and not String.starts_with?(key, "$") and
+             not MapSet.member?(known, key) and not S.haskey(body, key) do
+          S.setprop(body, key, val)
+        end
+      end)
+
+      body
+    end
   end
 
   def transform_response_impl(ctx) do

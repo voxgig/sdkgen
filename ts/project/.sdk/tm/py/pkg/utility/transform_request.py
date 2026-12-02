@@ -1,6 +1,7 @@
 # ProjectName SDK utility: transform_request
 
 from __future__ import annotations
+import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import call_args
@@ -36,6 +37,70 @@ def _omit(reqdata, names):
     return {k: v for k, v in reqdata.items() if k not in names}
 
 
+_FIELD_REF = re.compile(r"^`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`$")
+
+
+# The (original, canonical) name pairs of a request transform that maps each
+# top-level body field to one request data field; None for any other shape.
+def _body_fields(reqform):
+    if not isinstance(reqform, dict) or 0 == len(reqform):
+        return None
+    fields = []
+    for key, val in reqform.items():
+        ref = _FIELD_REF.match(val) if isinstance(val, str) else None
+        if ref is None:
+            return None
+        fields.append((key, ref.group(1)))
+    return fields
+
+
+# The request data with each field given only under its original name copied
+# to its canonical name, which the transform reads.
+def _canonical(data, fields):
+    if fields is None or not isinstance(data, dict):
+        return data
+    out = data
+    for orig, canon in fields:
+        if orig != canon and data.get(canon) is None and data.get(orig) is not None:
+            out = dict(data) if out is data else out
+            out[canon] = data[orig]
+    return out
+
+
+# A field the point neither sends nor routes keeps the name the caller gave.
+def _pass_through(ctx, data, body, fields):
+    kind = vs.getpath(ctx.point, "body.kind") if ctx.point is not None else None
+    if fields is None or not isinstance(data, dict) or not isinstance(body, dict) \
+            or kind in ("form", "multipart"):
+        return body
+    known = _point_names(ctx.point)
+    for orig, canon in fields:
+        known.update((orig, canon))
+    for key, val in data.items():
+        if key not in body and key not in known and not str(key).startswith("$"):
+            body[key] = val
+    return body
+
+
+# Every name, in either spelling, of a point's arguments and its id alias.
+def _point_names(point):
+    names = set()
+    for kind in ("params", "header", "cookie", "query"):
+        defs = vs.getpath(point, "args." + kind) if point is not None else None
+        for arg in defs if isinstance(defs, list) else []:
+            for key in ("name", "orig"):
+                val = vs.getprop(arg, key)
+                if isinstance(val, str):
+                    names.add(val)
+    alias = vs.getprop(point, "alias") if point is not None else None
+    if isinstance(alias, dict):
+        for key, val in alias.items():
+            names.add(key)
+            if isinstance(val, str):
+                names.add(val)
+    return names
+
+
 def transform_request_util(ctx):
     spec = ctx.spec
     point = ctx.point
@@ -53,8 +118,10 @@ def transform_request_util(ctx):
     if reqform is None:
         return _strip_action(data)
 
+    fields = _body_fields(reqform)
+
     reqdata = vs.transform({
-        "reqdata": data,
+        "reqdata": _canonical(data, fields),
     }, reqform)
 
-    return _strip_action(reqdata)
+    return _strip_action(_pass_through(ctx, data, reqdata, fields))

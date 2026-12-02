@@ -14,11 +14,18 @@ function transformRequest(ctx) {
 
   try {
     const reqform = point.transform.req
-    const reqdata = isfunc(reqform) ? reqform(ctx) : transform({
-      reqdata: omit(ctx.reqdata, routedArgNames(ctx))
-    }, reqform)
+    if (isfunc(reqform)) {
+      return stripAction(reqform(ctx))
+    }
 
-    return stripAction(reqdata)
+    const data = omit(ctx.reqdata, routedArgNames(ctx))
+    const fields = bodyFields(reqform)
+    if (null == fields) {
+      return stripAction(transform({ reqdata: data }, reqform))
+    }
+
+    const body = transform({ reqdata: canonical(data, fields) }, reqform)
+    return stripAction(passThrough(ctx, data, body, fields))
   }
   catch (err) {
     return utility.makeError(ctx, err)
@@ -42,6 +49,106 @@ function transformRequest(ctx) {
 // invokes the inherited setter: the key would vanish from the serialised
 // request and silently become the body's prototype instead. Same treatment
 // as StructUtility's condenseSet, for the same reason.
+
+const FIELD_REF = /^`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`$/
+
+
+// The [original, canonical] name pairs of a request transform that maps each
+// top-level body field to one request data field; null for any other shape.
+function bodyFields(reqform) {
+  if (!isPlainMap(reqform) || 0 === Object.keys(reqform).length) {
+    return null
+  }
+
+  const fields = []
+  for (const key of Object.keys(reqform)) {
+    const ref = 'string' === typeof reqform[key] ? FIELD_REF.exec(reqform[key]) : null
+    if (null == ref) {
+      return null
+    }
+    fields.push([key, ref[1]])
+  }
+
+  return fields
+}
+
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+function canonical(data, fields) {
+  if (!isPlainMap(data)) {
+    return data
+  }
+
+  let out = data
+  for (const [orig, canon] of fields) {
+    if (orig !== canon && null == own(data, canon) && null != own(data, orig)) {
+      out = out === data ? copy(data) : out
+      put(out, canon, data[orig])
+    }
+  }
+
+  return out
+}
+
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+function passThrough(ctx, data, body, fields) {
+  const kind = ctx.point?.body?.kind
+  if (!isPlainMap(data) || !isPlainMap(body) || 'form' === kind || 'multipart' === kind) {
+    return body
+  }
+
+  const known = new Set(fields.flat().concat(pointNames(ctx.point)))
+  for (const key of Object.keys(data)) {
+    if (!key.startsWith('$') && !known.has(key) && !Object.prototype.hasOwnProperty.call(body, key)) {
+      put(body, key, data[key])
+    }
+  }
+
+  return body
+}
+
+
+// Every name, in either spelling, of a point's arguments and its id alias.
+function pointNames(point) {
+  const names = []
+  for (const kind of ['params', 'header', 'cookie', 'query']) {
+    for (const arg of point?.args?.[kind] || []) {
+      names.push(arg?.name, arg?.orig)
+    }
+  }
+  for (const [key, val] of Object.entries(point?.alias || {})) {
+    names.push(key, val)
+  }
+  return names.filter((name) => 'string' === typeof name)
+}
+
+
+function isPlainMap(val) {
+  return null != val && 'object' === typeof val && !Array.isArray(val)
+}
+
+
+function own(map, key) {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
+}
+
+
+function copy(map) {
+  const out = {}
+  for (const key of Object.keys(map)) {
+    put(out, key, map[key])
+  }
+  return out
+}
+
+
+// `__proto__` is a legal field name; plain assignment would set the prototype.
+function put(map, key, val) {
+  Object.defineProperty(map, key, { value: val, enumerable: true, writable: true, configurable: true })
+}
+
 
 function stripAction(reqdata) {
   return omit(reqdata, ['$action'])
@@ -78,17 +185,7 @@ function omit(reqdata, names) {
     if (names.includes(key)) {
       continue
     }
-    if ('__proto__' === key) {
-      Object.defineProperty(body, key, {
-        value: reqdata[key],
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
-    }
-    else {
-      body[key] = reqdata[key]
-    }
+    put(body, key, reqdata[key])
   }
 
   return body

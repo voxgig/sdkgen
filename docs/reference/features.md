@@ -1722,6 +1722,11 @@ neither does this. It catches a number where a string belongs, a required
 field left out, and — with `strict` — a misspelled key. It is not a
 substitute for the server's own validation.
 
+The check reads the canonical field names. A field given under the API's
+original name, which the request body also accepts, is not checked against
+its type, a required field given only that way reads as missing, and with
+`strict` the original name is refused as undeclared.
+
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a
 missing key cannot be told apart here, and a nullable field that rejects
