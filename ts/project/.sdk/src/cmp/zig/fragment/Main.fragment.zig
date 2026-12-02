@@ -359,27 +359,42 @@ pub const ProjectNameSDK = struct {
                 break :blk if (jf == .function) h.call_json(jf) else h.vnull();
             };
 
+            // Bytes are not text: decoding them would invent characters.
+            const rawbody = h.getp(fetched, "body");
+            const rawtext: ?Value = if (utility_mod.is_binary_response(h.vnull(), utility_mod.body_header(headers, "content-type")))
+                null
+            else if (no_body)
+                h.vstr("")
+            else if (rawbody == .string)
+                rawbody
+            else
+                null;
+
             if (!no_body and (h.get_bool(fetched, "unreadable") orelse false)) {
                 const failed: ?*errmod.ProjectNameError = if (200 <= status and status < 300) null else ctx.make_error(
                     "request_status",
                     std.fmt.allocPrint(h.A(), "request: {d}: {s}", .{ status, h.get_str(fetched, "statusText") orelse "" }) catch "",
                 );
-                const body_err = utility_mod.unreadable_body(ctx, status, headers, h.getp(fetched, "body"), h.getp(fetchdef, "headers"), failed);
-                return h.jo(&.{
+                const body_err = utility_mod.unreadable_body(ctx, status, headers, rawbody, h.getp(fetchdef, "headers"), failed);
+                const unread = h.jo(&.{
                     .{ "ok", h.vbool(false) },
                     .{ "status", h.vnum(status) },
                     .{ "headers", headers },
                     .{ "data", json_data },
                     .{ "err", h.vstr(self.sdkUtility.clean_str(ctx, body_err.msg)) },
                 });
+                if (rawtext) |t| h.setp(unread, "text", t);
+                return unread;
             }
 
-            return h.jo(&.{
+            const answer = h.jo(&.{
                 .{ "ok", h.vbool(200 <= status and status < 300) },
                 .{ "status", h.vnum(status) },
                 .{ "headers", headers },
                 .{ "data", json_data },
             });
+            if (rawtext) |t| h.setp(answer, "text", t);
+            return answer;
         }
 
         return h.jo(&.{

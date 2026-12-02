@@ -31,6 +31,33 @@ test "${method}_direct_smoke" {
     try std.testing.expect(h.get_bool(result, "ok") != null);
 }
 
+const ${method}_direct_body = "{\\"id\\":\\"direct01\\"}";
+
+fn ${method}_direct_fetch(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+    return h.jo(&.{
+        .{ "status", h.vnum(200) },
+        .{ "statusText", h.vstr("OK") },
+        .{ "headers", h.omap() },
+        .{ "json", h.json_thunk(h.jo(&.{.{ "id", h.vstr("direct01") }})) },
+        .{ "body", h.vstr(${method}_direct_body) },
+    });
+}
+
+test "${method}_direct_text" {
+    // The result's text is the body the transport answered with.
+    const ud = h.A().create(Value) catch unreachable;
+    ud.* = vnull();
+    const client = sdk.SDK.new(h.jo(&.{
+        .{ "base", h.vstr("http://localhost:8080") },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(ud), ${method}_direct_fetch) }}) },
+    })).ok;
+    const result = client.direct(h.jo(&.{
+        .{ "path", h.vstr("/${entity.name}") },
+        .{ "method", h.vstr("GET") },
+    }));
+    try std.testing.expect(std.mem.eql(u8, h.get_str(result, "text") orelse "", ${method}_direct_body));
+}
+
 test "${method}_prepare_smoke" {
     // prepare() returns the fetch definition (an error union). The generated
     // fetchdef always carries a url + method.

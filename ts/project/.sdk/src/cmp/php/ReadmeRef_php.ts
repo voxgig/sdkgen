@@ -148,7 +148,7 @@ Return a copy of the SDK utility object.
 
 Make a direct HTTP request to any API endpoint. This is the raw-HTTP escape
 hatch: it does **not** throw. It returns a result array
-\`["ok" => bool, "status" => int, "headers" => array, "data" => mixed]\`, or
+\`["ok" => bool, "status" => int, "headers" => array, "data" => mixed, "text" => string]\`, or
 \`["ok" => false, "err" => \\Exception]\` on failure. Branch on \`$result["ok"]\`.
 
 **Parameters:**

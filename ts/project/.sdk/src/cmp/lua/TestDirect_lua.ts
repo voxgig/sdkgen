@@ -262,6 +262,7 @@ ${listLiveQueryLines ? '    if setup.live then\n' + listLiveQueryLines + '    en
       assert.are.equal(200, helpers.to_int(result["status"]))
       assert.is_table(result["data"])
       assert.are.equal(2, #result["data"])
+      assert.are.equal(setup.body, result["text"])
       assert.are.equal(1, #setup.calls)
     end
   end)
@@ -371,6 +372,7 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
       if type(result["data"]) == "table" then
         assert.are.equal("direct01", result["data"]["id"])
       end
+      assert.are.equal(setup.body, result["text"])
       assert.are.equal(1, #setup.calls)
     end
   end)
@@ -422,6 +424,11 @@ ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
     }
   end
 
+  if mockres == nil then
+    mockres = { id = "direct01" }
+  end
+  local body = json.encode(mockres)
+
   local function mock_fetch(url, init)
     table.insert(calls, { url = url, init = init })
     return {
@@ -429,12 +436,9 @@ ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
       statusText = "OK",
       headers = {},
       json = function()
-        if mockres ~= nil then
-          return mockres
-        end
-        return { id = "direct01" }
+        return mockres
       end,
-      body = "mock",
+      body = body,
     }, nil
   end
 
@@ -450,6 +454,7 @@ ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
     calls = calls,
     live = false,
     idmap = {},
+    body = body,
   }
 end
 `)

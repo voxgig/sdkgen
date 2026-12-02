@@ -151,7 +151,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs) -> VMap\`
 
 Make a direct HTTP request to any API endpoint. Returns a result \`VMap\`
-with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure).
+with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure).
 This escape hatch never throws — branch on \`result.entries["ok"]\`.
 
 **Parameters:**

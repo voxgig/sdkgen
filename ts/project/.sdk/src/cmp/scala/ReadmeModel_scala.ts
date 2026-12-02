@@ -99,7 +99,10 @@ The \`direct()\` escape hatch never raises — it returns a result
 | \`status\` | \`Int\` | HTTP status code. |
 | \`headers\` | \`Map\` | Response headers. |
 | \`data\` | \`Object\` | Parsed JSON response body. |
+| \`text\` | \`String\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text.
 On error, \`ok\` is \`false\` and \`err\` contains the error value.
 
 `)

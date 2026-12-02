@@ -251,6 +251,7 @@ ${listLiveQueryLines ? '    if setup[:live]\n' + listLiveQueryLines + '    end\n
       assert_equal 200, Helpers.to_int(result["status"])
       assert result["data"].is_a?(Array)
       assert_equal 2, result["data"].length
+      assert_equal setup[:body], result["text"]
       assert_equal 1, setup[:calls].length
     end
   end
@@ -358,6 +359,7 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
       if result["data"].is_a?(Hash)
         assert_equal "direct01", result["data"]["id"]
       end
+      assert_equal setup[:body], result["text"]
       assert_equal 1, setup[:calls].length
     end
   end
@@ -398,19 +400,17 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     }
   end
 
+  mockres = { "id" => "direct01" } if mockres.nil?
+  body = JSON.generate(mockres)
+
   mock_fetch = ->(url, init) {
     calls.push({ "url" => url, "init" => init })
     return {
       "status" => 200,
       "statusText" => "OK",
       "headers" => {},
-      "json" => ->() {
-        if !mockres.nil?
-          return mockres
-        end
-        return { "id" => "direct01" }
-      },
-      "body" => "mock",
+      "json" => ->() { mockres },
+      "body" => body,
     }, nil
   }
 
@@ -426,6 +426,7 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
     calls: calls,
     live: false,
     idmap: {},
+    body: body,
   }
 end
 `)
