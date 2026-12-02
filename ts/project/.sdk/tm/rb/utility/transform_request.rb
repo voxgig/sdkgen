@@ -57,6 +57,17 @@ module ProjectNameUtilities
     out
   end
 
+  # The request data read the way the transform reads it, as a copy holding
+  # each field of a flat transform under its canonical name only.
+  def self.canonical_request(point, data)
+    fields = point ? body_fields(ProjectNameStruct.getpath(point, "transform.req")) : nil
+    return data unless fields && data.is_a?(Hash)
+    out = canonical_data(data, fields).dup
+    canons = fields.map(&:last)
+    fields.each { |orig, _| out.delete(orig) unless canons.include?(orig) }
+    out
+  end
+
   # A field the point neither sends nor routes keeps the name the caller gave.
   def self.pass_through(ctx, data, body, fields)
     kind = ctx.point ? ProjectNameStruct.getpath(ctx.point, "body.kind") : nil

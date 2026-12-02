@@ -2630,6 +2630,28 @@ fn canonical_data(data: Value, fields: ?[]const BodyField) Value {
     return out orelse data;
 }
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+pub fn canonical_request(point: Value, data: Value) Value {
+    const list = body_fields(h.getp(h.to_map(h.getp(point, "transform")), "req")) orelse return data;
+    if (data != .object) return data;
+    const src = canonical_data(data, list);
+    const out = h.omap();
+    var it = src.object.iterator();
+    while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    for (list) |f| {
+        if (!canon_name(list, f.orig)) _ = out.object.fetchOrderedRemove(f.orig);
+    }
+    return out;
+}
+
+fn canon_name(fields: []const BodyField, key: []const u8) bool {
+    for (fields) |f| {
+        if (std.mem.eql(u8, f.canon, key)) return true;
+    }
+    return false;
+}
+
 // Whether a key is a name, in either spelling, of a point's arguments or its
 // id alias.
 fn point_name(point: Value, key: []const u8) bool {

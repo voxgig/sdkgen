@@ -635,7 +635,7 @@ let validate_feature () : feature =
     ignore (delprop out (Str "$action"));
     (* Nor is `$body`, the raw request body. *)
     ignore (delprop out (Str "$body"));
-    out in
+    if body then canonical_request ctx.c_point out else out in
 
   (* One validate call. Errors are COLLECTED, never raised: validate raises on
    * the first failure unless given an errs list, and a caller fixing a

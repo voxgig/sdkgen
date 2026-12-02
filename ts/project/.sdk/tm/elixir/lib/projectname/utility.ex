@@ -2791,6 +2791,27 @@ defmodule ProjectName.Utility do
     strip_action(reqdata)
   end
 
+  # The request data read the way the transform reads it, as a copy holding
+  # each field of a flat transform under its canonical name only.
+  def canonical_request(point, data) do
+    transform = if point != nil, do: H.to_map(S.getprop(point, "transform"))
+    fields = if transform != nil, do: body_fields(S.getprop(transform, "req"))
+
+    if fields == nil or not S.ismap(data) do
+      data
+    else
+      out = S.jm([])
+      Enum.each(H.entries(canonical_data(data, fields)), fn {key, val} -> S.setprop(out, key, val) end)
+      canons = MapSet.new(fields, fn {_, canon} -> canon end)
+
+      Enum.each(fields, fn {orig, _} ->
+        if not MapSet.member?(canons, orig), do: S.delprop(out, orig)
+      end)
+
+      out
+    end
+  end
+
   # The {original, canonical} name pairs of a request transform that maps each
   # top-level body field to one request data field; nil for any other shape.
   defp body_fields(reqform) do

@@ -61,6 +61,25 @@ class ProjectNameTransformRequest
         return $data;
     }
 
+    // The request data read the way the transform reads it, holding each field
+    // of a flat transform under its canonical name only.
+    public static function canonical_request(mixed $point, array $data): array
+    {
+        $transform = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($point, 'transform'));
+        $fields = $transform ? self::body_fields(\Voxgig\Struct\Struct::getprop($transform, 'req')) : null;
+        if (null === $fields) {
+            return $data;
+        }
+        $out = self::canonical($data, $fields);
+        $canons = array_fill_keys(array_column($fields, 1), true);
+        foreach ($fields as [$orig]) {
+            if (!isset($canons[$orig])) {
+                unset($out[$orig]);
+            }
+        }
+        return $out;
+    }
+
     // A field the point neither sends nor routes keeps the name the caller gave.
     private static function pass_through(ProjectNameContext $ctx, mixed $data, mixed $body, ?array $fields): mixed
     {

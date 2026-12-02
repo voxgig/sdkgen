@@ -94,6 +94,18 @@ object TransformRequest {
     case _ => data
   }
 
+  // The request data read the way the transform reads it, as a copy holding
+  // each field of a flat transform under its canonical name only.
+  def canonicalRequest(point: Object, data: JMap[String, Object]): JMap[String, Object] = {
+    val transform = if (point == null) null else Helpers.toMapAny(Struct.getprop(point, "transform"))
+    val fields = if (transform == null) null else bodyFields(Struct.getprop(transform, "req", null))
+    if (fields == null || data == null) return data
+    val out = new LinkedHashMap[String, Object](canonical(data, fields).asInstanceOf[JMap[String, Object]])
+    val canons = fields.map(_._2).toSet
+    for ((orig, _) <- fields if !canons.contains(orig)) out.remove(orig)
+    out
+  }
+
   // A field the point neither sends nor routes keeps the name the caller gave.
   private def passThrough(ctx: Context, data: Object, body: Object, fields: Seq[(String, String)]): Object = {
     val kind = if (ctx.point == null) null else Struct.getpath(ctx.point, java.util.List.of("body", "kind"))

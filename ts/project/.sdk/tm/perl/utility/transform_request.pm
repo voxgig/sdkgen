@@ -120,6 +120,19 @@ my $pass_through = sub {
   return $body;
 };
 
+# The request data read the way the transform reads it, as a copy holding each
+# field of a flat transform under its canonical name only.
+sub canonical_request {
+  my ($point, $data) = @_;
+  my $transform = $point ? ProjectNameHelpers::to_map(ProjectNameHelpers::gp($point, 'transform')) : undef;
+  my $fields = $transform ? $body_fields->(ProjectNameHelpers::gp($transform, 'req')) : undef;
+  return $data unless $fields && 'HASH' eq ref $data;
+  my %out = %{ $canonical->($data, $fields) };
+  my %canons = map { $_->[1] => 1 } @$fields;
+  delete $out{$_->[0]} for grep { !$canons{$_->[0]} } @$fields;
+  return \%out;
+}
+
 $REGISTRY{transform_request} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};

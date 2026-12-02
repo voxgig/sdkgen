@@ -20,6 +20,8 @@
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -209,7 +211,7 @@ public class ValidateFeature : BaseFeature
         // Nor is `$body`, the raw request body.
         outmap.Remove("$body");
 
-        return outmap;
+        return body ? SdkUtility.CanonicalRequest(ctx.Point, outmap) : outmap;
     }
 
     private Dictionary<string, object?>? EntitySpec(Context ctx)

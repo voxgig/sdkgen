@@ -1281,6 +1281,20 @@
        (remove (partial field-arg? ctx))
        vec))
 
+;; The request data read the way the transform reads it, as a copy holding each
+;; field of a flat transform under its canonical name only.
+(defn canonical-request [point data]
+  (let [transform (when point (to-map (vs/getprop point "transform")))
+        fields (when transform (body-fields (vs/getprop transform "req")))]
+    (if (or (nil? fields) (not (vs/ismap data)))
+      data
+      (let [out (vs/jm)
+            canons (set (map second fields))]
+        (.putAll ^java.util.Map out ^java.util.Map (canonical-data data fields))
+        (doseq [[orig _] fields :when (not (contains? canons orig))]
+          (.remove ^java.util.Map out orig))
+        out))))
+
 (defn u-transform-request [ctx]
   (let [spec (oget ctx :spec) point (oget ctx :point)
         data (omit-keys (oget ctx :reqdata) (routed-arg-names ctx))]

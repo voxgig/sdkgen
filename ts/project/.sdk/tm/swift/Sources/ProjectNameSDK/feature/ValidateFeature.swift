@@ -192,7 +192,7 @@ public final class ValidateFeature: BaseFeature {
     // Nor is `$body`, the raw request body.
     out.entries.removeValue(forKey: "$body")
 
-    return .map(out)
+    return body ? canonicalRequest(ctx.point, .map(out)) : .map(out)
   }
 
   private func entitySpec(_ ctx: Context) -> Value {

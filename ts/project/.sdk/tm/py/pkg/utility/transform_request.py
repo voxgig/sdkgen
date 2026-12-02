@@ -67,6 +67,21 @@ def _canonical(data, fields):
     return out
 
 
+# The request data read the way the transform reads it, as a copy holding each
+# field of a flat transform under its canonical name only.
+def canonical_request(point, data):
+    reqform = vs.getpath(point, "transform.req") if point is not None else None
+    fields = _body_fields(reqform)
+    if fields is None or not isinstance(data, dict):
+        return data
+    out = dict(_canonical(data, fields))
+    canons = {canon for _, canon in fields}
+    for orig, _ in fields:
+        if orig not in canons:
+            out.pop(orig, None)
+    return out
+
+
 # A field the point neither sends nor routes keeps the name the caller gave.
 def _pass_through(ctx, data, body, fields):
     kind = vs.getpath(ctx.point, "body.kind") if ctx.point is not None else None

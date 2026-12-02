@@ -1738,7 +1738,7 @@
                     (.remove ^java.util.Map out "$action")
                     ;; Nor is `$body`, the raw request body.
                     (.remove ^java.util.Map out "$body")
-                    out))]
+                    (if body (core/canonical-request (core/oget ctx :point) out) out)))]
     (swap! fa assoc :spec (vs/jm) :request true :response false :mode "throw")
     (swap! fa assoc
            "init"

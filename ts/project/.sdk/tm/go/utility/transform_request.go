@@ -92,6 +92,30 @@ func canonicalData(data any, fields [][2]string) any {
 	return out
 }
 
+// CanonicalRequest reads the request data the way the transform reads it, as
+// a copy holding each field of a flat transform under its canonical name only.
+func CanonicalRequest(point any, data map[string]any) map[string]any {
+	fields := bodyFields(vs.GetPath(point, []any{"transform", "req"}))
+	if fields == nil || data == nil {
+		return data
+	}
+	src, _ := canonicalData(data, fields).(map[string]any)
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	canons := map[string]bool{}
+	for _, f := range fields {
+		canons[f[1]] = true
+	}
+	for _, f := range fields {
+		if !canons[f[0]] {
+			delete(out, f[0])
+		}
+	}
+	return out
+}
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 func passThrough(ctx *core.Context, data any, body any, fields [][2]string) any {
 	src, sok := data.(map[string]any)

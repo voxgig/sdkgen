@@ -152,6 +152,19 @@ private func canonicalData(_ data: Value, _ fields: [(String, String)]?) -> Valu
   return out == nil ? data : .map(out!)
 }
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+func canonicalRequest(_ point: VMap?, _ data: Value) -> Value {
+  guard let tfm = gp(point, "transform").asMap, let fields = bodyFields(gp(tfm, "req")),
+    let src = canonicalData(data, fields).asMap else { return data }
+  let out = VMap(src.entries)
+  let canons = Set(fields.map { $0.1 })
+  for (orig, _) in fields where !canons.contains(orig) {
+    out.entries.removeValue(forKey: orig)
+  }
+  return .map(out)
+}
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 private func passThrough(_ ctx: Context, _ data: Value, _ body: Value, _ fields: [(String, String)]?) -> Value {
   let kind = gpath(ctx.point, "body", "kind").asString

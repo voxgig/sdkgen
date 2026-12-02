@@ -87,6 +87,28 @@ public static partial class SdkUtility
         return output ?? data;
     }
 
+    // The request data read the way the transform reads it, as a copy holding
+    // each field of a flat transform under its canonical name only.
+    internal static Dictionary<string, object?> CanonicalRequest(object? point, Dictionary<string, object?> data)
+    {
+        var transform = point == null ? null : Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));
+        var fields = transform == null ? null : BodyFields(StructUtils.GetProp(transform, "req"));
+        if (fields == null)
+        {
+            return data;
+        }
+        var output = new Dictionary<string, object?>((IDictionary<string, object?>)CanonicalData(data, fields)!);
+        var canons = new HashSet<string>(fields.Select(f => f.Canon));
+        foreach (var (orig, _) in fields)
+        {
+            if (!canons.Contains(orig))
+            {
+                output.Remove(orig);
+            }
+        }
+        return output;
+    }
+
     // A field the point neither sends nor routes keeps the name the caller gave.
     private static object? PassThrough(Context ctx, object? data, object? body,
         List<(string Orig, string Canon)>? fields)

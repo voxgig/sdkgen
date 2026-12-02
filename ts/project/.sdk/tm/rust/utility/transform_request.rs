@@ -152,6 +152,25 @@ fn shallow_copy(data: &Value) -> Value {
     copy
 }
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+pub fn canonical_request(point: &Value, data: &Value) -> Value {
+    let fields = body_fields(&getp(&to_map(&getp(point, "transform")), "req"));
+    let (Some(pairs), Value::Map(_)) = (&fields, data) else {
+        return data.clone();
+    };
+    let out = shallow_copy(&canonical_data(data, &fields));
+    let canons: HashSet<&String> = pairs.iter().map(|(_, canon)| canon).collect();
+    if let Value::Map(m) = &out {
+        for (orig, _) in pairs {
+            if !canons.contains(orig) {
+                m.borrow_mut().shift_remove(orig.as_str());
+            }
+        }
+    }
+    out
+}
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 fn pass_through(
     point: &Value,

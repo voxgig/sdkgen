@@ -13,7 +13,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.utility.struct.Struct;
 
-final class TransformRequest {
+public final class TransformRequest {
 
   private TransformRequest() {}
 
@@ -82,6 +82,28 @@ final class TransformRequest {
       }
     }
     return out == null ? data : out;
+  }
+
+  // The request data read the way the transform reads it, as a copy holding
+  // each field of a flat transform under its canonical name only.
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> canonicalRequest(Object point, Map<String, Object> data) {
+    Map<String, Object> transform = Helpers.toMapAny(Struct.getprop(point, "transform"));
+    List<String[]> fields = transform == null ? null : bodyFields(Struct.getprop(transform, "req", null));
+    if (fields == null || data == null) {
+      return data;
+    }
+    Map<String, Object> out = new LinkedHashMap<>((Map<String, Object>) canonical(data, fields));
+    Set<String> canons = new HashSet<>();
+    for (String[] f : fields) {
+      canons.add(f[1]);
+    }
+    for (String[] f : fields) {
+      if (!canons.contains(f[0])) {
+        out.remove(f[0]);
+      }
+    }
+    return out;
   }
 
   // A field the point neither sends nor routes keeps the name the caller gave.

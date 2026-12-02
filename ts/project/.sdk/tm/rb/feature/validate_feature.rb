@@ -23,6 +23,7 @@
 require_relative 'base_feature'
 require_relative '../schema'
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/transform_request'
 
 class ProjectNameValidateFeature < ProjectNameBaseFeature
   # Built rather than written, so the backticks cannot be lost in an edit.
@@ -173,7 +174,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     # Nor is `$body`, the raw request body.
     out.delete("$body")
 
-    out
+    body ? ProjectNameUtilities.canonical_request(ctx.point, out) : out
   end
 
   def _entity_spec(ctx)

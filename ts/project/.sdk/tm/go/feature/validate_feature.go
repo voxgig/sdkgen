@@ -7,6 +7,7 @@ import (
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 type ValidateFeature struct {
@@ -165,6 +166,9 @@ func (f *ValidateFeature) payload(ctx *core.Context, opname string) map[string]a
 	// Nor is `$body`, the raw request body.
 	delete(out, "$body")
 
+	if body {
+		return utility.CanonicalRequest(ctx.Point, out)
+	}
 	return out
 }
 

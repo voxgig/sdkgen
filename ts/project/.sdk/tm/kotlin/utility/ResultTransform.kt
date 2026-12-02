@@ -158,6 +158,25 @@ private fun canonicalData(data: Any?, fields: List<Pair<String, String>>?): Any?
   return out ?: data
 }
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+fun canonicalRequest(point: Any?, data: MutableMap<String, Any?>): MutableMap<String, Any?> {
+  val transform = if (point == null) null else Helpers.toMapAny(Struct.getprop(point, "transform"))
+  val fields = if (transform == null) null else bodyFields(Struct.getprop(transform, "req", null))
+  if (fields == null) {
+    return data
+  }
+  val out = linkedMapOf<String, Any?>()
+  for ((k, v) in canonicalData(data, fields) as Map<*, *>) out[k.toString()] = v
+  val canons = fields.map { it.second }.toSet()
+  for ((orig, _) in fields) {
+    if (orig !in canons) {
+      out.remove(orig)
+    }
+  }
+  return out
+}
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 @Suppress("UNCHECKED_CAST")
 private fun passThrough(ctx: Context, data: Any?, body: Any?, fields: List<Pair<String, String>>?): Any? {

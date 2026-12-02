@@ -202,6 +202,31 @@ static bool field_name(BodyField* fields, size_t n, const char* key) {
   return false;
 }
 
+static bool canon_name(BodyField* fields, size_t n, const char* key) {
+  for (size_t i = 0; i < n; i++) {
+    if (strcmp(fields[i].canon, key) == 0) return true;
+  }
+  return false;
+}
+
+/* The request data read the way the transform reads it, holding each field of
+   a flat transform under its canonical name only. Takes `data`, a map the
+   caller owns, and returns it or the copy that replaces it. */
+voxgig_value* canonical_request(voxgig_value* point, voxgig_value* data) {
+  voxgig_value* transform = to_map(getp(point, "transform"));
+  if (v_is_noval(transform) || !voxgig_is_map(data)) return data;
+  size_t n = 0;
+  BodyField* fields = body_fields(getp(transform, "req"), &n);
+  if (NULL == fields) return data;
+  voxgig_value* out = canonical_data(data, fields, n);
+  if (out != data) voxgig_release(data);
+  for (size_t i = 0; i < n; i++) {
+    if (!canon_name(fields, n, fields[i].orig)) voxgig_map_erase(voxgig_as_map(out), fields[i].orig);
+  }
+  free_fields(fields, n);
+  return out;
+}
+
 /* A field the point neither sends nor routes keeps the name the caller gave. */
 static voxgig_value* pass_through(voxgig_value* point, voxgig_value* data, voxgig_value* body,
                                   BodyField* fields, size_t n) {

@@ -2168,6 +2168,22 @@ inline std::vector<std::string> pointNames(const Value& point) {
   return names;
 }
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+inline Value canonicalRequest(const Value& point, const Value& data) {
+  BodyFields fields = bodyFields(getp(Helpers::toMapAny(getp(point, "transform")), "req"));
+  if (fields.empty() || !data.is_map()) return data;
+  Value src = canonicalData(data, fields);
+  Value out = vmap();
+  for (const auto& kv : *src.as_map()) map_put(out, kv.first, kv.second);
+  for (const auto& field : fields) {
+    bool canon = std::any_of(fields.begin(), fields.end(),
+                             [&](const auto& f) { return f.second == field.first; });
+    if (!canon) map_remove(out, field.first);
+  }
+  return out;
+}
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 inline Value passThrough(CtxPtr ctx, const Value& data, const Value& body, const BodyFields& fields) {
   Value kind = getp(getp(ctx->point, "body"), "kind");

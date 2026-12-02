@@ -1279,6 +1279,22 @@ let arg_alias_names (point : value) : string list =
     | _ -> [] in
   args @ aliases
 
+(* The request data read the way the transform reads it, as a copy holding
+   each field of a flat transform under its canonical name only. *)
+let canonical_request (point : value) (data : value) : value =
+  let fields = match to_map (getp point "transform") with
+    | Map _ as tr -> body_fields (getp tr "req")
+    | _ -> None in
+  match fields, data with
+  | Some fs, Map _ ->
+    let src = canonical_data data fields in
+    let out = empty_map () in
+    List.iter (fun k -> setp out k (getp src k)) (keysof src);
+    List.iter (fun (o, _) ->
+        if not (List.exists (fun (_, c) -> c = o) fs) then ignore (delprop out (Str o))) fs;
+    out
+  | _ -> data
+
 (* A field the point neither sends nor routes keeps the name the caller gave. *)
 let pass_through (point : value) (data : value) (body : value)
     (fields : (string * string) list option) : value =

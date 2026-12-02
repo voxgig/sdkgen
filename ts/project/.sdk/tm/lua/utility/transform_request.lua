@@ -100,6 +100,30 @@ local function canonical(data, fields)
   return out
 end
 
+-- The request data read the way the transform reads it, as a copy holding each
+-- field of a flat transform under its canonical name only.
+local function canonical_request(point, data)
+  local transform = point ~= nil and helpers.to_map(vs.getprop(point, "transform")) or nil
+  local fields = transform ~= nil and body_fields(vs.getprop(transform, "req")) or nil
+  if fields == nil or not vs.ismap(data) then
+    return data
+  end
+  local out = {}
+  for k, v in pairs(canonical(data, fields)) do
+    out[k] = v
+  end
+  local canons = {}
+  for _, f in ipairs(fields) do
+    canons[f[2]] = true
+  end
+  for _, f in ipairs(fields) do
+    if not canons[f[1]] then
+      out[f[1]] = nil
+    end
+  end
+  return out
+end
+
 -- Every name, in either spelling, of a point's arguments and its id alias.
 local function point_names(point)
   local names = {}
@@ -179,4 +203,10 @@ local function transform_request_util(ctx)
   return strip_action(pass_through(ctx, data, reqdata, fields))
 end
 
-return transform_request_util
+-- Called as the utility; `canonical_request` is the same reading for the
+-- validate feature.
+return setmetatable({ canonical_request = canonical_request }, {
+  __call = function(_, ctx)
+    return transform_request_util(ctx)
+  end,
+})
