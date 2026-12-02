@@ -2136,6 +2136,102 @@ inline std::vector<std::string> routedArgNames(CtxPtr ctx) {
   return names;
 }
 
+// The field a `reqdata.<name>` reference reads, where the name is an
+// identifier; empty otherwise.
+inline std::string fieldRef(const Value& val) {
+  static const std::string prefix = "`reqdata.";
+  if (!val.is_string()) return "";
+  const std::string& ref = val.as_string();
+  if (ref.size() < prefix.size() + 2 || ref.compare(0, prefix.size(), prefix) != 0 || ref.back() != '`') {
+    return "";
+  }
+  std::string name = ref.substr(prefix.size(), ref.size() - prefix.size() - 1);
+  if (std::isdigit(static_cast<unsigned char>(name[0]))) return "";
+  for (char c : name) {
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return "";
+  }
+  return name;
+}
+
+using BodyFields = std::vector<std::pair<std::string, std::string>>;
+
+// The (original, canonical) name pairs of a request transform that maps each
+// top-level body field to one request data field; empty for any other shape.
+inline BodyFields bodyFields(const Value& reqform) {
+  BodyFields fields;
+  if (!reqform.is_map()) return fields;
+  for (const auto& kv : *reqform.as_map()) {
+    std::string canon = fieldRef(kv.second);
+    if (canon.empty()) return BodyFields();
+    fields.emplace_back(kv.first, canon);
+  }
+  return fields;
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+inline Value canonicalData(const Value& data, const BodyFields& fields) {
+  if (fields.empty() || !data.is_map()) return data;
+  Value out;
+  bool copied = false;
+  for (const auto& [orig, canon] : fields) {
+    Value given = getp(data, orig);
+    if (orig != canon && is_nullish(getp(data, canon)) && !is_nullish(given)) {
+      if (!copied) {
+        out = vmap();
+        for (const auto& kv : *data.as_map()) map_put(out, kv.first, kv.second);
+        copied = true;
+      }
+      map_put(out, canon, given);
+    }
+  }
+  return copied ? out : data;
+}
+
+// Every name, in either spelling, of a point's arguments and its id alias.
+inline std::vector<std::string> pointNames(const Value& point) {
+  std::vector<std::string> names;
+  for (const char* kind : {"params", "header", "cookie", "query"}) {
+    Value defs = getp(getp(point, "args"), kind);
+    if (!defs.is_list()) continue;
+    for (const auto& ad : *defs.as_list()) {
+      for (const char* key : {"name", "orig"}) {
+        Value n = getp(ad, key);
+        if (n.is_string()) names.push_back(n.as_string());
+      }
+    }
+  }
+  Value alias = getp(point, "alias");
+  if (alias.is_map()) {
+    for (const auto& kv : *alias.as_map()) {
+      names.push_back(kv.first);
+      if (kv.second.is_string()) names.push_back(kv.second.as_string());
+    }
+  }
+  return names;
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+inline Value passThrough(CtxPtr ctx, const Value& data, const Value& body, const BodyFields& fields) {
+  Value kind = getp(getp(ctx->point, "body"), "kind");
+  bool coded = kind.is_string() && ("form" == kind.as_string() || "multipart" == kind.as_string());
+  if (fields.empty() || coded || !data.is_map() || !body.is_map()) return body;
+  std::vector<std::string> known = pointNames(ctx->point);
+  for (const auto& [orig, canon] : fields) {
+    known.push_back(orig);
+    known.push_back(canon);
+  }
+  for (const auto& kv : *data.as_map()) {
+    const std::string& key = kv.first;
+    if (key.empty() || '$' == key[0] || map_contains(body, key) ||
+        std::find(known.begin(), known.end(), key) != known.end()) {
+      continue;
+    }
+    map_put(body, key, kv.second);
+  }
+  return body;
+}
+
 inline Value transformRequest(CtxPtr ctx) {
   if (ctx->spec) ctx->spec->step = "reqform";
 
@@ -2147,9 +2243,10 @@ inline Value transformRequest(CtxPtr ctx) {
   Value reqform = getp(transform, "req");
   if (is_nullish(reqform)) return stripAction(reqdata);
 
+  BodyFields fields = bodyFields(reqform);
   Value data = vmap();
-  map_put(data, "reqdata", reqdata);
-  return stripAction(Struct::transform(data, reqform));
+  map_put(data, "reqdata", canonicalData(reqdata, fields));
+  return stripAction(passThrough(ctx, reqdata, Struct::transform(data, reqform), fields));
 }
 
 // ---- makeOptions ------------------------------------------------------

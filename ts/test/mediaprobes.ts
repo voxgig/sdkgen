@@ -383,10 +383,10 @@ const MEDIA_CASES: MediaCase[] = [
   {
     name: 'a body field the model does not know is sent under the name given',
     entity: 'card', op: 'create',
-    input: { account_id: 'a01', label: 'L', googlePaySettings: { enabled: true }, google_pay_setting: 'g' },
+    input: { account_id: 'a01', label: 'L', googlePaySettings: { mode: 'on' }, google_pay_setting: 'g' },
     expect: {
       method: 'POST', path: '/account/a01/card', accept: 'application/json', contentType: 'application/json',
-      json: { label: 'L', googlePaySettings: { enabled: true }, google_pay_setting: 'g' },
+      json: { label: 'L', googlePaySettings: { mode: 'on' }, google_pay_setting: 'g' },
       absent: ['account_id'],
     },
   },

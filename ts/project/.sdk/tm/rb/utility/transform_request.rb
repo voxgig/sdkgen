@@ -31,6 +31,56 @@ module ProjectNameUtilities
     reqdata.reject { |k, _| names.include?(k) }
   end
 
+  FIELD_REF = /\A`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`\z/
+
+  # The [original, canonical] name pairs of a request transform that maps each
+  # top-level body field to one request data field; nil for any other shape.
+  def self.body_fields(reqform)
+    return nil unless reqform.is_a?(Hash) && !reqform.empty?
+    reqform.map do |key, val|
+      ref = val.is_a?(String) ? FIELD_REF.match(val) : nil
+      return nil if ref.nil?
+      [key.to_s, ref[1]]
+    end
+  end
+
+  # The request data with each field given only under its original name copied
+  # to its canonical name, which the transform reads.
+  def self.canonical_data(data, fields)
+    return data unless fields && data.is_a?(Hash)
+    out = data
+    fields.each do |orig, canon|
+      next unless orig != canon && data[canon].nil? && !data[orig].nil?
+      out = data.dup if out.equal?(data)
+      out[canon] = data[orig]
+    end
+    out
+  end
+
+  # A field the point neither sends nor routes keeps the name the caller gave.
+  def self.pass_through(ctx, data, body, fields)
+    kind = ctx.point ? ProjectNameStruct.getpath(ctx.point, "body.kind") : nil
+    return body unless fields && data.is_a?(Hash) && body.is_a?(Hash) && !["form", "multipart"].include?(kind)
+    known = point_names(ctx.point) + fields.flatten
+    data.each do |key, val|
+      next if body.key?(key) || known.include?(key) || key.to_s.start_with?("$")
+      body[key] = val
+    end
+    body
+  end
+
+  # Every name, in either spelling, of a point's arguments and its id alias.
+  def self.point_names(point)
+    return [] unless point
+    names = ["params", "header", "cookie", "query"].flat_map do |kind|
+      defs = ProjectNameStruct.getpath(point, "args.#{kind}")
+      defs.is_a?(Array) ? defs.flat_map { |ad| [ProjectNameStruct.getprop(ad, "name"), ProjectNameStruct.getprop(ad, "orig")] } : []
+    end
+    alias_map = ProjectNameStruct.getprop(point, "alias")
+    names += alias_map.flat_map { |k, v| [k, v] } if alias_map.is_a?(Hash)
+    names.select { |n| n.is_a?(String) }
+  end
+
   TransformRequest = ->(ctx) {
     spec = ctx.spec
     point = ctx.point
@@ -40,6 +90,8 @@ module ProjectNameUtilities
     return ProjectNameUtilities.strip_action(data) unless transform
     reqform = ProjectNameStruct.getprop(transform, "req")
     return ProjectNameUtilities.strip_action(data) unless reqform
-    ProjectNameUtilities.strip_action(ProjectNameStruct.transform({ "reqdata" => data }, reqform))
+    fields = ProjectNameUtilities.body_fields(reqform)
+    body = ProjectNameStruct.transform({ "reqdata" => ProjectNameUtilities.canonical_data(data, fields) }, reqform)
+    ProjectNameUtilities.strip_action(ProjectNameUtilities.pass_through(ctx, data, body, fields))
   }
 end

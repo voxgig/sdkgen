@@ -1,6 +1,9 @@
 package utility
 
 import (
+	"regexp"
+	"strings"
+
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
@@ -26,8 +29,10 @@ func transformRequestUtil(ctx *core.Context) any {
 		return stripAction(data)
 	}
 
+	fields := bodyFields(reqform)
+
 	reqdata, terr := vs.Transform(map[string]any{
-		"reqdata": data,
+		"reqdata": canonicalData(data, fields),
 	}, reqform)
 
 	if terr != nil {
@@ -38,7 +43,98 @@ func transformRequestUtil(ctx *core.Context) any {
 		return terr
 	}
 
-	return stripAction(reqdata)
+	return stripAction(passThrough(ctx, data, reqdata, fields))
+}
+
+var fieldRef = regexp.MustCompile("^`reqdata\\.([A-Za-z_][A-Za-z0-9_]*)`$")
+
+// The [original, canonical] name pairs of a request transform that maps each
+// top-level body field to one request data field; nil for any other shape.
+func bodyFields(reqform any) [][2]string {
+	form, ok := reqform.(map[string]any)
+	if !ok || 0 == len(form) {
+		return nil
+	}
+	fields := [][2]string{}
+	for key, val := range form {
+		ref, _ := val.(string)
+		m := fieldRef.FindStringSubmatch(ref)
+		if m == nil {
+			return nil
+		}
+		fields = append(fields, [2]string{key, m[1]})
+	}
+	return fields
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+func canonicalData(data any, fields [][2]string) any {
+	src, ok := data.(map[string]any)
+	if !ok || fields == nil {
+		return data
+	}
+	var out map[string]any
+	for _, f := range fields {
+		if f[0] != f[1] && src[f[1]] == nil && src[f[0]] != nil {
+			if out == nil {
+				out = make(map[string]any, len(src)+len(fields))
+				for k, v := range src {
+					out[k] = v
+				}
+			}
+			out[f[1]] = src[f[0]]
+		}
+	}
+	if out == nil {
+		return data
+	}
+	return out
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+func passThrough(ctx *core.Context, data any, body any, fields [][2]string) any {
+	src, sok := data.(map[string]any)
+	out, bok := body.(map[string]any)
+	kind, _ := vs.GetPath(ctx.Point, []any{"body", "kind"}).(string)
+	if fields == nil || !sok || !bok || "form" == kind || "multipart" == kind {
+		return body
+	}
+	known := pointNames(ctx.Point)
+	for _, f := range fields {
+		known[f[0]] = true
+		known[f[1]] = true
+	}
+	for k, v := range src {
+		if _, has := out[k]; !has && !known[k] && !strings.HasPrefix(k, "$") {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Every name, in either spelling, of a point's arguments and its id alias.
+func pointNames(point any) map[string]bool {
+	names := map[string]bool{}
+	for _, kind := range []string{"params", "header", "cookie", "query"} {
+		al, _ := vs.GetPath(point, []any{"args", kind}).([]any)
+		for _, ad := range al {
+			for _, key := range []string{"name", "orig"} {
+				if n, ok := vs.GetProp(ad, key).(string); ok {
+					names[n] = true
+				}
+			}
+		}
+	}
+	if alias, ok := vs.GetProp(point, "alias").(map[string]any); ok {
+		for k, v := range alias {
+			names[k] = true
+			if n, ok := v.(string); ok {
+				names[n] = true
+			}
+		}
+	}
+	return names
 }
 
 // `$action` selects the point (see makePointUtil); it is never an API field,

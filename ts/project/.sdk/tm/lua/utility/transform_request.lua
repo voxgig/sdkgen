@@ -61,6 +61,95 @@ local function routed_arg_names(ctx)
   return names
 end
 
+-- The {original, canonical} name pairs of a request transform that maps each
+-- top-level body field to one request data field; nil for any other shape.
+local function body_fields(reqform)
+  if not vs.ismap(reqform) or next(reqform) == nil then
+    return nil
+  end
+  local fields = {}
+  for key, val in pairs(reqform) do
+    local canon = type(val) == "string" and val:match("^`reqdata%.([A-Za-z_][A-Za-z0-9_]*)`$") or nil
+    if canon == nil then
+      return nil
+    end
+    fields[#fields + 1] = { key, canon }
+  end
+  return fields
+end
+
+-- The request data with each field given only under its original name copied
+-- to its canonical name, which the transform reads.
+local function canonical(data, fields)
+  if fields == nil or not vs.ismap(data) then
+    return data
+  end
+  local out = data
+  for _, f in ipairs(fields) do
+    local orig, canon = f[1], f[2]
+    if orig ~= canon and data[canon] == nil and data[orig] ~= nil then
+      if out == data then
+        out = {}
+        for k, v in pairs(data) do
+          out[k] = v
+        end
+      end
+      out[canon] = data[orig]
+    end
+  end
+  return out
+end
+
+-- Every name, in either spelling, of a point's arguments and its id alias.
+local function point_names(point)
+  local names = {}
+  if point == nil then
+    return names
+  end
+  for _, kind in ipairs({ "params", "header", "cookie", "query" }) do
+    local defs = vs.getpath(point, "args." .. kind)
+    if type(defs) == "table" then
+      for _, ad in ipairs(defs) do
+        for _, key in ipairs({ "name", "orig" }) do
+          local n = vs.getprop(ad, key)
+          if type(n) == "string" then
+            names[n] = true
+          end
+        end
+      end
+    end
+  end
+  local alias = vs.getprop(point, "alias")
+  if type(alias) == "table" then
+    for k, v in pairs(alias) do
+      names[k] = true
+      if type(v) == "string" then
+        names[v] = true
+      end
+    end
+  end
+  return names
+end
+
+-- A field the point neither sends nor routes keeps the name the caller gave.
+local function pass_through(ctx, data, body, fields)
+  local kind = ctx.point ~= nil and vs.getpath(ctx.point, "body.kind") or nil
+  if fields == nil or not vs.ismap(data) or not vs.ismap(body) or kind == "form" or kind == "multipart" then
+    return body
+  end
+  local known = point_names(ctx.point)
+  for _, f in ipairs(fields) do
+    known[f[1]] = true
+    known[f[2]] = true
+  end
+  for k, v in pairs(data) do
+    if body[k] == nil and not known[k] and not (type(k) == "string" and k:sub(1, 1) == "$") then
+      body[k] = v
+    end
+  end
+  return body
+end
+
 local function transform_request_util(ctx)
   local spec = ctx.spec
   local point = ctx.point
@@ -81,11 +170,13 @@ local function transform_request_util(ctx)
     return strip_action(data)
   end
 
+  local fields = body_fields(reqform)
+
   local reqdata = vs.transform({
-    reqdata = data,
+    reqdata = canonical(data, fields),
   }, reqform)
 
-  return strip_action(reqdata)
+  return strip_action(pass_through(ctx, data, reqdata, fields))
 end
 
 return transform_request_util

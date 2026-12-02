@@ -1221,6 +1221,66 @@
        (remove (partial field-arg? ctx))
        vec))
 
+;; The [original canonical] name pairs of a request transform that maps each
+;; top-level body field to one request data field; nil for any other shape.
+(defn- body-fields [reqform]
+  (when (and (vs/ismap reqform) (pos? (.size ^java.util.Map reqform)))
+    (let [pairs (mapv (fn [item]
+                        (let [k (vs/getprop item 0) v (vs/getprop item 1)
+                              ref (when (string? v) (re-matches #"`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`" v))]
+                          (when ref [(str k) (second ref)])))
+                      (or (vs/items reqform) []))]
+      (when (every? some? pairs) pairs))))
+
+;; The request data with each field given only under its original name copied
+;; to its canonical name, which the transform reads.
+(defn- canonical-data [data fields]
+  (if (or (nil? fields) (not (vs/ismap data)))
+    data
+    (let [src ^java.util.Map data
+          given (filter (fn [[orig canon]]
+                          (and (not= orig canon) (nil? (.get src canon)) (some? (.get src orig))))
+                        fields)]
+      (if (empty? given)
+        data
+        (let [out (vs/jm)]
+          (.putAll ^java.util.Map out src)
+          (doseq [[orig canon] given] (.put ^java.util.Map out canon (.get src orig)))
+          out)))))
+
+;; Every name, in either spelling, of a point's arguments and its id alias.
+(defn- arg-alias-names [point]
+  (let [args (when point (vs/getprop point "args"))
+        alias (when point (vs/getprop point "alias"))]
+    (set (concat
+          (for [kind ["params" "header" "cookie" "query"]
+                :let [defs (when (vs/ismap args) (vs/getprop args kind))]
+                :when (vs/islist defs)
+                ad (vec defs)
+                key ["name" "orig"]
+                :let [n (when (vs/ismap ad) (vs/getprop ad key))]
+                :when (string? n)]
+            n)
+          (when (vs/ismap alias)
+            (mapcat (fn [item]
+                      (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+                        (if (string? v) [k v] [k])))
+                    (or (vs/items alias) [])))))))
+
+;; A field the point neither sends nor routes keeps the name the caller gave.
+(defn- pass-through [point data body fields]
+  (let [rb (when point (vs/getprop point "body"))
+        kind (when (vs/ismap rb) (vs/getprop rb "kind"))]
+    (if (or (nil? fields) (not (vs/ismap data)) (not (vs/ismap body)) (#{"form" "multipart"} kind))
+      body
+      (let [known (into (arg-alias-names point) (mapcat identity fields))]
+        (doseq [item (or (vs/items data) [])]
+          (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+            (when (and (string? k) (not (str/starts-with? k "$")) (not (contains? known k))
+                       (not (.containsKey ^java.util.Map body k)))
+              (.put ^java.util.Map body k v))))
+        body))))
+
 (defn u-transform-request [ctx]
   (let [spec (oget ctx :spec) point (oget ctx :point)
         data (omit-keys (oget ctx :reqdata) (routed-arg-names ctx))]
@@ -1230,7 +1290,10 @@
        (if (nil? transform) data
            (let [reqform (vs/getprop transform "req")]
              (if (nil? reqform) data
-                 (vs/transform (vs/jm "reqdata" data) reqform))))))))
+                 (let [fields (body-fields reqform)]
+                   (pass-through point data
+                                 (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
+                                 fields)))))))))
 
 ;; A list, load or remove routed to a method with a body sends the match
 ;; fields that body declares, never a path parameter, and never a header,
