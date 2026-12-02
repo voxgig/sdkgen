@@ -1185,42 +1185,6 @@
         (.put ^java.util.Map out orig v)))
     out))
 
-(defn- omit-keys [reqdata names]
-  (if (and (vs/ismap reqdata) (some #(.containsKey ^java.util.Map reqdata %) names))
-    (let [body (vs/jm)]
-      (doseq [item (or (vs/items reqdata) [])]
-        (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-          (when-not (some #(= k %) names) (.put ^java.util.Map body k v))))
-      body)
-    reqdata))
-
-;; `$action` selects the point (see u-make-point); it is never an API field,
-;; so the body is a copy without it. The caller's map is left untouched.
-(defn- strip-action [reqdata] (omit-keys reqdata ["$action"]))
-
-(defn- field-arg? [ctx name]
-  (let [point (oget ctx :point)
-        args (when point (vs/getprop point "args"))]
-    (boolean
-     (some (fn [kind]
-             (let [defs (when (vs/ismap args) (vs/getprop args kind))]
-               (when (vs/islist defs)
-                 (some (fn [ad]
-                         (and (vs/ismap ad)
-                              (= name (vs/getprop ad "name"))
-                              (true? (vs/getprop ad "field"))))
-                       (vec defs)))))
-           ["header" "cookie" "query"]))))
-
-;; A header, cookie or query argument travels where u-prepare-headers or
-;; u-prepare-query sends it, so the body is built from the request data
-;; without it, unless the point marks it as a field the body keeps.
-(defn- routed-arg-names [ctx]
-  (->> (concat (call-args ctx "header") (call-args ctx "cookie") (call-args ctx "query"))
-       (map first)
-       (remove (partial field-arg? ctx))
-       vec))
-
 ;; The [original canonical] name pairs of a request transform that maps each
 ;; top-level body field to one request data field; nil for any other shape.
 (defn- body-fields [reqform]
@@ -1280,6 +1244,42 @@
                        (not (.containsKey ^java.util.Map body k)))
               (.put ^java.util.Map body k v))))
         body))))
+
+(defn- omit-keys [reqdata names]
+  (if (and (vs/ismap reqdata) (some #(.containsKey ^java.util.Map reqdata %) names))
+    (let [body (vs/jm)]
+      (doseq [item (or (vs/items reqdata) [])]
+        (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+          (when-not (some #(= k %) names) (.put ^java.util.Map body k v))))
+      body)
+    reqdata))
+
+;; `$action` selects the point (see u-make-point); it is never an API field,
+;; so the body is a copy without it. The caller's map is left untouched.
+(defn- strip-action [reqdata] (omit-keys reqdata ["$action"]))
+
+(defn- field-arg? [ctx name]
+  (let [point (oget ctx :point)
+        args (when point (vs/getprop point "args"))]
+    (boolean
+     (some (fn [kind]
+             (let [defs (when (vs/ismap args) (vs/getprop args kind))]
+               (when (vs/islist defs)
+                 (some (fn [ad]
+                         (and (vs/ismap ad)
+                              (= name (vs/getprop ad "name"))
+                              (true? (vs/getprop ad "field"))))
+                       (vec defs)))))
+           ["header" "cookie" "query"]))))
+
+;; A header, cookie or query argument travels where u-prepare-headers or
+;; u-prepare-query sends it, so the body is built from the request data
+;; without it, unless the point marks it as a field the body keeps.
+(defn- routed-arg-names [ctx]
+  (->> (concat (call-args ctx "header") (call-args ctx "cookie") (call-args ctx "query"))
+       (map first)
+       (remove (partial field-arg? ctx))
+       vec))
 
 (defn u-transform-request [ctx]
   (let [spec (oget ctx :spec) point (oget ctx :point)

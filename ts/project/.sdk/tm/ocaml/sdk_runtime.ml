@@ -1216,39 +1216,6 @@ let prepare_auth_util = Sdk_prepare_auth.prepare_auth_util
 
 (* ----- transforms / result helpers ----- *)
 
-let omit_keys (reqdata : value) (names : string list) : value =
-  match reqdata with
-  | Map _ when List.exists (fun n -> List.mem n (keysof reqdata)) names ->
-    let body = empty_map () in
-    List.iter (fun k -> if not (List.mem k names) then setp body k (getp reqdata k))
-      (keysof reqdata);
-    body
-  | _ -> reqdata
-
-(* `$action` selects the point (see make_point_util); it is never an API
-   field, so the body is a copy without it. The caller's map is left
-   untouched. *)
-let strip_action (reqdata : value) : value = omit_keys reqdata ["$action"]
-
-let field_arg (ctx : ctx) (name : string) : bool =
-  List.exists (fun kind ->
-      match getp (getp ctx.c_point "args") kind with
-      | List r ->
-        List.exists (fun ad ->
-            match getp ad "name", getp ad "field" with
-            | Str n, Bool true -> n = name
-            | _ -> false) !r
-      | _ -> false)
-    ["header"; "cookie"; "query"]
-
-(* A header, cookie or query argument travels where prepare_headers_util or
-   prepare_query_util sends it, so the body is built from the request data
-   without it, unless the point marks it as a field the body keeps. *)
-let routed_arg_names (ctx : ctx) : string list =
-  List.filter (fun name -> not (field_arg ctx name))
-    (List.map (fun (name, _, _) -> name)
-       (call_args ctx "header" @ call_args ctx "cookie" @ call_args ctx "query"))
-
 (* The field a `reqdata.<name>` reference reads, where the name is an
    identifier. *)
 let field_ref (v : value) : string option =
@@ -1326,6 +1293,39 @@ let pass_through (point : value) (data : value) (body : value)
       (keysof data);
     body
   | _ -> body
+
+let omit_keys (reqdata : value) (names : string list) : value =
+  match reqdata with
+  | Map _ when List.exists (fun n -> List.mem n (keysof reqdata)) names ->
+    let body = empty_map () in
+    List.iter (fun k -> if not (List.mem k names) then setp body k (getp reqdata k))
+      (keysof reqdata);
+    body
+  | _ -> reqdata
+
+(* `$action` selects the point (see make_point_util); it is never an API
+   field, so the body is a copy without it. The caller's map is left
+   untouched. *)
+let strip_action (reqdata : value) : value = omit_keys reqdata ["$action"]
+
+let field_arg (ctx : ctx) (name : string) : bool =
+  List.exists (fun kind ->
+      match getp (getp ctx.c_point "args") kind with
+      | List r ->
+        List.exists (fun ad ->
+            match getp ad "name", getp ad "field" with
+            | Str n, Bool true -> n = name
+            | _ -> false) !r
+      | _ -> false)
+    ["header"; "cookie"; "query"]
+
+(* A header, cookie or query argument travels where prepare_headers_util or
+   prepare_query_util sends it, so the body is built from the request data
+   without it, unless the point marks it as a field the body keeps. *)
+let routed_arg_names (ctx : ctx) : string list =
+  List.filter (fun name -> not (field_arg ctx name))
+    (List.map (fun (name, _, _) -> name)
+       (call_args ctx "header" @ call_args ctx "cookie" @ call_args ctx "query"))
 
 let transform_request_util (ctx : ctx) : value =
   (match ctx.c_spec with Some s -> s.sp_step <- "reqform" | None -> ());

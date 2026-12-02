@@ -128,7 +128,7 @@ tm/c/utility/struct/voxgig_struct.h 8872cf4b4c7f
 tm/c/utility/tls/none.c 154c716055d5
 tm/c/utility/tls/openssl.c b9ad3e5216e3
 tm/c/utility/tls/tls.h eebb712d8200
-tm/c/utility/transform_request.c 54340294b211
+tm/c/utility/transform_request.c ee21bc2b0138
 tm/c/utility/transform_response.c 51ac106169eb
 
 ## target clojure
@@ -239,7 +239,7 @@ tm/clojure/src/sdk/codec/form.clj 174beede2b52
 tm/clojure/src/sdk/codec/handle.clj 7255831c6257
 tm/clojure/src/sdk/codec/multipart.clj ab08d5bdac04
 tm/clojure/src/sdk/codec/raw.clj e1d8703355f9
-tm/clojure/src/sdk/core.clj b1c717b295d9
+tm/clojure/src/sdk/core.clj c60666390910
 tm/clojure/src/sdk/features.clj 76b28cea8cd9
 tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/codec_test.clj b80495099dc2
@@ -337,7 +337,7 @@ tm/cpp/utility/codec/handle.hpp 14a412cac9af
 tm/cpp/utility/codec/multipart.hpp 370720849e0d
 tm/cpp/utility/codec/raw.hpp fd9cf9ce47d5
 tm/cpp/utility/cookie.hpp d2b5fb5f0264
-tm/cpp/utility/pipeline.hpp efcd6e986fe0
+tm/cpp/utility/pipeline.hpp 56bed8276808
 tm/cpp/utility/voxgigstruct/value.hpp d1f19bd9bfe3
 tm/cpp/utility/voxgigstruct/value_io.hpp fd1065825e10
 tm/cpp/utility/voxgigstruct/voxgig_struct.hpp ffb4c3d45044
@@ -454,7 +454,7 @@ tm/csharp/utility/Register.cs 54cab115ac53
 tm/csharp/utility/ResultBasic.cs d1a00426fafd
 tm/csharp/utility/ResultBody.cs 0117b95476b8
 tm/csharp/utility/ResultHeaders.cs e593a27709b5
-tm/csharp/utility/TransformRequest.cs ef1aec6981ed
+tm/csharp/utility/TransformRequest.cs 76d8eb33b64b
 tm/csharp/utility/TransformResponse.cs 01583a33873e
 tm/csharp/utility/codec/FormCodec.cs a5d90b5d5acf
 tm/csharp/utility/codec/HandleCodec.cs 042dfa4da8b9
@@ -521,7 +521,7 @@ tm/elixir/lib/projectname/feature.ex 866a7573449c
 tm/elixir/lib/projectname/feature/test.ex 70d11f510f77
 tm/elixir/lib/projectname/helpers.ex 6db3a3933bc8
 tm/elixir/lib/projectname/json.ex d69502568def
-tm/elixir/lib/projectname/utility.ex a04ef162a4c9
+tm/elixir/lib/projectname/utility.ex 6a08e01da4a1
 tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
@@ -657,7 +657,7 @@ tm/go/utility/result_basic.go 6621fff8681d
 tm/go/utility/result_body.go 3f4b444fd4d0
 tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 032d20b616e4
-tm/go/utility/transform_request.go 57bd64677f80
+tm/go/utility/transform_request.go 37f3ef3583c7
 tm/go/utility/transform_response.go 3c0e1101ed39
 
 ## target go-cli
@@ -805,7 +805,7 @@ tm/java/utility/ResultBasic.java ef96b4823075
 tm/java/utility/ResultBody.java 232033632087
 tm/java/utility/ResultHeaders.java 9fab31e3503b
 tm/java/utility/Sources.java baf661496017
-tm/java/utility/TransformRequest.java eb4e1242448f
+tm/java/utility/TransformRequest.java 18ba655dc0dd
 tm/java/utility/TransformResponse.java 57d3cd8e82e1
 tm/java/utility/codec/FormCodec.java 550f5be49595
 tm/java/utility/codec/HandleCodec.java f3600a722294
@@ -912,7 +912,7 @@ tm/js/src/utility/ResultBasicUtility.js 5cbbeb7567d8
 tm/js/src/utility/ResultBodyUtility.js 9ee3a4b04f25
 tm/js/src/utility/ResultHeadersUtility.js 152bcfc7ac7b
 tm/js/src/utility/StructUtility.js 3081b53c8ee1
-tm/js/src/utility/TransformRequestUtility.js 2f8242b5493f
+tm/js/src/utility/TransformRequestUtility.js 8f13a2686576
 tm/js/src/utility/TransformResponseUtility.js 36fb184e55c9
 tm/js/src/utility/Utility.js b797323b667d
 tm/js/src/utility/codec/FormCodec.js b0e7cb9de5d4
@@ -1041,7 +1041,7 @@ tm/kotlin/utility/MakeSpecUrl.kt 2a301f0f6e65
 tm/kotlin/utility/Media.kt 6c1b8d546aa7
 tm/kotlin/utility/Prepare.kt 979d1c0553d2
 tm/kotlin/utility/Register.kt 3aa3c21e87b2
-tm/kotlin/utility/ResultTransform.kt ff55fd2a95f2
+tm/kotlin/utility/ResultTransform.kt 590a8c5c86de
 tm/kotlin/utility/Sources.kt ba0b878183b4
 tm/kotlin/utility/codec/FormCodec.kt 3240dacad97a
 tm/kotlin/utility/codec/HandleCodec.kt 2941438b0b80
@@ -1161,7 +1161,7 @@ tm/lua/utility/result_headers.lua 33df8d29e12f
 tm/lua/utility/struct/regex.lua cc76950b3fc2
 tm/lua/utility/struct/struct.lua 56a165a536ac
 tm/lua/utility/tls.lua 2be3325bfd97
-tm/lua/utility/transform_request.lua 83de7b64e4f1
+tm/lua/utility/transform_request.lua 4834159eb96b
 tm/lua/utility/transform_response.lua 37d0bb1f1d1f
 tm/lua/utility/unreadable_body.lua c34f8477838b
 
@@ -1210,7 +1210,7 @@ tm/ocaml/sdk_binary.ml 8024dfb2a810
 tm/ocaml/sdk_features.ml aee773023b58
 tm/ocaml/sdk_helpers.ml 9a28648e86eb
 tm/ocaml/sdk_json.ml 7514a4177ebb
-tm/ocaml/sdk_runtime.ml 359a28a776bd
+tm/ocaml/sdk_runtime.ml bfae5965bd5b
 tm/ocaml/sdk_types.ml 84e6deab8b3d
 tm/ocaml/src/feature/README.md 40b41cba5c47
 tm/ocaml/src/feature/base/.gitkeep e3b0c44298fc
@@ -1341,7 +1341,7 @@ tm/perl/utility/register.pm d195619d2038
 tm/perl/utility/result_basic.pm 6dcc7e8f1dd2
 tm/perl/utility/result_body.pm 91c3d32f9f48
 tm/perl/utility/result_headers.pm 79b7d0f73ff3
-tm/perl/utility/transform_request.pm 07892f852313
+tm/perl/utility/transform_request.pm d4fbb55a452c
 tm/perl/utility/transform_response.pm 842c083a6204
 
 ## target php
@@ -1447,7 +1447,7 @@ tm/php/utility/Register.php a6482c27650b
 tm/php/utility/ResultBasic.php d87abb6e80d7
 tm/php/utility/ResultBody.php 4d9f68ea04a2
 tm/php/utility/ResultHeaders.php 378a2c5bfdd9
-tm/php/utility/TransformRequest.php 6532e5142cc8
+tm/php/utility/TransformRequest.php 801a9e18385e
 tm/php/utility/TransformResponse.php 5a4119171b02
 tm/php/utility/codec/FormCodec.php 67ce8dec8e50
 tm/php/utility/codec/HandleCodec.php 81f1d8ee83fa
@@ -1552,7 +1552,7 @@ tm/py/pkg/utility/requests_fetch.py 21f6961027ad
 tm/py/pkg/utility/result_basic.py 1c73ca93f75e
 tm/py/pkg/utility/result_body.py 6674d5d60d49
 tm/py/pkg/utility/result_headers.py 682e8c1eb0b7
-tm/py/pkg/utility/transform_request.py e49b3d02e6cd
+tm/py/pkg/utility/transform_request.py 2b993572d51f
 tm/py/pkg/utility/transform_response.py b695fb4ac29d
 tm/py/pkg/utility/voxgig_struct/__init__.py 1608e9ae60d8
 tm/py/pkg/utility/voxgig_struct/voxgig_struct.py 561ee34f8256
@@ -1709,7 +1709,7 @@ tm/rb/utility/result_basic.rb 90d9f4bfb77a
 tm/rb/utility/result_body.rb 84073ad6027d
 tm/rb/utility/result_headers.rb ee4460e396f5
 tm/rb/utility/struct/voxgig_struct.rb 80bad3697c21
-tm/rb/utility/transform_request.rb f83cd9dcbecd
+tm/rb/utility/transform_request.rb 42cd97e3ddaa
 tm/rb/utility/transform_response.rb 8cd49dd6751b
 
 ## target rust
@@ -1828,7 +1828,7 @@ tm/rust/utility/prepare_query.rs aa6ded8b9ab8
 tm/rust/utility/result_basic.rs 0e0124bdde99
 tm/rust/utility/result_body.rs 263d2045f5e1
 tm/rust/utility/result_headers.rs 58e9bdefa347
-tm/rust/utility/transform_request.rs d20d4efbaedb
+tm/rust/utility/transform_request.rs b295b8680170
 tm/rust/utility/transform_response.rs 236bdb7a35a5
 tm/rust/utility/voxgigstruct/consts.rs 42fc7ad7e013
 tm/rust/utility/voxgigstruct/major.rs d0d07fcdd04f
@@ -2003,7 +2003,7 @@ tm/scala/utility/Prepare.scala fc197b6f447e
 tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala 0b36e35d8ecb
 tm/scala/utility/StructUtility.scala 2dc27377f838
-tm/scala/utility/Transform.scala 0ccb3018997b
+tm/scala/utility/Transform.scala db3a0d21ae51
 tm/scala/utility/codec/FormCodec.scala 62333722d393
 tm/scala/utility/codec/HandleCodec.scala b76274eaf9bb
 tm/scala/utility/codec/MultipartCodec.scala 991575282c4f
@@ -2099,7 +2099,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Media.swift de24fe808465
 tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift 55f873b40b95
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift a6d8153c79ff
-tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift da9746d551ce
+tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift 7a269e0b0e09
 tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift bbd253ff00a7
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift 71a6b77d2102
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift 3465acb0c924
@@ -2225,7 +2225,7 @@ tm/ts/src/utility/ResultBasicUtility.ts 76208bbfaf7d
 tm/ts/src/utility/ResultBodyUtility.ts a0567e2af8ee
 tm/ts/src/utility/ResultHeadersUtility.ts 974461285293
 tm/ts/src/utility/StructUtility.ts 4332a84a32b4
-tm/ts/src/utility/TransformRequestUtility.ts 121f2308888e
+tm/ts/src/utility/TransformRequestUtility.ts 73d0616e0db7
 tm/ts/src/utility/TransformResponseUtility.ts 41fb5e4d265a
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
 tm/ts/src/utility/codec/FormCodec.ts 4ba40bf0463d
@@ -2317,7 +2317,7 @@ tm/zig/core/response.zig bc91112131b7
 tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 25a014ab27fa
 tm/zig/core/types.zig 06a853449e9c
-tm/zig/core/utility.zig 28aa09ff8564
+tm/zig/core/utility.zig 83bbf3c87182
 tm/zig/feature/audit.zig 67bd155b17d2
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/cache.zig 104a4d60495a

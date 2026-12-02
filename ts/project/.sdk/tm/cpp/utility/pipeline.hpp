@@ -2093,49 +2093,6 @@ inline std::string preparePath(CtxPtr ctx) {
 
 // ---- transformRequest -------------------------------------------------
 
-inline Value omitKeys(const Value& reqdata, const std::vector<std::string>& names) {
-  bool has = false;
-  for (const auto& name : names) has = has || map_contains(reqdata, name);
-  if (!has) return reqdata;
-  Value body = vmap();
-  for (const auto& item : Struct::items(reqdata)) {
-    std::string key = as_str(pair_key(item));
-    if (std::find(names.begin(), names.end(), key) == names.end()) map_put(body, key, pair_val(item));
-  }
-  return body;
-}
-
-// `$action` selects the point (see makePoint); it is never an API field, so
-// the body is a copy without it. The caller's map is left untouched.
-inline Value stripAction(const Value& reqdata) { return omitKeys(reqdata, {"$action"}); }
-
-inline bool fieldArg(CtxPtr ctx, const std::string& name) {
-  if (!ctx->point.is_map()) return false;
-  for (const char* kind : {"header", "cookie", "query"}) {
-    Value defs = getp(getp(ctx->point, "args"), kind);
-    if (!defs.is_list()) continue;
-    for (const auto& ad : *defs.as_list()) {
-      Value n = getp(ad, "name");
-      Value f = getp(ad, "field");
-      if (n.is_string() && n.as_string() == name && f.is_bool() && f.as_bool()) return true;
-    }
-  }
-  return false;
-}
-
-// A header, cookie or query argument travels where prepareHeaders or
-// prepareQuery sends it, so the body is built from the request data without
-// it, unless the point marks it as a field the body keeps.
-inline std::vector<std::string> routedArgNames(CtxPtr ctx) {
-  std::vector<std::string> names;
-  for (const char* kind : {"header", "cookie", "query"}) {
-    for (const auto& arg : callArgs(ctx, kind)) {
-      if (!fieldArg(ctx, arg.name)) names.push_back(arg.name);
-    }
-  }
-  return names;
-}
-
 // The field a `reqdata.<name>` reference reads, where the name is an
 // identifier; empty otherwise.
 inline std::string fieldRef(const Value& val) {
@@ -2230,6 +2187,49 @@ inline Value passThrough(CtxPtr ctx, const Value& data, const Value& body, const
     map_put(body, key, kv.second);
   }
   return body;
+}
+
+inline Value omitKeys(const Value& reqdata, const std::vector<std::string>& names) {
+  bool has = false;
+  for (const auto& name : names) has = has || map_contains(reqdata, name);
+  if (!has) return reqdata;
+  Value body = vmap();
+  for (const auto& item : Struct::items(reqdata)) {
+    std::string key = as_str(pair_key(item));
+    if (std::find(names.begin(), names.end(), key) == names.end()) map_put(body, key, pair_val(item));
+  }
+  return body;
+}
+
+// `$action` selects the point (see makePoint); it is never an API field, so
+// the body is a copy without it. The caller's map is left untouched.
+inline Value stripAction(const Value& reqdata) { return omitKeys(reqdata, {"$action"}); }
+
+inline bool fieldArg(CtxPtr ctx, const std::string& name) {
+  if (!ctx->point.is_map()) return false;
+  for (const char* kind : {"header", "cookie", "query"}) {
+    Value defs = getp(getp(ctx->point, "args"), kind);
+    if (!defs.is_list()) continue;
+    for (const auto& ad : *defs.as_list()) {
+      Value n = getp(ad, "name");
+      Value f = getp(ad, "field");
+      if (n.is_string() && n.as_string() == name && f.is_bool() && f.as_bool()) return true;
+    }
+  }
+  return false;
+}
+
+// A header, cookie or query argument travels where prepareHeaders or
+// prepareQuery sends it, so the body is built from the request data without
+// it, unless the point marks it as a field the body keeps.
+inline std::vector<std::string> routedArgNames(CtxPtr ctx) {
+  std::vector<std::string> names;
+  for (const char* kind : {"header", "cookie", "query"}) {
+    for (const auto& arg : callArgs(ctx, kind)) {
+      if (!fieldArg(ctx, arg.name)) names.push_back(arg.name);
+    }
+  }
+  return names;
 }
 
 inline Value transformRequest(CtxPtr ctx) {

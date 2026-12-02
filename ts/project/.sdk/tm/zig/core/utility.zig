@@ -2567,6 +2567,19 @@ pub fn transform_request_util(ctx: *Context) Value {
     return strip_action(pass_through(point, reqdata, tres.out, fields));
 }
 
+fn field_arg(ctx: *Context, name: []const u8) bool {
+    for ([_][]const u8{ "header", "cookie", "query" }) |kind| {
+        const defs: Value = h.getpath(&.{ "args", kind }, ctx.point);
+        if (defs != .array) continue;
+        for (defs.array.data.items) |ad| {
+            const n = h.getp(ad, "name");
+            const f = h.getp(ad, "field");
+            if (n == .string and std.mem.eql(u8, n.string, name) and f == .bool and f.bool) return true;
+        }
+    }
+    return false;
+}
+
 const BodyField = struct { orig: []const u8, canon: []const u8 };
 
 // The field a `reqdata.<name>` reference reads, where the name is an identifier.
@@ -2661,19 +2674,6 @@ fn pass_through(point: Value, data: Value, body: Value, fields: ?[]const BodyFie
         if (body.object.get(key) == null) h.setp(body, key, kv.value_ptr.*);
     }
     return body;
-}
-
-fn field_arg(ctx: *Context, name: []const u8) bool {
-    for ([_][]const u8{ "header", "cookie", "query" }) |kind| {
-        const defs: Value = h.getpath(&.{ "args", kind }, ctx.point);
-        if (defs != .array) continue;
-        for (defs.array.data.items) |ad| {
-            const n = h.getp(ad, "name");
-            const f = h.getp(ad, "field");
-            if (n == .string and std.mem.eql(u8, n.string, name) and f == .bool and f.bool) return true;
-        }
-    }
-    return false;
 }
 
 pub fn transform_response_util(ctx: *Context) Value {
