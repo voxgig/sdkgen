@@ -283,11 +283,20 @@ D21. A value whose shape the model fixes gets a named type, and only the
 caller's own data stays untyped. The parameter record is the first case:
 `ParamDef`, one entry of a point's `args.params`, with `name`, `orig`,
 `type`, `kind`, `reqd` and `example`. `Point`, `Spec` and the operation
-record follow the same rule. In the static targets these records travel
-as the generic `Value` today, which types them no more than `any` does;
-where the language makes a record type cheap, they get one there too.
+record follow the same rule.
 
-D22. The `param` utility takes the record only. Today it also accepts a
+By the maintainer's ruling, every target represents `ParamDef` in the form
+its language has for a record: an interface in ts, a JSDoc typedef in js,
+a struct or class in the static targets, a typed dict or dataclass in py,
+and a documented, checked table shape where the language has no record
+type. In the static targets these records travel as the generic `Value`
+today, which types them no more than `any` does. Their point config is
+loaded as a `Value` tree, so each gains one conversion from that tree to
+the record, at the point where `args.params` is read; where that happens
+is decided per target before its change starts.
+
+D22. The `param` utility takes a `ParamDef` and nothing else, in every
+target. Today it also accepts a
 bare name, which it tells apart at run time, and the only callers of that
 form are each target's `test` feature (`param(ctx, 'id')` and the record
 match). Those calls move to `paramValue(ctx, point, key)`, the name
@@ -297,6 +306,11 @@ alias for the name into `spec.alias` before it looks the value up, and
 `paramValue` does not, so the mock may rely on that write. `param` is a
 member of the utility registry, so the narrower contract is named in the
 release notes.
+
+The tests move with it: each target's `test` feature, which ships in the
+SDK, and every generated or template test that calls `param` with a
+name. A guard in `ts/test` scans each target's templates for a call of
+`param` with a string literal, so the form cannot return.
 
 ## 6. Order and releases
 
