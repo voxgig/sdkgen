@@ -68,6 +68,11 @@ const fetcherUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'FetcherUtility.t
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
 
+const transformRequest: any = sandboxLoad(Path.join(UTILITY_DIR, 'TransformRequestUtility.ts'), {
+  '../types': {},
+  './ParamUtility': sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} }),
+})
+
 
 // The real BaseFeature template, loaded once and shared as the superclass.
 let _BaseFeature: any = null
@@ -93,6 +98,7 @@ function loadFeatureModule(name: string): any {
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
     '../../utility/FetcherUtility': fetcherUtility,
+    '../../utility/TransformRequestUtility': transformRequest,
 
     // The GENERATED schema module, which exists only inside a real SDK: the
     // validate feature reads its per-entity specs from it. Stubbed EMPTY so
@@ -250,6 +256,7 @@ function makeClient(spec: {
       meta: {},
       op: over.op,
       entity: over.entity,
+      point: over.point,
 
       data: over.data || {},
       reqdata: over.reqdata || {},
@@ -348,6 +355,7 @@ function makeClient(spec: {
     match?: any
     reqdata?: any
     reqmatch?: any
+    point?: any
   }): Promise<any> {
     const entity = o.entity || 'widget'
     const opname = o.op || 'load'
@@ -361,6 +369,7 @@ function makeClient(spec: {
       match: o.match,
       reqdata: o.reqdata,
       reqmatch: o.reqmatch,
+      point: o.point,
     })
 
     await featureHook(ctx, 'PostConstructEntity')

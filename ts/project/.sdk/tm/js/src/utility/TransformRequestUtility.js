@@ -92,6 +92,26 @@ function canonical(data, fields) {
 }
 
 
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+function canonicalRequest(point, data) {
+  const fields = bodyFields(point?.transform?.req)
+  if (null == fields || !isPlainMap(data)) {
+    return data
+  }
+
+  const out = copy(canonical(data, fields))
+  const canons = new Set(fields.map(([, canon]) => canon))
+  for (const [orig] of fields) {
+    if (!canons.has(orig)) {
+      delete out[orig]
+    }
+  }
+
+  return out
+}
+
+
 // A field the point neither sends nor routes keeps the name the caller gave.
 function passThrough(ctx, data, body, fields) {
   const kind = ctx.point?.body?.kind
@@ -192,5 +212,6 @@ function omit(reqdata, names) {
 }
 
 module.exports = {
-  transformRequest
+  transformRequest,
+  canonicalRequest,
 }

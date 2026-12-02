@@ -31,9 +31,17 @@ function loadTs(rel: string): any {
 }
 
 
+const TSMOD = loadTs('ts/src/utility/TransformRequestUtility.ts')
+const JSMOD = require(Path.join(TM, 'js', 'src', 'utility', 'TransformRequestUtility.js'))
+
 const IMPL: [string, any][] = [
-  ['ts', loadTs('ts/src/utility/TransformRequestUtility.ts').transformRequest],
-  ['js', require(Path.join(TM, 'js', 'src', 'utility', 'TransformRequestUtility.js')).transformRequest],
+  ['ts', TSMOD.transformRequest],
+  ['js', JSMOD.transformRequest],
+]
+
+const CANON: [string, any][] = [
+  ['ts', TSMOD.canonicalRequest],
+  ['js', JSMOD.canonicalRequest],
 ]
 
 
@@ -195,6 +203,37 @@ describe('bodyfields: a body field is read under its canonical or its original n
     test(lang + ': nested fields are not renamed', () => {
       deepStrictEqual(bodyOf(transformRequest, { cardSettings: { fraud_check: true } }),
         { cardSettings: { fraud_check: true } })
+    })
+  }
+})
+
+
+// The validate feature checks a body by the same reading, so a payload is
+// valid or not whichever spelling the caller chose.
+describe('bodyfields: the data validate checks is read by the same rule', () => {
+
+  for (const [lang, canonicalRequest] of CANON) {
+
+    test(lang + ': an original name is read as the canonical one, on a copy', () => {
+      const data = { label: 'L', cardSettings: SETTINGS, extra: 1 }
+      const before = JSON.stringify(data)
+      deepStrictEqual(canonicalRequest(cardPoint(), data),
+        { label: 'L', card_setting: SETTINGS, extra: 1 })
+      strictEqual(JSON.stringify(data), before, 'the data was mutated')
+    })
+
+    test(lang + ': with both spellings the canonical one is kept', () => {
+      deepStrictEqual(canonicalRequest(cardPoint(),
+        { card_setting: 'canonical', cardSettings: 'original', allowedPaymentMethods: null }),
+        { card_setting: 'canonical' })
+    })
+
+    test(lang + ': a transform of another shape leaves the data as given', () => {
+      const data = { cardSettings: 1 }
+      for (const req of [() => ({}), { card: '`reqdata`' }, '`reqdata`']) {
+        strictEqual(canonicalRequest(cardPoint(req), data), data)
+      }
+      strictEqual(canonicalRequest(undefined, data), data)
     })
   }
 })

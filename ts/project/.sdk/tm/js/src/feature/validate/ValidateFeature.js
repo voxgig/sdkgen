@@ -1,6 +1,8 @@
 
 const { ENTITYSPEC } = require('../../Schema')
 
+const { canonicalRequest } = require('../../utility/TransformRequestUtility')
+
 const { BaseFeature } = require('../base/BaseFeature')
 
 
@@ -197,7 +199,7 @@ class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     delete out.$body
 
-    return out
+    return body ? canonicalRequest(ctx.point, out) : out
   }
 
 
