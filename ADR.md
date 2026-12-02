@@ -28,6 +28,7 @@ becomes Accepted when the enforcement it names exists.
 | [ADR-004](#adr-004--generated-text-states-only-what-the-model-declares) | Generated text states only what the model declares | Accepted |
 | [ADR-005](#adr-005--every-sdk-target-carries-test-mode-and-its-entities) | Every SDK target carries test mode and its entities | Accepted |
 | [ADR-006](#adr-006--file-bytes-are-neither-data-nor-diagnostics-and-a-string-is-never-a-path) | File bytes are neither data nor diagnostics, and a string is never a path | Proposed |
+| [ADR-007](#adr-007--the-ts-target-is-the-archetype-of-every-targets-code-structure) | The ts target is the archetype of every target's code structure | Proposed |
 
 ---
 
@@ -512,3 +513,95 @@ What does not exist yet:
   `fs` plugin, and a corpus case that sends a path-shaped string in a
   binary field and receives it back as bytes. Work item
   `p2-plugins-stream-fs`.
+
+---
+
+## ADR-007 — The ts target is the archetype of every target's code structure
+
+**Status:** Proposed
+
+### Context
+
+Every target implements the same SDK: the same operation pipeline, the same
+utilities, the same features. The parity rule has always covered what the
+targets DO. It never covered how their source is laid out, and so the layouts
+drifted. The ts target keeps one utility per file, 43 of them. Twelve targets
+hold about forty, kotlin, swift and scala about twenty, and cpp nine: its
+pipeline is one header of some 2,500 lines. Names drifted with the files. Inside
+`makeOptions`, cpp calls `cleanAddCfg` where ts calls `cleanAdd`, for the
+same function.
+
+An integrator who read the cpp and js SDKs side by side reported it as a
+defect, and it is one. A person who knows one target cannot find their way in
+another. A fix made in ts has to be located again in each port before it can
+be made there, which is where "fixed in one language" comes from. And a
+project that customises a utility in one target has no guide to the same
+utility in the next.
+
+The same report proposed closing the gap from the other side: give the
+dynamic targets the generic `Value` container the static ones need. That
+would have made every target resemble the one furthest from the reference,
+and it showed that "be alike" needs a stated direction.
+
+### Decision
+
+**The ts target is the archetype. The template source of every other target
+stays as close to it as the target language allows, in three respects:**
+
+- **Files and folders.** The same directories, and one file where ts has one
+  file, named for the same thing.
+- **Logic flow.** The same functions with the same names, doing the same
+  steps in the same order.
+- **Data structures.** The same records with the same fields: the context,
+  the spec, the point, the result, a parameter definition.
+
+**The limit is the target language, and only that.** Where a ts construct is
+impossible in a language, or would be unnatural in it, the target follows its
+language. Casing is the language's own: `make_options.py`, not
+`MakeOptionsUtility.py`. A language whose module system makes one file per
+function a fight keeps one module, with the reference names inside it. A
+language with no dynamic value carries data in the container it has. A
+language with records gets a real record where ts has an interface.
+
+A departure from the archetype is therefore a statement about the language,
+and it is written down as one, beside the code or in the test that lists it.
+A difference nobody can give a language reason for is drift, and is corrected
+toward ts.
+
+The direction does not reverse. When a port has the better structure, ts is
+changed first and the ports follow it.
+
+### Consequences we accept
+
+- Bringing the targets into line is a large change with no change in
+  behaviour: the utility layer of eight targets is split and renamed.
+- A project that includes or replaces a utility by its old file or name in an
+  affected target must update. An umbrella file keeps the old include working
+  where the language has one.
+- A target is sometimes less idiomatic than a port written for that language
+  alone would be. The decision takes a reader's ability to move between
+  targets over each target's local elegance, up to the point where the
+  language objects.
+- ts becomes harder to restructure, since every port follows it.
+
+### Enforcement
+
+What exists:
+
+- `ts/test/parity.test.ts` states each target's coverage tier, and the shared
+  corpus holds the targets to the same behaviour. Neither looks at structure.
+
+What does not exist yet, and is why this entry is Proposed:
+
+- **The utility list as data.** One list of the reference utilities, taken
+  from the ts tree, and a test that checks every target's tree against it
+  under that target's casing rule. A target not yet aligned is on a pending
+  list in the same test, with the language reason for any permanent
+  departure, and an entry that stops applying fails.
+- **The named records.** A named type for the parameter definition, the
+  point, the spec and the operation record in every target, in the form its
+  language has for a record.
+
+Both are work packages of `docs/design/payconex-review-plan.md` (WP3 and
+WP6). The entry becomes Accepted when the list covers every bundled target
+with no pending entry that lacks a reason.
