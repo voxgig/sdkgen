@@ -26,7 +26,7 @@ class LogFeature extends BaseFeature {
       let logger = this._options.logger
 
       if (null == logger) {
-        logger = makeLogger(this._options.level || 'info')
+        logger = consoleLogger(this._options.level || 'info')
       }
 
       this._logger = logger
@@ -93,36 +93,7 @@ class LogFeature extends BaseFeature {
 }
 
 
-// pino and pino-pretty are optional peers, so an SDK installed alone has
-// neither: they are looked for only once logging is on.
-function makeLogger(level) {
-  const pino = optionalModule('pino')
-  if (null == pino) {
-    return consoleLogger(level)
-  }
-
-  const pretty = optionalModule('pino-pretty')
-  return null == pretty ? pino({ name: 'log', level }) :
-    pino({ name: 'log', level }, pretty({ sync: true, ignore: 'ctx' }))
-}
-
-
-// Only the module itself being absent means "not installed"; a module that
-// is present and fails to load is an error to see.
-function optionalModule(name) {
-  try {
-    return require(name)
-  }
-  catch (err) {
-    if ('MODULE_NOT_FOUND' === err.code && String(err.message).includes("'" + name + "'")) {
-      return null
-    }
-    throw err
-  }
-}
-
-
-// pino's line shape and level numbers, written to stdout as pino does.
+// One JSON line per record on stdout, with the conventional level numbers.
 function consoleLogger(level) {
   const floor = LEVELS[level]
   if (null == floor && 'silent' !== level) {

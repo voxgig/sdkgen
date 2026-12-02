@@ -28,20 +28,12 @@ main: kit: feature: log: {
     PreResponse: active: true
     PreResult: active: true
   }
-
-
-  deps: js: {
-    'pino': { active: true, version: '>=10', kind: peer, optional: true }
-    'pino-pretty': { active: true, version: '>=13', kind: peer, optional: true }
-  }
-
-  deps: ts: .js
 }
 
 
 main: kit: feature: log: config: optspec: {
   # 'info' unless set
   level: '`$STRING`'
-  # a logger to use instead of pino or the built-in console logger
+  # a logger to use instead of the built-in one; it is called as logger.info(record)
   logger: '`$ANY`'
 }

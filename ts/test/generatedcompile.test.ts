@@ -89,15 +89,14 @@ function linkDeps(sdkroot: string) {
   const nm = Path.join(sdkroot, 'node_modules')
 
   // Symlink sdkgen's whole node_modules: the generated package resolves
-  // `@voxgig/struct` and friends, and the `log` feature's optional
-  // pino/pino-pretty, which sdkgen carries as devDependencies.
+  // `@voxgig/struct` and friends.
   const from = Path.join(PKG, 'node_modules')
   if (Fs.existsSync(from) && !Fs.existsSync(nm)) {
     Fs.symlinkSync(from, nm, 'dir')
     return
   }
 
-  for (const dep of ['@voxgig', '@types', 'dotenv', 'pino', 'pino-pretty']) {
+  for (const dep of ['@voxgig', '@types', 'dotenv']) {
     const from = Path.join(PKG, 'node_modules', dep)
     if (!Fs.existsSync(from)) continue
     const to = Path.join(nm, dep)
@@ -14648,21 +14647,18 @@ async function main() {
   const lines = []
   const write = console.log
   console.log = (...args) => lines.push(args.join(' '))
-  let sdk
   try {
-    sdk = new SDK(opts)
+    const sdk = new SDK(opts)
     await sdk.Planet().load({ id: 'p1' })
   }
   finally {
     console.log = write
   }
 
-  const used = sdk._features.find((f) => 'log' === f.name)._logger
   write('PROBE ' + JSON.stringify({
     lines,
     caller: caller.length,
     leaked: lines.some((l) => l.includes(CANARY)) || JSON.stringify(caller).includes(CANARY),
-    pino: 'function' === typeof used.child && 30 === used.levels?.values?.info,
   }))
 }
 
@@ -14702,19 +14698,21 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
   })
 
   for (const target of ALONE_TARGETS) {
-    test(target + ': with no pino installed', async (t) => {
+    test(target + ': with no logging package installed', async (t) => {
       if (null == toolchain('npm')) return t.skip('no npm here')
 
       const project = Path.join(tmp, target)
       const sdkroot = Path.join(project, target)
-      await generateTo(target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+      const generated = await generateTo(target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+      for (const [file, text] of Object.entries(generated)) {
+        ok(!/pino/i.test(text), target + ': ' + file + ' names pino')
+      }
       const corpus = projectCorpus() ?? PROJECT_CORPUS
       materialise(projectTestFiles(
         makeModel([target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
 
       const pkg = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8'))
-      deepStrictEqual(pkg.peerDependenciesMeta,
-        { 'pino': { optional: true }, 'pino-pretty': { optional: true } })
+      strictEqual(pkg.peerDependenciesMeta, undefined)
       deepStrictEqual(pkg.dependencies, {})
 
       if ('ts' === target) {
@@ -14722,9 +14720,8 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
         linkModule(nm, 'typescript')
         linkModule(nm, '@types/node')
         const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
-        ok(built.ok, 'ts: the SDK did not build without pino:\n' + tail(built.out))
+        ok(built.ok, 'ts: the SDK did not build alone:\n' + tail(built.out))
       }
-      throws(() => require.resolve('pino', { paths: [sdkroot] }))
 
       await t.test('its own npm test passes', (st) => {
         if (null == corpus) {
@@ -14732,7 +14729,7 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
             'create-sdkgen .sdk/test/test.json, or check create-sdkgen out beside this repository')
         }
         const suite = npmRun(['test', '--ignore-scripts'], sdkroot, nestedTestEnv())
-        ok(suite.ok, target + ': the suite failed without pino:\n' + suiteFailure(suite.out))
+        ok(suite.ok, target + ': the suite failed alone:\n' + suiteFailure(suite.out))
         ok(/^# pass [1-9]\d*$/m.test(suite.out) && /^# fail 0$/m.test(suite.out),
           target + ': the suite ran no test:\n' + tail(suite.out))
       })
@@ -14766,7 +14763,6 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
       ok(builtin.lines.some((l: string) => l.includes('"hook":"PreRequest"')),
         target + ': no request was logged:\n' + builtin.out)
       strictEqual(builtin.leaked, false, target + ': a log line carried the credential')
-      strictEqual(builtin.pino, false)
 
       const cleanoff = aloneProbe(inst, pkg.name, 'cleanoff')
       strictEqual(cleanoff.leaked, true,
@@ -14776,14 +14772,6 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
       ok(0 < caller.caller, target + ': the caller\'s logger was not used')
       deepStrictEqual(caller.lines, [], target + ': the built-in logger wrote beside the caller\'s')
       strictEqual(caller.leaked, false)
-
-      linkModule(nm, 'pino')
-      linkModule(nm, 'pino-pretty')
-      const pino = aloneProbe(inst, pkg.name, 'pino')
-      strictEqual(pino.pino, true, target + ': pino is installed and was not used')
-      deepStrictEqual(pino.lines, [], target + ': the built-in logger wrote beside pino')
-      ok(pino.out.includes('PreRequest'), target + ': pino wrote no request line:\n' + tail(pino.out))
-      ok(!pino.out.includes(ALONE_CANARY), target + ': a pino line carried the credential')
     })
   }
 })

@@ -1,6 +1,6 @@
 
 // The log feature's logger choice, run from the shipped ts and js templates:
-// a caller's logger, else pino where it loads, else the built-in one.
+// a caller's logger, else the built-in one.
 
 import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert'
@@ -20,37 +20,12 @@ const TEMPLATES: Record<string, string> = {
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal']
 
 
-function missing(name: string): Error {
-  const err: any = new Error("Cannot find module '" + name + "'")
-  err.code = 'MODULE_NOT_FOUND'
-  return err
-}
-
-
-function loadLog(file: string, modules: Record<string, any>): any {
+function loadLog(file: string): any {
   return sandboxLoad(file, {
     '../base/BaseFeature': { BaseFeature: loadBase() },
     '../../types': {},
     '../../ProjectNameSDK': {},
-    ...modules,
   }).LogFeature
-}
-
-
-const ABSENT = { 'pino': missing('pino'), 'pino-pretty': missing('pino-pretty') }
-
-
-// A pino stand-in recording how it was built.
-function fakePino() {
-  const made: any[] = []
-  const pino: any = (...args: any[]) => {
-    made.push(args)
-    const logger: any = { pino: true }
-    for (const level of LEVELS) logger[level] = () => { }
-    return logger
-  }
-  const pretty: any = (opts: any) => ({ pretty: opts })
-  return { made, pino, pretty }
 }
 
 
@@ -88,15 +63,15 @@ function started(LogFeature: any, options: any): any {
 for (const [lang, file] of Object.entries(TEMPLATES)) {
   describe(lang + ': the log feature', () => {
 
-    test('loads with neither pino nor pino-pretty installed', () => {
-      const LogFeature = loadLog(file, ABSENT)
+    test('loads and starts inactive with no logger', () => {
+      const LogFeature = loadLog(file)
       const feature = new LogFeature()
       feature.init({ client: {} }, { active: false })
       strictEqual(feature._logger, undefined)
     })
 
-    test('without pino writes one JSON line per record at info', () => {
-      const feature = started(loadLog(file, ABSENT), {})
+    test('writes one JSON line per record at info', () => {
+      const feature = started(loadLog(file), {})
       const lines = captured(() => feature._loghook('PreRequest', makeCtx()))
       strictEqual(lines.length, 1)
       const rec = JSON.parse(lines[0])
@@ -107,8 +82,8 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
       deepStrictEqual(rec.spec, makeCtx().spec)
     })
 
-    test('without pino filters by the configured level', () => {
-      const feature = started(loadLog(file, ABSENT), { level: 'warn' })
+    test('filters by the configured level', () => {
+      const feature = started(loadLog(file), { level: 'warn' })
       const lines = captured(() => {
         for (const level of LEVELS) feature._logger[level]({ at: level })
       })
@@ -116,20 +91,20 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
       deepStrictEqual(lines.map((l) => JSON.parse(l).level), [40, 50, 60])
     })
 
-    test('without pino, silent writes nothing', () => {
-      const feature = started(loadLog(file, ABSENT), { level: 'silent' })
+    test('silent writes nothing', () => {
+      const feature = started(loadLog(file), { level: 'silent' })
       const lines = captured(() => {
         for (const level of LEVELS) feature._logger[level]({ at: level })
       })
       deepStrictEqual(lines, [])
     })
 
-    test('without pino refuses a level it does not know, naming it', () => {
-      throws(() => started(loadLog(file, ABSENT), { level: 'verbose' }), /verbose/)
+    test('refuses a level it does not know, naming it', () => {
+      throws(() => started(loadLog(file), { level: 'verbose' }), /verbose/)
     })
 
-    test('without pino writes a cycle as such and a repeated value whole', () => {
-      const feature = started(loadLog(file, ABSENT), {})
+    test('writes a cycle as such and a repeated value whole', () => {
+      const feature = started(loadLog(file), {})
       const shared = { a: 1 }
       const loop: any = { shared, again: shared, big: BigInt(7) }
       loop.self = loop
@@ -137,35 +112,16 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
       deepStrictEqual(rec.loop, { shared: { a: 1 }, again: { a: 1 }, big: '7', self: '[Circular]' })
     })
 
-    test('uses pino with pino-pretty when both load', () => {
-      const fake = fakePino()
-      const feature = started(loadLog(file, { 'pino': fake.pino, 'pino-pretty': fake.pretty }),
-        { level: 'debug' })
-      strictEqual(feature._logger.pino, true)
-      deepStrictEqual(fake.made,
-        [[{ name: 'log', level: 'debug' }, { pretty: { sync: true, ignore: 'ctx' } }]])
-    })
-
-    test('uses plain pino when pino-pretty is absent', () => {
-      const fake = fakePino()
-      const feature = started(loadLog(file, { 'pino': fake.pino, 'pino-pretty': missing('pino-pretty') }), {})
-      strictEqual(feature._logger.pino, true)
-      deepStrictEqual(fake.made, [[{ name: 'log', level: 'info' }]])
-    })
-
-    test('a caller\'s logger wins over pino', () => {
-      const fake = fakePino()
-      const logger = { info: () => { } }
-      const feature = started(loadLog(file, { 'pino': fake.pino, 'pino-pretty': fake.pretty }), { logger })
+    test('a caller\'s logger wins, and is called at info with the cleaned record', () => {
+      const seen: any[] = []
+      const logger = { info: (rec: any) => seen.push(rec) }
+      const feature = started(loadLog(file), { logger })
       strictEqual(feature._logger, logger)
-      deepStrictEqual(fake.made, [])
-    })
-
-    test('a pino that is installed but fails to load is not taken for absent', () => {
-      const broken: any = new Error("Cannot find module 'sonic-boom'")
-      broken.code = 'MODULE_NOT_FOUND'
-      throws(() => started(loadLog(file, { 'pino': broken, 'pino-pretty': missing('pino-pretty') }), {}),
-        /sonic-boom/)
+      const ctx = makeCtx()
+      ctx.utility.clean = (_ctx: any, val: any) => ({ cleaned: val.hook })
+      const lines = captured(() => feature._loghook('PreRequest', ctx))
+      deepStrictEqual(seen, [{ cleaned: 'PreRequest' }])
+      deepStrictEqual(lines, [])
     })
   })
 }
@@ -175,6 +131,7 @@ test('the ts and js templates load nothing outside the SDK', () => {
   for (const file of Object.values(TEMPLATES)) {
     const src = require('node:fs').readFileSync(file, 'utf8')
     ok(!/^import .* from '(?!\.)/m.test(src), file + ' imports a package')
-    ok(!/^const .*require\('(?!\.)/m.test(src), file + ' requires a package at load')
+    ok(!/require\(\s*(?!'\.)/.test(src), file + ' requires something other than a relative path')
+    ok(!/pino/i.test(src), file + ' names pino')
   }
 })

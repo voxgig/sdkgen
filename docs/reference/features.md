@@ -1449,11 +1449,11 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. The logger is chosen when the feature starts: the `logger` option
-if given, else [pino](https://getpino.io) where it is installed (pretty
-printed where `pino-pretty` is installed too), else a built-in logger that
-writes one JSON line per record to standard output, in pino's line shape
-and level numbers.
+logger. The logger is the `logger` option if given, else a built-in logger
+that writes one JSON line per record to standard output, with the level
+numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
+method, which the feature calls with each cleaned record; to log through
+pino, pass `logger: pino()`.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 
@@ -1461,19 +1461,15 @@ and level numbers.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
-| `logger` | pino, else the built-in logger | Supply your own logger instead. |
+| `logger` | the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
 
-**Notes.** It declares `pino` and `pino-pretty` as OPTIONAL peers for the
-`ts` and `js` targets, so the generated `package.json` names them under
-`peerDependenciesMeta` and an install neither fetches nor demands them. An
-SDK installed alone loads, logs and passes its own tests; nothing is loaded
-until the feature starts. Every other target writes its log lines with its
-standard library alone. It is verbose
-by design, so it is a development and diagnosis tool rather than a
+**Notes.** It needs no package: every target writes its log lines with its
+standard library alone, so an SDK installed alone can load, log, and pass
+its own tests. It is verbose by design, so it is a development and diagnosis tool rather than a
 production logger; for production, prefer [`telemetry`](#telemetry),
 [`metrics`](#metrics) or [`audit`](#audit), which emit structured records
 at a rate you control.
