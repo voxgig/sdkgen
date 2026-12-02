@@ -69,8 +69,14 @@ ${slots.map((slot: any) => `  ("${ocamlString(slot.name)}", { Handle_codec.sl_ac
     }
 
     Content(`
-let rec make (client : sdk_client) (entopts_in : value) : entity_obj =
-  let entopts = match to_map entopts_in with Map _ as m -> m | _ -> empty_map () in
+(* \`active\` is the one entity option; any other member of the accessor's
+ * argument starts the match, so an argument holding \`planet_id\` names the parent. *)
+let rec make (client : sdk_client) (entarg : value) : entity_obj =
+  let entopts = empty_map () in
+  let start = empty_map () in
+  (match to_map entarg with
+   | Map m -> List.iter (fun (k, v) -> setp (if "active" = k then entopts else start) k v) m.entries
+   | _ -> ());
   (match getp entopts "active" with Bool false -> () | _ -> setp entopts "active" (Bool true));
   let utility = client.cl_utility in
   let root =
@@ -81,7 +87,7 @@ let rec make (client : sdk_client) (entopts_in : value) : entity_obj =
     e_utility = utility;
     e_entopts = entopts;
     e_data = empty_map ();
-    e_match = empty_map ();
+    e_match = clone start;
     e_entctx = root;
     e_make = (fun () -> make client entopts);
     e_data_set = (fun _ -> ());

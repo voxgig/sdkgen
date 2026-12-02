@@ -16,8 +16,19 @@ class ProjectNameEntityBase {
   _entctx
 
 
-  constructor(client, entopts) {
-    entopts = entopts || {}
+  // `active` is the one entity option; any other member of the accessor's
+  // argument starts the match, so `client.Moon({ planet_id })` names the parent.
+  constructor(client, entarg) {
+    const entopts = {}
+    const match = {}
+    for (const [key, val] of Object.entries(entarg || {})) {
+      if ('active' === key) {
+        entopts[key] = val
+      }
+      else {
+        match[key] = val
+      }
+    }
     entopts.active = false !== entopts.active
 
     this._client = client
@@ -25,7 +36,7 @@ class ProjectNameEntityBase {
     this._utility = client.utility()
     this._data = {}
     this._deleted = false
-    this._match = {}
+    this._match = this._utility.struct.clone(match)
 
     const makeContext = this._utility.makeContext
 

@@ -126,7 +126,9 @@ client = ${model.const.Name}SDK.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data=None)\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for no initial data.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

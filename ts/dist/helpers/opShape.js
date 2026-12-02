@@ -9,6 +9,7 @@ exports.opParams = opParams;
 exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
 exports.opReachable = opReachable;
+exports.routeParams = routeParams;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
 exports.ownPoint = ownPoint;
@@ -215,6 +216,24 @@ function opReachable(op, given) {
     const fills = (pt) => (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name));
     return points.some((pt) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
         !answersBytes(pt));
+}
+// The path parameters of an operation's first plain route, each with a test
+// value that a URL shows, when its path is all a call needs to reach it.
+function routeParams(op) {
+    const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
+    const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
+    const query = pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [];
+    if (null == pt || query.some((q) => false !== q?.r) ||
+        (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n))) {
+        return [];
+    }
+    return params.filter((p) => null != p?.n).map((p, i) => {
+        const key = (0, canonType_1.canonScalarKey)(p.t);
+        return {
+            name: p.n, type: p.t,
+            value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
+        };
+    });
 }
 // A point whose response is bytes is read through its slot's handle: a plain
 // call of it is refused.

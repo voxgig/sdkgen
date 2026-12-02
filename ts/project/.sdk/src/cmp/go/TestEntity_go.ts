@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -205,7 +205,7 @@ ${hasList ? `
 			}
 		}
 	})
-${failureTests(model, entity)}` : ''}${validateTest(model, entity)}
+${failureTests(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}
 	t.Run("basic", func(tt *testing.T) {
 		var t testing.TB = tt
 		setup := ${entity.name}BasicSetup(nil)
@@ -1082,6 +1082,39 @@ function validateTest(model: Model, entity: ModelEntity): string {
 		}
 		if 1 != called {
 			t.Fatalf("expected onInvalid once, got %d call(s)", called)
+		}
+	})
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+	t.Run("create-route", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		given := func() map[string]any { return map[string]any{${given}} }
+		for i, call := range []struct {
+			ent  core.${model.const.Name}EntityBase
+			data map[string]any
+		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()}} {
+			explain := map[string]any{}
+			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
+				t.Fatalf("create %d: %v", i, err)
+			}
+			fetchdef, _ := explain["fetchdef"].(map[string]any)
+			url, _ := fetchdef["url"].(string)
+			for _, val := range []string{${shown}} {
+				if !strings.Contains(url, val) {
+					t.Fatalf("create %d: %q lacks %q", i, url, val)
+				}
+			}
 		}
 	})
 `

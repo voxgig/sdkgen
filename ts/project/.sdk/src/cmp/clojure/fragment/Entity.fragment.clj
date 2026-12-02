@@ -6,10 +6,16 @@
 
 (declare new-entity)
 
-(defn- ensure-entopts [entopts]
-  (let [e (if (vs/ismap entopts) entopts (vs/jm))]
+;; `active` is the one entity option; any other member of the accessor's
+;; argument starts the match, so (vs/jm "planet_id" ...) names the parent.
+(defn- split-entarg [entarg]
+  (let [e (vs/jm)
+        m (vs/jm)]
+    (when (vs/ismap entarg)
+      (doseq [[k v] entarg]
+        (.put ^java.util.Map (if (= "active" k) e m) k v)))
     (when (nil? (vs/getprop e "active")) (.put ^java.util.Map e "active" true))
-    e))
+    [e m]))
 
 (defn- ent-data-set [ent args]
   (when (some? args)
@@ -29,11 +35,11 @@
   (core/feature-hook (:_entctx ent) "GetMatch")
   (vs/clone (deref (:_match ent))))
 
-(defn- new-entity [client entopts]
-  (let [entopts (ensure-entopts entopts)
+(defn- new-entity [client entarg]
+  (let [[entopts start] (split-entarg entarg)
         utility (core/get-utility client)
         data (atom (vs/jm))
-        match (atom (vs/jm))
+        match (atom (vs/clone start))
         ;; Set when a remove marks this instance deleted.
         deleted (atom false)
         entctx (core/make-context (vs/jm "entopts" entopts) (core/client-root-ctx client))
