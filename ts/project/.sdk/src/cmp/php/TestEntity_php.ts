@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, opRequestShape, validateSeeds, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -237,7 +237,7 @@ ${hasList ? `
             $this->assertCount(3, $got);
         }
     }
-${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}
+${failureTests(model, entity, accessor)}${validateListTest(model, entity, accessor)}` : ''}${validateTest(model, entity, accessor)}${validateBareListTest(model, entity, accessor)}${routeTest(model, entity, accessor)}
     public function test_basic_flow(): void
     {
         $setup = ${entity.name}_basic_setup(null);
@@ -936,6 +936,25 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 
 
 // An invalid request fails with validate's own error, before it is sent.
+// A create's path parameters are given on the entity or in the data.
+function routeTest(model: Model, entity: ModelEntity, accessor: string): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = '[' + params.map((p) => JSON.stringify(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  return `
+    public function test_create_route(): void
+    {
+        $client = ${model.const.Name}SDK::test(null, null);
+        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}]] as [$ent, $data]) {
+            $this->assertSame($ent, $ent->create($data, null));
+        }
+    }
+`
+}
+
+
 function validateTest(model: Model, entity: ModelEntity, accessor: string): string {
   const bad = invalidRequest(entity)
   if (null == bad) {

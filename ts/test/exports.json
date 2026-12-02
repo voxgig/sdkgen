@@ -282,6 +282,7 @@
     "resolveAuthName",
     "resolveAuthPrefix",
     "resolvedFor",
+    "routeParams",
     "safeVarName",
     "sdkName",
     "securityContact",

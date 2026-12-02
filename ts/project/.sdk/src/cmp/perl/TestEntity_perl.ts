@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, validateSeeds, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -198,7 +198,7 @@ use constant LIVE_STRICT => ${strict ? 1 : 0};
   my $ent = $testsdk->${entity.Name}(undef);
   ok(defined $ent, '${entity.name}: create instance');
 }
-${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}
+${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}${routeTest(N, entity)}
 BASIC_FLOW: {
   my $setup = ${entity.name}_basic_setup(undef);
   my $_live = $setup->{live} ? 1 : 0;
@@ -836,6 +836,26 @@ SKIP: {
   my $err = eval { $client->${entity.Name}(undef)->${bad.op}({ ${args} }, undef); undef } // $@;
   is(ref $err ? $err->{code} : undef, 'validate_failed',
     '${entity.name}: an invalid request fails with validate_failed');
+}
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(N: string, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = '{ ' + params.map((p) => perlStringLiteral(p.name) + ' => ' +
+    ('string' === typeof p.value ? perlStringLiteral(p.value) : String(p.value))).join(', ') + ' }'
+  return `
+{
+  my $client = ${N}SDK->test(undef, undef);
+  for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}]) {
+    my ($ent, $data) = @$call;
+    is($ent->create($data, undef), $ent, '${entity.name}: create takes its route parameters from the entity or the data');
+  }
 }
 `
 }
