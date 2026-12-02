@@ -130,7 +130,9 @@ $client = ${model.const.Name}SDK::test();
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}($data = null)\`
 
-Create a new \`${className(ent)}\` instance. Pass \`null\` for no initial data.
+Create a new \`${className(ent)}\` instance. Pass \`null\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

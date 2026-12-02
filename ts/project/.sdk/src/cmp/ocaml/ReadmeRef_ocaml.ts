@@ -148,7 +148,9 @@ let client = Sdk_client.test ()
       const fn = ocamlVarName(ent.name)
       Content(`#### \`Sdk_client.${fn} client entopts : entity_obj\`
 
-Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for no initial options.
+Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
