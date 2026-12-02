@@ -279,6 +279,25 @@ the language's module system keeps one module, with the reference names.
 D20. The annotations are checked where the language has a checker (tsc,
 mypy or pyright, and so on) and are documentation elsewhere.
 
+D21. A value whose shape the model fixes gets a named type, and only the
+caller's own data stays untyped. The parameter record is the first case:
+`ParamDef`, one entry of a point's `args.params`, with `name`, `orig`,
+`type`, `kind`, `reqd` and `example`. `Point`, `Spec` and the operation
+record follow the same rule. In the static targets these records travel
+as the generic `Value` today, which types them no more than `any` does;
+where the language makes a record type cheap, they get one there too.
+
+D22. The `param` utility takes the record only. Today it also accepts a
+bare name, which it tells apart at run time, and the only callers of that
+form are each target's `test` feature (`param(ctx, 'id')` and the record
+match). Those calls move to `paramValue(ctx, point, key)`, the name
+lookup that already exists. One thing is settled first, by switching the
+calls and running each test feature's suite: `param` writes the point's
+alias for the name into `spec.alias` before it looks the value up, and
+`paramValue` does not, so the mock may rely on that write. `param` is a
+member of the utility registry, so the narrower contract is named in the
+release notes.
+
 ## 6. Order and releases
 
 | Release | Packages | Kind |
