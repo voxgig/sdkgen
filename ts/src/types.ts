@@ -26,7 +26,6 @@ type ModelDep = {
   version?: string
   active?: boolean
   kind?: string
-  optional?: boolean
   replace?: string
   [extra: string]: any
 }
