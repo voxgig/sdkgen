@@ -28,7 +28,8 @@ function cap(name: string): string {
 
 
 // Transpile a template .ts to CommonJS and evaluate it in a sandbox whose
-// `require` returns the shims map (plus real node_modules as a fallback).
+// `require` returns the shims map (plus real node_modules as a fallback). A
+// shim that is an Error is thrown, as a module that cannot load would be.
 function sandboxLoad(file: string, shims: Record<string, any>): any {
   const src = readFileSync(file, 'utf8')
   const js = transform(src, {
@@ -40,6 +41,9 @@ function sandboxLoad(file: string, shims: Record<string, any>): any {
   const req = (p: string) => {
     for (const key of Object.keys(shims)) {
       if (p === key || p.endsWith(key)) {
+        if (shims[key] instanceof Error) {
+          throw shims[key]
+        }
         return shims[key]
       }
     }

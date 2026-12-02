@@ -62,6 +62,10 @@ const Package = cmp(async function Package(props: any) {
           dev: only('dev', target.deps),
         })
 
+  const optionalPeers = omap(
+    Object.assign({}, target.deps, ...each(feature, (feature: any) => feature.deps?.[target.name])),
+    ([k, v]: any) => [null != deps.peer[k] && true === v?.optional ? k : undefined, { optional: true }])
+
   const SdkName = nom(model, 'Name')
   const { repoUrl, issuesUrl } = repoInfo(model)
 
@@ -114,6 +118,7 @@ const Package = cmp(async function Package(props: any) {
 
     dependencies: deps.prod,
     peerDependencies: deps.peer,
+    ...(0 < Object.keys(optionalPeers).length ? { peerDependenciesMeta: optionalPeers } : {}),
     devDependencies: deps.dev,
   }
 

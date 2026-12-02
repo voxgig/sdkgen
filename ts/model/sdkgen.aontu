@@ -129,6 +129,8 @@ main: kit: target: &: {
   deps: &: {
     active: *false | boolean
     version: *'*' | string
+    # A peer an install neither fetches nor demands.
+    optional: *false | boolean
   }
 
   superseded: *[] | [&: string]
@@ -213,6 +215,12 @@ main: kit: feature: &: {
 
   spec: &: string
 
+  deps: &: &: {
+    active: *false | boolean
+    version: *'*' | string
+    optional: *false | boolean
+  }
+
   config: {
     optspec: &: top
     strict: *true | boolean
@@ -237,6 +245,7 @@ main: kit: feature: &: {
     deps: &: &: {
       active: *false | boolean
       version: *'*' | string
+      optional: *false | boolean
     }
   }
 
@@ -267,6 +276,7 @@ main: kit: feature: &: {
   target: &: deps: &: {
     active: *false | boolean
     version: *'*' | string
+    optional: *false | boolean
   }
 }
 

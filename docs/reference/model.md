@@ -408,6 +408,7 @@ files in `ts/project/.sdk/model/target/`:
 | `deps.<dep>.active` | boolean | `false` | Include this dependency. |
 | `deps.<dep>.version` | string | `'*'` | Version constraint. |
 | `deps.<dep>.kind` | string | `'prod'` | Manifest sections. Target-defined, and a COMMA-SEPARATED LIST where a package belongs in two (`'peer,dev'`) — the map is keyed by package name, so it cannot be declared twice. |
+| `deps.<dep>.optional` | boolean | `false` | With `kind: peer`, an optional peer: the `ts` and `js` manifests list it under `peerDependenciesMeta`, so an install neither fetches nor demands it. |
 
 Example (`ts/project/.sdk/model/target/ts.aontu`):
 
@@ -686,7 +687,7 @@ the guide never reaches the model, so the pair no longer collides.
 | `config.strict` | boolean | `true` | Reject an option neither map declares at construction, naming it. `false` passes any key through, for a feature that takes keys of its own choosing. |
 | `hook.<Hook>.active` | boolean | `false` | Enable a pipeline/lifecycle hook. |
 | `hook.<Hook>.await` | boolean | `false` | Whether the hook is awaited. |
-| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`). |
+| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`, `optional`). |
 | `target.<lang>.deps.<dep>` | object | — | Target-scoped dep overrides. |
 | `plugin.<name>.active` | boolean | `false` | Enable one of a feature's separately-trimmed parts. |
 | `plugin.<name>.deps.<lang>.<dep>` | object | — | Deps only that plugin's files need. Taken when the PLUGIN is active, not merely the feature. |
@@ -740,8 +741,8 @@ main: kit: feature: log: {
     # ...
   }
   deps: js: {
-    'pino':        { active: true, version: '>=10', kind: peer }
-    'pino-pretty': { active: true, version: '>=13', kind: peer }
+    'pino':        { active: true, version: '>=10', kind: peer, optional: true }
+    'pino-pretty': { active: true, version: '>=13', kind: peer, optional: true }
   }
   deps: ts: .js     # ts reuses the js deps
 }

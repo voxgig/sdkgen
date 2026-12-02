@@ -828,7 +828,7 @@ src/cmp/js/Entity_js.ts f5cadd6388a3
 src/cmp/js/Gitignore_js.ts 7e1f5ab06113
 src/cmp/js/MainEntity_js.ts 2d4bef66f0c1
 src/cmp/js/Main_js.ts c612326be525
-src/cmp/js/Package_js.ts 73ad4edc64b8
+src/cmp/js/Package_js.ts 536a7dea7b93
 src/cmp/js/PrepareAuth_js.ts d06055ab9d7b
 src/cmp/js/ReadmeEntity_js.ts 14d3fc7d1aa0
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
@@ -2138,7 +2138,7 @@ src/cmp/ts/Entity_ts.ts 3581a9c5951a
 src/cmp/ts/Gitignore_ts.ts e445d077a3ac
 src/cmp/ts/MainEntity_ts.ts 17072010d850
 src/cmp/ts/Main_ts.ts 69bb60e6542f
-src/cmp/ts/Package_ts.ts 02b0be2013fd
+src/cmp/ts/Package_ts.ts 2e93d4bc5551
 src/cmp/ts/PrepareAuth_ts.ts e1215917a43c
 src/cmp/ts/ReadmeEntity_ts.ts 26f51e10539e
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
