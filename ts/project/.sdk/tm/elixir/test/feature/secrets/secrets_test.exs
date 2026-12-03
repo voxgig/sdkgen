@@ -987,6 +987,36 @@ defmodule ProjectName.SecretsTest do
       auth_is(Enum.at(api(r), 1), "ACCESS02", "PASS01")
     end
 
+    # The refresh grant renews a token past its expires_in before it is sent,
+    # as the client grant does, and keeps one still in its life.
+    test "a token past its expires_in is renewed before it is sent, and one in its life is not" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      r = recorder(%{expires: 3600})
+      client = exchange_sdk(r)
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+      assert length(token(r)) == 1, "a token still in its life was rebought"
+
+      r = recorder(%{expires: 1})
+      client = exchange_sdk(r)
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      before = length(token(r))
+      Process.sleep(1100)
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+      renewed = length(token(r)) - before
+      assert renewed > 0, "an expired token went out instead of a new one"
+
+      Enum.each(token(r), fn call ->
+        assert S.getprop(ProjectName.Json.parse(call.body), "refresh_token") == @refresh,
+               "the renewal is bought with the refresh token"
+      end)
+
+      assert length(api(r)) == 2, "the renewal waited for a refusal"
+      auth_is(Enum.at(api(r), 1), "ACCESS0" <> Integer.to_string(length(token(r))))
+      IO.puts("\nsecrets: refresh grant renewed #{renewed} token(s) on expiry")
+    end
+
     test "the retry happens once, not in a loop" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 

@@ -610,10 +610,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _register(token)
 
-    if client
-      renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
-      @statelock.synchronize { @renewat = renewat }
-    end
+    renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
+    @statelock.synchronize { @renewat = renewat }
 
     token
   end

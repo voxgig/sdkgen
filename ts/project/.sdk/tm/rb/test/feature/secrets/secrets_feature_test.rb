@@ -841,6 +841,43 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # The refresh grant renews a token past its expires_in before it is sent,
+  # as the client grant does, and keeps one still in its life.
+  def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    exchange = lambda do |wire|
+      secrets_client(wire, {
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true },
+        }),
+      })
+    end
+
+    wire = Wire.new
+    wire.expires = 3600
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    client.direct({ "path" => "/two" })
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
+
+    wire = Wire.new
+    wire.expires = 1
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    before = wire.token.length
+    sleep 1.1
+    client.direct({ "path" => "/two" })
+    renewed = wire.token.length - before
+    assert_operator renewed, :>, 0, "an expired token went out instead of a new one"
+    wire.token.each { |call| assert_includes call["body"].to_s, "REFRESH01" }
+    assert_equal 2, wire.api.length, "the renewal waited for a refusal"
+    assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
+    puts "secrets: refresh grant renewed #{renewed} token(s) on expiry"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # options_map returns what the caller set, and clean still masks every
   # token the exchange bought.
   def test_a_bought_token_is_held_by_the_feature_not_the_options

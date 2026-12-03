@@ -357,8 +357,7 @@
                     (str "secrets: token exchange returned no '" (:response x)
                          "' field from " url))))
           (register! fa token)
-          (when (:client x)
-            (swap! fa assoc :renewat (expiry (vs/getprop parsed "expires_in"))))
+          (swap! fa assoc :renewat (expiry (vs/getprop parsed "expires_in")))
           token)))))
 
 
@@ -675,8 +674,8 @@
 
         ;; Wrap the transport WHENEVER the feature is active: the
         ;; fail-closed gate needs the seam on every path, and the exchange
-        ;; (when on) additionally needs to SEE responses - expiry is only
-        ;; ever discovered from one.
+        ;; (when on) additionally needs to SEE responses - a spent token is
+        ;; only ever discovered from one.
         (let [utility (core/oget ctx :utility)
               inner (core/oget utility :fetcher)]
           (core/oset! utility :fetcher

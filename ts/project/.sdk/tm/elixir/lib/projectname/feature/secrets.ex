@@ -832,7 +832,7 @@ defmodule ProjectName.Feature.Secrets do
                err("secrets_exchange_failed",
                  "secrets: token exchange returned no '" <> x.response <> "' field from " <> url)}
             else
-              if clientgrant, do: S.setprop(f, "_renewat", expiry(bodyfield(res, "expires_in")))
+              S.setprop(f, "_renewat", expiry(bodyfield(res, "expires_in")))
               {:ok, token}
             end
           end

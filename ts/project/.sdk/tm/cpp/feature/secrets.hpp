@@ -226,9 +226,9 @@ public:
     // WRAP FIRST. The fail-closed gate needs the seam whatever happens
     // below - a chain that fails to build must still refuse to send - so
     // the wrapper is installed before anything here can fail, and the
-    // exchange (when on) additionally needs to SEE responses: expiry is
-    // only ever discovered from one, and this is the one place a response
-    // can be seen and the request tried again.
+    // exchange (when on) additionally needs to SEE responses: a spent token
+    // is only ever discovered from one, and this is the one place a
+    // response can be seen and the request tried again.
     Fetcher inner = ctx->utility->fetcher;
     SecretsFeature* self = this;
     ctx->utility->fetcher = [self, inner](CtxPtr ctx2, const std::string& url,
@@ -794,7 +794,7 @@ private:
       return "secrets: token exchange returned no '" + x.response + "' field from " + url;
     }
 
-    if (x.client) renewat_ = expiry(getp(parsed, "expires_in"));
+    renewat_ = expiry(getp(parsed, "expires_in"));
     cred_ = token.as_string();
     registerSecret(cred_);
     track_.buys++;

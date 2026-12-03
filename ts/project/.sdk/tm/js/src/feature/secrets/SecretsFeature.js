@@ -23,11 +23,12 @@ const { Sekreto, envkey } = require('./sekreto')
 // and it expires. `exchange.active` turns that round trip on: the resolved
 // secret is POSTed to `exchange.path` (relative to options.base), the
 // access token from the response is held by this feature, and a response
-// in `exchange.statuses` (401) buys another and retries once.
+// in `exchange.statuses` (401) buys another and retries once. A token past
+// the `expires_in` its purchase stated is renewed before it is sent.
 //
-// That last part is why this feature wraps the transport. Expiry is only
-// ever discovered from a RESPONSE, and the transport is the one place a
-// response can be seen before the operation pipeline turns it into a
+// The refusal is why this feature wraps the transport. A spent token is
+// only ever discovered from a RESPONSE, and the transport is the one place
+// a response can be seen before the operation pipeline turns it into a
 // result. With the exchange off, nothing is wrapped.
 //
 // Resolution is ASYNC (providers may do IO), but the auth header is built
@@ -536,10 +537,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     this._register(token)
-
-    if (client) {
-      this._renewat = expiry(body.expires_in)
-    }
+    this._renewat = expiry(body.expires_in)
 
     return token
   }

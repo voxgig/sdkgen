@@ -660,13 +660,11 @@ func (f *SecretsFeature) buyonce() (string, error) {
 
 	f.register(token)
 
-	if client {
-		bodymap, _ := body.(map[string]any)
-		renewat := secretsExpiry(bodymap["expires_in"])
-		f.mu.Lock()
-		f.renewat = renewat
-		f.mu.Unlock()
-	}
+	bodymap, _ := body.(map[string]any)
+	renewat := secretsExpiry(bodymap["expires_in"])
+	f.mu.Lock()
+	f.renewat = renewat
+	f.mu.Unlock()
 
 	return token, nil
 }

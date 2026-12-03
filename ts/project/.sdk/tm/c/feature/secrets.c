@@ -638,7 +638,7 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
                    x->response, url);
   }
 
-  if (x->client) f->renewat = secrets_expiry(getp(parsed, "expires_in"));
+  f->renewat = secrets_expiry(getp(parsed, "expires_in"));
   secrets_setcred(f, token);
   f->track.buys++;
   return NULL;
@@ -873,9 +873,9 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // WRAP FIRST. The fail-closed gate needs the seam whatever happens
   // below - a chain that fails to build must still refuse to send - so the
   // wrapper is installed before anything here can fail, and the exchange
-  // (when on) additionally needs to SEE responses: expiry is only ever
-  // discovered from one, and this is the one place a response can be seen
-  // and the request tried again.
+  // (when on) additionally needs to SEE responses: a spent token is only
+  // ever discovered from one, and this is the one place a response can be
+  // seen and the request tried again.
   Utility* util = context_util(ctx);
   SecretsState* st = (SecretsState*)calloc(1, sizeof(SecretsState));
   st->inner = util->fetcher;

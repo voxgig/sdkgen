@@ -1498,6 +1498,14 @@ in it), the feature holds the access token that comes back and every request
 carries it, and a response in `exchange.statuses` buys another and retries
 the request once.
 
+When the token response states `expires_in`, the feature renews the token
+a minute before it expires, and no sooner than a second after the purchase:
+the first request at or past that point buys the next token before it is
+sent, so the API is not asked to refuse one first. A response in
+`exchange.statuses` still buys another, and a renewal that fails leaves the
+token in place for the API to judge. Without `expires_in` a token is
+replaced only on a refusal. Both grants renew this way.
+
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
@@ -1549,19 +1557,11 @@ authentication: each half form-encoded, the two joined by a colon, and the
 result base64-encoded, as section 2.3.1 says. Its body is form-encoded:
 `grant_type=client_credentials`, and `scope` when `exchange.scope` is set.
 The access token comes back in `exchange.response`, as for the refresh
-grant, and `name` is not asked for.
-
-When the token response states `expires_in`, the feature renews the token
-a minute before it expires, and no sooner than a second after the purchase:
-the first request at or past that point buys the next token before it is
-sent, so the API is not asked to refuse one first. A response in
-`exchange.statuses` still buys another,
-and a renewal that fails leaves the token in place for the API to judge.
-Without `expires_in` a token is replaced only on a refusal. The redirect
-rule, the GET-only guard, the `test` feature's block and test mode apply to
-this grant as they do to the refresh grant. The client id, the client
-secret and the Basic value join the clean registry, so none of them reaches
-`options()`, an error, or a log line.
+grant, and `name` is not asked for. The renewal on `expires_in`, the
+redirect rule, the GET-only guard, the `test` feature's block and test mode
+apply to this grant as they do to the refresh grant. The client id, the
+client secret and the Basic value join the clean registry, so none of them
+reaches `options()`, an error, or a log line.
 
 **Auth off.** The feature places a credential only where `prepareAuth`
 places one: the generated config declares auth, and the caller has not
@@ -1579,7 +1579,8 @@ a token bought on a refusal.
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
 synchronously inside `makeSpec`, so `PreSpec` is the one place a lookup can
-happen and still land in time. Expiry, by contrast, is only ever discovered
+happen and still land in time, and the one place a token past its
+`expires_in` is renewed. A refusal, by contrast, is only ever discovered
 from a RESPONSE, which is why the exchange needs the transport seam as well.
 
 **Applicability:** `needs: { sekreto: true }` — the feature is a thin layer

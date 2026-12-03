@@ -872,6 +872,36 @@ describe("secrets", function()
       assert_credential(w.api()[2].auth, "ACCESS02", "PASS01")
     end)
 
+    it("a token past its expires_in is renewed before it is sent, and one in its life is not",
+      function()
+      local w = make_wire({ expires = 3600 })
+      local client = exchange_client(w)
+      client:direct({ path = "/one" })
+      client:direct({ path = "/two" })
+      assert.are.equal(1, #w.token(), "a token still in its life was rebought")
+
+      w = make_wire({ expires = 1 })
+      client = exchange_client(w)
+      client:direct({ path = "/one" })
+      local before = #w.token()
+      local ok, socket = pcall(require, "socket")
+      if ok and type(socket.sleep) == "function" then
+        socket.sleep(1.1)
+      else
+        local target = os.clock() + 1.1
+        while os.clock() < target do end
+      end
+      client:direct({ path = "/two" })
+      local renewed = #w.token() - before
+      assert.is_true(renewed > 0, "an expired token went out instead of a new one")
+      for _, t in ipairs(w.token()) do
+        assert.is_truthy(t.body:find('"refresh_token":"REFRESH01"', 1, true), tostring(t.body))
+      end
+      assert.are.equal(2, #w.api(), "the renewal waited for a refusal")
+      assert_credential(w.api()[2].auth, "ACCESS0" .. #w.token())
+      print("\nsecrets: refresh grant renewed " .. renewed .. " token(s) on expiry")
+    end)
+
     it("a second refusal surfaces rather than spinning", function()
       local w = make_wire({ apistatus = { 401 } })
       local client = exchange_client(w)

@@ -423,7 +423,7 @@ let make ?(plugins : Defs.definition list = [])
                   | b -> b in
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
-                  if x.xclient then renewat := expiry (getp body "expires_in");
+                  renewat := expiry (getp body "expires_in");
                   Ok t
                 | _ -> Error ("secrets: token exchange returned no '" ^ x.xresponse
                               ^ "' field from " ^ url)

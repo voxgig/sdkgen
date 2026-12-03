@@ -749,6 +749,38 @@ let () =
       check "the retry carries ACCESS2, the secret kept"
         (credential_is ~secret:"PASS01" (nth 1) "ACCESS2"));
 
+  (* The refresh grant renews a token past its expires_in before it is sent,
+   * as the client grant does, and keeps one still in its life. *)
+  test "exchange.a_token_past_its_expires_in_is_renewed_before_it_is_sent" (fun () ->
+      let expiring (r : recorder) (expires : float) : unit =
+        r.reply <- Some (fun _n url _fd ->
+            if is_token url then
+              ok200 (jo [("access_token", Str ("ACCESS" ^ string_of_int (List.length (token_calls r))));
+                         ("expires_in", Num expires)])
+            else status_res 200 (jo [("id", Str "r01")])) in
+      let (r, fetch) = recorder () in
+      expiring r 3600.;
+      let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
+      ignore (direct client);
+      ignore (direct client);
+      check_int "a token still in its life is not rebought" (List.length (token_calls r)) 1;
+      let (r, fetch) = recorder () in
+      expiring r 1.;
+      let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
+      ignore (direct client);
+      let before = List.length (token_calls r) in
+      Unix.sleepf 1.1;
+      ignore (direct client);
+      let renewed = List.length (token_calls r) - before in
+      check "an expired token went out instead of a new one" (renewed > 0);
+      List.iter (fun tc ->
+          check "the renewal is bought with the refresh token"
+            (getp (body_of tc) "refresh_token" = Str "R1")) (token_calls r);
+      check_int "the renewal waited for no refusal" (List.length (api_calls r)) 2;
+      check "the renewed token is sent"
+        (credential_is (auth_of r 1) ("ACCESS" ^ string_of_int (List.length (token_calls r))));
+      Printf.printf "secrets: refresh grant renewed %d token(s) on expiry\n" renewed);
+
   test "exchange.a_second_refusal_surfaces_rather_than_spinning" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 401);

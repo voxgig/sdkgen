@@ -407,10 +407,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     this._register(token)
-
-    if (client) {
-      this._renewat = expiry(body.expires_in)
-    }
+    this._renewat = expiry(body.expires_in)
 
     return token
   }

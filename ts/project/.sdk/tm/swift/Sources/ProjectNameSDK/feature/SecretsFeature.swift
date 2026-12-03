@@ -232,9 +232,9 @@ public final class SecretsFeature: BaseFeature {
     // WRAP FIRST, BUILD SECOND. The transport wrapper is the fail-closed
     // gate AND the credential injector, so it is installed WHENEVER the
     // feature is active - before anything below can fail - and the
-    // exchange (when on) additionally needs to SEE responses: expiry is
-    // only ever discovered from one, and this is the one place a response
-    // can be seen and the request tried again. Installing it after the
+    // exchange (when on) additionally needs to SEE responses: a spent token
+    // is only ever discovered from one, and this is the one place a
+    // response can be seen and the request tried again. Installing it after the
     // chain is built would make a construction failure fail-OPEN: the
     // error would be held and nothing would ever read it.
     let inner = ctx.utility!.fetcher!
@@ -764,12 +764,10 @@ public final class SecretsFeature: BaseFeature {
 
     register(token)
 
-    if x.client {
-      let renewal = SecretsFeature.expiry(gp(payload, "expires_in"))
-      mu.lock()
-      renewat = renewal
-      mu.unlock()
-    }
+    let renewal = SecretsFeature.expiry(gp(payload, "expires_in"))
+    mu.lock()
+    renewat = renewal
+    mu.unlock()
 
     return token
   }

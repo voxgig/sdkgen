@@ -881,6 +881,42 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($api[1]['auth'], 'ACCESS02', 'PASS01');
     }
 
+    // The refresh grant renews a token past its expires_in before it is sent,
+    // as the client grant does, and keeps one still in its life.
+    public function testATokenPastItsExpiresInIsRenewedBeforeItIsSent(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $exchange = fn(ProjectNameSecretsWire $wire) => $this->secretsClient($wire, [
+            'feature' => $this->secretsOpts([
+                'name' => 'refresh_token',
+                'exchange' => ['active' => true],
+            ]),
+        ]);
+
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 3600;
+        $client = $exchange($wire);
+        $client->direct(['path' => '/one']);
+        $client->direct(['path' => '/two']);
+        $this->assertCount(1, $wire->token(), 'a token still in its life was rebought');
+
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 1;
+        $client = $exchange($wire);
+        $client->direct(['path' => '/one']);
+        $before = count($wire->token());
+        usleep(1100000);
+        $client->direct(['path' => '/two']);
+        $renewed = count($wire->token()) - $before;
+        $this->assertGreaterThan(0, $renewed, 'an expired token went out instead of a new one');
+        foreach ($wire->token() as $call) {
+            $this->assertStringContainsString('REFRESH01', (string)$call['body']);
+        }
+        $this->assertCount(2, $wire->api(), 'the renewal waited for a refusal');
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS0' . count($wire->token()));
+        print("\nsecrets: refresh grant renewed " . $renewed . " token(s) on expiry\n");
+    }
+
     // `auth: null` SUPPRESSES THE PURCHASE, not just the retry.
     //
     // resolve() runs before with_refresh's suppression check, so the

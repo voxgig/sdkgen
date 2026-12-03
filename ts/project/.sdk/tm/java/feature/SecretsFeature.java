@@ -297,8 +297,9 @@ public class SecretsFeature extends BaseFeature {
 
     // Wrap the transport: the fail-closed gate needs the seam whenever the
     // feature is active, and the exchange (when on) additionally needs to
-    // SEE responses - expiry is only ever discovered from one, and this is
-    // the one place a response can be seen and the request tried again.
+    // SEE responses - a spent token is only ever discovered from one, and
+    // this is the one place a response can be seen and the request tried
+    // again.
     //
     // Installed unconditionally, INCLUDING after a construction failure
     // above: this wrapper is the only reader of initerr.
@@ -833,11 +834,9 @@ public class SecretsFeature extends BaseFeature {
           "secrets: token exchange returned no '" + x.response + "' field from " + url);
     }
 
-    if (client) {
-      long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
-      synchronized (this.lock) {
-        this.renewat = renewal;
-      }
+    long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
+    synchronized (this.lock) {
+      this.renewat = renewal;
     }
 
     return token;

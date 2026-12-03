@@ -282,7 +282,8 @@ pub const SecretsFeature = struct {
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
         // and the raw paths run none - and the exchange additionally needs
-        // to SEE responses, since expiry is only ever discovered from one.
+        // to SEE responses, since a spent token is only ever discovered from
+        // one.
         // Installed before the chain is built so that nothing below can
         // leave an active feature with an unguarded transport.
         const util = ctx.util();
@@ -933,7 +934,7 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     ctx.util().clean_add(ctx, token);
 
-    if (x.client) st.renewat = expiry(h.getp(payload, "expires_in"));
+    st.renewat = expiry(h.getp(payload, "expires_in"));
 
     st.cred = token;
     return token;

@@ -1188,6 +1188,35 @@ class SecretsTest {
     credentialIs(w.api()[1].auth, "ACCESS02", "PASS01")
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  @Test
+  fun aTokenPastItsExpiresInIsRenewedBeforeItIsSent() {
+    var w = Wire()
+    w.expires = 3600
+    var client = exchangeClient(w, "REFRESH01", null, null)
+    client.direct(map("path" to "/one"))
+    client.direct(map("path" to "/two"))
+    assertEquals(1, w.token().size, "a token still in its life was rebought")
+
+    w = Wire()
+    w.expires = 1
+    client = exchangeClient(w, "REFRESH01", null, null)
+    client.direct(map("path" to "/one"))
+    val before = w.token().size
+    Thread.sleep(1100)
+    client.direct(map("path" to "/two"))
+    val renewed = w.token().size - before
+    assertTrue(renewed > 0, "an expired token went out instead of a new one")
+    for (call in w.token()) {
+      assertEquals("REFRESH01", bodyField(call.body, "refresh_token"),
+        "the renewal sends the refresh token")
+    }
+    assertEquals(2, w.api().size, "the renewal waited for a refusal")
+    credentialIs(w.api()[1].auth, "ACCESS0" + w.token().size)
+    println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
+  }
+
   @Test
   fun theRetryHappensOnceNotInALoop() {
     val w = Wire()

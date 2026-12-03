@@ -750,6 +750,37 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
   })
 
 
+  test('a token past its expires_in is renewed before it is sent, and one in its life is not',
+    async () => {
+      process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+      const lasting = stubfetch({ expires: 3600 })
+      const held = exchangeSdk(lasting)
+      await held.direct({ path: '/one' })
+      await held.direct({ path: '/two' })
+      assert.equal(lasting.token().length, 1, 'a token still in its life was rebought')
+
+      const stub = stubfetch({ expires: 1 })
+      const sdk = exchangeSdk(stub)
+
+      await sdk.direct({ path: '/one' })
+      const before = stub.token().length
+
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+      await sdk.direct({ path: '/two' })
+
+      const renewed = stub.token().length - before
+      assert.ok(0 < renewed, 'an expired token went out instead of a new one')
+      for (const call of stub.token()) {
+        assert.deepEqual(JSON.parse(call.init.body), { refresh_token: REFRESH })
+      }
+      assert.equal(stub.api().length, 2, 'the renewal waited for a refusal')
+      authIs(stub.api()[1], 'ACCESS0' + stub.token().length)
+
+      console.log('secrets: refresh grant renewed ' + renewed + ' token(s) on expiry')
+    })
+
+
   test('concurrent first requests share ONE purchase', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 

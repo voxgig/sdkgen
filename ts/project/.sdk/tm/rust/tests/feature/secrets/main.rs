@@ -1409,6 +1409,35 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     paired_is(call_auth(&wire.api(), 1), "ACCESS02", "PASS01");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+#[test]
+fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
+    if skipped_without_auth() {
+        return;
+    }
+    let wire = Wire::new().expires(3600.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
+
+    let wire = Wire::new().expires(1.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    let before = wire.token().len();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    let renewed = wire.token().len() - before;
+    assert!(renewed > 0, "an expired token went out instead of a new one");
+    for call in wire.token() {
+        assert_eq!(getp(&bodyof(&call), "refresh_token"), Value::str(REFRESH));
+    }
+    assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
+    credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
+    println!("secrets: refresh grant renewed {} token(s) on expiry", renewed);
+}
+
 #[test]
 fn the_retry_happens_once_not_in_a_loop() {
     if skipped_without_auth() {

@@ -176,8 +176,9 @@ sub init {
 
   # WRAP THE TRANSPORT. The fail-closed gate needs the seam whenever the
   # feature is active, and the exchange (when on) additionally needs to
-  # SEE responses - expiry is only ever discovered from one, and this is
-  # the one place a response can be seen and the request tried again.
+  # SEE responses - a spent token is only ever discovered from one, and
+  # this is the one place a response can be seen and the request tried
+  # again.
   my $feature = $self;
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
@@ -747,7 +748,7 @@ sub _buy_once {
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");
 
-  $self->{renewat} = _expiry($data->{expires_in}) if $client;
+  $self->{renewat} = _expiry($data->{expires_in});
 
   return ("$token", undef);
 }

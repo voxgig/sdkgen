@@ -68,11 +68,12 @@ def _provider_entry(p):
 # and it expires. `exchange.active` turns that round trip on: the resolved
 # secret is POSTed to `exchange.path` (relative to options.base), the
 # access token from the response is held by this feature, and a response
-# in `exchange.statuses` (401) buys another and retries once.
+# in `exchange.statuses` (401) buys another and retries once. A token past
+# the `expires_in` its purchase stated is renewed before it is sent.
 #
-# That last part is why this feature wraps the transport. Expiry is only
-# ever discovered from a RESPONSE, and the transport is the one place a
-# response can be seen before the operation pipeline turns it into a
+# The refusal is why this feature wraps the transport. A spent token is
+# only ever discovered from a RESPONSE, and the transport is the one place
+# a response can be seen before the operation pipeline turns it into a
 # result. With the exchange off, nothing is wrapped.
 #
 # WHERE ts RESOLVES ASYNCHRONOUSLY, PYTHON IS SYNC THROUGHOUT: sekreto's
@@ -461,9 +462,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 + "' field from " + url)
 
         self._register(token)
-
-        if client:
-            self._renewat = _expiry(body.get("expires_in"))
+        self._renewat = _expiry(body.get("expires_in"))
 
         return token
 

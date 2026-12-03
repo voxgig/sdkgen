@@ -709,6 +709,39 @@ static void t_exchange_retry_paired(void) {
         "paired 401: a token bought on a refusal is placed as prepare_auth places it");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+static void t_exchange_renews_on_expiry(void) {
+  Rec* r = rec_new();
+  r->expires = 3600;
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "expiry: a token still in its life is not rebought");
+
+  r = rec_new();
+  r->expires = 1;
+  sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  int before = r->token;
+  sleep_ms(1100);
+  direct(sdk);
+  int renewed = r->token - before;
+  CHECK(0 < renewed, "expiry: an expired token went out instead of a new one");
+  for (int i = 0; i < r->api + r->token; i++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
+    if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
+    CHECK(NULL != strstr(call_body(r, i), "\"refresh_token\":\"REFRESH01\""),
+          "expiry: the renewal is bought with the refresh token");
+  }
+  CHECK_INT_EQ(r->api, 2, "expiry: the renewal waited for no refusal");
+  char want[32];
+  snprintf(want, sizeof(want), "ACCESS0%d", r->token);
+  CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
+        "expiry: the renewed token is sent");
+  printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
 static void t_exchange_retry_once_not_loop(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
@@ -1445,6 +1478,7 @@ int main(void) {
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
   RUN(t_exchange_retry_paired);
+  RUN(t_exchange_renews_on_expiry);
   RUN(t_exchange_retry_once_not_loop);
   RUN(t_exchange_other_status_not_expiry);
   RUN(t_exchange_statuses_configurable);

@@ -945,6 +945,37 @@ object SecretsTestMain {
     }
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  private def testExchangeRenewsOnExpiry(): Unit = {
+    var w = new Wire()
+    w.expires = Some(3600)
+    var client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    client.direct(jmap("path" -> "/one"))
+    client.direct(jmap("path" -> "/two"))
+    eqi("exchange.expiry.kept", 1, w.token().length)
+
+    w = new Wire()
+    w.expires = Some(1)
+    client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    client.direct(jmap("path" -> "/one"))
+    val before = w.token().length
+    Thread.sleep(1100)
+    client.direct(jmap("path" -> "/two"))
+    val renewed = w.token().length - before
+    check("exchange.expiry.renewed", 0 < renewed, "an expired token went out instead of a new one")
+    w.token().foreach { call =>
+      val body = call.get("body") match { case s: String => s; case _ => "" }
+      check("exchange.expiry.refresh", body.contains("REFRESH01"),
+        "the renewal sends the refresh token, body was: " + body)
+    }
+    eqi("exchange.expiry.sent", 2, w.api().length)
+    if (2 <= w.api().length) {
+      credentialIs("exchange.expiry.token", w.authof(w.api()(1)), "ACCESS0" + w.token().length)
+    }
+    println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
+  }
+
   private def testExchangeOnePurchaseManyRequests(): Unit = {
     val w = new Wire()
     val client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
@@ -1465,6 +1496,7 @@ object SecretsTestMain {
       "envBuiltin" -> testEnvBuiltin,
       "exchangeBuysAndRetries" -> testExchangeBuysAndRetries,
       "exchangeOnePurchaseManyRequests" -> testExchangeOnePurchaseManyRequests,
+      "exchangeRenewsOnExpiry" -> testExchangeRenewsOnExpiry,
       "exchangeBodyIsJson" -> testExchangeBodyIsJson,
       "exchangeExplicitRefreshWins" -> testExchangeExplicitRefreshWins,
       "exchangeAuthNullNotRetried" -> testExchangeAuthNullNotRetried,

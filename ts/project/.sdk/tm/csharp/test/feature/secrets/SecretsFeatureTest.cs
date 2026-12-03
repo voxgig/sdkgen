@@ -1490,6 +1490,44 @@ public class SecretsFeatureTest
         }
     }
 
+    // The refresh grant renews a token past its expires_in before it is sent,
+    // as the client grant does, and keeps one still in its life.
+    [Fact]
+    public void ATokenPastItsExpiresInIsRenewedBeforeItIsSent()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var w = new Wire { Expires = 3600 };
+            var client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
+            Assert.True(1 == w.Token().Count, "a token still in its life was rebought");
+
+            w = new Wire { Expires = 1 };
+            client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
+            var before = w.Token().Count;
+            Thread.Sleep(1100);
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
+            var renewed = w.Token().Count - before;
+            Assert.True(0 < renewed, "an expired token went out instead of a new one");
+            foreach (var call in w.Token())
+            {
+                Assert.Contains("REFRESH01", call.Body);
+            }
+            Assert.True(2 == w.Api().Count, "the renewal waited for a refusal");
+            CredentialIs(w.Api()[1].Auth, "ACCESS0" + w.Token().Count);
+            Console.WriteLine("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     [Fact]
     public void AnExplicitExchangeRefreshWinsOverTheChain()
     {

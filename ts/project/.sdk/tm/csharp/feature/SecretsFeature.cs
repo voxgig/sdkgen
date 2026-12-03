@@ -953,13 +953,10 @@ public class SecretsFeature : BaseFeature
 
         Register(token);
 
-        if (x.Client)
+        var renewal = Expiry(BodyField(payload, "expires_in"));
+        lock (_mu)
         {
-            var renewal = Expiry(BodyField(payload, "expires_in"));
-            lock (_mu)
-            {
-                _renewat = renewal;
-            }
+            _renewat = renewal;
         }
 
         return token;

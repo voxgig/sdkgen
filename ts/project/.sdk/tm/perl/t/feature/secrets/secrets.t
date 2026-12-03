@@ -899,6 +899,39 @@ sub exchange_sdk {
   is(scalar @{ api_calls($stub) }, 3, 'exchange: one purchase serves many');
 }
 
+# The refresh grant renews a token past its expires_in before it is sent, as
+# the client grant does, and keeps one still in its life.
+{
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my $stub = counting_fetch('expires' => 3600);
+  my $sdk = exchange_sdk($stub);
+  $sdk->direct({ 'path' => '/one' });
+  $sdk->direct({ 'path' => '/two' });
+  is(scalar @{ token_calls($stub) }, 1,
+    'exchange: a token still in its life is not rebought');
+
+  $stub = counting_fetch('expires' => 1);
+  $sdk = exchange_sdk($stub);
+  $sdk->direct({ 'path' => '/one' });
+  my $before = scalar @{ token_calls($stub) };
+  Time::HiRes::sleep(1.1);
+  $sdk->direct({ 'path' => '/two' });
+  my $bought = scalar @{ token_calls($stub) };
+  my $renewed = $bought - $before;
+  ok($renewed > 0, 'exchange: a token past its expires_in is renewed before it is sent');
+  for my $call (@{ token_calls($stub) }) {
+    is_deeply(Voxgig::Struct::parse_json($call->{body}), { 'refresh_token' => 'REFRESH01' },
+      'exchange: the renewal is bought with the refresh token');
+  }
+  is(scalar @{ api_calls($stub) }, 2, 'exchange: the renewal waited for no refusal');
+  credential_is(api_calls($stub)->[1]{auth}, "ACCESS0$bought",
+    'exchange: the renewed token is sent');
+  print STDERR "secrets: refresh grant renewed $renewed token(s) on expiry\n";
+  clear_env();
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';

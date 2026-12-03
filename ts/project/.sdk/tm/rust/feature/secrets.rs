@@ -939,9 +939,7 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
         )));
     }
 
-    if client {
-        state.borrow_mut().renewat = expiry(&getp(&body, "expires_in"));
-    }
+    state.borrow_mut().renewat = expiry(&getp(&body, "expires_in"));
 
     Ok(token)
 }

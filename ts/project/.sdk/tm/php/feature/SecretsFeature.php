@@ -698,9 +698,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 "' field from " . $url);
         }
 
-        if ($client) {
-            $this->renewat = self::expiry($payload['expires_in'] ?? null);
-        }
+        $this->renewat = self::expiry($payload['expires_in'] ?? null);
 
         return $token;
     }

@@ -2030,6 +2030,7 @@ describe('auth null', () => {
     exchangeRefused('js', probe.out)
     authOff('js', probe.out, 'option')
     clientGrant('js', probe.out)
+    refreshExpiry('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2128,6 +2129,7 @@ describe('auth null', () => {
 
     authOff('lua', out, 'option')
     clientGrant('lua', out)
+    refreshExpiry('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2185,6 +2187,7 @@ describe('auth null', () => {
     exchangeRefused('rb', probe.out)
     authOff('rb', probe.out, 'option')
     clientGrant('rb', probe.out)
+    refreshExpiry('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2292,6 +2295,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     }
     authOff('c', out, 'option')
     clientGrant('c', out)
+    refreshExpiry('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2696,6 +2700,7 @@ int main(void) {
     exchangeRefused('perl', probe.out)
     authOff('perl', probe.out, 'option')
     clientGrant('perl', probe.out)
+    refreshExpiry('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -2762,6 +2767,7 @@ int main(void) {
     exchangeRefused('zig', out)
     authOff('zig', out, 'option')
     clientGrant('zig', out)
+    refreshExpiry('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -2829,6 +2835,7 @@ int main(void) {
     exchangeRefused('swift', probe.out)
     authOff('swift', probe.out, 'option')
     clientGrant('swift', probe.out)
+    refreshExpiry('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -2981,6 +2988,7 @@ func TestTypesProbe(t *testing.T) {
     exchangeRefused('csharp', probe.out)
     authOff('csharp', probe.out, 'option')
     clientGrant('csharp', probe.out)
+    refreshExpiry('csharp', probe.out)
   })
 
 
@@ -3030,6 +3038,7 @@ func TestTypesProbe(t *testing.T) {
     exchangeRefused('cpp', out)
     authOff('cpp', out, 'option')
     clientGrant('cpp', out)
+    refreshExpiry('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3377,6 +3386,7 @@ echo get_class($client->ContactsField(null)), ' ',
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
+    refreshExpiry('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3444,6 +3454,7 @@ echo get_class($client->ContactsField(null)), ' ',
     exchangeRefused('ocaml', out)
     authOff('ocaml', out, 'option')
     clientGrant('ocaml', out)
+    refreshExpiry('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3595,6 +3606,18 @@ function clientGrant(target: string, out: string) {
   ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
   ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
   strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
+}
+
+
+// Each secrets suite says how many tokens its refresh grant renewed once the
+// expires_in their purchase stated had passed.
+const REFRESH_EXPIRY_LINE = /secrets: refresh grant renewed (\d+) token\(s\) on expiry/
+
+function refreshExpiry(target: string, out: string) {
+  const line = REFRESH_EXPIRY_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what its refresh grant ' +
+    'renewed on expiry:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': a refresh-grant token past its expires_in was not renewed')
 }
 
 
@@ -4848,6 +4871,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     exchangeRefused('elixir', out)
     authOff('elixir', out, 'option')
     clientGrant('elixir', out)
+    refreshExpiry('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5129,6 +5153,7 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
           lane.target + ': the secrets suite skipped under HTTP Basic:\n' + tail(out))
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
       })
   }
 })
@@ -9747,6 +9772,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
       clientGrant(lane.target, ran.out)
+      refreshExpiry(lane.target, ran.out)
     })
   }
 

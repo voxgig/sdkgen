@@ -628,11 +628,9 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     register(token)
     this.cred = token
-    if (this.xclient) {
-      this.renewat = body match {
-        case m: JMap[_, _] => SecretsFeature.expiry(m.get("expires_in"))
-        case _ => 0L
-      }
+    this.renewat = body match {
+      case m: JMap[_, _] => SecretsFeature.expiry(m.get("expires_in"))
+      case _ => 0L
     }
     token
   }

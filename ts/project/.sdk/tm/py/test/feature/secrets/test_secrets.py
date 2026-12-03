@@ -675,6 +675,46 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def exchange_sdk(stub):
+                return secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": {"active": True},
+                    }},
+                })
+
+            lasting = StubFetch(expires=3600)
+            held = exchange_sdk(lasting)
+            held.direct({"path": "/one"})
+            held.direct({"path": "/two"})
+            self.assertEqual(1, len(lasting.token()), "a token still in its life was rebought")
+
+            stub = StubFetch(expires=1)
+            sdk = exchange_sdk(stub)
+            sdk.direct({"path": "/one"})
+            before = len(stub.token())
+
+            time.sleep(1.1)
+            sdk.direct({"path": "/two"})
+
+            renewed = len(stub.token()) - before
+            self.assertGreater(renewed, 0, "an expired token went out instead of a new one")
+            for call in stub.token():
+                self.assertIn("REFRESH01", str(call["body"]))
+            self.assertEqual(2, len(stub.api()), "the renewal waited for a refusal")
+            self.assertEqual(credential("ACCESS0%d" % len(stub.token())),
+                             stub.api()[1]["headers"].get(CREDHEADER))
+            print("secrets: refresh grant renewed %d token(s) on expiry" % renewed)
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
         # options_map() returns what the caller set, and the clean
         # registry, not the options, masks every token bought.

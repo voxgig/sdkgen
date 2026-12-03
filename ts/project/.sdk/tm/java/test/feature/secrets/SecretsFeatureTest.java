@@ -1072,6 +1072,34 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  @Test
+  public void exchange_aTokenPastItsExpiresInIsRenewedBeforeItIsSent() throws Exception {
+    Wire wire = new Wire();
+    wire.expires = 3600;
+    ProjectNameSDK client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    int renewed = wire.token().size() - before;
+    assertTrue(renewed > 0, "an expired token went out instead of a new one");
+    for (Call call : wire.token()) {
+      assertTrue(call.body.contains("REFRESH01"), "the renewal sends the refresh token: " + call.body);
+    }
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+  }
+
   @Test
   public void exchange_reachesTheRawPathsAndOnePurchaseServesMany() {
     Wire wire = new Wire();

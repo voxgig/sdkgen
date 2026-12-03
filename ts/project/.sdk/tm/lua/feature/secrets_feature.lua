@@ -816,10 +816,7 @@ function SecretsFeature:_buy_once()
   end
 
   self:_register(token)
-
-  if client then
-    self._renewat = expiry(body["expires_in"])
-  end
+  self._renewat = expiry(body["expires_in"])
 
   return token, nil
 end

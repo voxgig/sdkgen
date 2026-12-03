@@ -984,6 +984,40 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  func testATokenPastItsExpiresInIsRenewedBeforeItIsSent() {
+    var w = SecretsWire()
+    w.expires = 3600
+    var client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+    ])
+    _ = client.direct(vm(("path", .string("/one"))))
+    _ = client.direct(vm(("path", .string("/two"))))
+    XCTAssertEqual(1, w.token().count, "a token still in its life was rebought: " + w.wire())
+
+    w = SecretsWire()
+    w.expires = 1
+    client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+    ])
+    _ = client.direct(vm(("path", .string("/one"))))
+    let before = w.token().count
+    Thread.sleep(forTimeInterval: 1.1)
+    _ = client.direct(vm(("path", .string("/two"))))
+    let renewed = w.token().count - before
+    XCTAssertTrue(0 < renewed, "an expired token went out instead of a new one: " + w.wire())
+    for call in w.token() {
+      XCTAssertTrue(call.body.contains("\"refresh_token\":\"REFRESH01\""),
+        "the renewal must carry the refresh token, got body: " + call.body)
+    }
+    XCTAssertEqual(2, w.api().count, "the renewal waited for a refusal: " + w.wire())
+    if 2 == w.api().count {
+      credentialIs(w.api()[1].auth, "ACCESS0\(w.token().count)")
+    }
+    print("secrets: refresh grant renewed \(renewed) token(s) on expiry")
+  }
+
   func testAnExplicitApikeyIsTheStartingAccessTokenWhenExchanging() {
     // With the exchange on, `apikey` is an access token the caller already
     // holds: it is SPENT first, and the API decides whether it is stale.

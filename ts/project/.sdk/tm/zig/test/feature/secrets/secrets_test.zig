@@ -862,6 +862,36 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
     try paired_is(w.api()[1].auth, "ACCESS02", "PASS01");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+test "secrets exchange: a token past its expires_in is renewed before it is sent" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var w = Wire.new();
+    w.expires = 3600;
+    var client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+
+    w = Wire.new();
+    w.expires = 1;
+    client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    const before = w.token_calls();
+    h.sleep_ms(1100);
+    _ = direct_probe(client);
+    const renewed = w.token_calls() - before;
+    try testing.expect(0 < renewed);
+    for (w.calls.items) |c| {
+        if (!std.mem.endsWith(u8, c.url, "/auth/token")) continue;
+        try testing.expect(contains(c.body orelse "", "\"refresh_token\":\"REFRESH01\""));
+    }
+    try testing.expect(w.api().len == 2);
+    const want = try std.fmt.allocPrint(h.A(), "ACCESS0{d}", .{w.token_calls()});
+    try credential_is(w.api()[1].auth, want);
+    std.debug.print("\nsecrets: refresh grant renewed {d} token(s) on expiry\n", .{renewed});
+}
+
 test "secrets exchange: the retry happens once, not in a loop" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();

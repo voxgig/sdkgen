@@ -334,8 +334,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // Wrap the transport WHENEVER the feature is active - including when
     // construction failed above. The fail-closed gate needs the seam on
     // every request, and the exchange (when on) additionally needs to SEE
-    // responses: expiry is only ever discovered from one, and this is the
-    // one place a response can be seen and the request tried again.
+    // responses: a spent token is only ever discovered from one, and this
+    // is the one place a response can be seen and the request tried again.
     val inner: FetcherFn = ctx.utility!!.fetcher
     ctx.utility!!.fetcher = { ctx2, url, fetchdef -> transport(ctx2, url, fetchdef, inner) }
   }
@@ -847,10 +847,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         "secrets: token exchange returned no '" + x.response + "' field from " + url)
     }
 
-    if (x.client) {
-      val renewal = expiry(Struct.getprop(payload, "expires_in", null))
-      this.lock.withLock { this.renewat = renewal }
-    }
+    val renewal = expiry(Struct.getprop(payload, "expires_in", null))
+    this.lock.withLock { this.renewat = renewal }
 
     return token
   }
