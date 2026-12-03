@@ -1017,6 +1017,43 @@ defmodule ProjectName.SecretsTest do
       IO.puts("\nsecrets: refresh grant renewed #{renewed} token(s) on expiry")
     end
 
+    # exchange.url is the token endpoint and path is not read, and a client
+    # cannot be built with a url that is not absolute http(s).
+    test "exchange.url is the token endpoint, and one not absolute http(s) is refused" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      url = "https://auth.example.com/auth/token"
+      r = recorder()
+      client = exchange_sdk(r, [{"url", url}, {"path", "not/here"}])
+      ProjectName.direct(client, S.jm(["path", "/thing"]))
+
+      assert Enum.map(token(r), & &1.url) == [url], "the purchase did not go to exchange.url: " <> wire(r)
+      assert length(api(r)) == 1, "expected one API call: " <> wire(r)
+      assert String.starts_with?(hd(api(r)).url, @base <> "/"), "the API left the base: " <> wire(r)
+      auth_is(hd(api(r)), "ACCESS01")
+
+      spare = recorder()
+
+      bad = ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+             "auth.example.com/token", "http://?x"]
+
+      Enum.each(bad, fn b ->
+        message =
+          try do
+            exchange_sdk(spare, [{"url", b}])
+            ""
+          rescue
+            e -> Exception.message(e)
+          end
+
+        assert String.contains?(message, "feature.secrets") and String.contains?(message, "url:" <> b),
+               "exchange.url #{b} was not refused at construction: " <> message
+      end)
+
+      IO.puts("\nsecrets: exchange.url bought #{length(token(r))} token(s) at its endpoint, " <>
+                "and construction refused #{length(bad)} url(s)")
+    end
+
     test "the retry happens once, not in a loop" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 

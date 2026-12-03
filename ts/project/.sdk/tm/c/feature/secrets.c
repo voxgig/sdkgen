@@ -86,6 +86,7 @@ typedef struct {
   // The client-credentials grant; else the refresh-token grant.
   bool client;
   const char* path;
+  const char* url;
   const char* method;
   const char* request;
   const char* response;
@@ -573,15 +574,16 @@ static const char* secrets_buy(SecretsFeature* f, Context* ctx) {
 
   voxgig_value* options = sdk_options_map(f->client);
 
-  // The token endpoint is RELATIVE to the base, which already carries
-  // whatever account or tenant segment the server URL declares.
+  // Without exchange.url the token endpoint is RELATIVE to the base, which
+  // already carries whatever account or tenant segment the server URL declares.
   const char* base = get_str(options, "base");
   base = base ? base : "";
   size_t blen = strlen(base);
   while (0 < blen && '/' == base[blen - 1]) blen--;
   const char* path = x->path;
   while ('/' == path[0]) path++;
-  char* url = sek_fmt(f->pool, "%.*s/%s", (int)blen, base, path);
+  char* url = '\0' != x->url[0] ? sek_fmt(f->pool, "%s", x->url)
+                                 : sek_fmt(f->pool, "%.*s/%s", (int)blen, base, path);
 
   // The body is MARSHALLED, never concatenated: a refresh token (or a
   // configured request-field name) carrying a quote, backslash or newline
@@ -897,6 +899,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     x->client = 0 == strcmp(SECRETS_GRANT_CLIENT, fopt_str(xopts, "grant", "refresh_token"));
     x->scope = fopt_str(xopts, "scope", "");
     x->path = fopt_str(xopts, "path", "auth/token");
+    x->url = fopt_str(xopts, "url", "");
     x->method = fopt_str(xopts, "method", "POST");
     x->request = fopt_str(xopts, "request", "refresh_token");
     x->response = fopt_str(xopts, "response", "access_token");

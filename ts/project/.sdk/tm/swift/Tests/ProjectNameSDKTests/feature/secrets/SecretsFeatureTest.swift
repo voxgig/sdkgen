@@ -1018,6 +1018,44 @@ final class SecretsFeatureTest: XCTestCase {
     print("secrets: refresh grant renewed \(renewed) token(s) on expiry")
   }
 
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  func testTheExchangeUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    let url = "https://auth.example.com/auth/token"
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"),
+        [exchangeOn([("url", .string(url)), ("path", .string("not/here"))])])),
+    ])
+    _ = client.direct(vm(("path", .string("/thing"))))
+
+    XCTAssertEqual([url], w.token().map { $0.url }, "the purchase did not go to exchange.url: " + w.wire())
+    XCTAssertEqual(1, w.api().count, "expected one API call: " + w.wire())
+    if 1 == w.api().count {
+      XCTAssertTrue(w.api()[0].url.hasPrefix(SecretsFeatureTest.BASE + "/"),
+        "the API left the base: " + w.api()[0].url)
+      credentialIs(w.api()[0].auth, "ACCESS01")
+    }
+
+    // The initializer traps on what the spec refuses, and XCTest cannot catch
+    // a trap, so this validates as makeOptions does.
+    let cfgopts = gp(.map(SdkConfig.sharedConfig()), "options")
+    var refused = 0
+    for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+      "auth.example.com/token", "http://?x"] {
+      let opts = vm(("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))
+      let vinj = Injection(val: .noval, parent: .noval)
+      vinj.errs = VList()
+      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(opts)])), SdkSchema.optspec, vinj)
+      let message = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+      XCTAssertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
+        "exchange.url \(bad) was not refused: " + message)
+      refused += 1
+    }
+    print("secrets: exchange.url bought \(w.token().count) token(s) at its endpoint, " +
+      "and construction refused \(refused) url(s)")
+  }
+
   func testAnExplicitApikeyIsTheStartingAccessTokenWhenExchanging() {
     // With the exchange on, `apikey` is an access token the caller already
     // holds: it is SPENT first, and the API decides whether it is stale.

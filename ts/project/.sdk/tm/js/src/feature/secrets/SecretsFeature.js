@@ -21,7 +21,8 @@ const { Sekreto, envkey } = require('./sekreto')
 // resolves is then a REFRESH token, which buys a short-lived ACCESS token
 // from a token endpoint; the access token is what every request carries,
 // and it expires. `exchange.active` turns that round trip on: the resolved
-// secret is POSTed to `exchange.path` (relative to options.base), the
+// secret is POSTed to `exchange.url`, else to `exchange.path` (relative to
+// options.base), the
 // access token from the response is held by this feature, and a response
 // in `exchange.statuses` (401) buys another and retries once. A token past
 // the `expires_in` its purchase stated is renewed before it is sent.
@@ -169,6 +170,7 @@ class SecretsFeature extends BaseFeature {
     this._exchange = (null != xopts && true === xopts.active) ? {
       grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
+      url: 'string' === typeof xopts.url ? xopts.url : '',
       method: 'string' === typeof xopts.method ? xopts.method : 'POST',
       request: 'string' === typeof xopts.request ? xopts.request : 'refresh_token',
       response: 'string' === typeof xopts.response ? xopts.response : 'access_token',
@@ -473,10 +475,10 @@ class SecretsFeature extends BaseFeature {
 
     const options = this._client.options()
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     const base = String(options.base || '').replace(/\/+$/, '')
-    const url = base + '/' + String(x.path).replace(/^\/+/, '')
+    const url = '' !== x.url ? x.url : base + '/' + String(x.path).replace(/^\/+/, '')
 
     const fetch = options.system && options.system.fetch
 

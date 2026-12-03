@@ -662,6 +662,41 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
   })
 
 
+  test('exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)',
+    async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const url = 'https://auth.example.com/auth/token'
+    const stub = stubfetch()
+    const sdk = exchangeSdk(stub, { exchange: { active: true, url, path: 'not/here' } })
+
+    await sdk.direct({ path: '/thing' })
+
+    assert.deepEqual(stub.token().map((c: any) => c.url), [url])
+    assert.equal(stub.api().length, 1)
+    assert.ok(stub.api()[0].url.startsWith(BASE + '/'), 'the API left the base: ' + stub.api()[0].url)
+    authIs(stub.api()[0], 'ACCESS01')
+
+    let refused = 0
+    for (const bad of ['auth/token', '/auth/token', 'ftp://auth.example.com/token', 'https://',
+      'auth.example.com/token', 'http://?x']) {
+      let message = ''
+      try {
+        exchangeSdk(stubfetch(), { exchange: { active: true, url: bad } })
+      }
+      catch (err: any) {
+        message = String(err.message)
+      }
+      assert.ok(message.includes('feature.secrets') && message.includes('url:' + bad),
+        'exchange.url ' + JSON.stringify(bad) + ' was not refused at construction: ' + message)
+      refused++
+    }
+
+    console.log('secrets: exchange.url bought ' + stub.token().length +
+      ' token(s) at its endpoint, and construction refused ' + refused + ' url(s)')
+  })
+
+
   test('an explicit apikey is spent before anything is bought', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
@@ -1021,6 +1056,38 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
       assert.equal(refused, 3)
       // A redirect to itself stops at the hop limit.
       assert.equal(looped, 6)
+    })
+  })
+
+
+  test('with exchange.url, the own origin is that url\'s, not the base\'s', async () => {
+    await withOrigins(async (o: any) => {
+      const url = o.base + '/auth/token'
+      const sdk = () => new (SDK as any)({
+        base: o.away.replace(/\/auth\/token$/, ''),
+        feature: {
+          secrets: {
+            active: true,
+            name: 'refresh_token',
+            exchange: { active: true, refresh: REFRESH, url, redirect: 'same-origin' },
+          },
+        },
+      })
+
+      o.answer = [307, '/api/moved/token']
+      const res = await sdk().direct({ path: '/thing' })
+      assert.equal(true, res.ok, String(res.err?.message))
+      assert.deepEqual(o.followed, ['POST /api/moved/token {"refresh_token":"' + REFRESH + '"}'])
+      assert.deepEqual(o.elsewhere.map((r: any) => r.url), ['/api/thing'])
+
+      o.followed.length = 0
+      o.elsewhere.length = 0
+      o.answer = [307, o.away]
+      const away = await sdk().direct({ path: '/thing' })
+      const message = String(null == away || null == away.err ? away : away.err.message)
+      assert.ok(message.includes('token exchange failed: 307 from ' + url), message)
+      assert.deepEqual(o.followed, [])
+      assert.deepEqual(o.elsewhere, [], 'the base\'s origin is not the exchange\'s')
     })
   })
 

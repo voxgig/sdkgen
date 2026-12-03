@@ -865,6 +865,38 @@
                               (str "ACCESS0" (count (token-calls stub))) "the renewed token")
                (println (str "secrets: refresh grant renewed " renewed " token(s) on expiry")))))
 
+      ;; exchange.url is the token endpoint and path is not read, and a client
+      ;; cannot be built with a url that is not absolute http(s).
+      (chk "secrets-exchange-url-is-the-token-endpoint-and-one-not-absolute-http-is-refused"
+           (fn []
+             (let [url "https://auth.example.com/auth/token"
+                   stub (grant-fetch)
+                   sdk (live-sdk stub :secrets (doto (xsecrets)
+                                                 (vs/setprop "exchange"
+                                                             (doto (xopts)
+                                                               (vs/setprop "url" url)
+                                                               (vs/setprop "path" "not/here")))))
+                   _ (client/direct sdk (vs/jm "path" "/thing"))
+                   bad ["auth/token" "/auth/token" "ftp://auth.example.com/token" "https://"
+                        "auth.example.com/token" "http://?x"]]
+               (t/is-eq (mapv #(str (:url %)) (token-calls stub)) [url]
+                        (str "the purchase did not go to exchange.url: " (wire stub)))
+               (t/is-eq (count (api-calls stub)) 1 (str "one API call: " (wire stub)))
+               (t/is-true (str/starts-with? (str (:url (first (api-calls stub)))) (str BASE "/"))
+                          (str "the API left the base: " (wire stub)))
+               (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the token bought there")
+               (doseq [b bad]
+                 (let [message (try (live-sdk (grant-fetch) :secrets
+                                              (doto (xsecrets)
+                                                (vs/setprop "exchange" (doto (xopts) (vs/setprop "url" b)))))
+                                    ""
+                                    (catch Exception e (str (.getMessage e))))]
+                   (t/is-true (and (str/includes? message "feature.secrets")
+                                   (str/includes? message (str "url:" b)))
+                              (str "exchange.url " b " was not refused at construction: " message))))
+               (println (str "secrets: exchange.url bought " (count (token-calls stub))
+                             " token(s) at its endpoint, and construction refused " (count bad) " url(s)")))))
+
       (chk "secrets-exchange-with-auth-nil-never-buys-or-retries"
            (fn []
              (let [stub (counting-fetch

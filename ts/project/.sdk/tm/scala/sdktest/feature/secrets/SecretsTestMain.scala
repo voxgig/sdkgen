@@ -976,6 +976,55 @@ object SecretsTestMain {
     println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
   }
 
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  private def testExchangeUrl(): Unit = {
+    val url = "https://auth.example.com/auth/token"
+    val w = new Wire()
+    val client = secretsClient(w, "allow" -> jmap("op" -> "direct"),
+      "feature" -> exchangeOpts("url" -> url, "path" -> "not/here"))
+    client.direct(jmap("path" -> "/thing"))
+
+    eqi("exchange.url.bought", 1, w.token().length)
+    if (1 == w.token().length) {
+      eqs("exchange.url.endpoint", url, String.valueOf(w.token()(0).get("url")))
+    }
+    eqi("exchange.url.api", 1, w.api().length)
+    if (1 == w.api().length) {
+      val apiurl = String.valueOf(w.api()(0).get("url"))
+      check("exchange.url.base", apiurl.startsWith(BASE + "/"), "the API left the base: " + apiurl)
+      credentialIs("exchange.url.token", w.authof(w.api()(0)), "ACCESS01")
+    }
+
+    // trim: false ships this suite into trees whose model leaves secrets off,
+    // and there the option spec holds none of its options to refuse.
+    val specced = Schema.optspec.get("feature") match {
+      case f: JMap[_, _] => f.containsKey("secrets")
+      case _ => false
+    }
+    if (!specced) {
+      println("secrets: exchange.url refusal not checked, the option spec does not cover secrets")
+      return
+    }
+
+    var refused = 0
+    for (bad <- List("auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+      "auth.example.com/token", "http://?x")) {
+      val message =
+        try {
+          secretsClient(new Wire(), "allow" -> jmap("op" -> "direct"),
+            "feature" -> exchangeOpts("url" -> bad))
+          ""
+        }
+        catch { case err: Throwable => String.valueOf(err.getMessage) }
+      check("exchange.url.refused", message.contains("feature.secrets") && message.contains("url:" + bad),
+        "exchange.url " + bad + " was not refused at construction: " + message)
+      refused += 1
+    }
+    println("secrets: exchange.url bought " + w.token().length +
+      " token(s) at its endpoint, and construction refused " + refused + " url(s)")
+  }
+
   private def testExchangeOnePurchaseManyRequests(): Unit = {
     val w = new Wire()
     val client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
@@ -1497,6 +1546,7 @@ object SecretsTestMain {
       "exchangeBuysAndRetries" -> testExchangeBuysAndRetries,
       "exchangeOnePurchaseManyRequests" -> testExchangeOnePurchaseManyRequests,
       "exchangeRenewsOnExpiry" -> testExchangeRenewsOnExpiry,
+      "exchangeUrl" -> testExchangeUrl,
       "exchangeBodyIsJson" -> testExchangeBodyIsJson,
       "exchangeExplicitRefreshWins" -> testExchangeExplicitRefreshWins,
       "exchangeAuthNullNotRetried" -> testExchangeAuthNullNotRetried,

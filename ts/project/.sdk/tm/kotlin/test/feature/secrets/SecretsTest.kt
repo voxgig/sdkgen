@@ -1217,6 +1217,37 @@ class SecretsTest {
     println("secrets: refresh grant renewed " + renewed + " token(s) on expiry")
   }
 
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  @Test
+  fun theExchangeUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    val url = "https://auth.example.com/auth/token"
+    val w = Wire()
+    val client = exchangeClient(w, "REFRESH01", map("url" to url, "path" to "not/here"), null)
+    client.direct(map("path" to "/thing"))
+
+    assertEquals(listOf(url), w.token().map { it.url }, "the purchase did not go to exchange.url")
+    assertEquals(1, w.api().size, "expected one API call")
+    assertTrue(w.api()[0].url.startsWith("$BASE/"), "the API left the base: " + w.api()[0].url)
+    credentialIs(w.api()[0].auth, "ACCESS01")
+
+    var refused = 0
+    for (bad in listOf("auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+        "auth.example.com/token", "http://?x")) {
+      val message = try {
+        exchangeClient(Wire(), "REFRESH01", map("url" to bad), null)
+        ""
+      } catch (err: Exception) {
+        err.message ?: err.toString()
+      }
+      assertTrue(message.contains("feature.secrets") && message.contains("url:$bad"),
+        "exchange.url $bad was not refused at construction: $message")
+      refused++
+    }
+    println("secrets: exchange.url bought " + w.token().size +
+      " token(s) at its endpoint, and construction refused " + refused + " url(s)")
+  }
+
   @Test
   fun theRetryHappensOnceNotInALoop() {
     val w = Wire()

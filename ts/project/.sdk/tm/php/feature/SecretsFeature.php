@@ -210,6 +210,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 'grant' => self::GRANT_CLIENT === ($xopts['grant'] ?? null)
                     ? self::GRANT_CLIENT : 'refresh_token',
                 'path' => self::str($xopts['path'] ?? null, 'auth/token'),
+                'url' => self::str($xopts['url'] ?? null, ''),
                 'method' => self::str($xopts['method'] ?? null, 'POST'),
                 'request' => self::str($xopts['request'] ?? null, 'refresh_token'),
                 'response' => self::str($xopts['response'] ?? null, 'access_token'),
@@ -612,11 +613,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $options = $this->client->options_map();
 
-        // The token endpoint is RELATIVE to the base, which already carries
-        // whatever account or tenant segment the server URL declares.
+        // Without exchange.url the token endpoint is RELATIVE to the base, which
+        // already carries whatever account or tenant segment the server URL declares.
         $base = $options['base'] ?? '';
         $base = is_string($base) ? rtrim($base, '/') : '';
-        $url = $base . '/' . ltrim($x['path'], '/');
+        $url = '' !== $x['url'] ? $x['url'] : $base . '/' . ltrim($x['path'], '/');
 
         // The SDK's own transport, beneath every feature's wrapper: it holds
         // the test feature's block and the GET-only guard.

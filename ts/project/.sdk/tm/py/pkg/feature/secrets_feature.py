@@ -147,6 +147,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 if _GRANT_CLIENT == xopts.get("grant") else "refresh_token",
                 "path": xopts.get("path")
                 if isinstance(xopts.get("path"), str) else "auth/token",
+                "url": xopts.get("url")
+                if isinstance(xopts.get("url"), str) else "",
                 "method": xopts.get("method")
                 if isinstance(xopts.get("method"), str) else "POST",
                 "request": xopts.get("request")
@@ -386,11 +388,11 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         options = self._client.options_map()
 
-        # The token endpoint is RELATIVE to the base, which already
-        # carries whatever account or tenant segment the server URL
-        # declares.
+        # Without exchange.url the token endpoint is RELATIVE to the base,
+        # which already carries whatever account or tenant segment the
+        # server URL declares.
         base = str(options.get("base") or "").rstrip("/")
-        url = base + "/" + str(x["path"]).lstrip("/")
+        url = x["url"] or base + "/" + str(x["path"]).lstrip("/")
 
         # The SDK's own transport, beneath every feature's wrapper: it holds
         # the test feature's block and the GET-only guard, and the wrapped

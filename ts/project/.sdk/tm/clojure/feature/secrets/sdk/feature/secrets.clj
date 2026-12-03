@@ -301,12 +301,14 @@
                      "', and feature.secrets.exchange.refresh is unset")))))
 
     (let [options (core/client-options-map (st fa :client))
-          ;; The token endpoint is RELATIVE to the base, which already
-          ;; carries whatever account or tenant segment the server URL
-          ;; declares.
+          ;; Without exchange.url the token endpoint is RELATIVE to the
+          ;; base, which already carries whatever account or tenant
+          ;; segment the server URL declares.
           base0 (let [b (vs/getprop options "base")] (if (string? b) b ""))
           base (str/replace base0 #"/+$" "")
-          url (str base "/" (str/replace (:path x) #"^/+" ""))
+          url (if (= "" (:url x))
+                (str base "/" (str/replace (:path x) #"^/+" ""))
+                (:url x))
           ;; The SDK's own transport, beneath every feature's wrapper: it
           ;; holds the test feature's block and the GET-only guard, and the
           ;; wrapped one would recurse on the first expiry.
@@ -588,6 +590,7 @@
     (when (and xopts (= true (vs/getprop xopts "active")))
       {:client (= GRANT-CLIENT (vs/getprop xopts "grant"))
        :path (sopt xopts "path" "auth/token")
+       :url (sopt xopts "url" "")
        :method (sopt xopts "method" "POST")
        :request (sopt xopts "request" "refresh_token")
        :response (sopt xopts "response" "access_token")

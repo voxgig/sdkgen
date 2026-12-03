@@ -121,6 +121,7 @@ public final class SecretsFeature: BaseFeature {
   private struct SecretsExchange {
     let client: Bool
     let path: String
+    let url: String
     let method: String
     let request: String
     let response: String
@@ -220,6 +221,7 @@ public final class SecretsFeature: BaseFeature {
       exchange = SecretsExchange(
         client: SecretsFeature.grantClient == foptStr(xopts, "grant", "refresh_token"),
         path: foptStr(xopts, "path", "auth/token"),
+        url: foptStr(xopts, "url", ""),
         method: foptStr(xopts, "method", "POST"),
         request: foptStr(xopts, "request", "refresh_token"),
         response: foptStr(xopts, "response", "access_token"),
@@ -696,13 +698,13 @@ public final class SecretsFeature: BaseFeature {
 
     let options = client!.optionsMap()
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     var base = gp(options, "base").asString ?? ""
     while base.hasSuffix("/") { base = String(base.dropLast()) }
     var path = x.path
     while path.hasPrefix("/") { path = String(path.dropFirst()) }
-    let url = base + "/" + path
+    let url = x.url.isEmpty ? base + "/" + path : x.url
 
     // The body is ENCODED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline

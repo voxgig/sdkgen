@@ -917,6 +917,53 @@ class ProjectNameSecretsTest extends TestCase
         print("\nsecrets: refresh grant renewed " . $renewed . " token(s) on expiry\n");
     }
 
+    public function testExchangeUrlIsTheTokenEndpointAndARelativeOneIsRefused(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $opts = fn(ProjectNameSecretsWire $wire, array $exchange) => [
+            'base' => 'http://secrets.test/api',
+            'system' => ['fetch' => $wire->fetch()],
+            'feature' => $this->secretsOpts([
+                'name' => 'refresh_token',
+                'exchange' => array_merge(['active' => true], $exchange),
+            ]),
+        ];
+
+        $url = 'https://auth.example.com/auth/token';
+        $wire = new ProjectNameSecretsWire();
+        $client = $this->withSecrets(function (bool $adopt) use ($opts, $wire, $url) {
+            $o = $opts($wire, ['url' => $url, 'path' => 'not/here']);
+            if ($adopt) {
+                $o['extend'] = [new ProjectNameSecretsFeature()];
+            }
+            return new ProjectNameSDK($o);
+        });
+        $client->direct(['path' => '/thing']);
+
+        $this->assertSame([$url], array_map(fn(array $c) => $c['url'], $wire->token()));
+        $this->assertCount(1, $wire->api());
+        $this->assertStringStartsWith('http://secrets.test/api/', (string)$wire->api()[0]['url']);
+        $this->assertCredential($wire->api()[0]['auth'], 'ACCESS01');
+
+        $refused = 0;
+        foreach (['auth/token', '/auth/token', 'ftp://auth.example.com/token', 'https://',
+            'auth.example.com/token', 'http://?x'] as $bad) {
+            $message = '';
+            try {
+                new ProjectNameSDK($opts(new ProjectNameSecretsWire(), ['url' => $bad]));
+            } catch (\Throwable $err) {
+                // The struct port's stringify escapes a slash, as json_encode does.
+                $message = str_replace('\\/', '/', $err->getMessage());
+            }
+            $this->assertTrue(str_contains($message, 'feature.secrets') && str_contains($message, 'url:' . $bad),
+                'exchange.url ' . json_encode($bad) . ' was not refused at construction: ' . $message);
+            $refused++;
+        }
+
+        print("\nsecrets: exchange.url bought " . count($wire->token()) .
+            " token(s) at its endpoint, and construction refused " . $refused . " url(s)\n");
+    }
+
     // `auth: null` SUPPRESSES THE PURCHASE, not just the retry.
     //
     // resolve() runs before with_refresh's suppression check, so the

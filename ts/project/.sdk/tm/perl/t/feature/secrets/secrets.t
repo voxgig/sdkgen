@@ -932,6 +932,39 @@ sub exchange_sdk {
   clear_env();
 }
 
+# exchange.url is the token endpoint and path is not read, and a client cannot
+# be built with a url that is not absolute http(s).
+{
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my $url = 'https://auth.example.com/auth/token';
+  my $stub = counting_fetch();
+  exchange_sdk($stub, { 'url' => $url, 'path' => 'not/here' })->direct({ 'path' => '/thing' });
+
+  is_deeply([map { $_->{url} } @{ token_calls($stub) }], [$url],
+    'exchange: exchange.url is the token endpoint');
+  is(scalar @{ api_calls($stub) }, 1, 'exchange: one API call under exchange.url');
+  like(api_calls($stub)->[0]{url}, qr{\A\Q$XBASE\E/}, 'exchange: the API stays on the base');
+  credential_is(api_calls($stub)->[0]{auth}, 'ACCESS01',
+    'exchange: the token bought at exchange.url is sent');
+
+  my $refused = 0;
+  for my $bad ('auth/token', '/auth/token', 'ftp://auth.example.com/token', 'https://',
+    'auth.example.com/token', 'http://?x') {
+    my $built = eval { exchange_sdk(counting_fetch(), { 'url' => $bad }); 1 };
+    my $message = $built ? '' : "$@";
+    ok(0 <= index($message, 'feature.secrets') && 0 <= index($message, "url:$bad"),
+      "exchange: construction refuses exchange.url $bad")
+      or diag($message);
+    $refused++;
+  }
+
+  print STDERR 'secrets: exchange.url bought ' . scalar(@{ token_calls($stub) })
+    . " token(s) at its endpoint, and construction refused $refused url(s)\n";
+  clear_env();
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';

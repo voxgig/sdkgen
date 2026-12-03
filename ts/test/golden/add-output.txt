@@ -174,7 +174,7 @@ src/cmp/clojure/fragment/EntityUpdateOp.fragment.clj 0245cb72c0ee
 src/cmp/clojure/tsconfig.json 720a3f229019
 src/cmp/clojure/utility_clojure.ts fa25f9feb766
 tm/clojure/Makefile d3ac03fe6a52
-tm/clojure/feature/secrets/sdk/feature/secrets.clj d523eecbbad0
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 284ad8e55d99
 tm/clojure/feature/secrets/voxgig/plugin.clj 68d9e4f2f549
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj bc83ec728a68
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 410d2718e7ad
@@ -245,7 +245,7 @@ tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/codec_test.clj b80495099dc2
 tm/clojure/test/sdk/test/concurrency.clj a9bfd623695b
 tm/clojure/test/sdk/test/feature.clj 383a52be1c67
-tm/clojure/test/sdk/test/feature/secrets.clj 937c843edc81
+tm/clojure/test/sdk/test/feature/secrets.clj adfb72e61df8
 tm/clojure/test/sdk/test/netsim.clj 2e797c353a8b
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -1914,7 +1914,7 @@ tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 73501385955e
 tm/scala/feature/RetryFeature.scala ce6034d1f9ad
-tm/scala/feature/SecretsFeature.scala a016187731d9
+tm/scala/feature/SecretsFeature.scala c2c0767461c0
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
 tm/scala/feature/TestFeature.scala 14fa5ea5415c
@@ -1963,7 +1963,7 @@ tm/scala/sdktest/SdkTestMain.scala 901be8010795
 tm/scala/sdktest/SdkTestSupport.scala 9a0a70dcb153
 tm/scala/sdktest/ServerVariableTest.scala 0c041b23fd44
 tm/scala/sdktest/StructCorpus.scala c6453791202c
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 8c6676d710a9
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 6048e479fb0b
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 1e07f63b8bbe
 tm/scala/sdktest/vendor/omni/Runner.scala 42100e09948d
@@ -2333,7 +2333,7 @@ tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig e716c3a5c32a
-tm/zig/feature/secrets.zig 794f0e05229f
+tm/zig/feature/secrets.zig 7787cda840f5
 tm/zig/feature/secrets/plugin/capability.zig 2d49fb3a106b
 tm/zig/feature/secrets/plugin/catalog.zig a30f4dbc5ab2
 tm/zig/feature/secrets/plugin/config.zig 648504892bd6
@@ -2396,7 +2396,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 0473cf508d76
-tm/zig/test/feature/secrets/secrets_test.zig 7fa76c4622f0
+tm/zig/test/feature/secrets/secrets_test.zig 59bfdcb09a06
 tm/zig/test/feature_test.zig 8228285da8c5
 tm/zig/test/fh.zig c139cc4ac509
 tm/zig/test/gotcha_test.zig d235341e8986

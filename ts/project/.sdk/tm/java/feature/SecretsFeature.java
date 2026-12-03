@@ -133,6 +133,7 @@ public class SecretsFeature extends BaseFeature {
   private static final class SecretsExchange {
     String grant;
     String path;
+    String url;
     String method;
     String request;
     String response;
@@ -187,6 +188,7 @@ public class SecretsFeature extends BaseFeature {
       x.grant = GRANT_CLIENT.equals(FeatureOptions.foptStr(xopts, "grant", ""))
           ? GRANT_CLIENT : "refresh_token";
       x.path = FeatureOptions.foptStr(xopts, "path", "auth/token");
+      x.url = FeatureOptions.foptStr(xopts, "url", "");
       x.method = FeatureOptions.foptStr(xopts, "method", "POST");
       x.request = FeatureOptions.foptStr(xopts, "request", "refresh_token");
       x.response = FeatureOptions.foptStr(xopts, "response", "access_token");
@@ -753,8 +755,8 @@ public class SecretsFeature extends BaseFeature {
 
     Map<String, Object> opts = this.client.optionsMap();
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     Object baseRaw = opts.get("base");
     String base = baseRaw instanceof String ? (String) baseRaw : "";
     while (base.endsWith("/")) {
@@ -764,7 +766,7 @@ public class SecretsFeature extends BaseFeature {
     while (path.startsWith("/")) {
       path = path.substring(1);
     }
-    String url = base + "/" + path;
+    String url = x.url.isEmpty() ? base + "/" + path : x.url;
 
 
     // The body is SERIALISED, never concatenated: a refresh token (or a

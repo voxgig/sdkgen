@@ -781,6 +781,39 @@ let () =
         (credential_is (auth_of r 1) ("ACCESS" ^ string_of_int (List.length (token_calls r))));
       Printf.printf "secrets: refresh grant renewed %d token(s) on expiry\n" renewed);
 
+  (* exchange.url is the token endpoint and path is not read, and a client
+   * cannot be built with a url that is not absolute http(s). *)
+  test "exchange.the_url_is_the_token_endpoint_and_one_not_absolute_http_is_refused" (fun () ->
+      let url = "https://auth.example.com/auth/token" in
+      let (r, fetch) = recorder () in
+      token_server r (fun _ -> 200);
+      let client = live fetch [refresh_chain "R1"; ("name", Str "refresh_token");
+                               xchg [("url", Str url); ("path", Str "not/here")]] in
+      check "ok" (res_ok (direct client));
+      check "the purchase went to exchange.url"
+        (List.map (fun c -> getp c "url") (token_calls r) = [Str url]);
+      check_int "one API call" (List.length (api_calls r)) 1;
+      let base = "http://secrets.test/api/" in
+      check "the API stays on the base"
+        (match getp (List.hd (api_calls r)) "url" with
+         | Str u -> String.length u >= String.length base
+                    && String.sub u 0 (String.length base) = base
+         | _ -> false);
+      check "the token bought there is sent" (credential_is (auth_of r 0) "ACCESS1");
+      let bad = ["auth/token"; "/auth/token"; "ftp://auth.example.com/token"; "https://";
+                 "auth.example.com/token"; "http://?x"] in
+      let (_, spare) = recorder () in
+      List.iter (fun b ->
+          let message =
+            match live spare [refresh_chain "R1"; ("name", Str "refresh_token");
+                              xchg [("url", Str b)]] with
+            | _ -> ""
+            | exception Struct_error m -> m in
+          check ("exchange.url " ^ b ^ " was not refused at construction: " ^ message)
+            (contains message "feature.secrets" && contains message ("url:" ^ b))) bad;
+      Printf.printf "secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n"
+        (List.length (token_calls r)) (List.length bad));
+
   test "exchange.a_second_refusal_surfaces_rather_than_spinning" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 401);

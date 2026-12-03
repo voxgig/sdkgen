@@ -715,6 +715,49 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    def test_exchange_url_is_the_token_endpoint_and_a_relative_one_is_refused(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def exchange_sdk(stub, exchange):
+                return secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": dict({"active": True}, **exchange),
+                    }},
+                })
+
+            url = "https://auth.example.com/auth/token"
+            stub = StubFetch()
+            exchange_sdk(stub, {"url": url, "path": "not/here"}).direct({"path": "/thing"})
+
+            self.assertEqual([url], [c["url"] for c in stub.token()])
+            self.assertEqual(1, len(stub.api()))
+            self.assertTrue(stub.api()[0]["url"].startswith("http://exchange.test/api/"),
+                            "the API left the base: " + stub.api()[0]["url"])
+            self.assertEqual(credential("ACCESS01"), stub.api()[0]["headers"].get(CREDHEADER))
+
+            refused = 0
+            for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token",
+                        "https://", "auth.example.com/token", "http://?x"]:
+                message = ""
+                try:
+                    exchange_sdk(StubFetch(), {"url": bad})
+                except Exception as err:
+                    message = str(err)
+                self.assertTrue("feature.secrets" in message and ("url:" + bad) in message,
+                                "exchange.url %r was not refused at construction: %s"
+                                % (bad, message))
+                refused += 1
+
+            print("secrets: exchange.url bought %d token(s) at its endpoint, and "
+                  "construction refused %d url(s)" % (len(stub.token()), refused))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
         # options_map() returns what the caller set, and the clean
         # registry, not the options, masks every token bought.

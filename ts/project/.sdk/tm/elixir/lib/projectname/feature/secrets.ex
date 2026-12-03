@@ -138,6 +138,7 @@ defmodule ProjectName.Feature.Secrets do
             grant:
               if(S.getprop(xopts, "grant") == @grant_client, do: @grant_client, else: "refresh_token"),
             path: H.str_or(S.getprop(xopts, "path"), "auth/token"),
+            url: H.str_or(S.getprop(xopts, "url"), ""),
             method: H.str_or(S.getprop(xopts, "method"), "POST"),
             request: H.str_or(S.getprop(xopts, "request"), "refresh_token"),
             response: H.str_or(S.getprop(xopts, "response"), "access_token"),
@@ -762,10 +763,10 @@ defmodule ProjectName.Feature.Secrets do
     else
       options = ProjectName.options_map(S.getprop(f, "client"))
 
-      # The token endpoint is RELATIVE to the base, which already carries
-      # whatever account or tenant segment the server URL declares.
+      # Without exchange.url the token endpoint is RELATIVE to the base, which
+      # already carries whatever account or tenant segment the server URL declares.
       base = String.replace(tostr(S.getprop(options, "base")), ~r{/+$}, "")
-      url = base <> "/" <> String.replace(x.path, ~r{^/+}, "")
+      url = if x.url == "", do: base <> "/" <> String.replace(x.path, ~r{^/+}, ""), else: x.url
 
       # The body is MARSHALLED, never concatenated: a refresh token (or a
       # configured request-field name) carrying a quote, backslash or

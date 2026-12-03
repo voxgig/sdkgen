@@ -45,6 +45,7 @@ fn errval(msg: &str) -> Value {
 struct SecretsExchange {
     grant: String,
     path: String,
+    url: String,
     method: String,
     request: String,
     response: String,
@@ -280,6 +281,7 @@ impl Feature for SecretsFeature {
                     "refresh_token".to_string()
                 },
                 path: fopt_str(&xopts, "path", "auth/token"),
+                url: fopt_str(&xopts, "url", ""),
                 method: fopt_str(&xopts, "method", "POST"),
                 request: fopt_str(&xopts, "request", "refresh_token"),
                 response: fopt_str(&xopts, "response", "access_token"),
@@ -849,11 +851,15 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
         Value::Str(s) => s,
         _ => String::new(),
     };
-    let url = format!(
-        "{}/{}",
-        base.trim_end_matches('/'),
-        x.path.trim_start_matches('/')
-    );
+    let url = if x.url.is_empty() {
+        format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            x.path.trim_start_matches('/')
+        )
+    } else {
+        x.url.clone()
+    };
 
     let (headers, body) = if client {
         // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.

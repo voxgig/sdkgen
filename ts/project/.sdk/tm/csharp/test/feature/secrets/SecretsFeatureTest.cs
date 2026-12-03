@@ -1528,6 +1528,62 @@ public class SecretsFeatureTest
         }
     }
 
+    // exchange.url is the token endpoint and path is not read, and a client
+    // cannot be built with a url that is not absolute http(s).
+    [Fact]
+    public void TheExchangeUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var url = "https://auth.example.com/auth/token";
+            var w = new Wire();
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
+                {
+                    ["url"] = url,
+                    ["path"] = "not/here",
+                }),
+            });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+            Assert.Equal(new List<string> { url }, w.Token().Select(c => c.Url).ToList());
+            Assert.True(1 == w.Api().Count, "expected one API call, got " + w.Api().Count);
+            Assert.StartsWith(SecretsBase + "/", w.Api()[0].Url);
+            CredentialIs(w.Api()[0].Auth, "ACCESS01");
+
+            var refused = 0;
+            foreach (var bad in new[] { "auth/token", "/auth/token", "ftp://auth.example.com/token",
+                "https://", "auth.example.com/token", "http://?x" })
+            {
+                var message = "";
+                try
+                {
+                    SecretsClient(new Wire(), new Dictionary<string, object?>
+                    {
+                        ["feature"] = ExchangeOpts(new Dictionary<string, object?> { ["url"] = bad }),
+                    });
+                }
+                catch (Exception err)
+                {
+                    message = err.Message;
+                }
+                Assert.True(message.Contains("feature.secrets") && message.Contains("url:" + bad),
+                    "exchange.url " + bad + " was not refused at construction: " + message);
+                refused++;
+            }
+            Console.WriteLine("secrets: exchange.url bought " + w.Token().Count +
+                " token(s) at its endpoint, and construction refused " + refused + " url(s)");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     [Fact]
     public void AnExplicitExchangeRefreshWinsOverTheChain()
     {

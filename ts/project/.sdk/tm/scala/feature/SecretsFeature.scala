@@ -99,6 +99,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // every later decision is one boolean rather than a repeated option read.
   private var xactive: Boolean = false
   private var xpath: String = "auth/token"
+  private var xurl: String = ""
   private var xmethod: String = "POST"
   private var xrequest: String = "refresh_token"
   private var xresponse: String = "access_token"
@@ -173,6 +174,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (FeatureOptions.foptBool(xopts, "active", false)) {
       this.xactive = true
       this.xpath = FeatureOptions.foptStr(xopts, "path", "auth/token")
+      this.xurl = FeatureOptions.foptStr(xopts, "url", "")
       this.xmethod = FeatureOptions.foptStr(xopts, "method", "POST")
       this.xrequest = FeatureOptions.foptStr(xopts, "request", "refresh_token")
       this.xresponse = FeatureOptions.foptStr(xopts, "response", "access_token")
@@ -552,10 +554,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
           this.secretname + "', and feature.secrets.exchange.refresh is unset")
     }
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     val base = optstr(this.liveopts, "base").replaceAll("/+$", "")
-    val url = base + "/" + this.xpath.replaceAll("^/+", "")
+    val url = if ("" != this.xurl) this.xurl else base + "/" + this.xpath.replaceAll("^/+", "")
 
     // The body is MARSHALLED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline

@@ -179,6 +179,7 @@ public:
     // The client-credentials grant; else the refresh-token grant.
     bool client = false;
     std::string path = "auth/token";
+    std::string url;
     std::string method = "POST";
     std::string request = "refresh_token";
     std::string response = "access_token";
@@ -247,6 +248,7 @@ public:
       x->client = GRANT_CLIENT == fopt::foptStr(xopts, "grant", "refresh_token");
       x->scope = as_str(getp(xopts, "scope"));
       x->path = fopt::foptStr(xopts, "path", "auth/token");
+      x->url = fopt::foptStr(xopts, "url", "");
       x->method = fopt::foptStr(xopts, "method", "POST");
       x->request = fopt::foptStr(xopts, "request", "refresh_token");
       x->response = fopt::foptStr(xopts, "response", "access_token");
@@ -695,13 +697,13 @@ private:
 
     Value opts = client->optionsMap();
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     std::string base = as_str(getp(opts, "base"));
     while (!base.empty() && '/' == base.back()) base.pop_back();
     std::string path = x.path;
     while (!path.empty() && '/' == path.front()) path.erase(0, 1);
-    std::string url = base + "/" + path;
+    std::string url = x.url.empty() ? base + "/" + path : x.url;
 
     // The body is MARSHALLED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
