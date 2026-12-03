@@ -1,7 +1,7 @@
 #!perl
 # ProjectName SDK construction
 #
-# make_options over a config that declares a credential and two servers: a
+# make_options over a config that declares a credential and its servers: a
 # client without the credential is refused unless exempt, and a server is
 # chosen by name.
 

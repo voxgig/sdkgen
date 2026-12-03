@@ -1,5 +1,5 @@
 // ProjectName SDK - makeOptions over a config that declares a credential and
-// two servers: a client without the credential is refused unless exempt, and
+// its servers: a client without the credential is refused unless exempt, and
 // a server is chosen by name.
 
 #include "harness.hpp"
