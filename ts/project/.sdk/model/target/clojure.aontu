@@ -10,7 +10,8 @@ main: kit: target: clojure: {
 
   codec: tier: 'encoded'
 
-  provides: { sekreto: true, schema: true }
+  # `sign`: it carries the hmac signer.
+  provides: { sekreto: true, schema: true, sign: true }
 
   deps: &: {
     kind: *'prod' | string

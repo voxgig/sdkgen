@@ -5640,6 +5640,19 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     },
     passed: (out) => counted(out, /^hmac: passed (\d+) of \1, skipped 0, failed 0$/m),
   },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/hmac.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    // The runner has no entry point for one suite, so it runs the SDK's own
+    // suites and counts this one's checks.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    passed: (out) => /^SDK: PASS \d+ {2}FAIL 0$/m.test(out) && !/^SKIP hmac: /m.test(out)
+      ? counted(out, /^feature\.hmac: ran (\d+) check\(s\)$/m) : null,
+  },
 ]
 
 describe('the shipped hmac suite runs in each port', () => {
