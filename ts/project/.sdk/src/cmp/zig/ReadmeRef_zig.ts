@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -119,6 +119,8 @@ ${refusal}
 | --- | --- | --- |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`

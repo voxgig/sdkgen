@@ -451,6 +451,7 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
   };
 
   my $client = ${N}SDK->new({
+    'auth' => undef,
     'base' => 'http://localhost:8080',
     'system' => {
       'fetch' => $mock_fetch,

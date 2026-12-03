@@ -352,7 +352,7 @@ public class CodecTest
     private static List<CodecCase> Cases()
     {
         var cases = new List<CodecCase>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -458,7 +458,7 @@ public class CodecTest
     }
 
     private static ProjectNameSDK Client(Listener net) =>
-        new(new Dictionary<string, object?> { ["base"] = net.Base });
+        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = null });
 
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()

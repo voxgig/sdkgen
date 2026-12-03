@@ -55,6 +55,7 @@ function applyFacts(model) {
     input.config = { ...(isMap(kit.config) ? kit.config : {}), auth: mapOr(kit.config?.auth) };
     input.info = { ...(isMap(kit.info) ? kit.info : {}), security: mapOr(kit.info?.security) };
     const server = ruleServer(kit.info);
+    const servers = declaredServers(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const texts = (0, doctext_1.docTexts)(model);
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
@@ -62,6 +63,7 @@ function applyFacts(model) {
     const src = JSON.stringify({
         name: 'string' === typeof model.name ? model.name : '',
         main: { [apidef_1.KIT]: input }, server: server.rule, entity, escape,
+        servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
     }).slice(1, -1) + '\n' + (0, node_fs_1.readFileSync)(path, 'utf8');
     const errs = [];
     const out = new aontu_1.Aontu().generate(src, { path, errs });
@@ -74,6 +76,7 @@ function applyFacts(model) {
     kit.fact = isMap(kit.fact) ? kit.fact : {};
     kit.fact.active = activeNames(kit.target);
     serverFacts(kit.fact, server, out.server.variables);
+    kit.fact.servers = serverNames(servers, mapOr(out.servers));
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
@@ -112,16 +115,46 @@ function withoutFacts(items) {
 // spec omits is declared here, empty, so the rules decide it with the rest.
 const SERVER_VAR_RE = /\{([A-Za-z0-9_]+)\}/g;
 function ruleServer(info) {
-    const server = info?.servers?.[0];
+    const { url, order, declared } = serverVariableOrder(info?.servers?.[0]);
+    const variables = Object.fromEntries(order.map((name) => [name, { default: variableDefault(declared[name]) }]));
+    return { rule: { url, variables }, order, declared };
+}
+function serverVariableOrder(server) {
     const url = 'string' === typeof server?.url ? server.url : '';
     const declared = mapOr(server?.variables);
     const order = [...new Set([...url.matchAll(SERVER_VAR_RE)].map((m) => m[1]))];
     order.push(...Object.keys(declared).filter((name) => !order.includes(name)));
-    const variables = Object.fromEntries(order.map((name) => {
-        const decl = mapOr(declared[name]);
-        return [name, { default: 'string' === typeof decl.default ? decl.default : '' }];
-    }));
-    return { rule: { url, variables }, order, declared };
+    return { url, order, declared };
+}
+function variableDefault(decl) {
+    return 'string' === typeof decl?.default ? decl.default : '';
+}
+// Every server in the order the model lists them, with each variable's default.
+function declaredServers(info) {
+    const text = (v) => 'string' === typeof v ? v : '';
+    return (Array.isArray(info?.servers) ? info.servers : []).map((server) => {
+        const { url, order, declared } = serverVariableOrder(server);
+        return {
+            rule: { url, description: text(server?.description), name: text(server?.name) },
+            variables: Object.fromEntries(order.map((name) => [name, variableDefault(declared[name])])),
+        };
+    });
+}
+// aontu cannot compare the members of a map, so a name servers share is made
+// unique here: the first keeps it, and each later one takes the lowest suffix
+// `_<n>` no server holds, so no server loses a name of its own.
+function serverNames(servers, decided) {
+    const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i));
+    const taken = new Set();
+    return servers.map((server, i) => {
+        let name = own[i];
+        for (let n = 2; taken.has(name) || (2 < n && own.includes(name)); n++) {
+            name = own[i] + '_' + n;
+        }
+        taken.add(name);
+        return { name, url: server.rule.url, description: server.rule.description,
+            variables: server.variables };
+    });
 }
 // aontu lists no map's keys, so the variables the rules decided are listed here.
 function serverFacts(facts, server, decided) {

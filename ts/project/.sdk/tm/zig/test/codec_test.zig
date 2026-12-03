@@ -71,6 +71,7 @@ var fetch_anchor: u8 = 0;
 
 fn client() *sdk.SDK {
     const opts = h.jo(&.{
+        .{ "auth", h.vnull() },
         .{ "base", h.vstr("http://codec.local") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
     });

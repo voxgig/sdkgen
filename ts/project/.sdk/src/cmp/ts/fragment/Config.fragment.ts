@@ -52,6 +52,7 @@ class Config {
 
 
   entity = 'ENTITYMAP'
+  // #ConstructConfig
 }
 
 

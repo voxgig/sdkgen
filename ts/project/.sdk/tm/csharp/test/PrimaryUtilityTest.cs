@@ -357,6 +357,7 @@ public class PrimaryUtilityTest
         // sidesteps the requirement.
         var liveClient = new ProjectNameSDK(new Dictionary<string, object?>
         {
+            ["auth"] = null,
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {
@@ -401,6 +402,7 @@ public class PrimaryUtilityTest
         // installs the test feature). Concrete base: see FetcherLive.
         var blockedClient = new ProjectNameSDK(new Dictionary<string, object?>
         {
+            ["auth"] = null,
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {
@@ -464,7 +466,7 @@ public class PrimaryUtilityTest
         var bse = "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         try
         {
-            var liveClient = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = bse });
+            var liveClient = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = null });
             var liveUtility = liveClient.GetUtility();
             var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
             {
@@ -617,6 +619,7 @@ public class PrimaryUtilityTest
             {
                 ["base"] = api.Base,
                 ["apikey"] = RedirectSecret,
+                ["auth"] = null,
             });
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(
@@ -735,6 +738,7 @@ public class PrimaryUtilityTest
         var liveClient = new ProjectNameSDK(new Dictionary<string, object?>
         {
             ["base"] = "http://127.0.0.1:9",
+            ["auth"] = null,
         });
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(new Dictionary<string, object?>

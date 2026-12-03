@@ -138,6 +138,13 @@ is not promised an MCP server, and a project with one target gets no note. A
 per-language file that exports a whole `ReadmeIntro` instead writes the
 introduction itself, unframed.
 
+#### `ReadmeRefServers`
+
+The servers section of a target's `REFERENCE.md`, which each per-language
+`ReadmeRef` writes after the constructor's options. It lists each server the
+API declares, by the name the `server` option takes and with its URL, from the
+`servers` fact. Where the model declares one server or none, it writes nothing.
+
 #### `TargetLicense` and `TargetVersion`
 
 A port's own `LICENSE` and `VERSION` files, which a per-language `Main` writes

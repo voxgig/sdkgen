@@ -302,6 +302,18 @@ const AUTH_STATES: [string, string, string?][] = [
   ['basic while the spec declares no auth', "main: kit: config: auth: { basic: true, in: 'header' }"],
 ]
 
+// The options construction is refused without, in each state above.
+const CREDENTIAL: Record<string, string[]> = {
+  'public': [],
+  'bearer, renamed, no prefix': ['apikey'],
+  'basic in the header': ['apikey', 'secret'],
+  'basic in the query': ['apikey'],
+  'basic, suppressed': [],
+  'spec http basic': ['apikey', 'secret'],
+  'spec cookie key': [],
+  'basic while the spec declares no auth': [],
+}
+
 
 describe('auth, server and environment facts', () => {
 
@@ -319,6 +331,7 @@ describe('auth, server and environment facts', () => {
         name: resolveAuthName(model),
         prefix: resolveAuthPrefix(model),
         secret: basic && 'header' === where && !isAuthSuppressed(model),
+        credential: CREDENTIAL[label],
       }, label)
     }
   })

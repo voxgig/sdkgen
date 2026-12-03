@@ -2311,17 +2311,11 @@ inline Value optsWithout(const Value& opts, std::initializer_list<const char*> k
   return out;
 }
 
-// A templated base URL takes each {name} from options.server. An empty value
+// A templated base URL takes each {name} from the server variables. An empty value
 // cannot make a working URL, so it fails construction, except in test mode,
 // where it becomes test-<name>.
-inline std::string resolveServerBase(const std::string& base, const Value& opts,
-                                     const Value& config, CtxPtr ctx) {
-  bool testmode = is_true(Struct::getpath(opts, {"test", "active"}))
-    || is_true(Struct::getpath(opts, {"feature", "test", "active"}));
-  Value server = Helpers::toMapAny(getp(opts, "server"));
-  Value nameV = Struct::getpath(config, {"main", "name"});
-  std::string sdkname = nameV.is_string() && !nameV.as_string().empty()
-    ? nameV.as_string() : "SDK";
+inline std::string resolveServerBase(const std::string& base, const Value& server,
+                                     bool testmode, const std::string& sdkname, CtxPtr ctx) {
   auto namechar = [](char c) {
     return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || '_' == c;
   };
@@ -2537,9 +2531,66 @@ inline Value makeOptions(CtxPtr ctx) {
     }
   }
 
+  bool testmode = is_true(Struct::getpath(opts, {"test", "active"}))
+    || is_true(Struct::getpath(opts, {"feature", "test", "active"}));
+  Value nameV = Struct::getpath(config, {"main", "name"});
+  std::string sdkname = nameV.is_string() && !nameV.as_string().empty()
+    ? nameV.as_string() : "SDK";
+
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its own variables' defaults.
+  Value server = Helpers::toMapAny(getp(opts, "server"));
+  Value given = mapget(options, "server");
+  if (given.is_string()) {
+    Value named = Value::undef();
+    std::string names;
+    Value servers = getp(config, "servers");
+    if (servers.is_list()) {
+      for (const Value& s : *servers.as_list()) {
+        Value sn = s.is_map() ? getp(s, "name") : Value::undef();
+        if (!sn.is_string()) continue;
+        names += (names.empty() ? "" : ", ") + sn.as_string();
+        if (!named.is_map() && sn.as_string() == given.as_string()) named = s;
+      }
+    }
+    if (!named.is_map()) {
+      throw std::make_shared<SdkError>("server_unknown", cleanString(derivedClean,
+          sdkname + ": no server is named '" + given.as_string() + "': the API declares " +
+          (names.empty() ? "none" : names)), ctx.get());
+    }
+    Value givenBase = mapget(options, "base");
+    if (!givenBase.is_string() || givenBase.as_string().empty()) {
+      map_put(opts, "base", getp(named, "url"));
+    }
+    server = Helpers::toMapAny(getp(named, "variables"));
+  }
+
   Value baseV = getp(opts, "base");
   if (baseV.is_string() && std::string::npos != baseV.as_string().find('{')) {
-    map_put(opts, "base", Value(resolveServerBase(baseV.as_string(), opts, config, ctx)));
+    map_put(opts, "base", Value(resolveServerBase(baseV.as_string(), server, testmode, sdkname, ctx)));
+  }
+
+  // Refused without the credential the API's scheme needs, unless auth is off,
+  // the client is in test mode, or the secrets feature supplies it later.
+  std::string missing;
+  int count = 0;
+  Value credential = getp(config, "credential");
+  if (credential.is_list()) {
+    for (const Value& n : *credential.as_list()) {
+      if (!n.is_string()) continue;
+      Value val = getp(opts, n);
+      if (!val.is_string() || val.as_string().empty()) {
+        missing += (missing.empty() ? "" : " and ") + n.as_string();
+        count++;
+      }
+    }
+  }
+  if (0 < count && !authSuppressed && !testmode
+      && !is_true(Struct::getpath(opts, {"feature", "secrets", "active"}))) {
+    throw std::make_shared<SdkError>("auth_required", cleanString(derivedClean,
+        sdkname + ": the API requires a credential: set the " + missing + " option" +
+        (1 < count ? "s" : "") + ", or, for a client that calls only endpoints needing no "
+        "credential, pass {\"auth\", Value(nullptr)}"), ctx.get());
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and

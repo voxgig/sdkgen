@@ -441,7 +441,7 @@ func codecOp(ent sdk.ProjectNameEntityBase, opname string, args map[string]any) 
 }
 
 func TestCodec(t *testing.T) {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestCodec(t *testing.T) {
 			net.arrivals = nil
 			net.answer = codecAnswer{}
 			net.mu.Unlock()
-			client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL})
+			client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL, "auth": nil})
 			if err != nil {
 				t.Fatal(err)
 			}

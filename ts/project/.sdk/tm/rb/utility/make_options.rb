@@ -154,13 +154,31 @@ module ProjectNameUtilities
     # resolves to "" is a construction ERROR in live mode — the URL cannot
     # work — but in test mode substitutes the deterministic value
     # "test-<name>" so offline tests need no configuration.
+    testmode = ProjectNameStruct.getpath(opts, "test.active") == true ||
+      ProjectNameStruct.getpath(opts, "feature.test.active") == true
+    sdkname = ProjectNameStruct.getpath(config, "main.name")
+    sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
+    given = options.is_a?(Hash) ? options : {}
+
+    # A server named by the caller gives the base URL, unless the caller gave
+    # one, and its own variables' defaults.
+    server = opts["server"]
+    if given["server"].is_a?(String)
+      servers = config["servers"].is_a?(Array) ? config["servers"].select { |s| s.is_a?(Hash) } : []
+      named = servers.find { |s| given["server"] == s["name"] }
+      if named.nil?
+        names = servers.map { |s| s["name"].to_s }
+        raise CleanSupport.clean(cleanctx, ctx.make_error("server_unknown",
+          "#{sdkname}: no server is named '#{given["server"]}': the API declares " +
+          (names.empty? ? "none" : names.join(", ")))), cause: nil
+      end
+      opts["base"] = named["url"] unless given["base"].is_a?(String) && !given["base"].empty?
+      server = named["variables"]
+    end
+
     base = opts["base"]
     if base.is_a?(String) && base.include?("{")
-      testmode = ProjectNameStruct.getpath(opts, "test.active") == true ||
-        ProjectNameStruct.getpath(opts, "feature.test.active") == true
-      server = opts["server"].is_a?(Hash) ? opts["server"] : {}
-      sdkname = ProjectNameStruct.getpath(config, "main.name")
-      sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
+      server = {} unless server.is_a?(Hash)
       opts["base"] = base.gsub(/\{([A-Za-z0-9_]+)\}/) do
         name = Regexp.last_match(1)
         val = server[name]
@@ -178,6 +196,18 @@ module ProjectNameUtilities
           val
         end
       end
+    end
+
+    # Refused without the credential the API's scheme needs, unless auth is
+    # off, the client is in test mode, or the secrets feature supplies it later.
+    credential = config["credential"].is_a?(Array) ? config["credential"] : []
+    missing = credential.reject { |name| opts[name].is_a?(String) && !opts[name].empty? }
+    if !missing.empty? && !authsuppressed && !testmode &&
+        ProjectNameStruct.getpath(opts, "feature.secrets.active") != true
+      raise CleanSupport.clean(cleanctx, ctx.make_error("auth_required",
+        "#{sdkname}: the API requires a credential: set the #{missing.join(" and ")} " \
+        "option#{1 < missing.length ? "s" : ""}, or, for a client that calls only endpoints " \
+        "needing no credential, pass \"auth\" => nil")), cause: nil
     end
 
     if sys_fetch

@@ -293,29 +293,62 @@ public static partial class SdkUtility
             opts["auth"] = null;
         }
 
+        var testmode =
+            StructUtils.GetPath(opts, StructUtils.Jt("test", "active")) is bool tmo && tmo ||
+            StructUtils.GetPath(opts, StructUtils.Jt("feature", "test", "active"))
+                is bool tmf && tmf;
+        var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
+            is string sdkn && sdkn != "" ? sdkn : "SDK";
+
+        // A server named by the caller gives the base URL, unless the caller
+        // gave one, and its own variables' defaults.
+        var server = opts.TryGetValue("server", out var sv) &&
+            sv is Dictionary<string, object?> svm
+            ? svm : new Dictionary<string, object?>();
+        if (options.TryGetValue("server", out var wanted) && wanted is string wantedName)
+        {
+            Dictionary<string, object?>? named = null;
+            var declared = new List<string>();
+            if (config.TryGetValue("servers", out var serversRaw) && serversRaw is IList serverList)
+            {
+                foreach (var entry in serverList)
+                {
+                    var entryMap = Helpers.ToMapAny(entry);
+                    if (entryMap != null && entryMap.TryGetValue("name", out var en) &&
+                        en is string entryName)
+                    {
+                        declared.Add(entryName);
+                        if (named == null && entryName == wantedName)
+                        {
+                            named = entryMap;
+                        }
+                    }
+                }
+            }
+            if (named == null)
+            {
+                throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("server_unknown",
+                    sdkname + ": no server is named '" + wantedName + "': the API declares " +
+                    (declared.Count == 0 ? "none" : string.Join(", ", declared)), ctx))!;
+            }
+            if (!(options.TryGetValue("base", out var givenBase) && givenBase is string gb && gb != ""))
+            {
+                opts["base"] = named.TryGetValue("url", out var url) ? url : null;
+            }
+            server = named.TryGetValue("variables", out var nv) && nv is Dictionary<string, object?> nvm
+                ? nvm : new Dictionary<string, object?>();
+        }
+
         // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-        // Every placeholder must resolve to a non-empty value: from
-        // options.server (user), else the Config default. A placeholder that
-        // resolves to "" is a construction ERROR in live mode - the URL cannot
-        // work - but in test mode substitutes the deterministic value
-        // "test-<name>" so offline tests need no configuration. The SDK
-        // constructor has no error return, so a missing required variable
-        // THROWS: this is construction-time misconfiguration.
+        // Every placeholder must resolve to a non-empty value: from the server
+        // variables. A placeholder that resolves to "" is a construction ERROR
+        // in live mode - the URL cannot work - but in test mode substitutes the
+        // deterministic value "test-<name>" so offline tests need no
+        // configuration. The SDK constructor has no error return, so a missing
+        // required variable THROWS: this is construction-time misconfiguration.
         if (opts.TryGetValue("base", out var baseRaw) && baseRaw is string baseUrl &&
             baseUrl.Contains('{'))
         {
-            var testmode =
-                StructUtils.GetPath(opts, StructUtils.Jt("test", "active")) is bool ta && ta ||
-                StructUtils.GetPath(opts, StructUtils.Jt("feature", "test", "active"))
-                    is bool fa && fa;
-
-            var server = opts.TryGetValue("server", out var sv) &&
-                sv is Dictionary<string, object?> svm
-                ? svm : new Dictionary<string, object?>();
-
-            var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
-                is string mn && mn != "" ? mn : "SDK";
-
             opts["base"] = ServerVarRe.Replace(baseUrl, m =>
             {
                 var name = m.Groups[1].Value;
@@ -336,6 +369,30 @@ public static partial class SdkUtility
                 }
                 return val;
             });
+        }
+
+        // Refused without the credential the API's scheme needs, unless auth
+        // is off, the client is in test mode, or the secrets feature supplies
+        // it later.
+        var missing = new List<string>();
+        if (config.TryGetValue("credential", out var credRaw) && credRaw is IList credList)
+        {
+            foreach (var cred in credList)
+            {
+                if (cred is string credName &&
+                    !(opts.TryGetValue(credName, out var credVal) && credVal is string cv && cv != ""))
+                {
+                    missing.Add(credName);
+                }
+            }
+        }
+        if (missing.Count > 0 && !authSuppressed && !testmode &&
+            !(StructUtils.GetPath(opts, StructUtils.Jt("feature", "secrets", "active")) is bool sa && sa))
+        {
+            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("auth_required",
+                sdkname + ": the API requires a credential: set the " + string.Join(" and ", missing) +
+                " option" + (missing.Count > 1 ? "s" : "") + ", or, for a client that calls only " +
+                "endpoints needing no credential, pass [\"auth\"] = null", ctx))!;
         }
 
         // Restore system.fetch.

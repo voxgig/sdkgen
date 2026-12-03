@@ -12,6 +12,7 @@ import { pointParts } from './helpers/pointPath'
 import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { packageVersion } from './helpers/packageMeta'
+import { fact } from './helpers/facts'
 
 
 function resolvePath(ctx$: any, path: string): any {
@@ -440,11 +441,27 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     main.target = targetname
   }
 
-  const def = {
+  const def: any = {
     main,
     feature: featureDefs,
     options,
     entity: entityDefs,
+  }
+
+  // A model built by hand for a test carries no facts.
+  const kit = model.main?.[KIT]
+  if (null != kit?.fact) {
+    const servers = fact(kit, 'servers')
+    if (0 < servers.length) {
+      def.servers = servers.map((s: any) => ({
+        name: s.name, url: s.url,
+        ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+      }))
+    }
+    const credential = fact(kit, 'auth').credential
+    if (0 < credential.length) {
+      def.credential = [...credential]
+    }
   }
 
   return { def, json: JSON.stringify(def) }

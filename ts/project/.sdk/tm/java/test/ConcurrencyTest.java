@@ -49,6 +49,7 @@ public class ConcurrencyTest {
             "headers", new LinkedHashMap<String, Object>(),
             "json", (Supplier<Object>) () -> map("ok", true));
     return new ProjectNameSDK(map(
+        "auth", null,
         "base", "http://concurrency.test/api",
         "allow", map("op", "direct"),
         "system", map("fetch", fetch)));

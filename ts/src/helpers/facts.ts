@@ -62,6 +62,7 @@ function applyFacts(model: any): any {
   input.info = { ...(isMap(kit.info) ? kit.info : {}), security: mapOr(kit.info?.security) }
 
   const server = ruleServer(kit.info)
+  const servers = declaredServers(kit.info)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
 
   const texts = docTexts(model)
@@ -71,6 +72,7 @@ function applyFacts(model: any): any {
   const src = JSON.stringify({
     name: 'string' === typeof model.name ? model.name : '',
     main: { [KIT]: input }, server: server.rule, entity, escape,
+    servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
   }).slice(1, -1) + '\n' + readFileSync(path, 'utf8')
 
   const errs: any[] = []
@@ -85,6 +87,7 @@ function applyFacts(model: any): any {
   kit.fact = isMap(kit.fact) ? kit.fact : {}
   kit.fact.active = activeNames(kit.target)
   serverFacts(kit.fact, server, out.server.variables)
+  kit.fact.servers = serverNames(servers, mapOr(out.servers))
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
@@ -135,18 +138,63 @@ function withoutFacts(items: any): any {
 const SERVER_VAR_RE = /\{([A-Za-z0-9_]+)\}/g
 
 function ruleServer(info: any): { rule: any, order: string[], declared: any } {
-  const server = info?.servers?.[0]
+  const { url, order, declared } = serverVariableOrder(info?.servers?.[0])
+
+  const variables = Object.fromEntries(order.map((name) =>
+    [name, { default: variableDefault(declared[name]) }]))
+  return { rule: { url, variables }, order, declared }
+}
+
+
+function serverVariableOrder(server: any): { url: string, order: string[], declared: any } {
   const url: string = 'string' === typeof server?.url ? server.url : ''
   const declared = mapOr(server?.variables)
 
   const order = [...new Set([...url.matchAll(SERVER_VAR_RE)].map((m) => m[1]))]
   order.push(...Object.keys(declared).filter((name) => !order.includes(name)))
+  return { url, order, declared }
+}
 
-  const variables = Object.fromEntries(order.map((name) => {
-    const decl = mapOr(declared[name])
-    return [name, { default: 'string' === typeof decl.default ? decl.default : '' }]
-  }))
-  return { rule: { url, variables }, order, declared }
+
+function variableDefault(decl: any): string {
+  return 'string' === typeof decl?.default ? decl.default : ''
+}
+
+
+type DeclaredServer = {
+  rule: { url: string, description: string, name: string }
+  variables: Record<string, string>
+}
+
+// Every server in the order the model lists them, with each variable's default.
+function declaredServers(info: any): DeclaredServer[] {
+  const text = (v: any) => 'string' === typeof v ? v : ''
+  return (Array.isArray(info?.servers) ? info.servers : []).map((server: any) => {
+    const { url, order, declared } = serverVariableOrder(server)
+    return {
+      rule: { url, description: text(server?.description), name: text(server?.name) },
+      variables: Object.fromEntries(order.map((name) => [name, variableDefault(declared[name])])),
+    }
+  })
+}
+
+
+// aontu cannot compare the members of a map, so a name servers share is made
+// unique here: the first keeps it, and each later one takes the lowest suffix
+// `_<n>` no server holds, so no server loses a name of its own.
+function serverNames(servers: DeclaredServer[], decided: any):
+  { name: string, url: string, description: string, variables: Record<string, string> }[] {
+  const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i))
+  const taken = new Set<string>()
+  return servers.map((server, i) => {
+    let name = own[i]
+    for (let n = 2; taken.has(name) || (2 < n && own.includes(name)); n++) {
+      name = own[i] + '_' + n
+    }
+    taken.add(name)
+    return { name, url: server.rule.url, description: server.rule.description,
+      variables: server.variables }
+  })
 }
 
 

@@ -208,7 +208,7 @@ ${serverBlock}${authBlock}			"headers": ${formatGoMap(headers, 3)},
 		},
 		"entity": ${templateSafe('go', formatGoMap(
 configDef.entity, 2))},
-	}
+${constructEntries(configDef)}	}
 }
 `)
     }
@@ -266,6 +266,16 @@ func makeFeature(name string) Feature {
 `)
   })
 })
+
+
+
+// The servers a caller names, and the options a client is refused without.
+function constructEntries(configDef: any): string {
+  return (null == configDef.servers ? '' :
+    `\t\t"servers": ${templateSafe('go', formatGoMap(configDef.servers, 2))},\n`) +
+    (null == configDef.credential ? '' :
+      `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`)
+}
 
 
 export {

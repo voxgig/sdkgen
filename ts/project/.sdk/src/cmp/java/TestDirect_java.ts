@@ -593,6 +593,7 @@ ${exampleIds.map(([key, ex]) => `      idmap.putIfAbsent("${key}", ${javaLiteral
         };
 
     setup.client = new ${SDK}(jm(
+        "auth", null,
         "base", "http://localhost:8080",
         "system", jm("fetch", mockFetch)));
     setup.live = false;

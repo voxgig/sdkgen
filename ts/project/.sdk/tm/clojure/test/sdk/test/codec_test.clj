@@ -99,7 +99,7 @@
            [(java.net.URLDecoder/decode ^String k "ISO-8859-1") (java.net.URLDecoder/decode ^String (or v "") "ISO-8859-1")]))))
 
 (defn- run-case [{:keys [kind entity op action point]} net base]
-  (let [sdk (client/make-sdk (vs/jm "base" base))
+  (let [sdk (client/make-sdk (vs/jm "base" base "auth" nil))
         ent ((ens entity "make") sdk nil)
         opfn (ens entity op)
         answer (fn [type body] (reset! (:answer net) {:type type :body body}))

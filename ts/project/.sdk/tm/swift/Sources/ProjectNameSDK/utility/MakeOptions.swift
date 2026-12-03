@@ -154,14 +154,41 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
     }
   }
 
+  let testmode = gpath(result, "test", "active") == .bool(true)
+    || gpath(result, "feature", "test", "active") == .bool(true)
+  var sdkname = gpath(config, "main", "name").asString ?? ""
+  if sdkname.isEmpty { sdkname = "SDK" }
+
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its own variables' defaults. The initializer cannot throw, so a
+  // construction error traps, as zig's panics.
+  var variables: VMap? = nil
+  do {
+    if let named = try namedServer(options, config, sdkname, ctx) {
+      if (options.entries["base"]?.asString ?? "").isEmpty {
+        result.entries["base"] = gp(named, "url")
+      }
+      variables = gp(named, "variables").asMap ?? VMap()
+    }
+  } catch {
+    fatalError(cleanUtil(cleanctx, .string(errMessage(error))).asString ?? errMessage(error))
+  }
+
   if let base = result.entries["base"]?.asString, base.contains("{") {
     do {
-      let resolved = try resolveServerBase(base, result, config, ctx)
+      let resolved = try resolveServerBase(base, result, config, ctx, variables)
       result.entries["base"] = .string(resolved)
     } catch {
-      // The initializer cannot throw, so a construction error traps, as zig's panics.
       fatalError(errMessage(error))
     }
+  }
+
+  do {
+    let exempt = authSuppressed || testmode
+      || gpath(result, "feature", "secrets", "active") == .bool(true)
+    try requireCredential(result, config, sdkname, exempt, ctx)
+  } catch {
+    fatalError(cleanUtil(cleanctx, .string(errMessage(error))).asString ?? errMessage(error))
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -228,13 +255,48 @@ private func featureDefaults(_ cfgfeature: Value, _ feature: Value) -> VMap? {
   return out
 }
 
-// A templated base URL takes each {name} from options.server. An empty value
-// cannot make a working URL, so it is an error, except in test mode, where it
-// becomes test-<name>.
-func resolveServerBase(_ base: String, _ opts: VMap, _ config: VMap, _ ctx: Context?) throws -> String {
+// A server named by the caller, or nil where the option is not a name.
+func namedServer(_ options: VMap, _ config: VMap, _ sdkname: String, _ ctx: Context?) throws -> VMap? {
+  guard let wanted = options.entries["server"]?.asString else { return nil }
+  var names: [String] = []
+  var named: VMap? = nil
+  for entry in gp(config, "servers").asList?.items ?? [] {
+    guard let em = entry.asMap, let en = gp(em, "name").asString else { continue }
+    names.append(en)
+    if named == nil && en == wanted { named = em }
+  }
+  guard let found = named else {
+    throw ProjectNameError("server_unknown", "\(sdkname): no server is named '\(wanted)': the API"
+      + " declares " + (names.isEmpty ? "none" : names.joined(separator: ", ")), ctx)
+  }
+  return found
+}
+
+// Refused without the credential the API's scheme needs, unless exempt: auth
+// is off, the client is in test mode, or the secrets feature supplies it later.
+func requireCredential(_ opts: VMap, _ config: VMap, _ sdkname: String, _ exempt: Bool,
+                       _ ctx: Context?) throws {
+  if exempt { return }
+  var missing: [String] = []
+  for item in gp(config, "credential").asList?.items ?? [] {
+    guard let name = item.asString else { continue }
+    if (gp(opts, name).asString ?? "").isEmpty { missing.append(name) }
+  }
+  if missing.isEmpty { return }
+  throw ProjectNameError("auth_required", "\(sdkname): the API requires a credential: set the "
+    + missing.joined(separator: " and ") + " option" + (missing.count > 1 ? "s" : "")
+    + ", or, for a client that calls only endpoints needing no credential, pass"
+    + " options.entries[\"auth\"] = .null", ctx)
+}
+
+// A templated base URL takes each {name} from the server variables: the named
+// server's, else options.server. An empty value cannot make a working URL, so
+// it is an error, except in test mode, where it becomes test-<name>.
+func resolveServerBase(_ base: String, _ opts: VMap, _ config: VMap, _ ctx: Context?,
+                       _ variables: VMap? = nil) throws -> String {
   let testmode = gpath(opts, "test", "active") == .bool(true)
     || gpath(opts, "feature", "test", "active") == .bool(true)
-  let server = gp(opts, "server").asMap ?? VMap()
+  let server = variables ?? gp(opts, "server").asMap ?? VMap()
   var sdkname = gpath(config, "main", "name").asString ?? ""
   if sdkname.isEmpty { sdkname = "SDK" }
 

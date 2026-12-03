@@ -904,27 +904,68 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // delete.
     if (auth_suppressed) h.setp(opts, "auth", h.vnull());
 
+    const testmode =
+        is_true(h.getpath(&.{ "test", "active" }, opts)) or
+        is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
+    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
+        .string => |s| if (0 < s.len) s else "SDK",
+        else => "SDK",
+    };
+
+    // A server named by the caller gives the base URL, unless the caller gave
+    // one, and its own variables' defaults.
+    var server = h.getp(opts, "server");
+    switch (h.getp(options, "server")) {
+        .string => |wanted| {
+            var named: Value = h.vnull();
+            var found = false;
+            var names: std.ArrayList(u8) = .empty;
+            switch (h.getp(config, "servers")) {
+                .array => |l| {
+                    for (l.data.items) |sv| {
+                        switch (h.getp(sv, "name")) {
+                            .string => |sn| {
+                                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+                                names.appendSlice(h.A(), sn) catch {};
+                                if (!found and std.mem.eql(u8, sn, wanted)) {
+                                    named = sv;
+                                    found = true;
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                },
+                else => {},
+            }
+            if (!found) {
+                const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+                return ctx.fail("server_unknown", clean_string(clean_view(cleancfg), fmt(
+                    "{s}: no server is named '{s}': the API declares {s}",
+                    .{ sdkname, wanted, declared },
+                )));
+            }
+            const based = switch (h.getp(options, "base")) {
+                .string => |b| 0 < b.len,
+                else => false,
+            };
+            if (!based) h.setp(opts, "base", h.getp(named, "url"));
+            server = h.getp(named, "variables");
+        },
+        else => {},
+    }
+
     // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    // Every placeholder must resolve to a non-empty value: from options.server
-    // (user), else the Config default. A placeholder that resolves to "" is a
-    // construction ERROR in live mode - the URL cannot work - but in test mode
-    // substitutes the deterministic value "test-<name>" so offline tests need
-    // no configuration.
+    // Every placeholder must resolve to a non-empty value: from the server
+    // variables. A placeholder that resolves to "" is a construction ERROR in
+    // live mode - the URL cannot work - but in test mode substitutes the
+    // deterministic value "test-<name>" so offline tests need no configuration.
     //
     // Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and `}`;
     // anything else is literal text, so a stray brace in a URL is left alone.
     switch (h.getp(opts, "base")) {
         .string => |base| {
             if (null != std.mem.indexOfScalar(u8, base, '{')) {
-                const testmode =
-                    is_true(h.getpath(&.{ "test", "active" }, opts)) or
-                    is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
-                const server = h.getp(opts, "server");
-                const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
-                    .string => |s| if (0 < s.len) s else "SDK",
-                    else => "SDK",
-                };
-
                 var out: std.ArrayList(u8) = .empty;
                 var i: usize = 0;
                 while (i < base.len) {
@@ -968,6 +1009,40 @@ pub fn make_options_util(ctx: *Context) E!Value {
             }
         },
         else => {},
+    }
+
+    // Refused without the credential the API's scheme needs, unless auth is
+    // off, the client is in test mode, or the secrets feature supplies it later.
+    if (!auth_suppressed and !testmode and
+        !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
+    {
+        var missing: std.ArrayList(u8) = .empty;
+        var count: usize = 0;
+        switch (h.getp(config, "credential")) {
+            .array => |l| {
+                for (l.data.items) |item| {
+                    if (item != .string) continue;
+                    const have = switch (h.getp(opts, item.string)) {
+                        .string => |v| 0 < v.len,
+                        else => false,
+                    };
+                    if (!have) {
+                        if (0 < count) missing.appendSlice(h.A(), " and ") catch {};
+                        missing.appendSlice(h.A(), item.string) catch {};
+                        count += 1;
+                    }
+                }
+            },
+            else => {},
+        }
+        if (0 < count) {
+            const plural: []const u8 = if (1 < count) "s" else "";
+            return ctx.fail("auth_required", clean_string(clean_view(cleancfg), fmt(
+                "{s}: the API requires a credential: set the {s} option{s}, or, for a " ++
+                    "client that calls only endpoints needing no credential, pass .auth = null",
+                .{ sdkname, missing.items, plural },
+            )));
+        }
     }
 
     // Restore system.fetch.

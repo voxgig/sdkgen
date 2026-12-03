@@ -2171,25 +2171,44 @@
           opts (if (vs/ismap validated) validated (vs/jm))
           ;; Restore the suppression the optspec default would otherwise erase.
           _ (when auth-suppressed (.put ^java.util.Map opts "auth" nil))
+          testmode (or (true? (vs/getpath opts "test.active"))
+                       (true? (vs/getpath opts "feature.test.active")))
+          sdkname (let [n (vs/getpath config "main.name")]
+                    (if (and (string? n) (seq n)) n "SDK"))
+          ;; A server named by the caller gives the base URL, unless the caller
+          ;; gave one, and its own variables' defaults.
+          wanted (vs/getprop options "server")
+          server (if (string? wanted)
+                   (let [servers (vs/getprop config "servers")
+                         declared (filter #(and (vs/ismap %) (string? (vs/getprop % "name")))
+                                          (if (vs/islist servers) (seq servers) []))
+                         named (first (filter #(= wanted (vs/getprop % "name")) declared))]
+                     (when (nil? named)
+                       (sdk-throw (ctx-error ctx "server_unknown"
+                                    (u-clean cleanctx
+                                             (str sdkname ": no server is named '" wanted
+                                                  "': the API declares "
+                                                  (if (seq declared)
+                                                    (str/join ", " (map #(vs/getprop % "name") declared))
+                                                    "none"))))))
+                     (let [given-base (vs/getprop options "base")]
+                       (when-not (and (string? given-base) (seq given-base))
+                         (vs/setprop opts "base" (vs/getprop named "url"))))
+                     (let [v (vs/getprop named "variables")] (if (vs/ismap v) v (vs/jm))))
+                   (let [v (vs/getprop opts "server")] (if (vs/ismap v) v (vs/jm))))
           ;; Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-          ;; Every placeholder must resolve to a non-empty value: from
-          ;; options["server"] (user), else the config default. A placeholder
-          ;; that resolves to "" is a construction ERROR in live mode - the URL
-          ;; cannot work - but in test mode substitutes the deterministic value
-          ;; "test-<name>" so offline tests need no configuration.
+          ;; Every placeholder must resolve to a non-empty value: from the
+          ;; server variables. A placeholder that resolves to "" is a
+          ;; construction ERROR in live mode - the URL cannot work - but in test
+          ;; mode substitutes the deterministic value "test-<name>" so offline
+          ;; tests need no configuration.
           ;;
           ;; Accepting `server` in the option spec without this is a trap: the
           ;; option validates and is then ignored, so a templated URL still
           ;; reaches the wire with a literal {name} in it.
           base (vs/getprop opts "base")
           _ (when (and (string? base) (.contains ^String base "{"))
-              (let [testmode (or (true? (vs/getpath opts "test.active"))
-                                 (true? (vs/getpath opts "feature.test.active")))
-                    server (let [s (vs/getprop opts "server")]
-                             (if (vs/ismap s) s (vs/jm)))
-                    sdkname (let [n (vs/getpath config "main.name")]
-                              (if (and (string? n) (seq n)) n "SDK"))
-                    resolved (str/replace
+              (let [resolved (str/replace
                                base #"\{([A-Za-z0-9_]+)\}"
                                (fn [[_ name]]
                                  (let [v (vs/getprop server name)
@@ -2203,7 +2222,25 @@
                                                    "' is required: the API base URL is '" base
                                                    "' - pass {\"server\" {\"" name "\" \"...\"}}"
                                                    " in the SDK options")))))))]
-                (vs/setprop opts "base" resolved)))]
+                (vs/setprop opts "base" resolved)))
+          ;; Refused without the credential the API's scheme needs, unless auth
+          ;; is off, the client is in test mode, or the secrets feature supplies
+          ;; it later.
+          missing (let [cred (vs/getprop config "credential")]
+                    (vec (filter (fn [cname]
+                                   (and (string? cname)
+                                        (let [v (vs/getprop opts cname)]
+                                          (not (and (string? v) (seq v))))))
+                                 (if (vs/islist cred) (seq cred) []))))
+          _ (when (and (seq missing) (not auth-suppressed) (not testmode)
+                       (not (true? (vs/getpath opts "feature.secrets.active"))))
+              (sdk-throw (ctx-error ctx "auth_required"
+                           (u-clean cleanctx
+                                    (str sdkname ": the API requires a credential: set the "
+                                         (str/join " and " missing) " option"
+                                         (if (> (count missing) 1) "s" "")
+                                         ", or, for a client that calls only endpoints needing"
+                                         " no credential, pass {\"auth\" nil}")))))]
       (when sys-fetch
         (when (not (vs/ismap (vs/getprop opts "system"))) (.put ^java.util.Map opts "system" (vs/jm)))
         (.put ^java.util.Map (vs/getprop opts "system") "fetch" sys-fetch))

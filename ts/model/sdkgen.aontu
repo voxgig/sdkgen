@@ -342,9 +342,7 @@ main: kit: optspec: {
     min: '4'
   }
 
-  server: {
-    '`$CHILD`': ''
-  }
+  server: ['`$NOF`', { min: 1 }, '`$STRING`', { '`$CHILD`': '' }, '`$NIL`']
 
   # The default transport's TLS trust: a certificate pin, and a PEM authority.
   tls: {

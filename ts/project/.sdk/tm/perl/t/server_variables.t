@@ -16,7 +16,7 @@ use ProjectNameSDK;
 my $base = 'https://api.example.test/bot{zzvar}';
 
 for my $server ({}, { 'zzvar' => '' }) {
-  my $client = eval { ProjectNameSDK->new({ 'base' => $base, 'server' => $server }) };
+  my $client = eval { ProjectNameSDK->new({ 'base' => $base, 'server' => $server, 'auth' => undef }) };
   my $err = $@;
   ok(!defined $client, 'construction fails without a value for zzvar');
   is(ref $err ? $err->{code} : '', 'server_var_required', 'the error carries its code');
@@ -24,7 +24,7 @@ for my $server ({}, { 'zzvar' => '' }) {
   like("$err", qr/\Q$base\E/, 'the error quotes the base URL');
 }
 
-my $filled = ProjectNameSDK->new({ 'base' => $base, 'server' => { 'zzvar' => 'T1' } });
+my $filled = ProjectNameSDK->new({ 'base' => $base, 'server' => { 'zzvar' => 'T1' }, 'auth' => undef });
 is($filled->options_map()->{base}, 'https://api.example.test/botT1',
   'a server value fills the base');
 

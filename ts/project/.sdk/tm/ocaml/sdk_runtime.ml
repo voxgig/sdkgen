@@ -2101,25 +2101,53 @@ let make_options_util (ctx : ctx) : value =
   let opts = match validated with Map _ as m -> m | _ -> empty_map () in
   (* Restore the suppression the optspec default would otherwise erase. *)
   let () = if auth_suppressed then setp opts "auth" Null in
+  let is_true v = match v with Bool b -> b | _ -> false in
+  let testmode =
+    is_true (getpath_s opts "test.active")
+    || is_true (getpath_s opts "feature.test.active") in
+  let sdkname =
+    match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
+  let refuse code msg =
+    let msg = match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg in
+    raise (Sdk_error_exc (ctx_make_error ctx code msg)) in
+  (* A server named by the caller gives the base URL, unless the caller gave
+     one, and its own variables' defaults. *)
+  let server =
+    match getp options "server" with
+    | Str wanted ->
+      let name_of sv = match getp sv "name" with Str n -> n | _ -> "" in
+      let declared =
+        match getp config "servers" with
+        | List r ->
+          List.filter (fun sv -> match sv, getp sv "name" with
+              | Map _, Str _ -> true
+              | _ -> false) !r
+        | _ -> [] in
+      (match List.find_opt (fun sv -> name_of sv = wanted) declared with
+       | None ->
+         refuse "server_unknown"
+           (sdkname ^ ": no server is named '" ^ wanted ^ "': the API declares "
+            ^ (match declared with
+                | [] -> "none"
+                | _ -> String.concat ", " (List.map name_of declared)))
+       | Some named ->
+         (match getp options "base" with
+          | Str b when b <> "" -> ()
+          | _ -> setp opts "base" (getp named "url"));
+         (match getp named "variables" with Map _ as m -> m | _ -> empty_map ()))
+    | _ -> (match getp opts "server" with Map _ as m -> m | _ -> empty_map ()) in
   (* Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-     Every placeholder must resolve to a non-empty value: from options.server
-     (user), else the Config default. A placeholder that resolves to "" is a
-     construction ERROR in live mode - the URL cannot work - but in test mode
-     substitutes the deterministic value "test-<name>" so offline tests need no
-     configuration. The SDK constructor has no error return, so a missing
-     required variable RAISES: construction-time misconfiguration.
+     Every placeholder must resolve to a non-empty value: from the server
+     variables. A placeholder that resolves to "" is a construction ERROR in
+     live mode - the URL cannot work - but in test mode substitutes the
+     deterministic value "test-<name>" so offline tests need no configuration.
+     The SDK constructor has no error return, so a missing required variable
+     RAISES: construction-time misconfiguration.
 
      Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and `}`;
      anything else is literal text, so a stray brace is left alone. *)
   (match getp opts "base" with
    | Str base when String.contains base '{' ->
-     let is_true v = match v with Bool b -> b | _ -> false in
-     let testmode =
-       is_true (getpath_s opts "test.active")
-       || is_true (getpath_s opts "feature.test.active") in
-     let server = match getp opts "server" with Map _ as m -> m | _ -> empty_map () in
-     let sdkname =
-       match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
      let namechar c =
        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
        || (c >= '0' && c <= '9') || c = '_' in
@@ -2152,6 +2180,24 @@ let make_options_util (ctx : ctx) : value =
      done;
      setp opts "base" (Str (Buffer.contents buf))
    | _ -> ());
+  (* Refused without the credential the API's scheme needs, unless auth is
+     off, the client is in test mode, or the secrets feature supplies it later. *)
+  let missing =
+    match getp config "credential" with
+    | List r ->
+      List.filter_map (fun c -> match c with
+          | Str name ->
+            (match getp opts name with Str v when v <> "" -> None | _ -> Some name)
+          | _ -> None) !r
+    | _ -> [] in
+  (if missing <> [] && not auth_suppressed && not testmode
+      && not (is_true (getpath_s opts "feature.secrets.active")) then
+     refuse "auth_required"
+       (sdkname ^ ": the API requires a credential: set the "
+        ^ String.concat " and " missing ^ " option"
+        ^ (if List.length missing > 1 then "s" else "")
+        ^ ", or, for a client that calls only endpoints needing no credential, "
+        ^ "pass (\"auth\", Null)"));
   (if not (is_noval sys_fetch) then
      match getp opts "system" with
      | Map _ as sys -> setp sys "fetch" sys_fetch

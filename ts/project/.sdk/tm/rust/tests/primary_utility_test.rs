@@ -115,7 +115,7 @@ fn primary_utility_exists() {
     assert!(matches!(utility.prepare_headers(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_query(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_params(&ctx), Value::Map(_)));
-    *ctx.options.borrow_mut() = jo(vec![]);
+    *ctx.options.borrow_mut() = jo(vec![("auth", Value::Null)]);
     assert!(matches!(utility.make_options(&ctx), Ok(Value::Map(_))));
     let _ = utility.clean(&ctx, &Value::str("x"));
 }
@@ -306,7 +306,7 @@ fn primary_feature_init_inactive() {
 fn primary_fetcher_live() {
     let calls: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
     let c = calls.clone();
-    let live_client = ProjectNameSDK::new(jo(vec![("base", Value::str("http://localhost:8080")), (
+    let live_client = ProjectNameSDK::new(jo(vec![("auth", Value::Null), ("base", Value::str("http://localhost:8080")), (
         "system",
         jo(vec![(
             "fetch",
@@ -347,6 +347,7 @@ fn primary_fetcher_blocked_test_mode() {
     // A live SDK then set mode to test (not using test_sdk, which installs
     // the test feature's mock transport).
     let blocked_client = ProjectNameSDK::new(jo(vec![
+        ("auth", Value::Null),
         ("base", Value::str("http://localhost:8080")),
         ("system", jo(vec![("fetch", vfn(|_args| Value::empty_map()))])),
     ])).unwrap();
@@ -414,7 +415,7 @@ fn primary_fetcher_redirect() {
         }
     });
 
-    let live_client = ProjectNameSDK::new(jo(vec![("base", Value::str(&base))])).unwrap();
+    let live_client = ProjectNameSDK::new(jo(vec![("base", Value::str(&base)), ("auth", Value::Null)])).unwrap();
     let live_utility = live_client.get_utility();
     let ctx = live_utility.make_context(
         CtxSpec {
@@ -548,6 +549,7 @@ fn redirect_fetch(
     let client = ProjectNameSDK::new(jo(vec![
         ("base", Value::str(base)),
         ("apikey", Value::str(REDIRECT_SECRET)),
+        ("auth", Value::Null),
         ("clean", jo(vec![("active", Value::Bool(clean))])),
     ])).unwrap();
     let utility = client.get_utility();
@@ -688,6 +690,7 @@ fn primary_clean_secret() {
         let client = ProjectNameSDK::new(jo(vec![
             ("base", Value::str("http://localhost:8080")),
             ("apikey", Value::str(REDIRECT_SECRET)),
+            ("auth", Value::Null),
             ("clean", jo(vec![("active", Value::Bool(clean))])),
         ])).unwrap();
         let utility = client.get_utility();
@@ -703,7 +706,7 @@ fn primary_clean_secret() {
 #[test]
 fn primary_fetcher_getonly_guard() {
     let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
-    let live_client = ProjectNameSDK::new(jo(vec![("base", Value::str("http://127.0.0.1:9"))])).unwrap();
+    let live_client = ProjectNameSDK::new(jo(vec![("base", Value::str("http://127.0.0.1:9")), ("auth", Value::Null)])).unwrap();
     let live_utility = live_client.get_utility();
     let ctx = live_utility.make_context(
         CtxSpec {
@@ -1415,10 +1418,12 @@ fn primary_transform_response_basic() {
 // keep new_sdk / to_map referenced (parity helpers).
 #[test]
 fn primary_new_sdk_smoke() {
-    // A templated base URL with no default refuses a client with no options.
+    // A client with no options is refused where the base URL is templated with
+    // no default, or where the API requires a credential.
     match new_sdk() {
         Ok(client) => assert_eq!(*client.mode.borrow(), "live"),
-        Err(err) => assert_eq!(err.code, "server_var_required"),
+        Err(err) => assert!(["server_var_required", "auth_required"].contains(&err.code.as_str()),
+            "{}", err.code),
     }
     let _ = to_map(&Value::Noval);
 }

@@ -15,7 +15,7 @@ const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
 
 // Lob's shapes: a page composed with allOf, HTTP Basic with the key as the
-// user and a blank password, and a path parameter renamed in the model.
+// user, and a path parameter renamed in the model.
 const DEF: any = {
   openapi: '3.0.3',
   info: { title: 'lob', version: '1' },
@@ -707,7 +707,7 @@ function fakeSDK(defect: '' | 'basic-blank' | 'basic-password' | 'unwrap' | 'que
         if (null != keyQuery) query = { ...query, [keyQuery]: opts.apikey }
         const headers: any = {}
         if ('basic-blank' !== defect) {
-          const pass = 'basic-password' === defect ? 'x' : ''
+          const pass = 'basic-password' === defect ? 'x' : opts.secret
           headers.authorization = 'Basic ' + Buffer.from(opts.apikey + ':' + pass).toString('base64')
         }
         if (undefined !== match.idempotency_key) {
@@ -758,12 +758,12 @@ for (const [lang, runner] of [
       }
     })
 
-    test('catches Basic auth dropped for a blank password', async () => {
+    test('catches Basic auth left off the request', async () => {
       await rejects(runDefinitionPoint(fakeSDK('basic-blank'), point('load')),
         /credential not sent as the definition declares it/)
     })
 
-    test('catches a password the client was never given', async () => {
+    test('catches a password other than the secret the client was given', async () => {
       await rejects(runDefinitionPoint(fakeSDK('basic-password'), point('load')),
         /credential not sent as the definition declares it/)
     })
@@ -892,7 +892,7 @@ for (const [lang, runner] of [
         constructor(opts: any) { this.opts = opts }
         Address() {
           return { load: async () => {
-            const auth = 'Basic ' + Buffer.from(this.opts.apikey + ':').toString('base64')
+            const auth = 'Basic ' + Buffer.from(this.opts.apikey + ':' + this.opts.secret).toString('base64')
             await this.opts.system.fetch(this.opts.base + path,
               { method: 'GET', headers: { authorization: auth } })
             return { data: () => ({}) }

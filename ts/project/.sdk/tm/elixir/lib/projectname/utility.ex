@@ -840,24 +840,67 @@ defmodule ProjectName.Utility do
     # Restore the suppression the optspec default would otherwise erase.
     if auth_suppressed, do: S.setprop(opts, "auth", nil)
 
+    testmode =
+      true == S.getpath(opts, "test.active") or
+        true == S.getpath(opts, "feature.test.active")
+
+    mn = S.getpath(config, "main.name")
+    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
+
+    # A server named by the caller gives the base URL, unless the caller gave
+    # one, and its own variables' defaults.
+    wanted = S.getprop(options, "server")
+
+    server =
+      if is_binary(wanted) do
+        servers = S.getprop(config, "servers")
+
+        declared =
+          if S.islist(servers) and S.size(servers) > 0 do
+            0..(S.size(servers) - 1)
+            |> Enum.map(fn i -> S.getelem(servers, i) end)
+            |> Enum.filter(fn sv -> S.ismap(sv) and is_binary(S.getprop(sv, "name")) end)
+          else
+            []
+          end
+
+        named = Enum.find(declared, fn sv -> S.getprop(sv, "name") == wanted end)
+
+        if named == nil do
+          names = Enum.map(declared, fn sv -> S.getprop(sv, "name") end)
+
+          raise ProjectName.Error,
+            code: "server_unknown",
+            sdk: "ProjectName",
+            msg:
+              clean_impl(
+                cleanctx,
+                "#{sdkname}: no server is named '#{wanted}': the API declares " <>
+                  if(names == [], do: "none", else: Enum.join(names, ", "))
+              )
+        end
+
+        givenbase = S.getprop(options, "base")
+
+        if not (is_binary(givenbase) and givenbase != "") do
+          S.setprop(opts, "base", S.getprop(named, "url"))
+        end
+
+        H.or_(S.getprop(named, "variables"), S.jm([]))
+      else
+        H.or_(S.getprop(opts, "server"), S.jm([]))
+      end
+
     # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    # Every placeholder must resolve to a non-empty value: from options.server
-    # (user), else the Config default. A placeholder that resolves to "" is a
-    # construction ERROR in live mode - the URL cannot work - but in test mode
-    # substitutes the deterministic value "test-<name>" so offline tests need
-    # no configuration. The SDK constructor has no error return, so a missing
-    # required variable RAISES: construction-time misconfiguration.
+    # Every placeholder must resolve to a non-empty value: from the server
+    # variables. A placeholder that resolves to "" is a construction ERROR in
+    # live mode - the URL cannot work - but in test mode substitutes the
+    # deterministic value "test-<name>" so offline tests need no configuration.
+    # The SDK constructor has no error return, so a missing required variable
+    # RAISES: construction-time misconfiguration.
     base = S.getprop(opts, "base")
 
     if is_binary(base) and String.contains?(base, "{") do
-      testmode =
-        true == S.getpath(opts, "test.active") or
-          true == S.getpath(opts, "feature.test.active")
-
-      server = H.or_(S.getprop(opts, "server"), S.jm([]))
-      mn = S.getpath(config, "main.name")
-      sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
-
       resolved =
         Regex.replace(~r/\{([A-Za-z0-9_]+)\}/, base, fn _match, name ->
           val = S.getprop(server, name)
@@ -882,6 +925,36 @@ defmodule ProjectName.Utility do
         end)
 
       S.setprop(opts, "base", resolved)
+    end
+
+    # Refused without the credential the API's scheme needs, unless auth is
+    # off, the client is in test mode, or the secrets feature supplies it later.
+    credential = S.getprop(config, "credential")
+
+    missing =
+      if S.islist(credential) and S.size(credential) > 0 do
+        0..(S.size(credential) - 1)
+        |> Enum.map(fn i -> S.getelem(credential, i) end)
+        |> Enum.filter(fn name ->
+          val = if is_binary(name), do: S.getprop(opts, name), else: nil
+          is_binary(name) and not (is_binary(val) and val != "")
+        end)
+      else
+        []
+      end
+
+    if missing != [] and not auth_suppressed and not testmode and
+         true != S.getpath(opts, "feature.secrets.active") do
+      raise ProjectName.Error,
+        code: "auth_required",
+        sdk: "ProjectName",
+        msg:
+          clean_impl(
+            cleanctx,
+            "#{sdkname}: the API requires a credential: set the #{Enum.join(missing, " and ")} " <>
+              "option#{if length(missing) > 1, do: "s", else: ""}, or, for a client that calls " <>
+              "only endpoints needing no credential, pass %{\"auth\" => nil}"
+          )
     end
 
     if sys_fetch != nil do

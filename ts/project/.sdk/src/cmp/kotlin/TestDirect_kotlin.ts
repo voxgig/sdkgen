@@ -558,6 +558,7 @@ ${exampleIds.map(([key, ex]) => `        if (idmap["${key}"] == null) idmap["${k
       }
 
       setup.client = ${SDK}(jm(
+          "auth", null,
           "base", "http://localhost:8080",
           "system", jm("fetch", mockFetch)))
       setup.live = false

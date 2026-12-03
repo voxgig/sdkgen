@@ -34,7 +34,7 @@
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
 ;; "sent" for a request it let through.
 (defn getonly-probe []
-  (let [sdk (client/make-sdk (vs/jm "base" "http://127.0.0.1:9"))
+  (let [sdk (client/make-sdk (vs/jm "base" "http://127.0.0.1:9" "auth" nil))
         ctx (make-ctx sdk "create")
         url "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"]
     (apply str (for [method ["POST" "GET"]]
@@ -65,7 +65,7 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (vs/jm "base" base))
+            sdk (client/make-sdk (vs/jm "base" base "auth" nil))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -122,7 +122,7 @@
         api (origin-server api-seen (fn [path] (get moved path [200 nil])))
         base (str "http://127.0.0.1:" (.getPort (.getAddress api)))
         fetch (fn [path method body & opts]
-                (let [sdk (client/make-sdk (apply vs/jm "base" base "apikey" redirect-secret opts))
+                (let [sdk (client/make-sdk (apply vs/jm "base" base "apikey" redirect-secret "auth" nil opts))
                       ctx (make-ctx sdk "load")
                       fetchdef (vs/jm "method" method
                                       "headers" (vs/jm "authorization" "Bearer abc" "cookie" "sid=abc"

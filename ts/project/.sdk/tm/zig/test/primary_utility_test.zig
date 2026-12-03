@@ -371,10 +371,12 @@ test "primary fetcher getonly guard" {
 }
 
 test "primary new sdk smoke" {
-    // A templated base URL with no default refuses a client with no options.
+    // A client with no options is refused where the base URL is templated with
+    // no default, or where the API requires a credential.
     switch (sdk.new()) {
         .ok => |client| try testing.expect(std.mem.eql(u8, client.mode, "live")),
-        .err => |e| try testing.expectEqualStrings("server_var_required", e.code),
+        .err => |e| try testing.expect(std.mem.eql(u8, "server_var_required", e.code) or
+            std.mem.eql(u8, "auth_required", e.code)),
     }
 }
 

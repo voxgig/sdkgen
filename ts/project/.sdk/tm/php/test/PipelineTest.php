@@ -573,7 +573,7 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(['base' => $base]);
+            $client = new ProjectNameSDK(['base' => $base, 'auth' => null]);
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);
@@ -662,7 +662,8 @@ class PipelineTest extends TestCase
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
             stream_set_blocking($pipes[1], false);
-            $client = new ProjectNameSDK(['base' => $base, 'apikey' => self::REDIRECT_SECRET] + $options);
+            $client = new ProjectNameSDK(['base' => $base, 'apikey' => self::REDIRECT_SECRET, 'auth' => null]
+                + $options);
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
             $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {
@@ -750,7 +751,7 @@ class PipelineTest extends TestCase
         }
         $sdk = realpath(__DIR__ . '/../projectname_sdk.php');
         $code = 'require ' . var_export($sdk, true) . ';'
-            . ' $client = new ProjectNameSDK(["base" => "http://127.0.0.1:9"]);'
+            . ' $client = new ProjectNameSDK(["base" => "http://127.0.0.1:9", "auth" => null]);'
             . ' $utility = $client->get_utility();'
             . ' $ctx = ($utility->make_context)(["opname" => "create", "client" => $client,'
             . ' "utility" => $utility], null);'
@@ -782,7 +783,7 @@ class PipelineTest extends TestCase
         $sentinel = \Voxgig\Struct\Struct::undef();
         $sentinel->pipelinetest = true;
         try {
-            $client = new ProjectNameSDK(['base' => 'http://localhost:8080']);
+            $client = new ProjectNameSDK(['base' => 'http://localhost:8080', 'auth' => null]);
             $this->assertArrayNotHasKey('fetch', $client->options['system'] ?? []);
             $this->assertNull(ProjectNameFetcher::systemFetch($client->options_map()));
             $this->assertTrue(ProjectNameFetcher::usesDefault(self::ctx(['client' => $client])));

@@ -49,7 +49,7 @@ defmodule ${Name}.${EName}DirectTest do
       {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> canned end, "body", body]), nil}
     end
 
-    ${Name}.new(S.jm(["base", "http://localhost:8080", "system", S.jm(["fetch", fetch])]))
+    ${Name}.new(S.jm(["auth", nil, "base", "http://localhost:8080", "system", S.jm(["fetch", fetch])]))
   end
 `)
 

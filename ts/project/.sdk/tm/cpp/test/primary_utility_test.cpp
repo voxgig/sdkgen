@@ -326,7 +326,7 @@ static void fetcherLive() {
   };
   // Concrete base: a live construction must satisfy any server variables a
   // templated base URL declares; a literal base sidesteps the requirement.
-  Value opts = fhMap({{"base", Value("http://localhost:8080")},
+  Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
   auto liveClient = std::make_shared<ProjectNameSDK>(opts);
   UtilityPtr liveUtility = liveClient->getUtility();
@@ -347,7 +347,7 @@ static void fetcherBlockedTestMode() {
   vs::Injector fetchFn = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
     return vmap();
   };
-  Value opts = fhMap({{"base", Value("http://localhost:8080")},
+  Value opts = fhMap({{"auth", Value(nullptr)}, {"base", Value("http://localhost:8080")},
                       {"system", fhMap({{"fetch", Value(fetchFn)}})}});
   auto blockedClient = std::make_shared<ProjectNameSDK>(opts);
   blockedClient->mode = "test";
@@ -392,7 +392,8 @@ static void unsetEnv(const char* key) {
 // Nothing listens on port 9; this target has no transport of its own, so a
 // request the guard let through fails as fetch_no_transport.
 static void fetcherGetOnlyGuard() {
-  auto liveClient = std::make_shared<ProjectNameSDK>(fhMap({{"base", Value("http://127.0.0.1:9")}}));
+  auto liveClient = std::make_shared<ProjectNameSDK>(fhMap({{"base", Value("http://127.0.0.1:9")},
+                                                              {"auth", Value(nullptr)}}));
   UtilityPtr liveUtility = liveClient->getUtility();
   CtxSpec cs;
   cs.setOpname("create");

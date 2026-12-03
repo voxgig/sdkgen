@@ -59,6 +59,7 @@ final class ConcurrencyTest: XCTestCase {
       return .map(res)
     }
     return ProjectNameSDK(vm(
+      ("auth", .null),
       ("base", .string("http://concurrency.test/api")),
       ("allow", .map(vm(("op", .string("direct"))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher)))))))

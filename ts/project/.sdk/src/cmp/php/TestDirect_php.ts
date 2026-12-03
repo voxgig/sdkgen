@@ -434,6 +434,7 @@ ${0 === exampleIds.length ? '' : `        // A path parameter's example stands i
     };
 
     $client = new ${model.const.Name}SDK([
+        "auth" => null,
         "base" => "http://localhost:8080",
         "system" => [
             "fetch" => $mock_fetch,

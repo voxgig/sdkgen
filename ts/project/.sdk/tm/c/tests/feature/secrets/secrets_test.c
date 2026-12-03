@@ -292,17 +292,18 @@ static voxgig_value* providers1(voxgig_value* a) { return cmap(1, "providers", c
 static void t_inactive_apikey_as_before(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)),
-                             cmap(1, "apikey", v_str("OPTKEY01")));
+                             cmap(2, "apikey", v_str("OPTKEY01"), "secret", v_str("PASS01")));
   CHECK(NULL == sdk_feature_secrets(sdk), "inactive: no secrets feature is installed");
   voxgig_value* res = direct(sdk);
   CHECK(res_ok(res), "inactive: the request succeeds");
   CHECK_INT_EQ(r->api, 1, "inactive: the recorder IS the wire (control)");
-  CHECK(credential_is(call_auth(r, 0, NULL), "OPTKEY01"), "inactive: apikey option is sent as before");
+  CHECK(paired_is(call_auth(r, 0, NULL), "OPTKEY01", "PASS01"),
+        "inactive: apikey option is sent as before");
 }
 
 static void t_inactive_no_apikey_no_header(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), v_map());
+  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cmap(1, "auth", v_null()));
   direct(sdk);
   bool present = true;
   call_auth(r, 0, &present);
