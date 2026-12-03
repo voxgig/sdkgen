@@ -232,6 +232,7 @@ class PrimaryUtilityTest < Minitest::Test
   def test_fetcher_live
     calls = []
     live_client = ProjectNameSDK.new({
+      "auth" => nil,
       # Concrete base: a live construction must satisfy any server
       # variables a templated base URL declares; a literal base sidesteps
       # the requirement.
@@ -259,6 +260,7 @@ class PrimaryUtilityTest < Minitest::Test
 
   def test_fetcher_blocked_test_mode
     blocked_client = ProjectNameSDK.new({
+      "auth" => nil,
       "base" => "http://localhost:8080",
       "system" => {
         "fetch" => lambda { |_url, _fetchdef| [{}, nil] },
@@ -301,7 +303,7 @@ class PrimaryUtilityTest < Minitest::Test
       end
     end
     base = "http://127.0.0.1:#{server.addr[1]}"
-    live_client = ProjectNameSDK.new({ "base" => base })
+    live_client = ProjectNameSDK.new({ "base" => base, "auth" => nil })
     live_utility = live_client.get_utility
     ctx = live_utility.make_context.call({
       "opname" => "load",
@@ -376,7 +378,7 @@ class PrimaryUtilityTest < Minitest::Test
       "/in" => [302, "/landed"],
     })
     apibase = "http://127.0.0.1:#{api.addr[1]}"
-    client = ProjectNameSDK.new({ "base" => apibase, "apikey" => REDIRECT_SECRET }.merge(options))
+    client = ProjectNameSDK.new({ "base" => apibase, "apikey" => REDIRECT_SECRET, "auth" => nil }.merge(options))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load" }, client.get_root_ctx)
     fetch = lambda do |path, fetchdef|
@@ -440,7 +442,7 @@ class PrimaryUtilityTest < Minitest::Test
 
   # Nothing listens on port 9: a request the guard let through fails there.
   def test_fetcher_getonly_guard
-    live_client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:9" })
+    live_client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:9", "auth" => nil })
     live_utility = live_client.get_utility
     ctx = live_utility.make_context.call({
       "opname" => "create",

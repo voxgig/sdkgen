@@ -117,15 +117,105 @@ static void mo_append(char** out, size_t* len, size_t* cap, const char* s, size_
 /* A templated base URL takes each {name} from options.server. An empty value
  * cannot make a working URL, so construction is refused, except in test mode,
  * where it becomes test-<name>. */
-static bool mo_resolve_base(voxgig_value* opts, voxgig_value* config, PNError** err) {
+/* A refusal's message, cleaned as every error is. */
+static PNError* mo_refuse(voxgig_value* cleancfg, const char* code, const char* msg) {
+  voxgig_value* cleaned = clean_cfg(cleancfg, v_str(msg));
+  return pn_error_new(code, voxgig_is_string(cleaned) ? voxgig_as_string(cleaned) : msg);
+}
+
+/* A server named by the caller gives the base URL, unless the caller gave
+ * one, and its own variables' defaults. */
+static bool mo_named_server(voxgig_value* options, voxgig_value* opts, voxgig_value* config,
+    voxgig_value* cleancfg, const char* sdkname, voxgig_value** server, PNError** err) {
+  const char* given = get_str(options, "server");
+  if (NULL == given) return true;
+
+  voxgig_value* servers = getp(config, "servers");
+  voxgig_list* sl = v_is_list(servers) ? voxgig_as_list(servers) : NULL;
+  voxgig_value* named = NULL;
+  size_t nl = 0;
+  for (size_t i = 0; NULL != sl && i < sl->len; i++) {
+    const char* sn = get_str(sl->items[i], "name");
+    if (NULL == sn) continue;
+    nl += strlen(sn) + 2;
+    if (NULL == named && 0 == strcmp(sn, given)) named = sl->items[i];
+  }
+
+  if (NULL == named) {
+    char* names = (char*)malloc(nl + 5);
+    names[0] = '\0';
+    for (size_t i = 0; NULL != sl && i < sl->len; i++) {
+      const char* sn = get_str(sl->items[i], "name");
+      if (NULL == sn) continue;
+      if ('\0' != names[0]) strcat(names, ", ");
+      strcat(names, sn);
+    }
+    if ('\0' == names[0]) strcpy(names, "none");
+    const char* fmt = "%s: no server is named '%s': the API declares %s";
+    int mlen = snprintf(NULL, 0, fmt, sdkname, given, names);
+    char* msg = (char*)malloc((size_t)mlen + 1);
+    snprintf(msg, (size_t)mlen + 1, fmt, sdkname, given, names);
+    if (err) *err = mo_refuse(cleancfg, "server_unknown", msg);
+    free(msg);
+    free(names);
+    return false;
+  }
+
+  const char* base = get_str(options, "base");
+  if (NULL == base || '\0' == base[0]) {
+    setp(opts, "base", v_share(getp(named, "url")));
+  }
+  *server = to_map(getp(named, "variables"));
+  return true;
+}
+
+/* Refused without the credential the API's scheme needs, unless auth is off,
+ * the client is in test mode, or the secrets feature supplies it later. */
+static bool mo_require_credential(voxgig_value* opts, voxgig_value* config,
+    voxgig_value* cleancfg, const char* sdkname, bool exempt, PNError** err) {
+  voxgig_value* credential = getp(config, "credential");
+  if (exempt || !v_is_list(credential)) return true;
+
+  voxgig_list* cl = voxgig_as_list(credential);
+  size_t ml = 1;
+  size_t count = 0;
+  for (size_t i = 0; i < cl->len; i++) {
+    if (!voxgig_is_string(cl->items[i])) continue;
+    const char* val = get_str(opts, voxgig_as_string(cl->items[i]));
+    if (NULL == val || '\0' == val[0]) {
+      ml += strlen(voxgig_as_string(cl->items[i])) + 5;
+      count++;
+    }
+  }
+  if (0 == count) return true;
+
+  char* missing = (char*)malloc(ml);
+  missing[0] = '\0';
+  for (size_t i = 0; i < cl->len; i++) {
+    if (!voxgig_is_string(cl->items[i])) continue;
+    const char* name = voxgig_as_string(cl->items[i]);
+    const char* val = get_str(opts, name);
+    if (NULL == val || '\0' == val[0]) {
+      if ('\0' != missing[0]) strcat(missing, " and ");
+      strcat(missing, name);
+    }
+  }
+  const char* fmt = "%s: the API requires a credential: set the %s option%s, or, for a client"
+    " that calls only endpoints needing no credential, pass cmap(1, \"auth\", v_null())";
+  const char* plural = 1 < count ? "s" : "";
+  int mlen = snprintf(NULL, 0, fmt, sdkname, missing, plural);
+  char* msg = (char*)malloc((size_t)mlen + 1);
+  snprintf(msg, (size_t)mlen + 1, fmt, sdkname, missing, plural);
+  if (err) *err = mo_refuse(cleancfg, "auth_required", msg);
+  free(msg);
+  free(missing);
+  return false;
+}
+
+static bool mo_resolve_base(voxgig_value* opts, voxgig_value* server, const char* sdkname,
+    bool testmode, PNError** err) {
   const char* base = get_str(opts, "base");
   if (NULL == base || NULL == strchr(base, '{')) return true;
-
-  bool testmode = mo_true(getpath2(opts, "test", "active"))
-    || mo_true(getpath3(opts, "feature", "test", "active"));
-  voxgig_value* server = to_map(getp(opts, "server"));
-  const char* sdkname = get_str(getp(config, "main"), "name");
-  if (NULL == sdkname || '\0' == sdkname[0]) sdkname = "SDK";
 
   size_t blen = strlen(base);
   size_t len = 0;
@@ -324,7 +414,17 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     }
   }
 
-  if (!mo_resolve_base(opts, config, err)) return NULL;
+  bool testmode = mo_true(getpath2(opts, "test", "active"))
+    || mo_true(getpath3(opts, "feature", "test", "active"));
+  const char* sdkname = get_str(getp(config, "main"), "name");
+  if (NULL == sdkname || '\0' == sdkname[0]) sdkname = "SDK";
+  voxgig_value* server = to_map(getp(opts, "server"));
+
+  if (!mo_named_server(options, opts, config, cleancfg, sdkname, &server, err)) return NULL;
+  if (!mo_resolve_base(opts, server, sdkname, testmode, err)) return NULL;
+  bool exempt = auth_suppressed || testmode
+    || mo_true(getpath3(opts, "feature", "secrets", "active"));
+  if (!mo_require_credential(opts, config, cleancfg, sdkname, exempt, err)) return NULL;
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
   // the names it leaves out follow it test-first, then sorted, so the outcome

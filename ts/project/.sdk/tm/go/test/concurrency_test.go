@@ -19,6 +19,7 @@ const concurrencyOps = 32
 // concurrencyClient is a live client whose transport answers at once.
 func concurrencyClient() *sdk.ProjectNameSDK {
 	return newClient(map[string]any{
+		"auth":  nil,
 		"base":  "http://concurrency.test/api",
 		"allow": map[string]any{"op": "direct"},
 		"system": map[string]any{

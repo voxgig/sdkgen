@@ -14,7 +14,7 @@ fn base_of(sdk: &ProjectNameSDK) -> String {
 #[test]
 fn server_variable_missing_or_empty_refuses_construction() {
     for server in [Value::empty_map(), jo(vec![("zzvar", Value::str(""))])] {
-        let err = match ProjectNameSDK::new(jo(vec![("base", Value::str(BASE)), ("server", server)])) {
+        let err = match ProjectNameSDK::new(jo(vec![("base", Value::str(BASE)), ("server", server), ("auth", Value::Null)])) {
             Ok(_) => panic!("construction should refuse without a value for zzvar"),
             Err(err) => err,
         };
@@ -29,6 +29,7 @@ fn server_variable_fills_the_base() {
     let sdk = ProjectNameSDK::new(jo(vec![
         ("base", Value::str(BASE)),
         ("server", jo(vec![("zzvar", Value::str("T1"))])),
+        ("auth", Value::Null),
     ]))
     .unwrap();
     assert_eq!(base_of(&sdk), "https://api.example.test/botT1");

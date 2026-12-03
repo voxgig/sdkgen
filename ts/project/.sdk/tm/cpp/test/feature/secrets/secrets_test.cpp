@@ -247,11 +247,12 @@ static Value scripted(std::shared_ptr<Script> s) {
 static void t_inactive_apikey_as_before() {
   auto rec = std::make_shared<Rec>();
   auto client = liveClient(rec, vmap({{"active", Value(false)}}),
-                           vmap({{"apikey", Value(std::string("K1"))}}));
+                           vmap({{"apikey", Value(std::string("K1"))},
+                                 {"secret", Value(std::string("S1"))}}));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "inactive: direct failed: " + errOf(res));
   ASSERT_EQ(rec->api, 1, "inactive: one API call");
-  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1"), "inactive: apikey header as before");
+  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1", "S1"), "inactive: apikey header as before");
   ASSERT_TRUE(nullptr == SecretsFeature::of(client.get()) ||
               !SecretsFeature::of(client.get())->getActive(),
               "inactive: feature must not be active");
@@ -259,7 +260,7 @@ static void t_inactive_apikey_as_before() {
 
 static void t_inactive_no_apikey_no_header() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, vmap({{"active", Value(false)}}));
+  auto client = liveClient(rec, vmap({{"active", Value(false)}}), vmap({{"auth", Value(nullptr)}}));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "inactive: direct failed: " + errOf(res));
   ASSERT_EQ(rec->api, 1, "inactive: one API call");

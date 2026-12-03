@@ -112,19 +112,48 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         setp(&opts, "auth", Value::Null);
     }
 
+    let testmode = matches!(getpath(&["test", "active"], &opts), Value::Bool(true))
+        || matches!(getpath(&["feature", "test", "active"], &opts), Value::Bool(true));
+    let sdkname = match getpath(&["main", "name"], &config) {
+        Value::Str(s) if !s.is_empty() => s,
+        _ => "SDK".to_string(),
+    };
+    let refuse = |code: &str, msg: String| -> ProjectNameError {
+        match clean::clean_cfg(&cleancfg, &Value::str(&msg)) {
+            Value::Str(s) => ProjectNameError::new(code, &s),
+            _ => ProjectNameError::new(code, &msg),
+        }
+    };
+
+    // A server named by the caller gives the base URL, unless the caller gave
+    // one, and its own variables' defaults.
+    let mut server = getp(&opts, "server");
+    if let Value::Str(given) = getp(&options, "server") {
+        let mut named = Value::Noval;
+        let mut names: Vec<String> = Vec::new();
+        if let Value::List(sl) = getp(&config, "servers") {
+            for s in sl.borrow().iter() {
+                if let Value::Str(sn) = getp(s, "name") {
+                    if named.is_noval() && sn == given {
+                        named = s.clone();
+                    }
+                    names.push(sn);
+                }
+            }
+        }
+        if named.is_noval() {
+            let declared = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            return Err(refuse("server_unknown", format!(
+                "{}: no server is named '{}': the API declares {}", sdkname, given, declared)));
+        }
+        if !matches!(getp(&options, "base"), Value::Str(ref b) if !b.is_empty()) {
+            setp(&opts, "base", getp(&named, "url"));
+        }
+        server = getp(&named, "variables");
+    }
+
     if let Value::Str(base) = getp(&opts, "base") {
         if base.contains('{') {
-            let testmode = matches!(getpath(&["test", "active"], &opts), Value::Bool(true))
-                || matches!(
-                    getpath(&["feature", "test", "active"], &opts),
-                    Value::Bool(true)
-                );
-            let server = getp(&opts, "server");
-            let sdkname = match getpath(&["main", "name"], &config) {
-                Value::Str(s) if !s.is_empty() => s,
-                _ => "SDK".to_string(),
-            };
-
             let mut resolved = String::with_capacity(base.len());
             let bytes: Vec<char> = base.chars().collect();
             let mut i = 0usize;
@@ -171,6 +200,27 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
             }
             setp(&opts, "base", Value::str(&resolved));
         }
+    }
+
+    // Refused without the credential the API's scheme needs, unless auth is
+    // off, the client is in test mode, or the secrets feature supplies it later.
+    let mut missing: Vec<String> = Vec::new();
+    if let Value::List(cl) = getp(&config, "credential") {
+        for n in cl.borrow().iter() {
+            if let Value::Str(name) = n {
+                if !matches!(getp(&opts, name), Value::Str(ref v) if !v.is_empty()) {
+                    missing.push(name.clone());
+                }
+            }
+        }
+    }
+    if !missing.is_empty() && !auth_suppressed && !testmode
+        && !matches!(getpath(&["feature", "secrets", "active"], &opts), Value::Bool(true))
+    {
+        return Err(refuse("auth_required", format!(
+            "{}: the API requires a credential: set the {} option{}, or, for a client \
+             that calls only endpoints needing no credential, pass \"auth\": Value::Null",
+            sdkname, missing.join(" and "), if 1 < missing.len() { "s" } else { "" })));
     }
 
     if !sys_fetch.is_noval() {

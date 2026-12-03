@@ -154,19 +154,50 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		opts["auth"] = nil
 	}
 
+	testmode := false
+	if ta, ok := vs.GetPath(opts, []any{"test", "active"}).(bool); ok && ta {
+		testmode = true
+	}
+	if fa, ok := vs.GetPath(opts, []any{"feature", "test", "active"}).(bool); ok && fa {
+		testmode = true
+	}
+	sdkname := "SDK"
+	if mn, ok := vs.GetPath(config, []any{"main", "name"}).(string); ok && mn != "" {
+		sdkname = mn
+	}
+
+	// A server named by the caller gives the base URL, unless the caller gave
+	// one, and its own variables' defaults.
+	server := core.ToMapAny(opts["server"])
+	if given, ok := options["server"].(string); ok {
+		var named map[string]any
+		names := []string{}
+		servers, _ := config["servers"].([]any)
+		for _, s := range servers {
+			sm := core.ToMapAny(s)
+			if sn, _ := sm["name"].(string); sn != "" {
+				names = append(names, sn)
+				if nil == named && given == sn {
+					named = sm
+				}
+			}
+		}
+		if nil == named {
+			declared := "none"
+			if 0 < len(names) {
+				declared = strings.Join(names, ", ")
+			}
+			return nil, cleanUtil(cleanctx, core.NewProjectNameError("server_unknown",
+				sdkname+": no server is named '"+given+"': the API declares "+declared,
+				ctx)).(*core.ProjectNameError)
+		}
+		if base, _ := options["base"].(string); "" == base {
+			opts["base"] = named["url"]
+		}
+		server = core.ToMapAny(named["variables"])
+	}
+
 	if base, ok := opts["base"].(string); ok && strings.Contains(base, "{") {
-		testmode := false
-		if ta, ok := vs.GetPath(opts, []any{"test", "active"}).(bool); ok && ta {
-			testmode = true
-		}
-		if fa, ok := vs.GetPath(opts, []any{"feature", "test", "active"}).(bool); ok && fa {
-			testmode = true
-		}
-		server := core.ToMapAny(opts["server"])
-		sdkname := "SDK"
-		if mn, ok := vs.GetPath(config, []any{"main", "name"}).(string); ok && mn != "" {
-			sdkname = mn
-		}
 		missing := ""
 		resolved := serverVarRe.ReplaceAllStringFunc(base, func(ph string) string {
 			name := ph[1 : len(ph)-1]
@@ -188,6 +219,28 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 					`"server": map[string]any{"`+missing+`": "..."} in the SDK options`, ctx)
 		}
 		opts["base"] = resolved
+	}
+
+	// Refused without the credential the API's scheme needs, unless auth is
+	// off, the client is in test mode, or the secrets feature supplies it later.
+	needed := []string{}
+	credential, _ := config["credential"].([]any)
+	for _, n := range credential {
+		name, _ := n.(string)
+		if val, _ := opts[name].(string); "" == val {
+			needed = append(needed, name)
+		}
+	}
+	secrets, _ := vs.GetPath(opts, []any{"feature", "secrets", "active"}).(bool)
+	if 0 < len(needed) && !authsuppressed && !testmode && !secrets {
+		plural := ""
+		if 1 < len(needed) {
+			plural = "s"
+		}
+		return nil, cleanUtil(cleanctx, core.NewProjectNameError("auth_required",
+			sdkname+": the API requires a credential: set the "+strings.Join(needed, " and ")+
+				" option"+plural+", or, for a client that calls only endpoints needing no "+
+				"credential, pass \"auth\": nil", ctx)).(*core.ProjectNameError)
 	}
 
 	// Restore system.fetch.

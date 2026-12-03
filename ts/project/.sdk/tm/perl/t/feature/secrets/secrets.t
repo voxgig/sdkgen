@@ -327,12 +327,12 @@ if (!exists ProjectNameConfig::make_config()->{options}{auth}) {
   clear_env();
 
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, { 'apikey' => 'OPTKEY01' });
+  my $sdk = live_sdk($stub, { 'apikey' => 'OPTKEY01', 'secret' => 'PASS01' });
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');
   credential_is($stub->{calls}[0]{auth}, 'OPTKEY01',
-    'inactive: apikey option behaves exactly as before');
+    'inactive: apikey option behaves exactly as before', 'PASS01');
 
   # No feature, no instance: the accessor is the only way in.
   is($sdk->secrets, undef, 'inactive: no live sekreto');
@@ -340,7 +340,7 @@ if (!exists ProjectNameConfig::make_config()->{options}{auth}) {
 
 {
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, {});
+  my $sdk = live_sdk($stub, { 'auth' => undef });
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');

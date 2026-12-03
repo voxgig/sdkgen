@@ -70,6 +70,7 @@ class ConcurrencyTest < Minitest::Test
   # A live client whose transport answers at once.
   def live_client
     ProjectNameSDK.new({
+      "auth" => nil,
       "base" => "http://concurrency.test/api",
       "allow" => { "op" => "direct" },
       "system" => {

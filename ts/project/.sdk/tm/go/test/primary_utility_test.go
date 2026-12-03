@@ -279,6 +279,7 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("fetcher-live", func(t *testing.T) {
 		calls := []map[string]any{}
 		liveClient := newClient(map[string]any{
+			"auth": nil,
 			"base": "http://localhost:8080",
 			"system": map[string]any{
 				"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -310,6 +311,7 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("fetcher-blocked-test-mode", func(t *testing.T) {
 		// Create a live SDK then set mode to test (not using TestSDK, which installs test feature)
 		blockedClient := newClient(map[string]any{
+			"auth": nil,
 			"base": "http://localhost:8080",
 			"system": map[string]any{
 				"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -363,7 +365,7 @@ func TestPrimaryUtility(t *testing.T) {
 		}))
 		defer server.Close()
 
-		liveClient := newClient(map[string]any{"base": server.URL})
+		liveClient := newClient(map[string]any{"base": server.URL, "auth": nil})
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -458,7 +460,8 @@ func TestPrimaryUtility(t *testing.T) {
 		fetch := func(cleanactive bool, path string, fetchdef map[string]any) (int, []arrival) {
 			t.Helper()
 			liveClient := newClient(map[string]any{
-				"base": apiURL, "apikey": secret, "clean": map[string]any{"active": cleanactive},
+				"base": apiURL, "apikey": secret, "auth": nil,
+				"clean": map[string]any{"active": cleanactive},
 			})
 			liveUtility := liveClient.GetUtility()
 			ctx := liveUtility.MakeContext(map[string]any{"opname": "load"}, liveClient.GetRootCtx())
@@ -563,7 +566,7 @@ func TestPrimaryUtility(t *testing.T) {
 	})
 
 	t.Run("fetcher-getonly-guard", func(t *testing.T) {
-		liveClient := newClient(map[string]any{"base": "http://127.0.0.1:9"})
+		liveClient := newClient(map[string]any{"base": "http://127.0.0.1:9", "auth": nil})
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "create",

@@ -17,7 +17,7 @@ int main(void) {
   for (int i = 0; i < 2; i++) {
     PNError* err = NULL;
     ProjectNameSDK* refused = projectname_sdk_new(
-      cmap(2, "base", v_str(BASE), "server", servers[i]), &err);
+      cmap(3, "base", v_str(BASE), "server", servers[i], "auth", v_null()), &err);
     CHECK(NULL == refused, "construction refuses without a value for zzvar");
     CHECK(err && 0 == strcmp(err->code, "server_var_required"), "the error carries its code");
     CHECK(err && strstr(err->msg, "the server variable 'zzvar' is required"),
@@ -25,8 +25,8 @@ int main(void) {
     CHECK(err && strstr(err->msg, BASE), "the error quotes the base URL");
   }
 
-  ProjectNameSDK* filled = projectname_sdk_new(cmap(2,
-    "base", v_str(BASE), "server", cmap(1, "zzvar", v_str("T1"))), NULL);
+  ProjectNameSDK* filled = projectname_sdk_new(cmap(3,
+    "base", v_str(BASE), "server", cmap(1, "zzvar", v_str("T1")), "auth", v_null()), NULL);
   CHECK_STR_EQ(base_of(filled), "https://api.example.test/botT1", "a server value fills the base");
 
   ProjectNameSDK* testmode = projectname_sdk_new(cmap(2,

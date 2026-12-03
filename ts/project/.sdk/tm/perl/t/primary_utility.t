@@ -382,6 +382,7 @@ runsection('makeError', sub {
 {
   my $calls = [];
   my $live_client = ProjectNameSDK->new({
+    'auth' => undef,
     # Concrete base: a live construction must satisfy any server variables
     # a templated base URL declares; a literal base sidesteps the
     # requirement.
@@ -410,6 +411,7 @@ runsection('makeError', sub {
 
 {
   my $blocked_client = ProjectNameSDK->new({
+    'auth' => undef,
     'base' => 'http://localhost:8080',
     'system' => {
       'fetch' => sub { return ({}, undef) },
@@ -462,7 +464,7 @@ SKIP: {
   my $base = 'http://127.0.0.1:' . $server->sockport;
   close $server;
 
-  my $live_client = ProjectNameSDK->new({ 'base' => $base });
+  my $live_client = ProjectNameSDK->new({ 'base' => $base, 'auth' => undef });
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'load',
@@ -549,7 +551,8 @@ sub redirect_fetch {
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport";
-  my $live_client = ProjectNameSDK->new({ 'base' => $base, 'apikey' => $REDIRECT_SECRET, %$options });
+  my $live_client = ProjectNameSDK->new({ 'base' => $base, 'apikey' => $REDIRECT_SECRET, 'auth' => undef,
+    %$options });
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({ 'opname' => 'load' }, $live_client->get_root_ctx);
   my ($res, $err) = $live_utility->{fetcher}->($ctx, "$base$path", $fetchdef);
@@ -619,7 +622,7 @@ for my $method ('PUT', 'GET') {
 
 # Nothing listens on port 9: a request the guard let through fails there.
 {
-  my $live_client = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:9' });
+  my $live_client = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:9', 'auth' => undef });
   my $live_utility = $live_client->get_utility;
   my $ctx = $live_utility->{make_context}->({
     'opname' => 'create',

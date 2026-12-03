@@ -52,7 +52,8 @@ int main(void) {
 
   // 2. direct() via a mock transport.
   CALLS = 0;
-  voxgig_value* opts = cmap(2,
+  voxgig_value* opts = cmap(3,
+    "auth", v_null(),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_ok, NULL)));
   ProjectNameSDK* sdk = projectname_sdk_new(opts, NULL);
@@ -69,7 +70,8 @@ int main(void) {
 
   // 3. retry feature: 503,503,200 -> three transport calls, ok.
   CALLS = 0;
-  voxgig_value* ropts = cmap(3,
+  voxgig_value* ropts = cmap(4,
+    "auth", v_null(),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_retry, NULL)),
     "feature", cmap(1, "retry", cmap(3,

@@ -209,13 +209,34 @@ $REGISTRY{make_options} = sub {
   # A templated base URL takes each {name} from options.server. An empty value
   # cannot make a working URL, so it fails construction, except in test mode,
   # where it becomes test-<name>.
+  my $testmode = ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'test.active'))
+    || ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.test.active'));
+  my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
+  $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
+  my $given = ref($options) eq 'HASH' ? $options : {};
+
+  # A server named by the caller gives the base URL, unless the caller gave
+  # one, and its own variables' defaults.
+  my $server = $opts->{server};
+  if (defined $given->{server} && !ref $given->{server}) {
+    my @declared = grep { Voxgig::Struct::ismap($_) }
+      @{ Voxgig::Struct::islist($config->{servers}) ? $config->{servers} : [] };
+    my ($named) = grep { defined $_->{name} && $given->{server} eq $_->{name} } @declared;
+    if (!defined $named) {
+      my @names = map { defined $_->{name} ? $_->{name} : '' } @declared;
+      die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('server_unknown',
+        "$sdkname: no server is named '$given->{server}': the API declares "
+        . (@names ? join(', ', @names) : 'none'), $ctx));
+    }
+    my $givenbase = $given->{base};
+    $opts->{base} = $named->{url}
+      unless defined $givenbase && !ref $givenbase && '' ne $givenbase;
+    $server = $named->{variables};
+  }
+
   my $base = $opts->{base};
   if (defined $base && !ref $base && 0 <= index($base, '{')) {
-    my $testmode = ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'test.active'))
-      || ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.test.active'));
-    my $server = ProjectNameHelpers::to_map($opts->{server}) || {};
-    my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
-    $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
+    $server = ProjectNameHelpers::to_map($server) || {};
     my $fill = sub {
       my ($name) = @_;
       my $val = $server->{$name};
@@ -227,6 +248,20 @@ $REGISTRY{make_options} = sub {
     };
     (my $resolved = $base) =~ s/\{([A-Za-z0-9_]+)\}/$fill->($1)/ge;
     $opts->{base} = $resolved;
+  }
+
+  # Refused without the credential the API's scheme needs, unless auth is off,
+  # the client is in test mode, or the secrets feature supplies it later.
+  my @missing = grep {
+    my $val = $opts->{$_};
+    !(defined $val && !ref $val && '' ne $val)
+  } @{ Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [] };
+  if (@missing && !$authsuppressed && !$testmode
+    && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.secrets.active'))) {
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('auth_required',
+      "$sdkname: the API requires a credential: set the " . join(' and ', @missing)
+      . ' option' . (1 < @missing ? 's' : '') . ', or, for a client that calls only endpoints'
+      . ' needing no credential, pass auth => undef', $ctx));
   }
 
   # Resolve the feature add-order: an explicit array order (above) wins, and

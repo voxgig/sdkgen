@@ -69,8 +69,15 @@ public class CodecTest {
   private static int ran = 0;
   private static int failed = 0;
 
-  private static final ProjectNameSDK PROBE =
-      new ProjectNameSDK(new LinkedHashMap<>(Map.of("base", "http://127.0.0.1:1")));
+  private static final ProjectNameSDK PROBE = new ProjectNameSDK(offline("http://127.0.0.1:1"));
+
+  // A client that sends no credential, as nothing here is the API's.
+  private static Map<String, Object> offline(String base) {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", base);
+    opts.put("auth", null);
+    return opts;
+  }
 
   private static Map<String, Object> config() {
     return PROBE.getRootCtx().config;
@@ -552,9 +559,7 @@ public class CodecTest {
       }
       answer(200, "application/json", new byte[0]);
       try {
-        Map<String, Object> opts = new LinkedHashMap<>();
-        opts.put("base", base);
-        kase.run().run(new ProjectNameSDK(opts));
+        kase.run().run(new ProjectNameSDK(offline(base)));
       }
       catch (Throwable err) {
         failed++;

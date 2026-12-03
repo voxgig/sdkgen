@@ -53,7 +53,7 @@ def cred_header():
     """The header the credential travels in: the DEFAULT client's
     auth.name, lower-cased as prepare_auth sends it. Read from a default
     client because a test's `auth: None` leaves no name to read."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080"})
+    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
     name = (sdk.options_map().get("auth") or {}).get("name")
     if isinstance(name, str) and "" != name:
         return name.lower()
@@ -67,7 +67,7 @@ def cred_form():
     """The form prepare_auth writes, from the DEFAULT client's auth: under
     Basic the token is the key half of the encoded pair, and a prefix is
     space-joined."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080"})
+    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
     auth = sdk.options_map().get("auth") or {}
     prefix = auth.get("prefix")
     return (prefix if isinstance(prefix, str) else "", auth.get("basic") is True)
