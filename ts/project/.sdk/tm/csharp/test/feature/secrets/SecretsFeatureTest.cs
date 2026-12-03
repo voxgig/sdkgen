@@ -81,6 +81,8 @@ internal class WireCall
     public string Values = "";
     public string Body = "";
     public object? Redirect;
+    public string ContentType = "";
+    public string Authorization = "";
 }
 
 // The recording transport: `system.fetch` for a LIVE client. It scripts one
@@ -96,6 +98,11 @@ internal class Wire
     public List<string> Tokens = new() { "ACCESS01", "ACCESS02", "ACCESS03" };
     public string TokenPath = "auth/token";
     public string RespField = "access_token";
+
+    // The expires_in each token answer states, when set; and a token
+    // endpoint that starts refusing after `TokenOk` successful purchases.
+    public int? Expires;
+    public int TokenOk = int.MaxValue;
 
     private int _issued;
     private int _apicalls;
@@ -115,6 +122,8 @@ internal class Wire
                     call.Auth = auth as string ?? "";
                 }
                 call.Values = string.Join("\n", headers.Values);
+                call.ContentType = headers.GetValueOrDefault("content-type") as string ?? "";
+                call.Authorization = headers.GetValueOrDefault("authorization") as string ?? "";
             }
             if (fetchdef.TryGetValue("body", out var braw) && braw is string body)
             {
@@ -127,9 +136,19 @@ internal class Wire
 
             if (url.EndsWith("/" + TokenPath))
             {
+                if (_issued >= TokenOk)
+                {
+                    _issued++;
+                    return Response(500, new Dictionary<string, object?>());
+                }
                 var token = Tokens[Math.Min(_issued, Tokens.Count - 1)];
                 _issued++;
-                return Response(200, new Dictionary<string, object?> { [RespField] = token });
+                var answer = new Dictionary<string, object?> { [RespField] = token };
+                if (null != Expires)
+                {
+                    answer["expires_in"] = Expires;
+                }
+                return Response(200, answer);
             }
 
             var status = ApiStatus[Math.Min(_apicalls, ApiStatus.Count - 1)];
@@ -2257,6 +2276,184 @@ public class SecretsFeatureTest
         {
             CredentialIs(call.Auth, "FRESH01");
         }
+    }
+
+    // --- the client-credentials grant ------------------------------------
+    //
+    // A form body, the client's own Basic credentials, and the token renewed
+    // on a refusal or once its life is spent.
+
+    private const string ClientId = "CLIENT01";
+    // Each half is form-encoded before the pair is joined: the colon, the
+    // slash and the space must not reach the Basic value as they are.
+    private const string ClientSecret = "S3CR:ET/01 x";
+    private const string ClientPair = "CLIENT01:S3CR%3AET%2F01+x";
+    private const string GrantForm = "grant_type=client_credentials";
+
+    // A store of its own, so the options the caller set do not carry the pair.
+    private static ProbeProvider ClientStore() => new()
+    {
+        Fn = name => "client.id" == name ? ClientId : "client.secret" == name ? ClientSecret : null,
+    };
+
+    private static Dictionary<string, object?> GrantOpts(Dictionary<string, object?>? xextra,
+        object? provider = null)
+    {
+        var x = new Dictionary<string, object?> { ["active"] = true, ["grant"] = "client_credentials" };
+        foreach (var kv in xextra ?? new Dictionary<string, object?>())
+        {
+            x[kv.Key] = kv.Value;
+        }
+        return ProviderOpts(provider ?? ClientStore(), new Dictionary<string, object?> { ["exchange"] = x });
+    }
+
+    private static ProjectNameSDK GrantClient(Wire w, Dictionary<string, object?>? xextra = null,
+        object? provider = null)
+    {
+        return SecretsClient(w, new Dictionary<string, object?> { ["feature"] = GrantOpts(xextra, provider) });
+    }
+
+    // Every string a value holds, wherever it sits: the options carry a
+    // provider and a transport, which no serialiser takes.
+    private static string Flat(object? val) => val switch
+    {
+        string text => text,
+        IDictionary<string, object?> map => string.Join(",", map.Select(kv => kv.Key + ":" + Flat(kv.Value))),
+        IEnumerable<object?> list => string.Join(",", list.Select(Flat)),
+        _ => val?.ToString() ?? "",
+    };
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials. Answers how many there were.
+    private static int Granted(Wire w, string body, string pair)
+    {
+        foreach (var t in w.Token())
+        {
+            Assert.Equal("application/x-www-form-urlencoded", t.ContentType);
+            Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)), t.Authorization);
+            Assert.Equal(body, t.Body);
+            Assert.Equal("manual", t.Redirect);
+        }
+        return w.Token().Count;
+    }
+
+    [Fact]
+    public void TheClientCredentialsGrant()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        var probe = new Dictionary<string, object?> { ["path"] = "/thing" };
+
+        var w = new Wire();
+        var res = GrantClient(w, new Dictionary<string, object?> { ["scope"] = "payments:read accounts" })
+            .Direct(probe);
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        Assert.Single(w.Token());
+        var bought = Granted(w, GrantForm + "&scope=payments%3Aread+accounts", ClientPair);
+        CredentialIs(w.Api()[0].Auth, "ACCESS01");
+
+        w = new Wire { Expires = 3600 };
+        var client = GrantClient(w);
+        client.Direct(probe);
+        client.Direct(probe);
+        Assert.Single(w.Token());
+        bought += Granted(w, GrantForm, ClientPair);
+        CredentialIs(w.Api()[1].Auth, "ACCESS01");
+
+        w = new Wire();
+        client = GrantClient(w, new Dictionary<string, object?>
+        {
+            ["clientid"] = "EXPLICITID01",
+            ["clientsecret"] = "EXPLICITSECRET01",
+        });
+        client.Direct(probe);
+        bought += Granted(w, GrantForm, "EXPLICITID01:EXPLICITSECRET01");
+        Assert.Equal("EXPLICITID01", SecretsOf(client)!.GetSekreto()!.GetFrom("options", "client.id"));
+
+        w = new Wire { ApiStatus = new List<int> { 401, 200 } };
+        res = GrantClient(w).Direct(probe);
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        Assert.Equal(2, w.Token().Count);
+        Assert.Equal(2, w.Api().Count);
+        CredentialIs(w.Api()[1].Auth, "ACCESS02");
+        bought += Granted(w, GrantForm, ClientPair);
+        var refusal = w.Token().Count - 1;
+
+        w = new Wire { Expires = 1 };
+        client = GrantClient(w);
+        client.Direct(probe);
+        Thread.Sleep(1100);
+        client.Direct(probe);
+        Assert.Equal(2, w.Token().Count);
+        Assert.Equal(2, w.Api().Count);
+        CredentialIs(w.Api()[1].Auth, "ACCESS02");
+        bought += Granted(w, GrantForm, ClientPair);
+        var expiry = w.Token().Count - 1;
+
+        w = new Wire();
+        res = GrantClient(w, null, new ProbeProvider()).Direct(probe);
+        Assert.False(Equals(res["ok"], true));
+        Assert.Contains("no client credentials: the provider chain has no 'client.id', " +
+            "and feature.secrets.exchange.clientid is unset", ErrMessage(res));
+        Assert.Empty(w.Calls);
+
+        // No system.fetch: a supplied one is the caller's, and is not guarded.
+        // Nothing listens on port 9, so a purchase the guard let through fails
+        // there.
+        var prior = Environment.GetEnvironmentVariable("VOXGIG_GETONLY_GUARD");
+        Environment.SetEnvironmentVariable("VOXGIG_GETONLY_GUARD", "TRUE");
+        try
+        {
+            var guarded = WithSecrets(extend =>
+            {
+                var opts = new Dictionary<string, object?>
+                {
+                    ["base"] = "http://127.0.0.1:9/api",
+                    ["feature"] = GrantOpts(null),
+                };
+                if (extend)
+                {
+                    opts["extend"] = new List<object?> { new SecretsFeature() };
+                }
+                return new ProjectNameSDK(opts);
+            });
+            res = guarded.Direct(probe);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VOXGIG_GETONLY_GUARD", prior);
+        }
+        Assert.False(Equals(res["ok"], true));
+        Assert.Contains("[GET-ONLY GUARD] blocked POST /api/auth/token", ErrMessage(res));
+        var getonly = 1;
+
+        // Bought, refused, and the second purchase fails: the refusal is the
+        // answer. Then the first purchase fails.
+        w = new Wire { ApiStatus = new List<int> { 401 }, TokenOk = 1 };
+        client = GrantClient(w);
+        var failed = client.Direct(probe);
+        Assert.Equal(2, w.Token().Count);
+        Assert.False(Equals(failed["ok"], true));
+        var broken = GrantClient(new Wire { TokenOk = 0 }).Direct(probe);
+        Assert.Contains("token exchange failed: 500", ErrMessage(broken));
+
+        var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(ClientPair));
+        var rootctx = client.GetRootCtx();
+        var cleaned = rootctx.Utility!.Clean(rootctx,
+            "id " + ClientId + ", secret " + ClientSecret + ", basic " + basic);
+        var surfaces = new[]
+        {
+            Flat(client.OptionsMap()),
+            ErrMessage(failed),
+            ErrMessage(broken),
+            cleaned as string ?? "",
+        };
+        var leaks = surfaces.Count(text => new[] { ClientId, ClientSecret, basic }.Any(text.Contains));
+        Assert.True(0 == leaks, "a client credential was carried out: " + string.Join(" | ", surfaces));
+
+        Console.WriteLine("secrets: client credentials grant bought " + bought + " token(s), renewed " +
+            refusal + " on a refusal and " + expiry + " on expiry, refused " + getonly +
+            " under GET-only, " + leaks + " leak(s)");
     }
 
     // --- auth off -------------------------------------------------------

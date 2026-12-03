@@ -360,6 +360,12 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       out["status"] = status
       out["headers"] = headers
       out["data"] = jsonData
+      // Bytes are not text: decoding them would invent characters.
+      val text = if (noBody) "" else Struct.getprop(fm, "body")
+      if (text is String &&
+        !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
+        out["text"] = text
+      }
       if (bodyErr != null) {
         out["err"] = utility.clean(ctx, bodyErr)
       }

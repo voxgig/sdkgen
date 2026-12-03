@@ -1,6 +1,7 @@
 package JAVAPACKAGE.feature;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -95,9 +96,15 @@ public class SecretsFeature extends BaseFeature {
   private Context rootctx;
 
   // Exchange state: null config when off; the refresh credential the chain
-  // resolved; the single in-flight purchase.
+  // resolved, or the client grant's pair; the single in-flight purchase.
   private SecretsExchange exchange;
   private String refresh = "";
+  private String clientid = "";
+  private String clientsecret = "";
+
+  // Epoch milliseconds at which a token that stated its life is bought
+  // again; zero when it stated none. Guarded by `lock`.
+  private long renewat = 0;
 
   // Construction failures (a bad provider spec, an unknown plugin kind)
   // are held rather than thrown: init cannot fail the client construction
@@ -124,16 +131,24 @@ public class SecretsFeature extends BaseFeature {
   // Normalised exchange config: null when off, so every later decision is
   // a null check rather than a repeated `true == ...active`.
   private static final class SecretsExchange {
+    String grant;
     String path;
     String method;
     String request;
     String response;
+    String scope;
     List<Integer> statuses;
     int retries;
     String redirect;
   }
 
   private static final int REDIRECT_MAX = 5;
+
+  private static final String GRANT_CLIENT = "client_credentials";
+
+  // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  private static final String CLIENT_ID = "client.id";
+  private static final String CLIENT_SECRET = "client.secret";
 
   // One shared in-flight resolution: late arrivals await the latch and
   // read the outcome.
@@ -169,10 +184,13 @@ public class SecretsFeature extends BaseFeature {
     Map<String, Object> xopts = FeatureOptions.foptMap(options, "exchange");
     if (FeatureOptions.foptBool(xopts, "active", false)) {
       SecretsExchange x = new SecretsExchange();
+      x.grant = GRANT_CLIENT.equals(FeatureOptions.foptStr(xopts, "grant", ""))
+          ? GRANT_CLIENT : "refresh_token";
       x.path = FeatureOptions.foptStr(xopts, "path", "auth/token");
       x.method = FeatureOptions.foptStr(xopts, "method", "POST");
       x.request = FeatureOptions.foptStr(xopts, "request", "refresh_token");
       x.response = FeatureOptions.foptStr(xopts, "response", "access_token");
+      x.scope = FeatureOptions.foptStr(xopts, "scope", "");
       x.retries = FeatureOptions.foptInt(xopts, "retries", 1);
       x.redirect = "same-origin".equals(FeatureOptions.foptStr(xopts, "redirect", "refuse"))
           ? "same-origin" : "refuse";
@@ -199,37 +217,43 @@ public class SecretsFeature extends BaseFeature {
     // means the opposite thing - an access token the caller already holds
     // - so the explicit seat belongs to `exchange.refresh`, and apikey is
     // left alone to serve as the starting access token (see resolveonce).
-    String explicit = "";
+    // The client grant seats its client id and secret there instead.
+    Map<String, String> seated = new LinkedHashMap<>();
     if (this.exchange == null) {
       Object raw = this.liveopts.get("apikey");
-      explicit = raw instanceof String ? (String) raw : "";
+      seated.put(this.secretname, raw instanceof String ? (String) raw : "");
+    }
+    else if (GRANT_CLIENT.equals(this.exchange.grant)) {
+      seated.put(CLIENT_ID, FeatureOptions.foptStr(xopts, "clientid", ""));
+      seated.put(CLIENT_SECRET, FeatureOptions.foptStr(xopts, "clientsecret", ""));
     }
     else {
-      explicit = FeatureOptions.foptStr(xopts, "refresh", "");
+      seated.put(this.secretname, FeatureOptions.foptStr(xopts, "refresh", ""));
     }
 
     List<Object> specs = new ArrayList<>();
 
-    if (!"".equals(explicit)) {
+    Map<String, Object> values = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : seated.entrySet()) {
+      String explicit = entry.getValue();
+      if ("".equals(explicit)) {
+        continue;
+      }
       register(explicit);
-      String key = null;
       try {
-        key = Sekreto.envkey(this.secretname, null);
+        values.put(Sekreto.envkey(entry.getKey(), null), explicit);
       }
       catch (RuntimeException err) {
         // A malformed secret name: the chain refuses it at lookup with the
         // same message, so seating a store keyed by nothing helps nobody.
-        key = null;
       }
-      if (key != null) {
-        Map<String, Object> values = new LinkedHashMap<>();
-        values.put(key, explicit);
-        Map<String, Object> spec = new LinkedHashMap<>();
-        spec.put("kind", "memory");
-        spec.put("name", "options");
-        spec.put("values", values);
-        specs.add(spec);
-      }
+    }
+    if (!values.isEmpty()) {
+      Map<String, Object> spec = new LinkedHashMap<>();
+      spec.put("kind", "memory");
+      spec.put("name", "options");
+      spec.put("values", values);
+      specs.add(spec);
     }
 
     List<Object> given = FeatureOptions.foptList(options, "providers");
@@ -326,6 +350,7 @@ public class SecretsFeature extends BaseFeature {
       throw this.initerr;
     }
     resolve();
+    renew();
 
     // Inject the resolved credential into THIS request's header. The
     // header was built by prepareAuth from the options apikey; the
@@ -416,6 +441,18 @@ public class SecretsFeature extends BaseFeature {
       return false;
     }
 
+    // The client-credentials grant asks the chain for the client's pair, not
+    // for `name`.
+    if (this.exchange != null && GRANT_CLIENT.equals(this.exchange.grant)) {
+      String id = this.sek.tryget(CLIENT_ID);
+      register(id);
+      String secret = this.sek.tryget(CLIENT_SECRET);
+      register(secret);
+      this.clientid = id == null ? "" : id;
+      this.clientsecret = secret == null ? "" : secret;
+      return hold();
+    }
+
     // tryget: null is a MISS (the chain had nothing), an exception is an
     // ERROR and propagates to the gate above.
     String found = this.sek.tryget(this.secretname);
@@ -440,6 +477,10 @@ public class SecretsFeature extends BaseFeature {
     // gets to say whether it does.
     this.refresh = found == null ? "" : found;
 
+    return hold();
+  }
+
+  private boolean hold() {
     String apikey = credential();
     if ("".equals(apikey)) {
       // A starting access token supplied as the OPTION: read from the
@@ -461,6 +502,25 @@ public class SecretsFeature extends BaseFeature {
     buy();
 
     return true;
+  }
+
+  // A token past the life its purchase stated is replaced before it is
+  // sent. A failed purchase leaves it held for the API to judge, as a failed
+  // purchase on a refusal does.
+  private void renew() {
+    long at;
+    synchronized (this.lock) {
+      at = this.renewat;
+    }
+    if (0 == at || System.currentTimeMillis() < at) {
+      return;
+    }
+    try {
+      buy();
+    }
+    catch (RuntimeException err) {
+      return;
+    }
   }
 
   // withrefresh buys a token and tries the request again when the API says
@@ -589,7 +649,7 @@ public class SecretsFeature extends BaseFeature {
     return pair;
   }
 
-  // buy an access token with the refresh token. Concurrent callers share
+  // buy an access token by the exchange's grant. Concurrent callers share
   // the ONE in-flight purchase; the slot is cleared once settled, so the
   // next expiry buys a fresh token rather than replaying this result.
   private String buy() {
@@ -669,8 +729,22 @@ public class SecretsFeature extends BaseFeature {
 
   private String buyonce() {
     SecretsExchange x = this.exchange;
+    boolean client = GRANT_CLIENT.equals(x.grant);
 
-    if ("".equals(this.refresh)) {
+    if (client) {
+      String[][] held = {
+        {this.clientid, CLIENT_ID, "clientid"},
+        {this.clientsecret, CLIENT_SECRET, "clientsecret"},
+      };
+      for (String[] h : held) {
+        if ("".equals(h[0])) {
+          throw new Sekreto.SekretoError(
+              "secrets: no client credentials: the provider chain has no '"
+              + h[1] + "', and feature.secrets.exchange." + h[2] + " is unset");
+        }
+      }
+    }
+    else if ("".equals(this.refresh)) {
       throw new Sekreto.SekretoError(
           "secrets: no refresh token: the provider chain has no '"
           + this.secretname + "', and feature.secrets.exchange.refresh is unset");
@@ -699,12 +773,18 @@ public class SecretsFeature extends BaseFeature {
     payload.put(x.request, this.refresh);
 
     Map<String, Object> headers = new LinkedHashMap<>();
-    headers.put("content-type", "application/json");
+    if (client) {
+      headers.put("content-type", "application/x-www-form-urlencoded");
+      headers.put("authorization", "Basic " + clientpair());
+    }
+    else {
+      headers.put("content-type", "application/json");
+    }
 
     Map<String, Object> fetchdef = new LinkedHashMap<>();
     fetchdef.put("method", x.method);
     fetchdef.put("headers", headers);
-    fetchdef.put("body", Json.stringify(payload));
+    fetchdef.put("body", client ? grantbody() : Json.stringify(payload));
     // Never followed by the client: a redirect would carry the refresh token on.
     fetchdef.put("redirect", "manual");
     // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -753,7 +833,56 @@ public class SecretsFeature extends BaseFeature {
           "secrets: token exchange returned no '" + x.response + "' field from " + url);
     }
 
+    if (client) {
+      long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
+      synchronized (this.lock) {
+        this.renewat = renewal;
+      }
+    }
+
     return token;
+  }
+
+  // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+  private String clientpair() {
+    String pair = Base64.getEncoder().encodeToString(
+        (formPart(this.clientid) + ":" + formPart(this.clientsecret))
+            .getBytes(StandardCharsets.UTF_8));
+    register(pair);
+    return pair;
+  }
+
+  private String grantbody() {
+    String scope = this.exchange.scope;
+    return "grant_type=" + GRANT_CLIENT + ("".equals(scope) ? "" : "&scope=" + formPart(scope));
+  }
+
+  // Renewed a minute early, as sekreto renews its own tokens, and never
+  // within a second of the purchase. No expires_in sets no expiry.
+  private static long expiry(Object expires) {
+    double seconds = 0;
+    if (expires instanceof Number) {
+      seconds = ((Number) expires).doubleValue();
+    }
+    else if (expires instanceof String) {
+      try {
+        seconds = Double.parseDouble((String) expires);
+      }
+      catch (NumberFormatException err) {
+        seconds = 0;
+      }
+    }
+    if (!(0 < seconds)) {
+      return 0;
+    }
+    return System.currentTimeMillis() + (long) (Math.max(seconds - 60, 1) * 1000);
+  }
+
+  // The form codec's serialisation, as URLEncoder writes it: that codec ships
+  // only with a model whose points send a form body, and the grant is chosen
+  // at run time.
+  private static String formPart(String value) {
+    return URLEncoder.encode(value, StandardCharsets.UTF_8);
   }
 
   // The SDK's own transport, beneath every feature's wrapper: it holds the

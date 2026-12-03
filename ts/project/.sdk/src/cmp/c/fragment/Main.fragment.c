@@ -272,6 +272,12 @@ static voxgig_value* sdk_raw_request(
       "status", v_num((double)status),
       "headers", v_share(headers),
       "data", json_data);
+    // Bytes are not text: decoding them would invent characters.
+    voxgig_value* body = getp(fetched, "body");
+    if ((no_body || voxgig_is_string(body)) &&
+        !response_is_binary(NULL, response_header(headers, "content-type"))) {
+      setp(out, "text", no_body ? v_str("") : v_share(body));
+    }
     if (body_err) {
       setp(out, "err", v_str(clean_str(ctx, body_err->msg)));
     }

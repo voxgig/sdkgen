@@ -4,6 +4,7 @@ const { inspect } = require('node:util')
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
 const { unreadableBody } = require('./utility/ResultBodyUtility')
+const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { allowed } = require('./utility/PrepareMethodUtility')
 const { BinarySource, binary } = require('./utility/BinaryUtility')
@@ -250,9 +251,9 @@ class ProjectNameSDK {
       const noBody = 204 === status || 304 === status || '0' === String(contentLength)
 
       let json = undefined
+      let text = noBody ? '' : undefined
       let err = undefined
       if (!noBody) {
-        let text = undefined
         try {
           const raw = fetched
           if ('function' === typeof raw.text) {
@@ -267,19 +268,25 @@ class ProjectNameSDK {
           if ('SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
+          text = text ?? parseErr.text
           err = unreadableBody(ctx, {
-            status, headers, text: text ?? parseErr.text, sent: fetchdef.headers,
+            status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
           })
         }
       }
 
+      // Bytes are not text: decoding them would invent characters.
+      const verbatim = 'string' === typeof text &&
+        !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
         data: json,
+        ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }
     }
@@ -332,7 +339,10 @@ class ProjectNameSDK {
       const err = new Error('ProjectNameSDK: graphql: ' +
         (first.message || 'graphql error'))
       err.graphql = errors
-      return { ok: false, status: res.status, headers: res.headers, err, data: res.data }
+      return {
+        ok: false, status: res.status, headers: res.headers, err, data: res.data,
+        ...(null == res.text ? {} : { text: res.text }),
+      }
     }
 
     return res

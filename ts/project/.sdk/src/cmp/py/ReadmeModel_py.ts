@@ -99,7 +99,10 @@ you branch on via \`result["ok"]\`:
 | \`status\` | \`int\` | HTTP status code. |
 | \`headers\` | \`dict\` | Response headers. |
 | \`data\` | \`any\` | Parsed JSON response body. |
+| \`text\` | \`str\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text.
 On error, \`ok\` is \`False\` and \`err\` contains the error value.
 
 `)

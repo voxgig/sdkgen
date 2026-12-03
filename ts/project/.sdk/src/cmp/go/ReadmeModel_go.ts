@@ -147,7 +147,9 @@ itself — there is no wrapper${'' === resultShapeRows ? '.' : `:
 ${resultShapeRows}`}
 
 ${resultCallExample}Only \`Direct()\` returns a response envelope — a \`map[string]any\` with
-\`"ok"\`, \`"status"\`, \`"headers"\`, and \`"data"\` keys.
+\`"ok"\`, \`"status"\`, \`"headers"\`, \`"data"\`, and \`"text"\` keys. \`"text"\` is the
+response body as received, before parsing: empty when the response has no
+body, and absent when the body is bytes rather than text.
 
 `)
 

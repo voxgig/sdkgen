@@ -2441,7 +2441,7 @@ pub fn unreadable_body(
     return ctx.make_error("response_content_type", fmt("response: expected JSON, got {s} ({s})", .{ ctype, detail }));
 }
 
-fn body_header(headers: Value, name: []const u8) []const u8 {
+pub fn body_header(headers: Value, name: []const u8) []const u8 {
     if (headers == .object) {
         var it = headers.object.iterator();
         while (it.next()) |kv| {

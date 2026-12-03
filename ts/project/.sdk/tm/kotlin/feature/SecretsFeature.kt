@@ -81,6 +81,27 @@ import KOTLINPACKAGE.utility.struct.Struct
 // a deterministic fake token.
 private const val REDIRECT_MAX = 5
 
+private const val GRANT_CLIENT = "client_credentials"
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+private const val CLIENT_ID = "client.id"
+private const val CLIENT_SECRET = "client.secret"
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+private fun expiry(expires: Any?): Long? {
+  val seconds = when (expires) {
+    is Number -> expires.toDouble()
+    is String -> expires.trim().toDoubleOrNull() ?: 0.0
+    else -> 0.0
+  }
+  return if (0 < seconds) System.currentTimeMillis() + (maxOf(seconds - 60, 1.0) * 1000).toLong() else null
+}
+
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+private fun formPart(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8)
+
 @Suppress("UNCHECKED_CAST")
 class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
@@ -108,10 +129,13 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var cache: Boolean = true
   private var sek: Sekreto? = null
 
-  // Exchange state: null config when off; the refresh credential the chain
-  // resolved; the single in-flight purchase.
+  // Exchange state: null config when off; the refresh credential, or the
+  // client's own id and secret, the chain resolved; the single in-flight
+  // purchase.
   private var exchange: SecretsExchange? = null
   private var refresh: String = ""
+  private var clientid: String = ""
+  private var clientsecret: String = ""
 
   // Anything that made construction impossible (a bad chain spec, an
   // unknown plugin kind). Held rather than thrown, because init cannot fail
@@ -127,16 +151,20 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var buying: SecretsBuy? = null
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam. Guarded by `lock`; see the note at the head of this file.
+  // seam, and when a token bought is to be renewed. Guarded by `lock`; see
+  // the note at the head of this file.
   private var cred: String = ""
+  private var renewat: Long? = null
 
   // Normalised exchange config: null when off, so every later decision is a
   // null check rather than a repeated `true == ...active`.
   private class SecretsExchange(
+    val client: Boolean,
     val path: String,
     val method: String,
     val request: String,
     val response: String,
+    val scope: String,
     val statuses: List<Int>,
     val retries: Int,
     val redirect: String,
@@ -201,10 +229,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         statuses.add(401)
       }
       this.exchange = SecretsExchange(
+        client = GRANT_CLIENT == FeatureOptions.foptStr(xopts, "grant", "refresh_token"),
         path = FeatureOptions.foptStr(xopts, "path", "auth/token"),
         method = FeatureOptions.foptStr(xopts, "method", "POST"),
         request = FeatureOptions.foptStr(xopts, "request", "refresh_token"),
         response = FeatureOptions.foptStr(xopts, "response", "access_token"),
+        scope = FeatureOptions.foptStr(xopts, "scope", ""),
         statuses = statuses,
         retries = FeatureOptions.foptInt(xopts, "retries", 1),
         redirect = if ("same-origin" == FeatureOptions.foptStr(xopts, "redirect", "refuse"))
@@ -216,33 +246,38 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     //
     // WHICH option that is depends on the exchange. Without one, the secret
     // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolveonce).
-    var explicit = ""
-    if (null == this.exchange) {
-      val given = this.liveopts["apikey"]
-      if (given is String) {
-        explicit = given
-      }
-    } else {
-      explicit = FeatureOptions.foptStr(xopts, "refresh", "")
+    // it. With one, the secret is a REFRESH token, or the client's own id and
+    // secret, and `apikey` means the opposite thing - an access token the
+    // caller already holds - so the explicit seats belong to the exchange's
+    // options, and apikey is left alone to serve as the starting access
+    // token (see hold).
+    val x = this.exchange
+    val seats = when {
+      null == x -> listOf(this.secretname to (this.liveopts["apikey"] as? String ?: ""))
+      x.client -> listOf(
+        CLIENT_ID to FeatureOptions.foptStr(xopts, "clientid", ""),
+        CLIENT_SECRET to FeatureOptions.foptStr(xopts, "clientsecret", ""),
+      )
+      else -> listOf(this.secretname to FeatureOptions.foptStr(xopts, "refresh", ""))
     }
 
     val providers = mutableListOf<Any?>()
+    val seated = linkedMapOf<String, String>()
 
-    if ("" != explicit) {
+    for ((seat, explicit) in seats) {
+      if ("" == explicit) {
+        continue
+      }
       register(explicit)
       try {
-        providers.add(ProviderSpec(
-          kind = "memory",
-          name = "options",
-          values = mapOf(envkey(this.secretname) to explicit),
-        ))
+        seated[envkey(seat)] = explicit
       } catch (err: RuntimeException) {
-        this.initerr = err
+        this.initerr = this.initerr ?: err
       }
+    }
+
+    if (seated.isNotEmpty()) {
+      providers.add(ProviderSpec(kind = "memory", name = "options", values = seated))
     }
 
     for (p in (FeatureOptions.foptList(options, "providers") ?: mutableListOf())) {
@@ -393,6 +428,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return false
     }
 
+    if (true == this.exchange?.client) {
+      val foundid = secret(s, CLIENT_ID)
+      val foundsecret = secret(s, CLIENT_SECRET)
+      this.lock.withLock {
+        this.clientid = foundid
+        this.clientsecret = foundsecret
+      }
+      return hold()
+    }
+
     // A provider ERROR throws out of here and fails the op (via the
     // transport gate); only a MISS (null) falls through.
     val found = s.tryget(this.secretname)
@@ -417,6 +462,16 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // say whether it does.
     this.refresh = found ?: ""
 
+    return hold()
+  }
+
+  private fun secret(s: Sekreto, name: String): String {
+    val found = s.tryget(name)
+    register(found)
+    return found ?: ""
+  }
+
+  private fun hold(): Boolean {
     var apikey = getcred()
     if ("" == apikey) {
       // A starting access token supplied as the OPTION: read from the
@@ -458,6 +513,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       throw ie
     }
     resolve()
+    renew()
 
     // Inject the resolved credential into THIS request's header. The header
     // was built by prepareAuth from the options apikey; the chain-resolved
@@ -474,6 +530,19 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     return withrefresh(ctx, url, fetchdef, inner)
+  }
+
+  // renew replaces a token past the life its purchase stated. A failed
+  // purchase leaves the token held for the API to judge, as a failed purchase
+  // on a refusal does.
+  private fun renew() {
+    val at = this.lock.withLock { this.renewat } ?: return
+    if (System.currentTimeMillis() >= at) {
+      try {
+        buy()
+      } catch (_: RuntimeException) {
+      }
+    }
   }
 
   // withrefresh buys a token and tries the request again when the API says
@@ -688,8 +757,20 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   private fun buyonce(): String {
     val x = this.exchange!!
+    val (clientid, clientsecret) = this.lock.withLock { this.clientid to this.clientsecret }
 
-    if ("" == this.refresh) {
+    if (x.client) {
+      for ((held, name, option) in listOf(
+        Triple(clientid, CLIENT_ID, "clientid"),
+        Triple(clientsecret, CLIENT_SECRET, "clientsecret"),
+      )) {
+        if ("" == held) {
+          throw SekretoError(
+            "secrets: no client credentials: the provider chain has no '" + name +
+              "', and feature.secrets.exchange." + option + " is unset")
+        }
+      }
+    } else if ("" == this.refresh) {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
           this.secretname + "', and feature.secrets.exchange.refresh is unset")
@@ -706,11 +787,22 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // The body is MARSHALLED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    val body = SekJson.stringify(SekJson.obj(x.request to SekJson.str(this.refresh)))
+    val body = if (x.client) {
+      grantbody(x)
+    } else {
+      SekJson.stringify(SekJson.obj(x.request to SekJson.str(this.refresh)))
+    }
 
     val fetchdef = linkedMapOf<String, Any?>(
       "method" to x.method,
-      "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
+      "headers" to if (x.client) {
+        linkedMapOf<String, Any?>(
+          "content-type" to "application/x-www-form-urlencoded",
+          "authorization" to "Basic " + clientpair(clientid, clientsecret),
+        )
+      } else {
+        linkedMapOf<String, Any?>("content-type" to "application/json")
+      },
       "body" to body,
       // Never followed by the client: a redirect would carry the refresh token on.
       "redirect" to "manual",
@@ -755,6 +847,22 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         "secrets: token exchange returned no '" + x.response + "' field from " + url)
     }
 
+    if (x.client) {
+      val renewal = expiry(Struct.getprop(payload, "expires_in", null))
+      this.lock.withLock { this.renewat = renewal }
+    }
+
     return token
   }
+
+  // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  private fun clientpair(clientid: String, clientsecret: String): String {
+    val joined = formPart(clientid) + ":" + formPart(clientsecret)
+    val pair = Base64.getEncoder().encodeToString(joined.toByteArray(Charsets.UTF_8))
+    register(pair)
+    return pair
+  }
+
+  private fun grantbody(x: SecretsExchange): String =
+    "grant_type=" + GRANT_CLIENT + (if ("" == x.scope) "" else "&scope=" + formPart(x.scope))
 }

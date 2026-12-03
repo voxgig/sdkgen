@@ -46,7 +46,7 @@ is no runtime to install and no service to call.
 | [`debug`](#debug) | Captures a ring buffer of traces with redacted headers | `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | [`clienttrack`](#clienttrack) | Stamps `User-Agent`, client-session and per-request ids | `PostConstruct`, `PreRequest` |
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
-| [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token for short-lived access tokens | `PreSpec` + transport |
+| [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token or client credentials for short-lived access tokens | `PreSpec` + transport |
 | [`validate`](#validate) | Checks payloads against the entity field types the model already carries | `PreSpec`, `PreDone` |
 
 Loosely, they group as **resilience** (`retry`, `timeout`, `ratelimit`,
@@ -1477,7 +1477,7 @@ at a rate you control.
 ## `secrets`
 
 > Secret access: resolve the API credential through a provider chain, and
-> exchange a refresh token for short-lived access tokens
+> exchange a refresh token or client credentials for short-lived access tokens
 
 Two jobs, one concern — *obtain the credential the transport sends*.
 
@@ -1537,6 +1537,31 @@ sent, and that refusal is the operation's error as well.
 
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
+
+**Client credentials.** With `exchange.grant: 'client_credentials'` the
+exchange makes the client-credentials grant that RFC 6749 defines in section
+4.4, in place of the refresh token. The chain is asked for `client.id` and
+`client.secret`, which an `env` store reads as `CLIENT_ID` and
+`CLIENT_SECRET` under its prefix, and `exchange.clientid` and
+`exchange.clientsecret` given in code are seated first, as
+`exchange.refresh` is. The purchase sends the pair as HTTP Basic client
+authentication: each half form-encoded, the two joined by a colon, and the
+result base64-encoded, as section 2.3.1 says. Its body is form-encoded:
+`grant_type=client_credentials`, and `scope` when `exchange.scope` is set.
+The access token comes back in `exchange.response`, as for the refresh
+grant, and `name` is not asked for.
+
+When the token response states `expires_in`, the feature renews the token
+a minute before it expires, and no sooner than a second after the purchase:
+the first request at or past that point buys the next token before it is
+sent, so the API is not asked to refuse one first. A response in
+`exchange.statuses` still buys another,
+and a renewal that fails leaves the token in place for the API to judge.
+Without `expires_in` a token is replaced only on a refusal. The redirect
+rule, the GET-only guard, the `test` feature's block and test mode apply to
+this grant as they do to the refresh grant. The client id, the client
+secret and the Basic value join the clean registry, so none of them reaches
+`options()`, an error, or a log line.
 
 **Auth off.** The feature places a credential only where `prepareAuth`
 places one: the generated config declares auth, and the caller has not
@@ -1627,14 +1652,18 @@ rather than hidden.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `providers` | `[]` | The chain, in first-hit order. Each entry is a sekreto `ProviderSpec` (`{ kind, name, ... }`) or a provider object. A kind outside the built-in four needs its plugin group activated too — see [Provider kinds](#provider-kinds-the-built-ins-and-the-plugin-groups). |
-| `name` | `'apikey'` | The secret to resolve. Set to the refresh secret when exchanging. |
+| `name` | `'apikey'` | The secret to resolve. Set to the refresh secret when exchanging with the refresh grant. |
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
+| `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |
 | `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. |
 | `exchange.method` | `'POST'` | |
-| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in. |
+| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
 | `exchange.refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. `apikey` cannot serve here: with an exchange configured it means "an access token already held". |
+| `exchange.clientid` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over `client.id`. |
+| `exchange.clientsecret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over `client.secret`. |
+| `exchange.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
 | `exchange.retries` | `1` | Purchases-and-retries per request. One: a second refusal on a token bought moments ago is a real failure. |
 | `exchange.redirect` | `'refuse'` | What the exchange does with a redirect. `'refuse'`: a redirect is a failed exchange. `'same-origin'`: a `307` or `308` is followed while it stays on the exchange's own origin. |
@@ -1646,6 +1675,19 @@ feature: {
     name: 'refresh_token',
     providers: [{ kind: 'dotenv', file: '.env' }, { kind: 'env' }],
     exchange: { active: true, path: 'auth/token' },
+  },
+}
+```
+
+The client-credentials grant, with `ACME_CLIENT_ID` and `ACME_CLIENT_SECRET`
+in the environment:
+
+```ts
+feature: {
+  secrets: {
+    active: true,
+    providers: [{ kind: 'env', prefix: 'ACME_' }],
+    exchange: { active: true, grant: 'client_credentials', path: 'oauth/token', scope: 'read' },
   },
 }
 ```

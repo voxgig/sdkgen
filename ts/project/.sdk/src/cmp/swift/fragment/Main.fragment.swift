@@ -273,6 +273,13 @@ public final class ProjectNameSDK {
       r.entries["status"] = .int(Int64(status))
       r.entries["headers"] = headers
       r.entries["data"] = jsonData
+      // Bytes are not text: decoding them would invent characters.
+      let textv: String? = noBody ? "" : gp(fm, "body").asString
+      if let text = textv,
+        !ProjectNameSdk.Response.isBinary(nil, ProjectNameSdk.Response.headerValue(headers, "content-type"))
+      {
+        r.entries["text"] = .string(text)
+      }
       if let bodyErr = bodyErr {
         r.entries["err"] = utility.clean(ctx, .nat(bodyErr))
       }

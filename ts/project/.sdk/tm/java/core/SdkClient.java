@@ -403,6 +403,12 @@ public abstract class SdkClient {
       out.put("status", status);
       out.put("headers", headers);
       out.put("data", jsonData);
+      // Bytes are not text: decoding them would invent characters.
+      Object text = noBody ? "" : Struct.getprop(fm, "body");
+      if (text instanceof String
+          && !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
+        out.put("text", text);
+      }
       if (bodyErr != null) {
         out.put("err", utility.clean.apply(ctx, bodyErr));
       }

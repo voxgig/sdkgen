@@ -153,7 +153,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs: Value) -> Result<Value, ${errType}>\`
 
 Make a direct HTTP request to any API endpoint. \`Ok\` is a result \`Value::Map\`
-with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This
+with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This
 escape hatch resolves to \`Ok\` even on a non-2xx response — branch on
 \`getp(&result, "ok")\`.
 
