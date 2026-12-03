@@ -27,7 +27,6 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolved = authFact.name
   const name = 'header' === where ? resolved.toLowerCase() : resolved
 
-  // A scheme the caller may choose instead of the primary needs its branch too.
   const schemes = fact(model.main[KIT], 'schemes')
   const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
   const signed = schemes.some((s: any) => 'hmac' === s.kind)
