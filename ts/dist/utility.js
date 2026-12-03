@@ -20,6 +20,7 @@ exports.isConfigData = isConfigData;
 exports.configRepr = configRepr;
 exports.configReprSetting = configReprSetting;
 exports.configDefinition = configDefinition;
+exports.configOptions = configOptions;
 exports.clean = clean;
 exports.rawStringLiteral = rawStringLiteral;
 const node_path_1 = __importDefault(require("node:path"));
@@ -281,12 +282,11 @@ function withPointParts(op, fields = [], entityName = '', ident) {
     });
     return out;
 }
-function configDefinition(model, targetname) {
-    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
-    const feature = (0, applicability_1.targetFeatures)(model, targetname);
-    const headers = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.config.headers`) || {};
-    const authActive = isAuthActive(model);
-    const authPrefix = resolveAuthPrefix(model);
+// The options a generated config holds, which every client starts from beneath
+// the caller's own.
+function configOptions(model) {
+    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
+    const headers = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.config.headers`, { required: false }) || {};
     const authIn = resolveAuthIn(model);
     const authName = resolveAuthName(model);
     // PrepareAuth composes Basic only in the header; elsewhere nothing reads the flag.
@@ -297,8 +297,27 @@ function configDefinition(model, targetname) {
     }
     catch (_e) { }
     const svars = (0, serverVars_1.serverVariables)(model);
+    const options = { base: baseUrl };
+    if (0 < svars.length) {
+        options.server = svars.reduce((a, v) => (a[v.name] = v.dflt, a), {});
+    }
+    // The placement only where it is not the default, as every Config literal writes it.
+    if (isAuthActive(model)) {
+        options.auth = {
+            prefix: resolveAuthPrefix(model),
+            ...(authBasic ? { basic: true } : {}),
+            ...('header' === authIn ? {} : { in: authIn }),
+            ...('Authorization' === authName ? {} : { name: authName }),
+        };
+    }
+    options.headers = headers;
+    options.entity = Object.fromEntries((0, jostraca_1.each)(entity).map((e) => [e.name, {}]));
+    return options;
+}
+function configDefinition(model, targetname) {
+    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
+    const feature = (0, applicability_1.targetFeatures)(model, targetname);
     const entityDefs = {};
-    const entityStubs = {};
     (0, jostraca_1.each)(entity, (e) => {
         const fields = (0, jostraca_1.each)(e.fields || {}).filter((f) => false !== f.a);
         entityDefs[e.name] = clean({
@@ -312,7 +331,6 @@ function configDefinition(model, targetname) {
                 { name: e.id.name || 'id', field: (0, opShape_1.entityRecordIdField)(e) }),
             relations: e.relations,
         }, true);
-        entityStubs[e.name] = {};
     });
     const featureDefs = {};
     (0, jostraca_1.each)(feature, (f) => {
@@ -331,21 +349,7 @@ function configDefinition(model, targetname) {
         }
         featureDefs[f.name] = fdef;
     });
-    const options = { base: baseUrl };
-    if (0 < svars.length) {
-        options.server = svars.reduce((a, v) => (a[v.name] = v.dflt, a), {});
-    }
-    // The placement only where it is not the default, as every Config literal writes it.
-    if (authActive) {
-        options.auth = {
-            prefix: authPrefix,
-            ...(authBasic ? { basic: true } : {}),
-            ...('header' === authIn ? {} : { in: authIn }),
-            ...('Authorization' === authName ? {} : { name: authName }),
-        };
-    }
-    options.headers = headers;
-    options.entity = entityStubs;
+    const options = configOptions(model);
     const main = { name: model.const.Name };
     if (null != targetname) {
         main.slug = model.name;
