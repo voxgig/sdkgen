@@ -5611,6 +5611,24 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
       /<testsuite name="[^"]*\.HmacTest" tests="(\d+)" skipped="0" failures="0" errors="0"/),
     report: (sdkroot) => junitReport(sdkroot, 'HmacTest'),
   },
+  {
+    target: 'csharp',
+    runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    needs: 'dotnet',
+    prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~.HmacFeatureTest.',
+          'test'],
+      }
+    },
+    // xunit 2 has no runtime skip: a skipped test passes, having printed why.
+    passed: (out) => /^\s*SKIP \w+: /m.test(out) ? null
+      : counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
+  },
 ]
 
 describe('the shipped hmac suite runs in each port', () => {

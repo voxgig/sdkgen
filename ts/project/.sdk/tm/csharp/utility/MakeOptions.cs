@@ -207,6 +207,16 @@ public static partial class SdkUtility
             CleanAddUtil(cleanctx, raw);
         }
 
+        var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
+            is string sdkn && sdkn != "" ? sdkn : "SDK";
+
+        // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+        var scheme = AuthScheme(ctx, cleanctx, config, options, sdkname);
+        if (Helpers.ToMapAny(StructUtils.GetProp(scheme, "auth")) is { } schemeAuth)
+        {
+            cfgopts = new Dictionary<string, object?>(cfgopts) { ["auth"] = schemeAuth };
+        }
+
         // Feature add-order. options.feature may be given as an ordered LIST of
         // { name, active, ...opts } entries (the list position IS the order in
         // which features are added), or as a { name: {opts} } map. Normalize a
@@ -297,8 +307,6 @@ public static partial class SdkUtility
             StructUtils.GetPath(opts, StructUtils.Jt("test", "active")) is bool tmo && tmo ||
             StructUtils.GetPath(opts, StructUtils.Jt("feature", "test", "active"))
                 is bool tmf && tmf;
-        var sdkname = StructUtils.GetPath(config, StructUtils.Jt("main", "name"))
-            is string sdkn && sdkn != "" ? sdkn : "SDK";
 
         // A server named by the caller gives the base URL, unless the caller
         // gave one, and its own variables' defaults.
@@ -402,11 +410,12 @@ public static partial class SdkUtility
             }
         }
 
-        // Refused without the credential the API's scheme needs, unless auth
-        // is off, the client is in test mode, or the secrets feature supplies
-        // it later.
+        // Refused without the credential the scheme needs, unless auth is
+        // off, the client is in test mode, or the secrets feature supplies it
+        // later.
         var missing = new List<string>();
-        if (config.TryGetValue("credential", out var credRaw) && credRaw is IList credList)
+        if ((StructUtils.GetProp(scheme, "credential") ??
+            (config.TryGetValue("credential", out var credRaw) ? credRaw : null)) is IList credList)
         {
             foreach (var cred in credList)
             {
@@ -424,6 +433,24 @@ public static partial class SdkUtility
                 sdkname + ": the API requires a credential: set the " + string.Join(" and ", missing) +
                 " option" + (missing.Count > 1 ? "s" : "") + ", or, for a client that calls only " +
                 "endpoints needing no credential, pass [\"auth\"] = null", ctx))!;
+        }
+
+        if (scheme != null && !authSuppressed)
+        {
+            var schemeName = StructUtils.GetProp(scheme, "name") as string;
+            if (Helpers.ToMapAny(StructUtils.GetProp(opts, "auth")) is { } optauth)
+            {
+                optauth["scheme"] = schemeName;
+            }
+            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")) && !testmode &&
+                !(StructUtils.GetPath(opts, StructUtils.Jt("feature", "hmac", "active")) is bool ha && ha))
+            {
+                var carried = Helpers.ToMapAny(StructUtils.GetProp(config, "feature"))?.ContainsKey("hmac") ?? false;
+                throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("hmac_inactive",
+                    sdkname + ": the auth scheme '" + schemeName + "' signs every request, and the " +
+                    "hmac feature that signs " + (carried ? "is not active: set feature.hmac.active, or"
+                    : "is not in this SDK:") + " choose another scheme with auth.scheme", ctx))!;
+            }
         }
 
         // Restore system.fetch.
@@ -486,7 +513,12 @@ public static partial class SdkUtility
             featureorder.AddRange(rest);
         }
 
-        opts["__derived__"] = new Dictionary<string, object?> { ["featureorder"] = featureorder };
+        opts["__derived__"] = new Dictionary<string, object?>
+        {
+            ["featureorder"] = featureorder,
+            ["testmode"] = testmode,
+            ["scheme"] = null == scheme || authSuppressed ? null : StructUtils.Clone(scheme),
+        };
 
         // Beside the options, not in them: OptionsMap hands them to callers.
         ctx.CleanCfg = cleancfg;
@@ -495,6 +527,68 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts, "clean", "__derived__");
 
         return opts;
+    }
+
+    // The caller's scheme, else the named server's, else the default server's
+    // where the caller gave no base, else the primary.
+    private static Dictionary<string, object?>? AuthScheme(Context ctx, Context cleanctx,
+        Dictionary<string, object?> config, Dictionary<string, object?> given, string sdkname)
+    {
+        var schemes = (StructUtils.GetProp(config, "schemes") as IList)?.Cast<object?>()
+            .Select(Helpers.ToMapAny).OfType<Dictionary<string, object?>>().ToList()
+            ?? new List<Dictionary<string, object?>>();
+        if ((given.TryGetValue("auth", out var ga) && null == ga) || 0 == schemes.Count)
+        {
+            return null;
+        }
+
+        var servers = (StructUtils.GetProp(config, "servers") as IList)?.Cast<object?>()
+            .Select(Helpers.ToMapAny).OfType<Dictionary<string, object?>>().ToList()
+            ?? new List<Dictionary<string, object?>>();
+        var givenServer = StructUtils.GetProp(given, "server");
+        Dictionary<string, object?>? server =
+            givenServer is string gs ? servers.FirstOrDefault(s => gs.Equals(StructUtils.GetProp(s, "name"))) :
+            !(StructUtils.GetProp(given, "base") is string gb && "" != gb) ? servers.FirstOrDefault() : null;
+        var asked = StructUtils.GetProp(StructUtils.GetProp(given, "auth"), "scheme");
+        var name = asked is string a && "" != a ? a : StructUtils.GetProp(server, "scheme") as string;
+        if (string.IsNullOrEmpty(name))
+        {
+            return schemes[0];
+        }
+
+        // A declared name, else a kind exactly one scheme has.
+        var kinded = schemes.Where(s => name.Equals(StructUtils.GetProp(s, "kind"))).ToList();
+        var found = schemes.FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name"))) ??
+            (1 == kinded.Count ? kinded[0] : null);
+        var names = schemes.Select(s => StructUtils.GetProp(s, "name") as string)
+            .Where(n => !string.IsNullOrEmpty(n)).ToList();
+        if (null == found && 1 < kinded.Count)
+        {
+            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_ambiguous",
+                sdkname + ": the API declares " + kinded.Count + " '" + name + "' schemes: name one of " +
+                string.Join(", ", kinded.Select(s => StructUtils.GetProp(s, "name"))), ctx))!;
+        }
+        if (null == found)
+        {
+            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_unknown",
+                sdkname + ": no auth scheme is named '" + name + "': the API declares " +
+                (0 == names.Count ? "none" : string.Join(", ", names)), ctx))!;
+        }
+
+        // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+        static string Where(object? auth) =>
+            StructUtils.GetProp(auth, "in") is string w && "" != w ? w : "header";
+        var primary = Where(StructUtils.GetPath(config, StructUtils.Jt("options", "auth")));
+        if (!"hmac".Equals(StructUtils.GetProp(found, "kind")) &&
+            Where(StructUtils.GetProp(found, "auth")) != primary)
+        {
+            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_placement",
+                sdkname + ": the auth scheme '" + name + "' sends its credential in the " +
+                Where(StructUtils.GetProp(found, "auth")) + ", and this client places one in the " +
+                primary, ctx))!;
+        }
+
+        return found;
     }
 
     // A feature's name is not a field name: a feature called `secrets` does

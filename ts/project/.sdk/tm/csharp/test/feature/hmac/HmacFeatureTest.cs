@@ -1,0 +1,491 @@
+// The csharp port of tm/ts/test/feature/hmac/Hmac.test.ts. xunit 2 has no
+// runtime skip, so a skip is a printed reason.
+
+using System.Collections;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+using Voxgig.Struct;
+using Xunit;
+
+using ProjectNameSdk;
+using ProjectNameSdk.Feature;
+
+namespace ProjectNameSdk.Test.Hmac;
+
+internal record Sent(string Url, string Method, Dictionary<string, object?> Headers, object? Body);
+
+internal record Target(MethodInfo Accessor, string Op, Dictionary<string, object?> Match);
+
+public class HmacFeatureTest
+{
+    // The vendor's published example request, and the same request as a POST.
+    private const string Apikey = "api_0c169931aa624727a6d7202ab1e9d320";
+    private const string Secret = "6bf6b48e1794489598bbef89aab69948";
+    private const string Nonce = "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67";
+    private const long Now = 1664932648L;
+    private const string Base = "https://api.payconex.net";
+    private const string ReqPath = "/api/v4/accounts/220614966801/webhooks/wbh_5249941f13564471b3be9f96a6d532c1";
+    private const string Header = "Hmac id=\"api_0c169931aa624727a6d7202ab1e9d320\", " +
+        "nonce=\"42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67\", " +
+        "timestamp=\"1664932648\", " +
+        "response=\"9c478d98a80468e42c7acdcd070b7a531042725b28752e631d25118099f9460a\"";
+
+    private const string PostedBody = "{\"url\":\"https://example.test/hook\",\"events\":[\"payment.created\"]}";
+    private const string PostedHeader = "Hmac id=\"api_0c169931aa624727a6d7202ab1e9d320\", " +
+        "nonce=\"42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67\", " +
+        "timestamp=\"1664932648\", " +
+        "response=\"71defdfbb5d3835c147534dd8f8d35cf17980f63d51984e73254b7641d227882\"";
+
+    // The vendor's format as the generator compiles it.
+    private static readonly string VendorFormat = Canon(new Dictionary<string, object?>
+    {
+        ["header"] = "authorization",
+        ["value"] = new List<object?> { "Hmac id=\"", "id", "\", nonce=\"", "nonce", "\", timestamp=\"",
+            "timestamp", "\", response=\"", "signature", "\"" },
+        ["sign"] = new List<object?> { "", "method", " ", "path", "\n", "nonce", "\n", "timestamp", "\n\n",
+            "bodyhash", "" },
+        ["digest"] = "sha256", ["decode"] = "utf8", ["output"] = "hex",
+        ["body"] = new Dictionary<string, object?> { ["digest"] = "sha256", ["output"] = "hex" },
+        ["nonce"] = new Dictionary<string, object?> { ["bytes"] = 32, ["output"] = "hex" },
+        ["time"] = "unix", ["path"] = "path",
+    });
+
+    private const string Rfc4231Key = "Jefe";
+    private const string Rfc4231Data = "what do ya want for nothing?";
+    private static readonly Dictionary<string, string> Rfc4231 = new()
+    {
+        ["sha256"] = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+        ["sha512"] = "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a99" +
+            "4a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+    };
+
+    private static readonly Dictionary<string, object?>? Scheme =
+        (SdkConfig.SharedConfig().GetValueOrDefault("schemes") as IList)?.OfType<Dictionary<string, object?>>()
+            .FirstOrDefault(s => "hmac".Equals(s.GetValueOrDefault("kind")));
+
+    private static readonly Dictionary<string, object?> Format =
+        Scheme?.GetValueOrDefault("hmac") as Dictionary<string, object?> ?? new();
+
+    private static readonly string SignHeader = Format.GetValueOrDefault("header") as string ?? "authorization";
+
+    private static readonly bool Vendor = null != Scheme && Canon(Format) == VendorFormat;
+
+    private static readonly bool Hashes =
+        ((Format.GetValueOrDefault("sign") as IList)?.Contains("bodyhash") ?? false) ||
+        ((Format.GetValueOrDefault("value") as IList)?.Contains("bodyhash") ?? false);
+
+    // Numbers parse from the config as whichever type the JSON reader picks.
+    private static string Canon(object? v) => StructUtils.Jsonify(v, 0);
+
+    private static bool HasFeature(string name) =>
+        StructUtils.GetProp(SdkConfig.SharedConfig().GetValueOrDefault("feature"), name) != null;
+
+    private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+
+    private static bool Skip(string why, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+    {
+        Console.WriteLine("SKIP " + test + ": " + why);
+        return true;
+    }
+
+    private static bool NoScheme([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
+        null == Scheme && Skip("this SDK's API declares no hmac scheme", test);
+
+    private static bool NoVendor([System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
+        NoScheme(test) || (!Vendor && Skip("this SDK's hmac scheme does not sign as the vendor example does", test));
+
+    private static bool Without(string name, [System.Runtime.CompilerServices.CallerMemberName] string test = "") =>
+        !HasFeature(name) && Skip("this SDK was generated without the " + name + " feature", test);
+
+    private static Dictionary<string, object?> HmacOn() =>
+        new() { ["hmac"] = new Dictionary<string, object?> { ["active"] = true } };
+
+    private static Dictionary<string, object?> Named(string name, Dictionary<string, object?>? extra = null)
+    {
+        var f = new Dictionary<string, object?> { ["name"] = name, ["active"] = true };
+        foreach (var kv in extra ?? new())
+        {
+            f[kv.Key] = kv.Value;
+        }
+        return f;
+    }
+
+    // A client of the hmac scheme, in test mode unless told otherwise, whose
+    // transport records what it is sent and answers with the statuses given.
+    private static (ProjectNameSDK, List<Sent>) Client(object? feature = null, List<int>? statuses = null,
+        Dictionary<string, object?>? seam = null, bool test = true, string apikey = Apikey, string secret = Secret)
+    {
+        var sent = new List<Sent>();
+        var answers = statuses ?? new List<int> { 200 };
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (url, fetchdef) =>
+        {
+            lock (sent)
+            {
+                sent.Add(new Sent(url, fetchdef.GetValueOrDefault("method")?.ToString() ?? "",
+                    new Dictionary<string, object?>(
+                        fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?> ?? new()),
+                    fetchdef.GetValueOrDefault("body")));
+                var status = answers[Math.Min(sent.Count, answers.Count) - 1];
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = status,
+                    ["statusText"] = status < 400 ? "OK" : "ERR",
+                    ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+                    ["json"] = (Func<object?>)(() => new Dictionary<string, object?> { ["id"] = "i1" }),
+                };
+            }
+        };
+        var system = new Dictionary<string, object?> { ["fetch"] = fetch };
+        foreach (var kv in seam ?? new Dictionary<string, object?> { ["now"] = Now, ["nonce"] = Nonce })
+        {
+            system[kv.Key] = kv.Value;
+        }
+        var sdk = new ProjectNameSDK(new Dictionary<string, object?>
+        {
+            ["test"] = new Dictionary<string, object?> { ["active"] = test },
+            ["apikey"] = apikey,
+            ["secret"] = secret,
+            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
+            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
+            ["system"] = system,
+            ["feature"] = feature ?? HmacOn(),
+        });
+        return (sdk, sent);
+    }
+
+    private static HmacFeature HmacOf(ProjectNameSDK sdk) => sdk.Features.OfType<HmacFeature>().First();
+
+    private static (int, int) Counts(ProjectNameSDK sdk) => (HmacOf(sdk).Signed, HmacOf(sdk).Refused);
+
+    private static Dictionary<string, object?> Direct(ProjectNameSDK sdk, string method, object? body = null)
+    {
+        var args = new Dictionary<string, object?> { ["method"] = method, ["path"] = ReqPath };
+        if (null != body)
+        {
+            args["body"] = body;
+        }
+        return sdk.Direct(args);
+    }
+
+    private static string Signature(Sent req) => req.Headers.GetValueOrDefault(SignHeader)?.ToString() ?? "";
+
+    // What System.Security.Cryptography signs for a request the transport received, in the vendor's format.
+    private static string Verify(Sent req)
+    {
+        var m = Regex.Match(req.Headers["authorization"]?.ToString() ?? "",
+            "nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"");
+        var body = Encoding.UTF8.GetBytes(req.Body as string ?? "");
+        var signed = req.Method + " " + new Uri(req.Url).AbsolutePath + "\n" + m.Groups[1].Value + "\n" +
+            m.Groups[2].Value + "\n\n" + Hex(SHA256.HashData(body));
+        Assert.Equal(Hex(HMACSHA256.HashData(Encoding.UTF8.GetBytes(Secret), Encoding.UTF8.GetBytes(signed))),
+            m.Groups[3].Value);
+        return m.Groups[1].Value;
+    }
+
+    private static List<MethodInfo> Accessors() =>
+        typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(m => typeof(IEntity).IsAssignableFrom(m.ReturnType) && 1 == m.GetParameters().Length)
+            .OrderBy(m => m.Name, StringComparer.Ordinal).ToList();
+
+    private static ProjectNameEntityBase? EntityOf(ProjectNameSDK sdk, MethodInfo m)
+    {
+        try
+        {
+            return m.Invoke(sdk, new object?[] { null }) as ProjectNameEntityBase;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static object? Call(ProjectNameSDK sdk, Target target)
+    {
+        var ent = EntityOf(sdk, target.Accessor)!;
+        var arg = new Dictionary<string, object?>(target.Match);
+        return target.Op switch
+        {
+            "list" => ent.List(arg),
+            "load" => ent.Load(arg),
+            "create" => ent.Create(arg),
+            "update" => ent.Update(arg),
+            "patch" => ent.Patch(arg),
+            "remove" => ent.Remove(arg),
+            _ => throw new ArgumentException("no such op: " + target.Op),
+        };
+    }
+
+    // The first operation, of those named, that completes against a plain 200:
+    // with no arguments, else with every path parameter its points declare.
+    private static Target? UsableOp(List<string>? only = null)
+    {
+        var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity");
+        foreach (var m in Accessors())
+        {
+            var inst = EntityOf(Client(new Dictionary<string, object?>()).Item1, m);
+            if (null == inst || StructUtils.GetPath(entities, StructUtils.Jt(inst.GetName(), "op"))
+                is not Dictionary<string, object?> opdefs)
+            {
+                continue;
+            }
+            foreach (var op in opdefs.Keys.Where(k => null == only || only.Contains(k)).OrderBy(k => k,
+                StringComparer.Ordinal))
+            {
+                var filled = new Dictionary<string, object?>();
+                foreach (var point in StructUtils.GetProp(opdefs[op], "points") as IList ?? new List<object?>())
+                {
+                    foreach (var p in StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as IList ??
+                        new List<object?>())
+                    {
+                        if (StructUtils.GetProp(p, "name") is string name)
+                        {
+                            filled[name] = "p1";
+                        }
+                    }
+                }
+                foreach (var match in new[] { new Dictionary<string, object?>(), filled })
+                {
+                    var target = new Target(m, op, match);
+                    try
+                    {
+                        Call(Client(new Dictionary<string, object?>()).Item1, target);
+                        return target;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    [Fact]
+    public void AGetIsSignedAsTheVendorExampleIs()
+    {
+        if (NoVendor()) return;
+        var (sdk, sent) = Client();
+        var res = Direct(sdk, "GET");
+        Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+        Assert.Equal(Header, sent[0].Headers["authorization"]);
+        Assert.Equal((1, 0), Counts(sdk));
+    }
+
+    [Fact]
+    public void APostHashesItsBodyExactlyAsSent()
+    {
+        if (NoVendor()) return;
+        var (sdk, sent) = Client();
+        var res = Direct(sdk, "POST", PostedBody);
+        Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+        Assert.Equal(PostedBody, sent[0].Body);
+        Assert.Equal(PostedHeader, sent[0].Headers["authorization"]);
+    }
+
+    [Fact]
+    public void TheSigningPrimitiveMeetsRfc4231TestCase2()
+    {
+        foreach (var (digest, expected) in Rfc4231)
+        {
+            Assert.Equal(expected, Hex(HmacFeature.Hmac(digest, Encoding.UTF8.GetBytes(Rfc4231Key),
+                Encoding.UTF8.GetBytes(Rfc4231Data))));
+        }
+    }
+
+    [Fact]
+    public void ARetryIsSignedAfreshWhereverHmacIsActivated()
+    {
+        if (NoScheme() || Without("retry")) return;
+        var retry = Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false });
+        var hmac = Named("hmac");
+        foreach (var feature in new[] { new List<object?> { hmac, retry }, new List<object?> { retry, hmac } })
+        {
+            var (sdk, sent) = Client(feature, new List<int> { 503, 200 },
+                new Dictionary<string, object?> { ["now"] = Now });
+            var res = Direct(sdk, "GET");
+            Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+            Assert.Equal(2, sent.Count);
+            Assert.NotEqual(Signature(sent[0]), Signature(sent[1]));
+            if (Vendor)
+            {
+                Assert.NotEqual(Verify(sent[0]), Verify(sent[1]));
+            }
+            Assert.Equal((2, 0), Counts(sdk));
+        }
+    }
+
+    [Fact]
+    public void ARetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh()
+    {
+        if (NoScheme() || Without("retry") || Without("idempotency")) return;
+        var write = UsableOp(new List<string> { "create", "update", "remove" });
+        if (null == write && Skip("no write of this SDK completes against a plain 200")) return;
+        var (sdk, sent) = Client(new List<object?>
+        {
+            Named("idempotency"),
+            Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false }),
+            Named("hmac"),
+        }, new List<int> { 503, 200 }, new Dictionary<string, object?> { ["now"] = Now });
+        Call(sdk, write!);
+        Assert.Equal(2, sent.Count);
+        var key = sent[0].Headers.GetValueOrDefault("Idempotency-Key");
+        Assert.True(key is string && key.Equals(sent[1].Headers.GetValueOrDefault("Idempotency-Key")));
+        Assert.NotEqual(Signature(sent[0]), Signature(sent[1]));
+    }
+
+    [Fact]
+    public void AResponseServedFromTheCacheIsNeverSigned()
+    {
+        if (NoScheme() || Without("cache")) return;
+        var (sdk, sent) = Client(new List<object?> { Named("cache", new() { ["ttl"] = 10000 }), Named("hmac") });
+        Direct(sdk, "GET");
+        Direct(sdk, "GET");
+        Assert.Single(sent);
+        Assert.Equal((1, 0), Counts(sdk));
+    }
+
+    [Fact]
+    public void AStreamBodyIsRefusedNamingItBeforeItIsSent()
+    {
+        if (NoScheme() || (!Hashes && Skip("this SDK's hmac scheme does not hash the body"))) return;
+        var (sdk, sent) = Client();
+        var res = Direct(sdk, "POST", new MemoryStream(new byte[] { 1, 2, 3 }));
+        Assert.False(true.Equals(res.GetValueOrDefault("ok")));
+        var err = Assert.IsType<ProjectNameError>(res["err"]);
+        Assert.Equal("hmac_body", err.Code);
+        Assert.Contains("a stream body", err.Message);
+        Assert.Empty(sent);
+        Assert.Equal((0, 1), Counts(sdk));
+    }
+
+    [Fact]
+    public void TheTimeAndNonceOptionsAreReadInTestModeOnly()
+    {
+        if (NoScheme()) return;
+        var first = Client();
+        var second = Client();
+        Direct(first.Item1, "GET");
+        Direct(second.Item1, "GET");
+        Assert.Equal(Signature(first.Item2[0]), Signature(second.Item2[0]));
+
+        var live = Client(test: false);
+        Direct(live.Item1, "GET");
+        Assert.NotEqual(Signature(first.Item2[0]), Signature(live.Item2[0]));
+        Assert.DoesNotContain(Nonce, Signature(live.Item2[0]));
+    }
+
+    [Fact]
+    public void ATestClientWithoutItsCredentialsIsSentUnsigned()
+    {
+        if (NoScheme()) return;
+        var (sdk, sent) = Client(apikey: "", secret: "");
+        Assert.True(true.Equals(Direct(sdk, "GET").GetValueOrDefault("ok")));
+        Assert.Null(sent[0].Headers.GetValueOrDefault(SignHeader));
+        Assert.Equal((0, 0), Counts(sdk));
+    }
+
+    [Fact]
+    public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefused()
+    {
+        if (NoScheme()) return;
+        var err = Assert.Throws<ProjectNameError>(() => Client(new Dictionary<string, object?>(), test: false));
+        Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
+    }
+
+    [Fact]
+    public void NeitherACredentialNorASignatureReachesADiagnostic()
+    {
+        if (NoScheme()) return;
+        var canary = new[] { "CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4" };
+        var forms = canary.SelectMany(v => new[]
+        {
+            v, Convert.ToBase64String(Encoding.UTF8.GetBytes(v)), Uri.EscapeDataString(v),
+        }).ToList();
+        var records = new List<object?>();
+        Action<object?> sink = rec => { lock (records) { records.Add(rec); } };
+        var feature = HmacOn();
+        if (HasFeature("log"))
+        {
+            var logger = new Dictionary<string, object?>();
+            foreach (var level in new[] { "trace", "debug", "info", "warn", "error", "fatal" })
+            {
+                logger[level] = sink;
+            }
+            feature["log"] = new Dictionary<string, object?> { ["active"] = true, ["logger"] = logger };
+        }
+        if (HasFeature("debug"))
+        {
+            feature["debug"] = new Dictionary<string, object?>
+            {
+                ["active"] = true, ["trace"] = true, ["onEntry"] = sink,
+            };
+        }
+        if (HasFeature("audit"))
+        {
+            feature["audit"] = new Dictionary<string, object?> { ["active"] = true, ["sink"] = sink };
+        }
+        if (HasFeature("telemetry"))
+        {
+            feature["telemetry"] = new Dictionary<string, object?> { ["active"] = true, ["exporter"] = sink };
+        }
+
+        // Each call is answered once with success and once with a failure.
+        var op = UsableOp();
+        var (sdk, sent) = Client(feature, new List<int> { 200, 401, 200, 401 }, apikey: canary[0],
+            secret: canary[1]);
+        var results = new List<object?>();
+        foreach (var target in null == op ? new List<Target>() : new List<Target> { op, op })
+        {
+            try
+            {
+                results.Add(Call(sdk, target));
+            }
+            catch (Exception e)
+            {
+                results.Add(e);
+            }
+        }
+        foreach (var body in new[] { null, PostedBody })
+        {
+            var res = Direct(sdk, null == body ? "GET" : "POST", body);
+            results.Add(res);
+            results.Add(res.GetValueOrDefault("err"));
+        }
+
+        Assert.True(sent.Count > 0 && sent.All(s => s.Headers.GetValueOrDefault(SignHeader) is string));
+        if (null != op && 1 < feature.Count)
+        {
+            Assert.True(records.Count > 0, "the diagnostics recorded the calls they are swept for");
+        }
+
+        // The context an error carries stays out of every serialiser, so it is not read here.
+        string Text(object? v) => v switch
+        {
+            ProjectNameError e => e + " " + StructUtils.Jsonify(e.ToRecord(), 0),
+            Exception e => e.ToString(),
+            IDictionary d => SafeJson(v) + " " +
+                string.Join(" ", d.Values.Cast<object?>().Select(Text)),
+            _ => v + " " + SafeJson(v),
+        };
+        var swept = string.Join("\n", records.Concat(results).Append(sdk).Select(Text));
+        foreach (var value in forms.Concat(sent.Select(Signature)))
+        {
+            Assert.False(swept.Contains(value), "emitted: " + value);
+        }
+    }
+
+    private static string SafeJson(object? v)
+    {
+        try
+        {
+            return StructUtils.Jsonify(v, 0);
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+    }
+}

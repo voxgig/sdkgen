@@ -21,7 +21,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
@@ -31,6 +34,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         where,
         name,
         basic,
+        signed,
       }))
     })
   })
@@ -38,7 +42,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 
 function render(spec: {
-  Name: string, active: boolean, where: string, name: string, basic: boolean
+  Name: string, active: boolean, where: string, name: string, basic: boolean, signed: boolean
 }): string {
   const Name = spec.Name
 
@@ -62,18 +66,18 @@ public static partial class SdkUtility
   }
 
   if ('query' === spec.where) {
-    return renderQuery(Name, csstr(spec.name))
+    return renderQuery(Name, csstr(spec.name), spec.signed)
   }
 
   if ('cookie' === spec.where) {
-    return renderCookie(Name, csstr(spec.name))
+    return renderCookie(Name, csstr(spec.name), spec.signed)
   }
 
-  return renderHeader(Name, csstr(String(spec.name).toLowerCase()), spec.basic)
+  return renderHeader(Name, csstr(String(spec.name).toLowerCase()), spec.basic, spec.signed)
 }
 
 
-function renderHeader(Name: string, cred: string, basic: boolean): string {
+function renderHeader(Name: string, cred: string, basic: boolean, signed: boolean): string {
   // HTTP Basic is header-only by definition (`Authorization: Basic
   // base64(user:pass)`), so the branch is emitted only here, and only when
   // the model says this API uses it.
@@ -168,7 +172,7 @@ ${authName('HeaderAuth', true)}
             headers.Remove(HeaderAuth);
             return spec;
         }
-
+${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -210,7 +214,20 @@ ${basicBlock}
 // QUERY. MakeSpec fills spec.Query before it calls PrepareAuth, and MakeUrl
 // reads spec.Query afterwards (via MakeFetchDef), url-escaping every key and
 // value - so the credential placed here reaches the wire as `?name=value`.
-function renderQuery(Name: string, cred: string): string {
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+        if ("hmac".Equals(StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "kind"))))
+        {
+            ${clear}
+            return spec;
+        }
+`
+}
+
+
+function renderQuery(Name: string, cred: string, signed: boolean): string {
   return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
 // ${cred} query parameter, from the client options.
 
@@ -238,7 +255,7 @@ ${authName('QueryAuth', false)}
             query.Remove(QueryAuth);
             return spec;
         }
-
+${signedBlock(signed, 'query.Remove(QueryAuth);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -273,7 +290,7 @@ ${authName('QueryAuth', false)}
 }
 
 
-function renderCookie(Name: string, cred: string): string {
+function renderCookie(Name: string, cred: string, signed: boolean): string {
   return `// ${Name} SDK utility: prepareAuth - carry the API credential in the
 // ${cred} cookie, from the client options.
 
@@ -322,7 +339,7 @@ ${authName('CookieAuth', false)}
             PrepareAuthCookie(headers, CookieAuth, null);
             return spec;
         }
-
+${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
         var name = PrepareAuthName(options);
 
         // A credential left under the declared name would travel beside the renamed one.
