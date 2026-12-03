@@ -4943,6 +4943,8 @@ type SecretsSkipLane = {
   ran: RegExp,
   // A check on the run's own tally, where a regex cannot say it.
   tally?: (out: string) => string | null,
+  // What the run prints under HTTP Basic, where the suite checks more there.
+  basic?: RegExp,
 }
 
 
@@ -5097,6 +5099,21 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
     ],
     ran: /^feature\.secrets: ran [1-9]/m,
   },
+  {
+    target: 'rust',
+    suite: 'tests/feature/secrets/main.rs',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'secrets_feature', '--', '--nocapture'] }
+    },
+    skipped: [new RegExp('SKIP secrets: ' + SECRETS_SKIP + '$', 'm')],
+    // libtest counts a test that returned early as passed, so only the lines a
+    // test asserting the placed credential prints can say one ran.
+    ran: /secrets: (refresh grant|exchange|client credentials|the token bought)/,
+    basic: /secrets: the token bought on a refusal was placed as a Basic pair, 0 leak\(s\)/,
+  },
 ]
 
 
@@ -5181,6 +5198,8 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
         exchangeUrl(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
       })
   }
 })

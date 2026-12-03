@@ -1416,6 +1416,33 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     paired_is(call_auth(&wire.api(), 0), "ACCESS01", "PASS01");
     paired_is(call_auth(&wire.api(), 1), "ACCESS02", "PASS01");
 
+    // Under Basic the secret's own encoded form masks the pair's tail and
+    // leaves the token's half in view, so half the pair is a leak.
+    let basic_on = cred_form().1;
+    let held = if basic_on { basic("ACCESS02:PASS01") } else { "ACCESS02".to_string() };
+    let pieces: Vec<&str> = if basic_on {
+        vec![&held[..held.len() / 2], &held[held.len() / 2..]]
+    } else {
+        vec![held.as_str()]
+    };
+    let rootctx = client.get_root_ctx();
+    let cleaned = client
+        .get_utility()
+        .clean(&rootctx, &Value::str(format!("credential {}", held)));
+    let surfaces = [
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
+    ];
+    let leaks = surfaces
+        .iter()
+        .filter(|s| pieces.iter().any(|piece| s.contains(piece)))
+        .count();
+    println!(
+        "secrets: the token bought on a refusal was placed {}, {} leak(s)",
+        if basic_on { "as a Basic pair" } else { "bare" },
+        leaks
+    );
+    assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
 }
 
 // The refresh grant renews a token past its expires_in before it is sent, as
