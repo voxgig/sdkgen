@@ -217,6 +217,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.version` | The port's own release version. Every manifest emitter used to hardcode `0.0.1`, so a project that had published `0.0.2` got its manifest reset on the next run. |
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
+| `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
 A project extends a target's CODE the same way — by registering a
@@ -803,7 +804,7 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
@@ -814,7 +815,7 @@ needs editing.
 | `utility`, `system.fetch` | Platform seams. |
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
-| `server` | Values for a templated base URL. |
+| `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused, listing the names. |
 | `maxBuffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
@@ -857,6 +858,14 @@ The spec's metadata. The README components read their wording through
 `entity → description`). `info.auth` set to `false` marks the API as
 needing no authentication, and its SDK carries no credential code unless
 `config.auth.active` is `true`.
+
+Each server in `info.servers` has a name that a client passes as the `server`
+option. It is the `name` the project gives the server, else the server's
+`description` in lower case with each run of characters other than letters
+and digits as one `_`, trimmed of `_` at either end, else its position from
+`0`. A name an earlier server already holds takes the lowest suffix `_2`,
+`_3` and so on that no server holds. Each target's `REFERENCE.md` lists the
+names where the API declares more than one server.
 
 ## `main.kit.config` (from apidef)
 

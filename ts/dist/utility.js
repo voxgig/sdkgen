@@ -31,6 +31,7 @@ const pointPath_1 = require("./helpers/pointPath");
 const opShape_1 = require("./helpers/opShape");
 const graphqlPoint_1 = require("./helpers/graphqlPoint");
 const packageMeta_1 = require("./helpers/packageMeta");
+const facts_1 = require("./helpers/facts");
 function resolvePath(ctx$, path) {
     const base = null == ctx$.cmpfolder ? ctx$.folder : ctx$.cmpfolder;
     const fullpath = node_path_1.default.join(base, '.sdk', 'dist', path);
@@ -358,6 +359,21 @@ function configDefinition(model, targetname) {
         options,
         entity: entityDefs,
     };
+    // A model built by hand for a test carries no facts.
+    const kit = model.main?.[apidef_1.KIT];
+    if (null != kit?.fact) {
+        const servers = (0, facts_1.fact)(kit, 'servers');
+        if (0 < servers.length) {
+            def.servers = servers.map((s) => ({
+                name: s.name, url: s.url,
+                ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+            }));
+        }
+        const credential = (0, facts_1.fact)(kit, 'auth').credential;
+        if (0 < credential.length) {
+            def.credential = [...credential];
+        }
+    }
     return { def, json: JSON.stringify(def) };
 }
 //# sourceMappingURL=utility.js.map

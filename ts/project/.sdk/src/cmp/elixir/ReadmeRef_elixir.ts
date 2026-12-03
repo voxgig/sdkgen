@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -78,7 +78,11 @@ native map with \`${Name}.Helpers.deep/1\`.
 | Name | Type | Description |
 | --- | --- | --- |
 ${optionRows}
+`)
 
+    ReadmeRefServers({ target })
+
+    Content(`
 ### Constructors
 
 #### \`${Name}.test(testopts \\\\ nil, sdkopts \\\\ nil)\`
