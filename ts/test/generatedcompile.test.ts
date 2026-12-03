@@ -5558,9 +5558,62 @@ const HMAC_SUITE_FEATURES = [
 
 const HMAC_SUITE_TESTS = 11
 
-const HMAC_SUITE_LANES = [
-  { target: 'ts', suite: Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js') },
-  { target: 'js', suite: Path.join('test', 'feature', 'hmac', 'Hmac.test.js') },
+type HmacSuiteLane = {
+  target: string,
+  needs: string,
+  // A build step, for targets that have one.
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  // How many tests passed and how many skipped, from the runner's own tally.
+  tally: (out: string) => { passed: number, skipped: number } | null,
+}
+
+function tapTally(out: string) {
+  const passed = /^# pass (\d+)$/m.exec(out)
+  const skipped = /^# skipped (\d+)$/m.exec(out)
+  return null == passed || null == skipped ? null
+    : { passed: Number(passed[1]), skipped: Number(skipped[1]) }
+}
+
+function nodeSuite(suite: string) {
+  return () => ({ bin: process.execPath, args: ['--test', '--test-reporter=tap', suite],
+    env: nestedTestEnv() })
+}
+
+const HMAC_SUITE_LANES: HmacSuiteLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: (sdkroot) => Fs.existsSync(TSC)
+      ? nodeSuite(Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js'))() : null,
+    tally: tapTally,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
+    tally: tapTally,
+  },
+  {
+    target: 'go',
+    needs: 'go',
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null
+        : { bin: go, args: ['test', './test/feature/hmac/', '-v', '-count=1'] }
+    },
+    tally: (out) => ({
+      passed: (out.match(/^--- PASS: TestHmac/mg) || []).length,
+      skipped: (out.match(/^--- SKIP: /mg) || []).length,
+    }),
+  },
 ]
 
 describe('the shipped hmac suite runs against a generated SDK', () => {
@@ -5577,22 +5630,19 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
   for (const lane of HMAC_SUITE_LANES) {
     test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
+      const command = lane.command(sdkroot)
+      if (null == command) return t.skip('needs ' + lane.needs)
       await generateTo(lane.target, sdkroot,
         PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      linkDeps(sdkroot)
-      if ('ts' === lane.target) {
-        if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')
-        for (const tree of ['src', 'test']) {
-          const built = tsc(sdkroot, tree)
-          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + tail(built.out))
-        }
-      }
-      const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.suite],
-        sdkroot, nestedTestEnv())
+      if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
+      const failed = lane.prepare?.(sdkroot)
+      ok(null == failed, lane.target + ': ' + failed)
+      const ran = run(command.bin, command.args, sdkroot, command.env)
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
-      ok(new RegExp('^# pass ' + HMAC_SUITE_TESTS + '$', 'm').test(ran.out) &&
-        /^# skipped 0$/m.test(ran.out),
-      lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
+      const counted = lane.tally(ran.out)
+      t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
+      ok(null != counted && HMAC_SUITE_TESTS === counted.passed && 0 === counted.skipped,
+        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
         tail(ran.out))
     })
   }
