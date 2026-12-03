@@ -24,6 +24,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
 
   Folder({ name: elixirApp(model, target) }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
@@ -32,7 +34,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         active: !authFact.suppressed,
         where: authFact.in,
         name: authFact.name,
-        basic: authFact.basic,
+        basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
+        signed: schemes.some((s: any) => 'hmac' === s.kind),
         // Read so the resolution is visible at generation time even though
         // the emitted code takes the prefix from options at runtime.
         prefix: authFact.prefix,
@@ -48,6 +51,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
 }
 
@@ -132,8 +136,11 @@ ${header ? `
       # declares sends that value, under the declared or the run-time name.
       own = own_header?(ctx, options)
 ` : ''}
-      # Public APIs that need no auth omit the options.auth block entirely.
-      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil do
+      # Public APIs that need no auth omit the options.auth block entirely,
+      # and a signing scheme's credential is the signature the hmac feature
+      # writes on each attempt.
+      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil${spec.signed
+        ? ' or\n           "hmac" == S.getpath(options, "__derived__.scheme.kind")' : ''} do
         ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
         {spec, nil}
       else

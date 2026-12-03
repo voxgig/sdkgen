@@ -5714,6 +5714,141 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 })
 
 
+// The same suite in each port that has no node runner: built and run by the
+// target's own toolchain, every test counted, none skipped.
+const HMAC_PORT_LANES: FeatureSuiteLane[] = [
+  {
+    target: 'kotlin',
+    runner: 'test/feature/hmac/HmacTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.HmacTest'),
+    passed: (out) => counted(out,
+      /<testsuite name="[^"]*\.HmacTest" tests="(\d+)" skipped="0" failures="0" errors="0"/),
+    report: (sdkroot) => junitReport(sdkroot, 'HmacTest'),
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    needs: 'dotnet',
+    prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~.HmacFeatureTest.',
+          'test'],
+      }
+    },
+    // xunit 2 has no runtime skip: a skipped test passes, having printed why.
+    passed: (out) => /^\s*SKIP \w+: /m.test(out) ? null
+      : counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'HmacTestMain'] }
+    },
+    passed: (out) => counted(out, /^hmac: passed (\d+) of \1, skipped 0, failed 0$/m),
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/hmac.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    // The runner has no entry point for one suite, so it runs the SDK's own
+    // suites and counts this one's checks.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    passed: (out) => /^SDK: PASS \d+ {2}FAIL 0$/m.test(out) && !/^SKIP hmac: /m.test(out)
+      ? counted(out, /^feature\.hmac: ran (\d+) check\(s\)$/m) : null,
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/hmac/hmac_test.exs',
+    needs: 'elixir + mix',
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
+    // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
+    passed: (out) => {
+      const m = out.match(/^(?:(\d+) tests?, 0 failures|Result: (\d+) passed)\b(.*)$/m)
+      return null == m || /skipped|excluded|invalid|failed/.test(m[3]) || /^SKIP hmac: /m.test(out)
+        ? null : Number(m[1] ?? m[2])
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/hmac/hmac_test.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-hmac', '--summary', 'all'] }
+        : null
+    },
+    // Either spelling of zig's tally, with nothing skipped, failed or crashed.
+    passed: (out) => {
+      const m = out.match(/(\d+)\/(\d+) tests passed((?: \([^)]*\))?(?:; \d+ skipped)?)/)
+      return null == m || m[1] !== m[2] || /skipped|failed|crashed|timed out/.test(m[3]) ||
+        /^ {2}SKIP hmac: /m.test(out) ? null : Number(m[1])
+    },
+  },
+]
+
+describe('the shipped hmac suite runs in each port', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmacport-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_PORT_LANES) {
+    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
+      ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+        'expected ' + lane.runner)
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      if (null != gap && !ran.ok) {
+        return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+          tail(ran.out))
+      }
+
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
+      const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+        (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
+        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
+      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+    })
+  }
+})
+
+
 // The py transport through a CONNECT proxy, plain and over TLS: the
 // generated test answers both with local listeners, under both transports.
 describe('py: the default transport through a CONNECT proxy', () => {

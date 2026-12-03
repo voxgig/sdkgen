@@ -29,6 +29,7 @@ test:
 	scala-cli run . --main-class SdkServerTestMain
 	scala-cli run . --main-class SdkConcurrencyTestMain
 	scala-cli run . --main-class SecretsTestMain
+	scala-cli run . --main-class HmacTestMain
 ifneq ($(wildcard sdktest/CodecTest.scala),)
 	scala-cli run . --main-class SdkCodecTestMain
 endif

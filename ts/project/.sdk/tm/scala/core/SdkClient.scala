@@ -104,9 +104,17 @@ abstract class SdkClient(options0: JMap[String, Object]) {
       if (!seen && on) this.utility.featureAdd(this.rootctx, f)
     }
 
-    // Initialize features.
-    val fit = new ArrayList[Feature](this.features).iterator()
-    while (fit.hasNext) this.utility.featureInit(this.rootctx, fit.next())
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    val cfgfeature = Helpers.toMapAny(config.get("feature"))
+    def role(f: Feature): Object = {
+      val fm = if (cfgfeature == null) null else Helpers.toMapAny(cfgfeature.get(f.getName()))
+      if (fm == null) null else fm.get("transport")
+    }
+    val all = this.features.toArray(new Array[Feature](0)).toList
+    val (signers, rest) = all.partition(f => "sign" == role(f))
+    val at = rest.lastIndexWhere(f => "base" == role(f)) + 1
+    for (f <- rest.take(at) ++ signers ++ rest.drop(at)) this.utility.featureInit(this.rootctx, f)
 
     this.utility.featureHook(this.rootctx, "PostConstruct")
   }

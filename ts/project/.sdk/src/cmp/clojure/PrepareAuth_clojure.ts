@@ -16,6 +16,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const model: Model = props.ctx$.model
   const authFact = fact(model.main[KIT], 'auth')
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
     Content(render({
@@ -23,7 +25,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
       active: !authFact.suppressed,
       where: authFact.in,
       name: authFact.name,
-      basic: authFact.basic,
+      basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
+      signed: schemes.some((s: any) => 'hmac' === s.kind),
       prefix: authFact.prefix,
     }))
   })
@@ -36,6 +39,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
 }
 
@@ -95,7 +99,7 @@ ${authName('HEADER-AUTH', true)}
           (cond
             (own-header? ctx options) [spec nil]
             ;; Public APIs that need no auth omit the options.auth block entirely.
-            (nil? (vs/getprop options "auth")) (do (vs/delprop headers HEADER-AUTH) [spec nil])
+            ${unauthed(spec.signed)} (do (vs/delprop headers HEADER-AUTH) [spec nil])
             :else
             (let [cred (prepare-auth-name options)
                   apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)]
@@ -104,6 +108,14 @@ ${authName('HEADER-AUTH', true)}
 ${spec.basic ? basicBlock() : headerPlace(14)}
               [spec nil]))))))
 `
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so it places none, as no auth does.
+function unauthed(signed: boolean): string {
+  return !signed ? '(nil? (vs/getprop options "auth"))'
+    : '(or (nil? (vs/getprop options "auth")) (= "hmac" (vs/getpath options "__derived__.scheme.kind")))'
 }
 
 
@@ -156,7 +168,7 @@ ${authName('QUERY-AUTH', false)}
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [query (oget spec :query)
               options (client-options-map (oget ctx :client))]
-          (if (nil? (vs/getprop options "auth"))
+          (if ${unauthed(spec.signed)}
             ;; Public APIs that need no auth omit the options.auth block entirely.
             (do (vs/delprop query QUERY-AUTH) [spec nil])
             (let [cred (prepare-auth-name options)
@@ -207,7 +219,7 @@ ${authName('COOKIE-AUTH', false)}
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [headers (oget spec :headers)
               options (client-options-map (oget ctx :client))]
-          (if (nil? (vs/getprop options "auth"))
+          (if ${unauthed(spec.signed)}
             ;; Public APIs that need no auth omit the options.auth block entirely.
             (do (apply-cookie! headers COOKIE-AUTH nil) [spec nil])
             (let [cred (prepare-auth-name options)

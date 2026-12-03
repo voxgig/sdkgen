@@ -104,8 +104,15 @@ public class ProjectNameSDK
             }
         }
 
-        // Initialize features.
-        foreach (var f in Features.ToList())
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
+        var cfgfeature = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(config, "feature"));
+        object? Role(BaseFeature feat) => global::Voxgig.Struct.StructUtils.GetProp(
+            global::Voxgig.Struct.StructUtils.GetProp(cfgfeature, feat.GetName()), "transport");
+        var rest = Features.Where(f => !"sign".Equals(Role(f))).ToList();
+        var at = rest.FindLastIndex(f => "base".Equals(Role(f))) + 1;
+        var signers = Features.Where(f => "sign".Equals(Role(f))).ToList();
+        foreach (var f in rest.Take(at).Concat(signers).Concat(rest.Skip(at)).ToList())
         {
             _utility.FeatureInit(_rootctx, f);
         }
