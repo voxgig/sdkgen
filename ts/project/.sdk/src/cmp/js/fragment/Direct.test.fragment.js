@@ -27,6 +27,7 @@ describe('EntityNameDirect', async () => {
 
   test('direct-exists', async () => {
     const sdk = new ProjectNameSDK({
+      auth: null,
       // Concrete base: a live construction must satisfy any server
       // variables a templated base URL declares; overriding base with a
       // literal (as the direct flow tests do) sidesteps the requirement.

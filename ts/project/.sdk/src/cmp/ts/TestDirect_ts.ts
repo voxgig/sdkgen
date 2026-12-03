@@ -155,6 +155,7 @@ ${exampleIdLine}
   }
 
   const client = new ${nom(model.const, 'Name')}SDK({
+    auth: null,
     base: 'http://localhost:8080',
     system: { fetch: mockFetch },
   })

@@ -79,25 +79,58 @@ function makeOptions(ctx: Context) {
     opts.auth = null
   }
 
+  const testmode = true === opts.test.active ||
+    true === (opts.feature && opts.feature.test && opts.feature.test.active)
+  const sdkname = config?.main?.name || 'SDK'
+  const given = options || {}
+
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its own variables' defaults.
+  let server = opts.server
+  if ('string' === typeof given.server) {
+    const servers: any[] = Array.isArray(config.servers) ? config.servers : []
+    const named = servers.find((s: any) => given.server === s.name)
+    if (null == named) {
+      throw clean(cleanctx, ctx.error('server_unknown', sdkname + ": no server is named '" +
+        given.server + "': the API declares " +
+        (0 === servers.length ? 'none' : servers.map((s: any) => s.name).join(', '))))
+    }
+    if ('string' !== typeof given.base || '' === given.base) {
+      opts.base = named.url
+    }
+    server = named.variables
+  }
+
   if ('string' === typeof opts.base && opts.base.includes('{')) {
-    const testmode = true === opts.test.active ||
-      true === (opts.feature && opts.feature.test && opts.feature.test.active)
-    const server = opts.server || {}
+    const vars = null != server && 'object' === typeof server ? server : {}
     opts.base = opts.base.replace(/\{([A-Za-z0-9_]+)\}/g,
       (_m: string, name: string) => {
-        let val = server[name]
+        let val = vars[name]
         val = 'string' === typeof val ? val : ''
         if ('' === val) {
           if (testmode) {
             return 'test-' + name
           }
           throw new Error(
-            `${config?.main?.name || 'SDK'}: the server variable '${name}' is required: ` +
+            `${sdkname}: the server variable '${name}' is required: ` +
             `the API base URL is '${opts.base}' — pass { server: { ${name}: '...' } } ` +
             `in the SDK options`)
         }
         return val
       })
+  }
+
+  // Refused without the credential the API's scheme needs, unless auth is off,
+  // the client is in test mode, or the secrets feature supplies it later.
+  const credential: string[] = Array.isArray(config.credential) ? config.credential : []
+  const missing = credential.filter((name: string) =>
+    'string' !== typeof opts[name] || '' === opts[name])
+  if (0 < missing.length && !authSuppressed && !testmode &&
+    true !== (opts.feature && opts.feature.secrets && opts.feature.secrets.active)) {
+    throw clean(cleanctx, ctx.error('auth_required', sdkname +
+      ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
+      (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
+      'needing no credential, pass auth: null'))
   }
 
   // Resolve the feature add-order: an explicit array order (above) wins, and

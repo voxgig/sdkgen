@@ -32,6 +32,7 @@ type DefinitionPoint = {
 
 
 const KEY = 'definition-test-key'
+const SECRET = 'definition-test-secret'
 const BASE = 'http://definition.test'
 
 const RAW_TEXT = 'definition-test-body'
@@ -44,6 +45,7 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
 
   const client = new SDK({
     apikey: KEY,
+    secret: SECRET,
     base: BASE,
     feature: { test: { active: false } },
     system: {
@@ -103,7 +105,8 @@ async function runDefinitionPoint(SDK: any, point: DefinitionPoint): Promise<voi
     assert(url.searchParams.has(q.wire), 'query parameter not sent: ' + q.wire)
   }
 
-  // From the apikey alone, placed as the definition's security scheme says.
+  // From the apikey, with the secret for Basic, placed as the definition's
+  // security scheme says.
   if (null != point.auth && 0 < point.auth.length) {
     const headers = new Headers(init.headers)
     assert(point.auth.some((set) => set.every((c) => placed(c, headers, url))),
@@ -253,10 +256,10 @@ function placed(cred: Credential, headers: Headers, url: URL): boolean {
 
   const [kind, token] = value.split(' ')
 
-  // The client carries no secret, so the password must be empty.
+  // The password is the secret the client was given.
   if ('basic' === cred.scheme) {
     return 'basic' === String(kind).toLowerCase() &&
-      Buffer.from(String(token), 'base64').toString('utf8') === KEY + ':'
+      Buffer.from(String(token), 'base64').toString('utf8') === KEY + ':' + SECRET
   }
 
   if ('bearer' === cred.scheme) {
