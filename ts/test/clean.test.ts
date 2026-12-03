@@ -375,7 +375,8 @@ describe('clean: the registry makeOptions builds', () => {
       { test: { active: true, entity: seed } },
       [{ name: 'test', active: true, entity: seed }],
     ]) {
-      const config = { options: { entity: { token: { alias: { key: 'CONFIG-ALIAS-2' } } } } }
+      // The config declares each feature switched on here: makeOptions refuses any other.
+      const config = { options: { entity: { token: { alias: { key: 'CONFIG-ALIAS-2' } } } }, feature: { test: {} } }
       const ctx: any = { utility: { struct }, config, options: {
         apikey: 'ENTITY-KEY-12345', feature, test: { entity: seed },
         entity: { secret: { alias: { apikey: 'CALLER-ALIAS-3' } } },
@@ -396,7 +397,8 @@ describe('clean: the registry makeOptions builds', () => {
       { rbac: { active: true, permissions: ['reader'], rules }, zzfeat: { rules: other } },
       [{ name: 'rbac', active: true, permissions: ['reader'], rules }, { name: 'zzfeat', rules: other }],
     ]) {
-      const ctx: any = { utility: { struct }, config: {}, options: { apikey: 'RBAC-KEY-12345', feature } }
+      const ctx: any = { utility: { struct }, config: { feature: { rbac: {} } },
+        options: { apikey: 'RBAC-KEY-12345', feature } }
       ctx.options = makeOptions(ctx)
       strictEqual(cleanmod.clean(ctx, plain), plain)
       strictEqual(cleanmod.clean(ctx, 'b OTHER-RULE-3'), 'b ' + MASK)
