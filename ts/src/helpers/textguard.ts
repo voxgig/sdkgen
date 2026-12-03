@@ -132,8 +132,15 @@ function markerFindings(lines: Record<string, GuardLine[]>): GuardFinding[] {
 }
 
 
+const JS_FENCES = new Set(['ts', 'js', 'typescript', 'javascript'])
+
+// The reference row's code, which a row copied from it keeps under any tag:
+// no other target's language has a console object.
+const JS_CONTENT = /\bconsole\.(log|error|warn|info|debug)\(/
+
+
 // A code block in a target's documents is in that target's language, or is
-// data or a shell session.
+// data or a shell session, by its tag and by what it holds.
 function fenceFindings(lines: Record<string, GuardLine[]>, fences: Record<string, string>): GuardFinding[] {
   const out: GuardFinding[] = []
   const keys = Object.keys(fences).sort()
@@ -142,12 +149,19 @@ function fenceFindings(lines: Record<string, GuardLine[]>, fences: Record<string
     const own = fences[dir] ?? fences[keys.find((k: string) => dir.startsWith(k + '-')) ?? '']
     if (null == own) continue
     let open = false
+    let tag = ''
     for (const { text, chain } of docLines) {
       const m = /^\s*```\s*(\S*)\s*$/.exec(text)
-      if (null == m) continue
+      if (null == m) {
+        if (open && !JS_FENCES.has(own) && !JS_FENCES.has(tag) && JS_CONTENT.test(text)) {
+          out.push({ relation: 'fence', chain, cause: 'content:ts', doc, line: text })
+        }
+        continue
+      }
       if (!open && own !== m[1] && !NEUTRAL_FENCES.has(m[1])) {
         out.push({ relation: 'fence', chain, cause: m[1], doc, line: text })
       }
+      tag = open ? '' : m[1]
       open = !open
     }
   }

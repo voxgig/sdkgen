@@ -499,6 +499,7 @@ throwing. A finding is `{ relation, doc, line, cause }`:
 | `link` | links or changes directory to a path the run did not write, or to an anchor its page lacks | the path, with the anchor |
 | `marker` | holds a `$$path$$` marker outside a code span | `unfired` |
 | `fence` | opens a code block tagged with a language other than its target's | the tag |
+| `fence` | calls `console` inside a code block of a target whose tag is neither `ts` nor `js`, whatever the block's tag | `content:ts` |
 | `off` | names a word in `opts.absent` | the word |
 
 `opts.fences` maps a target's directory to the tag its documents use,
