@@ -1614,12 +1614,13 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 // Bluefin PayConex's payment iframe: every operation is nested under
 // an account, whose `{accountId}` is renamed `account_id`. The flow passes it
 // in the data, so the generated tests reach the other route themselves.
-function nestedEntity(): string {
+function nestedEntity(query = false): string {
   const param = (n: string, or: string) => `{ k: "param", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
   const body = `{ currency: "\`reqdata.currency\`", label: "\`reqdata.label\`" }`
+  const pageSize = `, query: [ { k: "query", n: "page_size", or: "pageSize", r: false, t: "\`$INTEGER\`" } ]`
   const point = (m: string, own: boolean, bf: boolean) => `{${bf ? `
       bf: ["currency", "label"]` : ''}
-      g: { params: [ ${param('account_id', 'accountId')}${own ? ', ' + param('id', 'iframeId') : ''} ] }
+      g: { params: [ ${param('account_id', 'accountId')}${own ? ', ' + param('id', 'iframeId') : ''} ]${query && !own ? pageSize : ''} }
       m: "${m}", o: "/accounts/{accountId}/payment-iframe${own ? '/{iframeId}' : ''}"
       r: { param: { accountId: "account_id"${own ? ', iframeId: "id"' : ''} } }
       s: [{ lit: "accounts" }, { var: "account_id" }, { lit: "payment-iframe" }${own ? ', { var: "id" }' : ''}]

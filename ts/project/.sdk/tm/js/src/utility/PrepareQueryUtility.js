@@ -1,5 +1,5 @@
 
-const { callArgs } = require('./ParamUtility')
+const { callArgs, paramDefault } = require('./ParamUtility')
 
 function prepareQuery(ctx) {
   const utility = ctx.utility
@@ -46,10 +46,18 @@ function prepareQuery(ctx) {
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   for (const arg of callArgs(ctx, 'query')) {
-    if (null != arg.val && !inpath.includes(arg.name)) {
-      out[arg.wire] = arg.val
+    if (inpath.includes(arg.name)) {
+      continue
+    }
+    let val = arg.val
+    if (null == val && null == struct.getprop(out, arg.wire)) {
+      val = paramDefault(ctx, arg.name, arg.wire)
+    }
+    if (null != val) {
+      out[arg.wire] = val
     }
   }
 

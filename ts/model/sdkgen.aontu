@@ -301,6 +301,11 @@ main: kit: optspec: {
     '`$CHILD`': '`$STRING`'
   }
 
+  # Defaults for declared path and query parameters; the call and entity win.
+  params: {
+    '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`']
+  }
+
   allow: {
     method: 'GET,PUT,POST,PATCH,DELETE,OPTIONS'
     op: 'create,update,patch,load,list,remove,command,direct,graphql'
