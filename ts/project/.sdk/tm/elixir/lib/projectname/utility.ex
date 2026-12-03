@@ -950,6 +950,44 @@ defmodule ProjectName.Utility do
       S.setprop(opts, "base", resolved)
     end
 
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    cfgf = S.getprop(config, "feature")
+    generated = if S.ismap(cfgf), do: Enum.sort(S.keysof(cfgf)), else: []
+    ext = S.getprop(opts, "extend")
+
+    extended =
+      if S.islist(ext) and S.size(ext) > 0 do
+        Enum.map(0..(S.size(ext) - 1), &S.getelem(ext, &1))
+        |> Enum.filter(&S.ismap/1)
+        |> Enum.map(&S.getprop(&1, "name"))
+      else
+        []
+      end
+
+    fopts = S.getprop(opts, "feature")
+    fnames = if S.ismap(fopts), do: Enum.sort(S.keysof(fopts)), else: []
+
+    unknown =
+      Enum.find(fnames, fn fname ->
+        fom = H.to_map(S.getprop(fopts, fname))
+
+        fom != nil and S.getprop(fom, "active") == true and fname not in generated and
+          fname not in extended
+      end)
+
+    if unknown != nil do
+      raise ProjectName.Error,
+        code: "feature_unknown",
+        sdk: "ProjectName",
+        msg:
+          clean_impl(
+            cleanctx,
+            "#{sdkname}: no feature is named '#{unknown}': the SDK generates " <>
+              if(generated == [], do: "none", else: Enum.join(generated, ", "))
+          )
+    end
+
     # Refused without the credential the API's scheme needs, unless auth is
     # off, the client is in test mode, or the secrets feature supplies it later.
     credential = S.getprop(config, "credential")

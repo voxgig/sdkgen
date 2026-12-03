@@ -829,6 +829,37 @@ if (has_feature('metrics')) {
 else { note('feature "metrics" not present in this SDK') }
 
 
+# === sensitive names ===
+# clean masks a value by the name of its field, and an operation or an actor
+# is no field: a name holding a sensitive word reaches the sink in full.
+
+if (has_feature('metrics')) {
+  my $seen = [];
+  my $h = harness([fspec('metrics', 'sink' => sub { push @$seen, $_[0] })]);
+  $h->op('entity' => 'api_key_scope', 'opname' => 'list');
+  $h->op('entity' => 'token');
+  is(scalar(@$seen), 2, 'sensitive names metrics: one sink call per operation');
+  is($seen->[1]{ops}{'api_key_scope.list'}{count}, 1,
+    'sensitive names metrics: an api_key_scope operation keeps its counters');
+  is($seen->[1]{ops}{'token.load'}{count}, 1,
+    'sensitive names metrics: a token operation keeps its counters');
+  is($seen->[1]{total}{count}, 2, 'sensitive names metrics: total');
+}
+
+if (has_feature('cost')) {
+  my $sink = [];
+  my $h = harness([fspec('cost', 'unit' => 1, 'sink' => sub { push @$sink, $_[0] })]);
+  $h->op('entity' => 'api_key_scope', 'opname' => 'list', 'ctrl' => { 'actor' => 'token-bot' });
+  is($sink->[0]{entity}, 'api_key_scope', 'sensitive names cost: the sink names the entity');
+  is($sink->[0]{actor}, 'token-bot', 'sensitive names cost: the sink names the actor');
+  my $cost = $h->track('_cost');
+  is_deeply($cost->{ops}{'api_key_scope.list'}, { 'calls' => 1, 'amount' => 1 },
+    'sensitive names cost: the operation');
+  is_deeply($cost->{actors}{'token-bot'}, { 'calls' => 1, 'amount' => 1 },
+    'sensitive names cost: the actor');
+}
+
+
 # === telemetry ===
 
 if (has_feature('telemetry')) {

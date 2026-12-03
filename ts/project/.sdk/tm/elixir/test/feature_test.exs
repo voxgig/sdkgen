@@ -688,6 +688,43 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # === sensitive names ===
+  # clean masks a value by the name of its field, and an operation or an actor
+  # is no field: a name holding a sensitive word reaches the sink in full.
+
+  test "sensitive names metrics: the sink gets the counters of each such operation" do
+    if has?("metrics") do
+      seen = S.jt([])
+      sink_fn = fn m -> S.setprop(seen, S.size(seen), m) end
+      h = harness([fspec("metrics", %{"sink" => sink_fn})])
+      FH.op(h, %{entity: "api_key_scope", op: "list"})
+      FH.op(h, %{entity: "token"})
+      assert S.size(seen) == 2
+      ops = S.getprop(S.getelem(seen, 1), "ops")
+      assert S.getprop(S.getprop(ops, "api_key_scope.list"), "count") == 1
+      assert S.getprop(S.getprop(ops, "token.load"), "count") == 1
+      assert S.getprop(S.getprop(S.getelem(seen, 1), "total"), "count") == 2
+    end
+  end
+
+  test "sensitive names cost: the sink gets each such actor and operation" do
+    if has?("cost") do
+      sink = S.jt([])
+      sink_fn = fn r -> S.setprop(sink, S.size(sink), r) end
+      h = harness([fspec("cost", %{"unit" => 1, "sink" => sink_fn})])
+      FH.op(h, %{entity: "api_key_scope", op: "list", ctrl: S.jm(["actor", "token-bot"])})
+      assert S.getprop(S.getelem(sink, 0), "entity") == "api_key_scope"
+      assert S.getprop(S.getelem(sink, 0), "actor") == "token-bot"
+      cost = track(h, "_cost")
+      op = S.getprop(S.getprop(cost, "ops"), "api_key_scope.list")
+      assert S.getprop(op, "calls") == 1
+      assert S.getprop(op, "amount") == 1
+      actor = S.getprop(S.getprop(cost, "actors"), "token-bot")
+      assert S.getprop(actor, "calls") == 1
+      assert S.getprop(actor, "amount") == 1
+    end
+  end
+
   # === telemetry ===
 
   test "telemetry opens spans and propagates trace headers" do

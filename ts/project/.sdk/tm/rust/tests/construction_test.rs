@@ -1,6 +1,6 @@
-// make_options over a config that declares a credential and its servers: a
-// client without the credential is refused unless exempt, and a server is
-// chosen by name.
+// make_options over a config that declares a credential, its servers and its
+// features: a client without the credential is refused unless exempt, a server
+// is chosen by name, and only a generated feature can be switched on.
 
 use RUSTCRATE::core::helpers::{get_str, ja, jo};
 use RUSTCRATE::{test_sdk, CtxSpec, ProjectNameError, Value};
@@ -8,6 +8,7 @@ use RUSTCRATE::{test_sdk, CtxSpec, ProjectNameError, Value};
 fn config() -> Value {
     jo(vec![
         ("main", jo(vec![("name", Value::str("Probe"))])),
+        ("feature", jo(vec![("secrets", jo(vec![])), ("test", jo(vec![]))])),
         ("options", jo(vec![
             ("base", Value::str("https://{region}.api.example.test")),
             ("server", jo(vec![("region", Value::str("eu"))])),
@@ -101,4 +102,26 @@ fn construction_names_a_server() {
         "server_unknown", &["'prod'", "production, sandbox"]);
     refused(jo(vec![("auth", Value::Null), ("server", Value::str("prod")), ("test", active(true))]),
         "server_unknown", &[]);
+}
+
+#[test]
+fn construction_refuses_a_feature_the_sdk_does_not_generate() {
+    let nosuch = || jo(vec![("nosuch", active(true))]);
+    refused(jo(vec![("auth", Value::Null), ("feature", nosuch())]), "feature_unknown",
+        &["no feature is named 'nosuch'", "the SDK generates secrets, test"]);
+    let listed = ja(vec![jo(vec![("name", Value::str("nosuch")), ("active", Value::Bool(true))])]);
+    refused(jo(vec![("auth", Value::Null), ("feature", listed)]), "feature_unknown", &["'nosuch'"]);
+    refused(jo(vec![("feature", jo(vec![("nosuch", active(true)), ("secrets", active(true))]))]),
+        "feature_unknown", &["'nosuch'"]);
+    refused(jo(vec![
+            ("auth", Value::Null),
+            ("clean", jo(vec![("values", Value::str("nosuch"))])),
+            ("feature", nosuch()),
+        ]),
+        "feature_unknown", &["no feature is named '[redacted]'"]);
+    for feature in [jo(vec![("nosuch", active(false))]), jo(vec![("nosuch", jo(vec![]))])] {
+        if let Err(err) = construct(jo(vec![("auth", Value::Null), ("feature", feature)])) {
+            panic!("expected a client, got {}", err.msg);
+        }
+    }
 }

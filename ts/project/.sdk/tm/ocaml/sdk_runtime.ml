@@ -2282,6 +2282,23 @@ let make_options_util (ctx : ctx) : value =
      done;
      setp opts "base" (Str (Buffer.contents buf))
    | _ -> ());
+  (* An active feature is one this SDK generates. The options are pure data,
+     so no extend instance can carry another. *)
+  let generated =
+    match getp config "feature" with
+    | Map _ as m -> List.sort compare (keysof m)
+    | _ -> [] in
+  (match getp opts "feature" with
+   | Map _ as fmap ->
+     (match List.find_opt (fun fname ->
+          is_true (getp (getp fmap fname) "active") && not (List.mem fname generated))
+          (List.sort compare (keysof fmap)) with
+      | Some fname ->
+        refuse "feature_unknown"
+          (sdkname ^ ": no feature is named '" ^ fname ^ "': the SDK generates "
+           ^ (match generated with [] -> "none" | _ -> String.concat ", " generated))
+      | None -> ())
+   | _ -> ());
   (* Refused without the credential the API's scheme needs, unless auth is
      off, the client is in test mode, or the secrets feature supplies it later. *)
   let missing =

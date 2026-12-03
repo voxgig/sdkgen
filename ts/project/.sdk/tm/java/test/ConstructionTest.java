@@ -1,8 +1,8 @@
 package JAVAPACKAGE.sdktest;
 
-// makeOptions over a config that declares a credential and its servers: a
-// client without the credential is refused unless exempt, and a server is
-// chosen by name.
+// makeOptions over a config that declares a credential, its servers and its
+// features: a client without the credential is refused unless exempt, a server
+// is chosen by name, and only a generated feature can be switched on.
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,12 +19,14 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.feature.BaseFeature;
 
 public class ConstructionTest {
 
   static Map<String, Object> config() {
     return fhMap(
         "main", fhMap("name", "Probe"),
+        "feature", fhMap("secrets", fhMap(), "test", fhMap()),
         "options", fhMap(
             "base", "https://{region}.api.example.test",
             "server", fhMap("region", "eu")),
@@ -85,5 +87,22 @@ public class ConstructionTest {
         construct(fhMap("auth", null, "server", fhMap("region", "us"))).get("base"));
     refused(fhMap("auth", null, "server", "prod"), "server_unknown", "'prod'", "production, sandbox");
     refused(fhMap("auth", null, "server", "prod", "test", fhMap("active", true)), "server_unknown");
+  }
+
+  @Test
+  public void refusesAFeatureTheSdkDoesNotGenerate() {
+    refused(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", true))), "feature_unknown",
+        "no feature is named 'nosuch'", "the SDK generates secrets, test");
+    refused(fhMap("auth", null, "feature", List.of(fhMap("name", "nosuch", "active", true))),
+        "feature_unknown", "'nosuch'");
+    refused(fhMap("feature", fhMap("nosuch", fhMap("active", true), "secrets", fhMap("active", true))),
+        "feature_unknown", "'nosuch'");
+    refused(fhMap("auth", null, "clean", fhMap("values", "nosuch"),
+        "feature", fhMap("nosuch", fhMap("active", true))),
+        "feature_unknown", "no feature is named '[redacted]'");
+    construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", false))));
+    construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap())));
+    construct(fhMap("auth", null, "feature", fhMap("nosuch", fhMap("active", true)),
+        "extend", List.of(new BaseFeature("nosuch", "0.0.1", false))));
   }
 }

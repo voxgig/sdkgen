@@ -812,6 +812,49 @@ test "feature metrics: inactive records nothing" {
 }
 
 // =====================================================================
+// sensitive names: clean masks a value by the name of its field, and an
+// operation or an actor is no field, so a name holding a sensitive word
+// reaches the sink in full.
+// =====================================================================
+
+test "feature sensitive names: metrics sink gets the counters of each such operation" {
+    if (!fh.fh_present(&.{"metrics"})) return;
+    const seen = fh.Collector.new();
+    const f = sdk.MetricsFeature.make();
+    const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{.{ "sink", seen.fn_val() }}) }});
+    _ = hh.op(.{ .entity = "api_key_scope", .op = "list" });
+    _ = hh.op(.{ .entity = "token", .op = "load" });
+    try testing.expect(seen.len() == 2);
+    const ops = h.getp(seen.at(1), "ops");
+    try testing.expect(h.veq(h.getp(h.getp(ops, "api_key_scope.list"), "count"), h.vnum(1)));
+    try testing.expect(h.veq(h.getp(h.getp(ops, "token.load"), "count"), h.vnum(1)));
+    try testing.expect(h.veq(h.getp(h.getp(seen.at(1), "total"), "count"), h.vnum(2)));
+}
+
+test "feature sensitive names: cost sink gets each such actor and operation" {
+    if (!fh.fh_present(&.{"cost"})) return;
+    const sunk = fh.Collector.new();
+    const f = sdk.CostFeature.make();
+    const cf: *sdk.CostFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "unit", h.vnum(1) },
+        .{ "sink", sunk.fn_val() },
+    }) }});
+    _ = hh.op(.{
+        .entity = "api_key_scope",
+        .op = "list",
+        .ctrl = h.jo(&.{.{ "actor", h.vstr("token-bot") }}),
+    });
+    try testing.expect(sunk.len() == 1);
+    try testing.expect(h.veq(h.getp(sunk.at(0), "entity"), h.vstr("api_key_scope")));
+    try testing.expect(h.veq(h.getp(sunk.at(0), "actor"), h.vstr("token-bot")));
+    const op = cf.track.ops.get("api_key_scope.list") orelse unreachable;
+    try testing.expect(op.calls == 1 and op.amount == 1);
+    const actor = cf.track.actors.get("token-bot") orelse unreachable;
+    try testing.expect(actor.calls == 1 and actor.amount == 1);
+}
+
+// =====================================================================
 // telemetry
 // =====================================================================
 

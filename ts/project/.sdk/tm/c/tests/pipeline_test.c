@@ -597,13 +597,15 @@ static void test_prepare_auth_public_api_no_auth_block_drops_credential(void) {
 
 // ---- feature order (array form + test-first default) -----------------------
 
+// The config declares each feature named here: make_options refuses any other.
 static voxgig_value* make_opts_feature(voxgig_value* feature) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
   cs.client = PL_CLIENT;
   cs.utility = PL_UTIL;
   cs.options = cmap(1, "feature", feature);
-  cs.config = cmap(1, "options", v_map());
+  cs.config = cmap(2, "options", v_map(), "feature", cmap(4,
+    "cache", v_map(), "metrics", v_map(), "retry", v_map(), "test", v_map()));
   Context* ctx = make_context_util(cs, NULL);
   return make_options_util(ctx, NULL);
 }

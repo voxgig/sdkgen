@@ -202,6 +202,27 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
+    // An active feature is one this SDK generates. The options are pure data,
+    // so no extend instance can carry another.
+    let mut generated: Vec<String> = match getp(&config, "feature") {
+        Value::Map(cm) => cm.borrow().iter().map(|(k, _)| k.clone()).collect(),
+        _ => Vec::new(),
+    };
+    generated.sort();
+    if let Value::Map(fm) = getp(&opts, "feature") {
+        let mut names: Vec<String> = fm.borrow().iter().map(|(k, _)| k.clone()).collect();
+        names.sort();
+        for fname in names {
+            let active = getpath(&["feature", fname.as_str(), "active"], &opts);
+            if !generated.contains(&fname) && matches!(active, Value::Bool(true)) {
+                let declared =
+                    if generated.is_empty() { "none".to_string() } else { generated.join(", ") };
+                return Err(refuse("feature_unknown", format!(
+                    "{}: no feature is named '{}': the SDK generates {}", sdkname, fname, declared)));
+            }
+        }
+    }
+
     // Refused without the credential the API's scheme needs, unless auth is
     // off, the client is in test mode, or the secrets feature supplies it later.
     let mut missing: Vec<String> = Vec::new();

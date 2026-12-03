@@ -1,8 +1,8 @@
 package sdktest
 
-// makeOptions over a config that declares a credential and its servers: a
-// client without the credential is refused unless exempt, and a server is
-// chosen by name.
+// makeOptions over a config that declares a credential, its servers and its
+// features: a client without the credential is refused unless exempt, a server
+// is chosen by name, and only a generated feature can be switched on.
 
 import (
 	"strings"
@@ -18,6 +18,7 @@ func constructOptions(options map[string]any) (map[string]any, error) {
 		"options": options,
 		"config": map[string]any{
 			"main": map[string]any{"name": "Probe"},
+			"feature": map[string]any{"secrets": map[string]any{}, "test": map[string]any{}},
 			"options": map[string]any{
 				"base":   "https://{region}.api.example.test",
 				"server": map[string]any{"region": "eu"},
@@ -92,4 +93,28 @@ func TestConstructionNamesAServer(t *testing.T) {
 		"'prod'", "production, sandbox")
 	constructRefused(t, map[string]any{"auth": nil, "server": "prod", "test": map[string]any{"active": true}},
 		"server_unknown")
+}
+
+func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
+	on := func() map[string]any { return map[string]any{"active": true} }
+	constructRefused(t, map[string]any{"auth": nil, "feature": map[string]any{"nosuch": on()}},
+		"feature_unknown", "no feature is named 'nosuch'", "the SDK generates secrets, test")
+	constructRefused(t, map[string]any{"auth": nil,
+		"feature": []any{map[string]any{"name": "nosuch", "active": true}}}, "feature_unknown", "'nosuch'")
+	constructRefused(t, map[string]any{"feature": map[string]any{"nosuch": on(), "secrets": on()}},
+		"feature_unknown", "'nosuch'")
+	constructRefused(t, map[string]any{"auth": nil, "clean": map[string]any{"values": "nosuch"},
+		"feature": map[string]any{"nosuch": on()}}, "feature_unknown", "no feature is named '[redacted]'")
+
+	carrier := sdk.NewBaseFeature()
+	carrier.Name = "nosuch"
+	for _, options := range []map[string]any{
+		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{"active": false}}},
+		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{}}},
+		{"auth": nil, "feature": map[string]any{"nosuch": on()}, "extend": []any{carrier}},
+	} {
+		if _, err := constructOptions(options); nil != err {
+			t.Errorf("%v: expected a client, got %v", options, err)
+		}
+	}
 }

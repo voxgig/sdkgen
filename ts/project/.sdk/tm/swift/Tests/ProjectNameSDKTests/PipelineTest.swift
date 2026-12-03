@@ -89,13 +89,17 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list)
   // and returns the derived options so __derived__.featureorder can be
-  // asserted.
+  // asserted. The config declares each feature named here: makeOptions
+  // refuses any other.
   private func resolveOpts(_ feature: Value) -> VMap {
     let (client, utility) = plClient(nil)
     let options = VMap()
     options.entries["feature"] = feature
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    let generated = VMap()
+    for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
+    cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
       "client": client, "utility": utility, "options": options, "config": cfg,
     ]

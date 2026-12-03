@@ -859,6 +859,53 @@ static void test_metrics_inactive_records_nothing(void) {
 }
 
 // =============================================================================
+// sensitive names: clean masks a value by the name of its field, and an
+// operation or an actor is no field, so a name holding a sensitive word
+// reaches the sink in full.
+// =============================================================================
+
+static void test_sensitive_names_metrics_sink_gets_each_such_operation(void) {
+  if (!fh_present("metrics")) return;
+  voxgig_value* seen = v_list();
+  Feature* f = feature_metrics_new();
+  FhFeat feats[] = {{f, cmap(1, "sink", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o1; memset(&o1, 0, sizeof(o1)); o1.entity = "api_key_scope"; o1.op = "list";
+  fh_op(&h, o1);
+  FhOpSpec o2; memset(&o2, 0, sizeof(o2)); o2.entity = "token"; o2.op = "load";
+  fh_op(&h, o2);
+  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(seen)), 2, "sensitive names metrics: 2 sink calls");
+  voxgig_value* last = voxgig_getelem(seen, v_int(1), v_undef());
+  voxgig_value* ops = getp(last, "ops");
+  CHECK_INT_EQ(to_int(getp(getp(ops, "api_key_scope.list"), "count")), 1,
+               "sensitive names metrics: api_key_scope.list count 1");
+  CHECK_INT_EQ(to_int(getp(getp(ops, "token.load"), "count")), 1,
+               "sensitive names metrics: token.load count 1");
+  CHECK_INT_EQ(to_int(getp(getp(last, "total"), "count")), 2, "sensitive names metrics: total 2");
+}
+
+static void test_sensitive_names_cost_sink_gets_each_such_actor_and_operation(void) {
+  if (!fh_present("cost")) return;
+  voxgig_value* sunk = v_list();
+  Feature* f = feature_cost_new();
+  FhFeat feats[] = {{f, cmap(2, "unit", v_num(1), "sink", vfn(collect_fn, sunk))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.entity = "api_key_scope"; o.op = "list";
+  o.ctrl = cmap(1, "actor", v_str("token-bot"));
+  fh_op(&h, o);
+  voxgig_value* r0 = voxgig_getelem(sunk, v_int(0), v_undef());
+  CHECK_STR_EQ(get_str(r0, "entity"), "api_key_scope", "sensitive names cost: entity");
+  CHECK_STR_EQ(get_str(r0, "actor"), "token-bot", "sensitive names cost: actor");
+  voxgig_value* t = feature_track(f);
+  voxgig_value* op = getp(getp(t, "ops"), "api_key_scope.list");
+  CHECK_INT_EQ(to_int(getp(op, "calls")), 1, "sensitive names cost: op calls 1");
+  CHECK_INT_EQ(to_int(getp(op, "amount")), 1, "sensitive names cost: op amount 1");
+  voxgig_value* actor = getp(getp(t, "actors"), "token-bot");
+  CHECK_INT_EQ(to_int(getp(actor, "calls")), 1, "sensitive names cost: actor calls 1");
+  CHECK_INT_EQ(to_int(getp(actor, "amount")), 1, "sensitive names cost: actor amount 1");
+}
+
+// =============================================================================
 // telemetry
 // =============================================================================
 
@@ -1881,6 +1928,8 @@ int main(void) {
   RUN(test_metrics_counts_ok_and_err_per_op);
   RUN(test_metrics_injected_clock);
   RUN(test_metrics_inactive_records_nothing);
+  RUN(test_sensitive_names_metrics_sink_gets_each_such_operation);
+  RUN(test_sensitive_names_cost_sink_gets_each_such_actor_and_operation);
   // telemetry
   RUN(test_telemetry_opens_spans_and_propagates_headers);
   RUN(test_telemetry_records_failed_span);

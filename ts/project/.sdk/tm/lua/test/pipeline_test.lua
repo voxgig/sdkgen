@@ -73,11 +73,12 @@ describe("pipeline", function()
     -- or a map (defaults test-first); make_options records the resolved order
     -- in __derived__.featureorder.
 
+    -- The config declares each feature named here: make_options refuses any other.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
       ctx.options = { feature = feature }
-      ctx.config = { options = {} }
+      ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
       local opts = ctx.utility.make_options(ctx)
       return table.concat(opts["__derived__"].featureorder, ",")
     end

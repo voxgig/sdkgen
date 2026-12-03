@@ -47,12 +47,15 @@ class PipelineTest {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list)
   // and returns the derived options so __derived__.featureorder can be
-  // asserted.
+  // asserted. The config declares each feature named here: makeOptions
+  // refuses any other.
   private fun resolveOpts(feature: Any?): MutableMap<String, Any?> {
     val client = plClient(null)
     val utility = client.getUtility()
     val options = linkedMapOf<String, Any?>("feature" to feature)
-    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>())
+    val generated = linkedMapOf<String, Any?>()
+    for (name in listOf("cache", "metrics", "retry", "test")) generated[name] = linkedMapOf<String, Any?>()
+    val cfg = linkedMapOf<String, Any?>("options" to linkedMapOf<String, Any?>(), "feature" to generated)
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["client"] = client
     ctxmap["utility"] = utility

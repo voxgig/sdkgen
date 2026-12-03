@@ -463,12 +463,15 @@
       ;; make-options resolves the feature add-order into
       ;; __derived__.featureorder: a map defaults test-first (so the test mock
       ;; is the base transport), an explicit array preserves the developer
-      ;; order, and a map without test is deterministic (names sorted).
+      ;; order, and a map without test is deterministic (names sorted). The
+      ;; config declares each feature named here: make-options refuses any other.
       (let [resolve-order
             (fn [feature]
               (let [ctx (make-ctx sdk "load")]
                 (core/oset! ctx :options (vs/jm "feature" feature))
-                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
+                (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
+                                                                "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
                   o)))]
         (chk "feature-order-map-test-first"

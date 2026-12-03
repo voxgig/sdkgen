@@ -4,6 +4,7 @@ use strict;
 use warnings;
 
 use File::Basename ();
+use Scalar::Util ();
 use Cwd ();
 
 my $__dir;
@@ -248,6 +249,23 @@ $REGISTRY{make_options} = sub {
     };
     (my $resolved = $base) =~ s/\{([A-Za-z0-9_]+)\}/$fill->($1)/ge;
     $opts->{base} = $resolved;
+  }
+
+  # An active feature is one this SDK generates, or one an extend instance
+  # carries (station's adopt path): the constructor can add no other.
+  my @generated = sort keys %{ Voxgig::Struct::ismap($config->{feature}) ? $config->{feature} : {} };
+  my %known = map { $_ => 1 } @generated,
+    map { $_->get_name } grep { Scalar::Util::blessed($_) && $_->can('get_name') }
+    @{ Voxgig::Struct::islist($opts->{extend}) ? $opts->{extend} : [] };
+  my $fmap = ProjectNameHelpers::to_map($opts->{feature}) || {};
+  my ($unknown) = grep {
+    my $fopts = ProjectNameHelpers::to_map($fmap->{$_});
+    !$known{$_} && $fopts && ProjectNameHelpers::is_true($fopts->{active})
+  } sort keys %$fmap;
+  if (defined $unknown) {
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('feature_unknown',
+      "$sdkname: no feature is named '$unknown': the SDK generates "
+      . (@generated ? join(', ', @generated) : 'none'), $ctx));
   }
 
   # Refused without the credential the API's scheme needs, unless auth is off,

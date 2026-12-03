@@ -486,6 +486,29 @@ main: kit: flow: BasicMetricFlow: {
 `
 
 
+const STEPLESS_ENTITY = `
+main: kit: entity: quiet: {
+  alias: field: {}
+  name: "quiet"
+  id: { field: "id", name: "id" }
+  field: {
+    id: { name: "id", kind: "field", type: "\`$STRING\`", required: true }
+  }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
+      m: "GET", o: "/quiet/{id}", s: [{ lit: "quiet" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" } } ] }
+  }
+}
+
+main: kit: flow: BasicQuietFlow: {
+  entity: "quiet", kind: "basic", name: "BasicQuietFlow"
+}
+`
+
+
 // Required parameters a live run can only take from their examples: a list
 // under a path parameter, a list requiring a query parameter, and an
 // id-less load requiring a query parameter.
@@ -2597,6 +2620,7 @@ export {
   pythonEnv,
   API_MODEL,
   CREATELESS_ENTITY,
+  STEPLESS_ENTITY,
   ROUTING_MODEL,
   SEARCH_ENTITY,
   searchOnly,

@@ -559,6 +559,36 @@ object MakeOptions {
       case _ =>
     }
 
+    // An active feature is one this SDK generates, or one an extend instance
+    // carries (station's adopt path): the constructor can add no other.
+    {
+      val generated = new ArrayList[String]()
+      val cfgFeature = Helpers.toMapAny(config.get("feature"))
+      if (cfgFeature != null) generated.addAll(cfgFeature.keySet())
+      java.util.Collections.sort(generated)
+      val known = new java.util.HashSet[String](generated)
+      opts.get("extend") match {
+        case ext: JList[_] =>
+          val eit = ext.iterator()
+          while (eit.hasNext) eit.next() match { case f: Feature => known.add(f.getName()); case _ => }
+        case _ =>
+      }
+      val fmap = Helpers.toMapAny(opts.get("feature"))
+      if (fmap != null) {
+        val fnames = new ArrayList[String](fmap.keySet())
+        java.util.Collections.sort(fnames)
+        val fit = fnames.iterator()
+        while (fit.hasNext) {
+          val fname = fit.next()
+          val fopts = Helpers.toMapAny(fmap.get(fname))
+          if (fopts != null && java.lang.Boolean.TRUE == fopts.get("active") && !known.contains(fname)) {
+            throw refuse("feature_unknown", sdkname + ": no feature is named '" + fname +
+              "': the SDK generates " + (if (generated.isEmpty) "none" else String.join(", ", generated)))
+          }
+        }
+      }
+    }
+
     // Refused without the credential the API's scheme needs, unless auth is
     // off, the client is in test mode, or the secrets feature supplies it later.
     val missing = new ArrayList[String]()

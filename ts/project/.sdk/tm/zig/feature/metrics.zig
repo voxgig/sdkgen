@@ -80,12 +80,17 @@ pub const MetricsFeature = struct {
 
         const sink = h.getp(self.options, "sink");
         if (sink == .function) {
-            const ops = h.omap();
-            var it = self.ops.iterator();
-            while (it.next()) |e| h.setp(ops, e.key_ptr.*, bucket_value(e.value_ptr.*));
-            const counters = h.jo(&.{ .{ "total", bucket_value(self.total) }, .{ "ops", ops } });
-            _ = h.call_vfn(sink, ctx.util().clean(ctx, counters));
+            _ = h.call_vfn(sink, self.counters(ctx));
         }
+    }
+
+    // Each bucket is cleaned on its own, so a sensitive word in an operation
+    // name cannot mask the counters filed under it.
+    fn counters(self: *MetricsFeature, ctx: *Context) Value {
+        const ops = h.omap();
+        var it = self.ops.iterator();
+        while (it.next()) |e| h.setp(ops, e.key_ptr.*, ctx.util().clean(ctx, bucket_value(e.value_ptr.*)));
+        return h.jo(&.{ .{ "total", ctx.util().clean(ctx, bucket_value(self.total)) }, .{ "ops", ops } });
     }
 
     fn vname(p: *anyopaque) []const u8 {

@@ -136,6 +136,12 @@ class ProjectNameMakeOptions
         // construction. Strip it here so it never enters the cloned option
         // map: Struct::clone flattens arbitrary objects, and options_map()
         // re-clones $this->options on every request.
+        $extended = [];
+        foreach (is_array($options['extend'] ?? null) ? $options['extend'] : [] as $ef) {
+            if (is_object($ef) && method_exists($ef, 'get_name')) {
+                $extended[] = $ef->get_name();
+            }
+        }
         if (isset($options['extend'])) {
             unset($options['extend']);
         }
@@ -322,6 +328,24 @@ class ProjectNameMakeOptions
                 },
                 $base
             );
+        }
+
+        // An active feature is one this SDK generates, or one an extend
+        // instance carries (station's adopt path): the constructor can add no
+        // other.
+        $generated = array_map('strval', array_keys(is_array($config['feature'] ?? null)
+            ? $config['feature'] : []));
+        sort($generated, SORT_STRING);
+        $fmap = is_array($opts['feature'] ?? null) ? $opts['feature'] : [];
+        $fnames = array_map('strval', array_keys($fmap));
+        sort($fnames, SORT_STRING);
+        foreach ($fnames as $fname) {
+            if (true === \Voxgig\Struct\Struct::getprop($fmap[$fname] ?? null, 'active')
+                && !in_array($fname, $generated, true) && !in_array($fname, $extended, true)) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('feature_unknown',
+                    $sdkname . ": no feature is named '" . $fname . "': the SDK generates " .
+                    (empty($generated) ? 'none' : implode(', ', $generated))));
+            }
         }
 
         // Refused without the credential the API's scheme needs, unless auth

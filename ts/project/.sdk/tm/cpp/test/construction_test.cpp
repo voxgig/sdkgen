@@ -1,6 +1,7 @@
-// ProjectName SDK - makeOptions over a config that declares a credential and
-// its servers: a client without the credential is refused unless exempt, and
-// a server is chosen by name.
+// ProjectName SDK - makeOptions over a config that declares a credential, its
+// servers and its features: a client without the credential is refused unless
+// exempt, a server is chosen by name, and only a generated feature can be
+// switched on.
 
 #include "harness.hpp"
 
@@ -9,6 +10,7 @@ using namespace sdk;
 static Value constructConfig() {
   return vmap({
     {"main", vmap({{"name", Value("Probe")}})},
+    {"feature", vmap({{"secrets", vmap()}, {"test", vmap()}})},
     {"options", vmap({
       {"base", Value("https://{region}.api.example.test")},
       {"server", vmap({{"region", Value("eu")}})}})},
@@ -90,9 +92,28 @@ static void names_a_server() {
                     {"test", vmap({{"active", Value(true)}})}}), "server_unknown", "'prod'");
 }
 
+static void refuses_an_unknown_feature() {
+  Value on = vmap({{"active", Value(true)}});
+  refusedWith(vmap({{"auth", Value(nullptr)}, {"feature", vmap({{"nosuch", on}})}}),
+              "feature_unknown", "'nosuch'");
+  refusedWith(vmap({{"auth", Value(nullptr)}, {"feature", vmap({{"nosuch", on}})}}),
+              "feature_unknown", "the SDK generates secrets, test");
+  refusedWith(vmap({{"auth", Value(nullptr)},
+                    {"feature", vlist({vmap({{"name", Value("nosuch")}, {"active", Value(true)}})})}}),
+              "feature_unknown", "'nosuch'");
+  refusedWith(vmap({{"feature", vmap({{"nosuch", on}, {"secrets", on}})}}),
+              "feature_unknown", "'nosuch'");
+  ASSERT_FALSE((bool)refusal(vmap({{"auth", Value(nullptr)},
+                                   {"feature", vmap({{"nosuch", vmap({{"active", Value(false)}})}})}})),
+               "an unknown inactive feature constructs");
+  ASSERT_FALSE((bool)refusal(vmap({{"auth", Value(nullptr)}, {"feature", vmap({{"nosuch", vmap()}})}})),
+               "an unknown feature with no active flag constructs");
+}
+
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
   T_RUN(names_a_server);
+  T_RUN(refuses_an_unknown_feature);
   return sdktest::summary("construction_test");
 }

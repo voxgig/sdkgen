@@ -128,6 +128,7 @@ function shipped(lang: 'ts' | 'js'): any {
 
 const CONFIG = {
   main: { name: 'Demo' },
+  feature: { secrets: {}, test: {} },
   options: { base: 'https://{region}.api.example.test', server: { region: 'eu' }, auth: { prefix: 'Basic', basic: true } },
   servers: [
     { name: 'production', url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
@@ -192,6 +193,40 @@ for (const lang of ['ts', 'js'] as const) {
     test('the refusal is cleaned like any error', () => {
       refused(() => construct(makeOptions, { apikey: 'k1', clean: { values: 'credential' } }),
         'auth_required', 'requires a [redacted]')
+    })
+  })
+
+
+  describe(lang + ' makeOptions: only a feature the SDK generates can be switched on', () => {
+    const makeOptions = shipped(lang)
+    const make = (options: any, config: any = CONFIG) =>
+      construct(makeOptions, { auth: null, ...options }, config)
+
+    test('an unknown active feature is refused, naming it and the features generated', () => {
+      refused(() => make({ feature: { nosuch: { active: true } } }), 'feature_unknown',
+        "no feature is named 'nosuch'", 'the SDK generates secrets, test')
+      refused(() => make({ feature: [{ name: 'nosuch', active: true }] }), 'feature_unknown', "'nosuch'")
+      refused(() => make({ feature: { nosuch: { active: true } } }, { ...CONFIG, feature: undefined }),
+        'feature_unknown', 'the SDK generates none')
+    })
+
+    test('the secrets exemption on an SDK without secrets is refused, not a crash', () => {
+      refused(() => construct(makeOptions, { feature: { secrets: { active: true } } },
+        { ...CONFIG, feature: { test: {} } }), 'feature_unknown', "'secrets'", 'the SDK generates test')
+    })
+
+    test('an unknown feature that is not active constructs', () => {
+      make({ feature: { nosuch: { active: false } } })
+      make({ feature: { nosuch: {} } })
+    })
+
+    test('a name an extend instance carries constructs', () => {
+      make({ feature: { nosuch: { active: true } }, extend: [{ name: 'nosuch' }] })
+    })
+
+    test('the refusal is cleaned like any error', () => {
+      refused(() => make({ clean: { values: 'nosuch' }, feature: { nosuch: { active: true } } }),
+        'feature_unknown', "no feature is named '[redacted]'")
     })
   })
 
@@ -327,6 +362,18 @@ describe('a generated client: the refusal and the named server', () => {
         'https://us.api.example.test')
       strictEqual(new mods[target].DemoSDK({ auth: null, server: '2' }).options().base,
         'https://z1.edge.example.test')
+    })
+
+    test(target + ': an active feature the SDK does not generate fails at construction', () => {
+      for (const feature of [{ secrets: { active: true } }, [{ name: 'nosuch', active: true }]]) {
+        throws(() => new mods[target].DemoSDK({ apikey: 'k1', secret: 's1', feature }), (err: any) => {
+          strictEqual(err.code, 'feature_unknown')
+          strictEqual(err.isDemoError, true)
+          ok(err.message.includes('the SDK generates test'), err.message)
+          return true
+        })
+      }
+      new mods[target].DemoSDK({ apikey: 'k1', secret: 's1', feature: { secrets: { active: false } } })
     })
 
     test(target + ': an unknown server name fails at construction, listing the names', () => {

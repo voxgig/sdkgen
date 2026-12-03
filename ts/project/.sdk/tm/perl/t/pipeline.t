@@ -574,14 +574,16 @@ sub named_feature {
   # make_options resolves the feature add-order into
   # __derived__.featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
-  # a map without test is deterministic (names sorted).
+  # a map without test is deterministic (names sorted). The config declares
+  # each feature named here: make_options refuses any other.
   my $resolve = sub {
     my ($feature) = @_;
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
     $ctx->{options} = { 'feature' => $feature };
-    $ctx->{config} = { 'options' => {} };
+    $ctx->{config} = { 'options' => {},
+      'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
     return $utility->{make_options}->($ctx);
   };
 

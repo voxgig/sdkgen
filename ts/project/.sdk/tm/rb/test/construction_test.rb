@@ -1,8 +1,8 @@
 # ProjectName SDK construction test
 #
-# make_options over a config that declares a credential and its servers: a
-# client without the credential is refused unless exempt, and a server is
-# chosen by name.
+# make_options over a config that declares a credential, its servers and its
+# features: a client without the credential is refused unless exempt, a server
+# is chosen by name, and only a generated feature can be switched on.
 
 require "minitest/autorun"
 require_relative "../ProjectName_sdk"
@@ -10,6 +10,7 @@ require_relative "../ProjectName_sdk"
 class ConstructionTest < Minitest::Test
   CONFIG = {
     "main" => { "name" => "Probe" },
+    "feature" => { "secrets" => {}, "test" => {} },
     "options" => {
       "base" => "https://{region}.api.example.test",
       "server" => { "region" => "eu" },
@@ -66,5 +67,24 @@ class ConstructionTest < Minitest::Test
     end
     refused({ "auth" => nil, "server" => "prod" }, "server_unknown", "'prod'", "production, sandbox")
     refused({ "auth" => nil, "server" => "prod", "test" => { "active" => true } }, "server_unknown")
+  end
+
+  class Carrier
+    def get_name
+      "nosuch"
+    end
+  end
+
+  def test_construction_refuses_a_feature_the_sdk_does_not_generate
+    on = { "active" => true }
+    refused({ "auth" => nil, "feature" => { "nosuch" => on } }, "feature_unknown",
+      "no feature is named 'nosuch'", "the SDK generates secrets, test")
+    refused({ "auth" => nil, "feature" => [on.merge("name" => "nosuch")] }, "feature_unknown", "'nosuch'")
+    refused({ "feature" => { "nosuch" => on, "secrets" => on } }, "feature_unknown", "'nosuch'")
+    refused({ "auth" => nil, "clean" => { "values" => "nosuch" }, "feature" => { "nosuch" => on } },
+      "feature_unknown", "no feature is named '[redacted]'")
+    assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => { "active" => false } } })
+    assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => {} } })
+    assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => on }, "extend" => [Carrier.new] })
   end
 end

@@ -316,6 +316,37 @@ Value makeOptions(CtxPtr ctx) {
     map_put(opts, "base", Value(resolveServerBase(baseV.as_string(), server, testmode, sdkname, ctx)));
   }
 
+  // An active feature is one this SDK generates. The options are pure data,
+  // so no extend instance can carry another.
+  {
+    Value fmap = Helpers::toMapAny(getp(opts, "feature"));
+    Value genMap = Helpers::toMapAny(getp(config, "feature"));
+    std::vector<std::string> generated;
+    if (genMap.is_map()) {
+      for (const auto& item : Struct::items(genMap)) generated.push_back(as_str(pair_key(item)));
+    }
+    std::sort(generated.begin(), generated.end());
+    std::string unknown;
+    if (fmap.is_map()) {
+      for (const auto& item : Struct::items(fmap)) {
+        std::string n = as_str(pair_key(item));
+        Value fo = Helpers::toMapAny(pair_val(item));
+        if (fo.is_map() && is_true(getp(fo, "active"))
+            && std::find(generated.begin(), generated.end(), n) == generated.end()
+            && (unknown.empty() || n < unknown)) {
+          unknown = n;
+        }
+      }
+    }
+    if (!unknown.empty()) {
+      std::string names;
+      for (const auto& n : generated) names += (names.empty() ? "" : ", ") + n;
+      throw std::make_shared<SdkError>("feature_unknown", cleanString(derivedClean,
+          sdkname + ": no feature is named '" + unknown + "': the SDK generates " +
+          (names.empty() ? "none" : names)), ctx.get());
+    }
+  }
+
   // Refused without the credential the API's scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
   std::string missing;

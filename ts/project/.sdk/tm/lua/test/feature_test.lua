@@ -1025,6 +1025,41 @@ describe("feature", function()
   end) end
 
 
+  -- sensitive names -------------------------------------------------------
+  -- clean masks a value by the name of its field, and an operation or an
+  -- actor is no field: a name holding a sensitive word reaches the sink in full.
+  describe("sensitive names", function()
+    if has_feature("metrics") then
+      it("metrics: the sink gets the counters of each such operation", function()
+        local seen = {}
+        local h = make_client({ features = {
+          { name = "metrics", options = { sink = function(m) table.insert(seen, m) end } },
+        } })
+        h.op({ entity = "api_key_scope", op = "list" })
+        h.op({ entity = "token", op = "load" })
+        assert.are.equal(2, #seen)
+        assert.are.equal(1, seen[2].ops["api_key_scope.list"].count)
+        assert.are.equal(1, seen[2].ops["token.load"].count)
+        assert.are.equal(2, seen[2].total.count)
+      end)
+    end
+
+    if has_feature("cost") then
+      it("cost: the sink gets each such actor and operation", function()
+        local sunk = {}
+        local h = make_client({ features = {
+          { name = "cost", options = { unit = 1, sink = function(r) table.insert(sunk, r) end } },
+        } })
+        h.op({ entity = "api_key_scope", op = "list", ctrl = { actor = "token-bot" } })
+        assert.are.equal("api_key_scope", sunk[1].entity)
+        assert.are.equal("token-bot", sunk[1].actor)
+        assert.are.same({ calls = 1, amount = 1 }, h.client._cost.ops["api_key_scope.list"])
+        assert.are.same({ calls = 1, amount = 1 }, h.client._cost.actors["token-bot"])
+      end)
+    end
+  end)
+
+
   -- telemetry -------------------------------------------------------------
   if has_feature("telemetry") then describe("telemetry", function()
 

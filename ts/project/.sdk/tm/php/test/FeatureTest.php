@@ -999,6 +999,44 @@ class FeatureTest extends TestCase
     }
 
 
+    // --- sensitive names ------------------------------------------------------
+    // clean masks a value by the name of its field, and an operation or an
+    // actor is no field: a name holding a sensitive word reaches the sink in full.
+
+    public function test_sensitive_names_metrics_the_sink_gets_the_counters_of_each_such_operation(): void
+    {
+        $this->needs('metrics');
+        $seen = [];
+        $h = new FtHarness([
+            ['name' => 'metrics', 'options' => ['sink' => function ($m) use (&$seen) { $seen[] = $m; }]],
+        ]);
+        $h->op(['entity' => 'api_key_scope', 'op' => 'list']);
+        $h->op(['entity' => 'token', 'op' => 'load']);
+        $this->assertCount(2, $seen);
+        $this->assertSame(1, $seen[1]['ops']['api_key_scope.list']['count']);
+        $this->assertSame(1, $seen[1]['ops']['token.load']['count']);
+        $this->assertSame(2, $seen[1]['total']['count']);
+    }
+
+    public function test_sensitive_names_cost_the_sink_gets_each_such_actor_and_operation(): void
+    {
+        $this->needs('cost');
+        $sink = [];
+        $h = new FtHarness([
+            ['name' => 'cost', 'options' => [
+                'unit' => 1,
+                'sink' => function ($r) use (&$sink) { $sink[] = $r; },
+            ]],
+        ]);
+        $h->op(['entity' => 'api_key_scope', 'op' => 'list', 'ctrl' => ['actor' => 'token-bot']]);
+        $this->assertSame('api_key_scope', $sink[0]['entity']);
+        $this->assertSame('token-bot', $sink[0]['actor']);
+        $cost = $h->client->_cost;
+        $this->assertEquals(['calls' => 1, 'amount' => 1], $cost['ops']['api_key_scope.list']);
+        $this->assertEquals(['calls' => 1, 'amount' => 1], $cost['actors']['token-bot']);
+    }
+
+
     // --- telemetry ------------------------------------------------------------
 
     public function test_telemetry_opens_spans_and_propagates_trace_headers(): void

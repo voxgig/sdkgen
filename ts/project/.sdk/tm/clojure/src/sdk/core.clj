@@ -2306,6 +2306,24 @@
                                                    "' - pass {\"server\" {\"" name "\" \"...\"}}"
                                                    " in the SDK options")))))))]
                 (vs/setprop opts "base" resolved)))
+          ;; An active feature is one this SDK generates, or one an extend atom
+          ;; carries: the constructor can add no other.
+          _ (let [cfgf (vs/getprop config "feature")
+                  generated (vec (sort (map str (if (vs/ismap cfgf) (or (vs/keysof cfgf) []) []))))
+                  ext (vs/getprop opts "extend")
+                  known (into (set generated)
+                              (keep #(when (instance? clojure.lang.Atom %) (:name @%))
+                                    (if (vs/islist ext) (vec ext) [])))
+                  fmap (vs/getprop opts "feature")
+                  unknown (first (filter #(and (true? (vs/getprop (vs/getprop fmap %) "active"))
+                                               (not (contains? known %)))
+                                         (sort (map str (if (vs/ismap fmap) (or (vs/keysof fmap) []) [])))))]
+              (when unknown
+                (sdk-throw (ctx-error ctx "feature_unknown"
+                             (u-clean cleanctx
+                                      (str sdkname ": no feature is named '" unknown
+                                           "': the SDK generates "
+                                           (if (seq generated) (str/join ", " generated) "none")))))))
           ;; Refused without the credential the API's scheme needs, unless auth
           ;; is off, the client is in test mode, or the secrets feature supplies
           ;; it later.

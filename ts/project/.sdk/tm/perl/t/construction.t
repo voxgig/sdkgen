@@ -1,9 +1,9 @@
 #!perl
 # ProjectName SDK construction
 #
-# make_options over a config that declares a credential and its servers: a
-# client without the credential is refused unless exempt, and a server is
-# chosen by name.
+# make_options over a config that declares a credential, its servers and its
+# features: a client without the credential is refused unless exempt, a server
+# is chosen by name, and only a generated feature can be switched on.
 
 use strict;
 use warnings;
@@ -15,6 +15,7 @@ use ProjectNameSDK;
 
 my $CONFIG = {
   'main' => { 'name' => 'Probe' },
+  'feature' => { 'secrets' => {}, 'test' => {} },
   'options' => {
     'base' => 'https://{region}.api.example.test',
     'server' => { 'region' => 'eu' },
@@ -77,5 +78,31 @@ refused({ 'auth' => undef, 'server' => 'prod' }, 'server_unknown', 'an unknown s
   "'prod'", 'production, sandbox');
 refused({ 'auth' => undef, 'server' => 'prod', 'test' => { 'active' => 1 } }, 'server_unknown',
   'an unknown server in test mode');
+
+refused({ 'auth' => undef, 'feature' => { 'nosuch' => { 'active' => 1 } } }, 'feature_unknown',
+  'an unknown feature', "no feature is named 'nosuch'", 'the SDK generates secrets, test');
+refused({ 'auth' => undef, 'feature' => [{ 'name' => 'nosuch', 'active' => 1 }] }, 'feature_unknown',
+  'an unknown feature in the list form', "'nosuch'");
+refused({ 'feature' => { 'nosuch' => { 'active' => 1 }, 'secrets' => { 'active' => 1 } } },
+  'feature_unknown', 'an unknown feature beside the secrets exemption', "'nosuch'");
+refused({ 'auth' => undef, 'clean' => { 'values' => 'nosuch' },
+  'feature' => { 'nosuch' => { 'active' => 1 } } }, 'feature_unknown', 'an unknown feature, cleaned',
+  "no feature is named '[redacted]'");
+
+{
+  package ConstructionCarrier;
+  sub new { return bless {}, shift }
+  sub get_name { return 'nosuch' }
+}
+
+for my $case (
+  [{ 'feature' => { 'nosuch' => { 'active' => 0 } } }, 'an unknown inactive feature'],
+  [{ 'feature' => { 'nosuch' => {} } }, 'an unknown feature with no active flag'],
+  [{ 'feature' => { 'nosuch' => { 'active' => 1 } }, 'extend' => [ConstructionCarrier->new] },
+    'a name an extend instance carries'],
+) {
+  my $opts = eval { construct({ %{ $case->[0] }, 'auth' => undef }) };
+  ok(defined $opts, $case->[1] . ' constructs') or diag("$@");
+}
 
 done_testing();

@@ -919,6 +919,44 @@ class FeatureTest {
     assertEquals(0, f.total.count, "expected no records")
   }
 
+  // --- sensitive names ------------------------------------------------------------
+  // clean masks a value by the name of its field, and an operation or an actor is
+  // no field: a name holding a sensitive word reaches the sink in full.
+
+  @Test
+  @Suppress("UNCHECKED_CAST")
+  fun sensitiveNames_metricsSinkGetsTheCountersOfEachSuchOperation() {
+    assumeFeatures("metrics")
+    val seen = mutableListOf<MutableMap<String, Any?>>()
+    val f = MetricsFeature()
+    val h = fhMake(null, fhF(f, fhMap("sink", Consumer<MutableMap<String, Any?>> { seen.add(it) })))
+    h.op(fhOp("list").entity("api_key_scope"))
+    h.op(fhOp("load").entity("token"))
+    assertEquals(2, seen.size)
+    val ops = seen[1]["ops"] as Map<String, Any?>
+    assertEquals(1, (ops["api_key_scope.list"] as Map<String, Any?>)["count"])
+    assertEquals(1, (ops["token.load"] as Map<String, Any?>)["count"])
+    assertEquals(2, (seen[1]["total"] as Map<String, Any?>)["count"])
+  }
+
+  @Test
+  fun sensitiveNames_costSinkGetsEachSuchActorAndOperation() {
+    assumeFeatures("cost")
+    val sunk = mutableListOf<CostFeature.CostRecord>()
+    val f = CostFeature()
+    val h = fhMake(null, fhF(f, fhMap(
+      "unit", 1,
+      "sink", Consumer<CostFeature.CostRecord> { sunk.add(it) })))
+    h.op(fhOp("list").entity("api_key_scope").ctrl(fhMap("actor", "token-bot")))
+    assertEquals("api_key_scope", sunk[0].entity)
+    assertEquals("token-bot", sunk[0].actor)
+    assertEquals(1, f.ops["api_key_scope.list"]!!.calls)
+    assertEquals(1.0, f.ops["api_key_scope.list"]!!.amount)
+    assertEquals(1, f.actors["token-bot"]!!.calls)
+    assertEquals(1.0, f.actors["token-bot"]!!.amount)
+  }
+
+
   // --- telemetry ------------------------------------------------------------------
 
   @Test
