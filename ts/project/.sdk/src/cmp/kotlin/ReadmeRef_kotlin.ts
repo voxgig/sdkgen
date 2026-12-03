@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -364,6 +364,9 @@ The entity name (read-only property).
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

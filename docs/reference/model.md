@@ -850,6 +850,59 @@ A target's `provides: { schema: true }` tag is a narrower claim, and not the
 one this section describes: it says the target can also run the `validate`
 feature, which needs a per-target implementation on top of the module.
 
+## `main.kit.optdoc`
+
+What each client option means, for the options table in every SDK target's
+`REFERENCE.md`. An entry is keyed by the option's dotted path in the option
+spec: `apikey`, `'auth.prefix'`, `'clean.mask'`.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `desc` | string | `''` | One line of meaning, printed in the table's Description cell. |
+| `credential` | boolean | `false` | The option holds a credential. Its default is never printed: the cell reads `none`. |
+
+This block is the one place an option's meaning is written. A project that
+adds an option to `main.kit.optspec` can describe it here in its own model.
+An option with no entry still has its row, with an empty description, and
+`ts/test/optiondocs.test.ts` pins that. A base entry is concrete, so a project
+that writes other text for it fails to unify.
+
+### The client options table
+
+Each SDK target's `REFERENCE.md` has a `## Client options` section, before its
+features section, written by `ReadmeRefOptions`. Nothing in it is written by
+hand.
+
+The rows are the options of the spec the SDK validates against, which is
+`main.kit.optspec` with the `feature` map each target's spec adds, in name
+order. A key that is a struct directive, or one wrapped in double underscores
+such as `__derived__`, is never a row.
+
+A map that declares each of its keys, such as `auth` or `clean`, is a block,
+and each of its members is a row of its own, named by its dotted path:
+`auth.prefix`. A map whose keys the caller chooses is one row of type `map`.
+Such a map declares `` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as
+`headers`, `server` and `feature` do.
+
+A type is printed as `struct.validate` names it, as the feature reference
+prints one: a concrete default names its kind (`string`, `number`,
+`boolean`), a sentinel names itself (`any`), and a union lists its members
+(`number | nil`). The words are the same in every target, as the option
+names are.
+
+A default is what the client starts from: the value the generated config's
+`options` holds, else the spec's own. A map's default is its entries from
+both, leaving out any entry that is itself empty, and `none` when no entry is
+left. A credential's cell reads `none` whatever the model holds.
+
+`apikey` and the `auth` block are listed only where the client takes a
+credential, and `secret` only where it sends one, by rules in
+`ts/model/fact.aontu` over the auth facts. The targets whose options are a
+closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave out `extend`
+and `utility`, since that union holds no feature instance or function.
+`ts/test/generate.test.ts` checks the table in every SDK target's
+`REFERENCE.md`.
+
 ## `main.kit.info` (from apidef)
 
 The spec's metadata. The README components read their wording through

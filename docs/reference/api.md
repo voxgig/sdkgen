@@ -123,10 +123,27 @@ implementation in `ts/project/.sdk/src/cmp/<lang>/`:
 `ReadmeEntity`, `ReadmeHowto`, `ReadmeExplanation`, `ReadmeRef`, and
 `FeatureHook`.
 
-`ReadmeOptions` is still exported and writes nothing. The client options
-table is in the section `ReadmeModel` writes, and in `REFERENCE.md`, both
-from `clientOptions`. No bundled target ships a `ReadmeOptions_<lang>`
+`ReadmeOptions` is still exported and writes nothing. The constructor's
+options table is in the section `ReadmeModel` writes, and in `REFERENCE.md`,
+both from `clientOptions`. No bundled target ships a `ReadmeOptions_<lang>`
 component, and generation loads none that a package ships.
+
+#### `ReadmeRefOptions`
+
+```ts
+ReadmeRefOptions({ target, omit: ['extend', 'utility'] })
+```
+
+Writes the `## Client options` section of `REFERENCE.md`: every option the
+client takes, with its type, the default the client starts from, and one line
+of meaning, as [`optionDocs`](#optiondocsmodel-omit--optiondoc) gives them.
+Each bundled target's `ReadmeRef_<lang>` calls it before its features
+section. `omit` names options the target cannot honour, and a block's name
+leaves out all of its members. The targets whose options are a closed value
+union (`c`, `cpp`, `ocaml`, `rust`, `zig`) omit `extend` and `utility`, since
+that union holds no feature instance or function. With no row to list it
+writes nothing, not even the heading. The rules the rows follow are in
+[the model schema](./model.md#the-client-options-table).
 
 #### `ReadmeIntro`
 
@@ -370,6 +387,26 @@ hooks, and its option rows. The shared README and REFERENCE feature
 sections read it, and a per-language component that lists features calls it
 so that it lists the same ones.
 
+### `optionDocs(model, omit?) → OptionDoc[]`
+
+The rows of the client options table, in name order, each as `{ name, type,
+typeCell, value, desc, credential }`: the type as `struct.validate` names it,
+and again escaped for a table cell, the default as a code span escaped for a
+cell (`''` where there is none), and the description escaped for a cell. It
+reads the `optdoc` fact the fact pass writes beside the kit, and leaves out a
+row that fact marks unlisted and every row under a name in `omit`.
+`ReadmeRefOptions` prints it; a package's own reference component calls it to
+list the same rows.
+
+### `configOptions(model) → object`
+
+The options a generated config holds, which every client starts from beneath
+the caller's own: `base` from the first server, `server` with each URL
+variable's default, `auth` where the client takes a credential, the
+project's `headers`, and an empty entry per active entity. `configDefinition`
+writes it as the config's `options`, and the client options table reads its
+defaults from it.
+
 ### `consumedTarget(model, target, sdkrel) → Consumed`
 
 The installed target that a consumer such as `go-cli` builds on, which the
@@ -531,10 +568,11 @@ and `SDKGEN_ROOT` is the root of the installed `@voxgig/sdkgen`.
 
 ## Exported types
 
-`SdkGenOptions`, `DepEntry`, and the model interfaces `SdkModel`,
-`ModelKit`, `ModelTarget`, `ModelFeature`, `ModelEntity`, `ModelDep`,
-`ModelHook`. The model interfaces document the fields sdkgen relies on
-and carry permissive index signatures for the dynamic aontu metadata.
+`SdkGenOptions`, `DepEntry`, `OptionDoc`, and the model interfaces
+`SdkModel`, `ModelKit`, `ModelTarget`, `ModelFeature`, `ModelEntity`,
+`ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
+relies on and carry permissive index signatures for the dynamic aontu
+metadata.
 See the [model schema](./model.md).
 
 ---

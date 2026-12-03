@@ -12,6 +12,7 @@ import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
+import { optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -65,7 +66,8 @@ function applyFacts(model: any): any {
   const servers = declaredServers(kit.info)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
 
-  const texts = docTexts(model)
+  const optdoc = optionDocRows(model)
+  const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
   const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]))
 
   const path = factRulesFile()
@@ -94,6 +96,7 @@ function applyFacts(model: any): any {
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
   kit.fact.package = projectPackages(model)
   kit.fact.option = optionRows(kit.optspec)
+  kit.fact.optdoc = optionDocFacts(optdoc, kit.fact.optdoc)
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
   kit.fact.field = mapOr(kit.fact.field)
@@ -352,10 +355,17 @@ function consumed(target: any, name: string, wraps: any): string {
 }
 
 
+// Written only when made: writing back a node read through a wrapping proxy nests it.
 function place(at: any, path: string[], forms: any): void {
-  let node = at.fact = isMap(at.fact) ? at.fact : {}
+  if (!isMap(at.fact)) {
+    at.fact = {}
+  }
+  let node = at.fact
   for (const key of path.slice(0, -1)) {
-    node = node[key] = isMap(node[key]) ? node[key] : {}
+    if (!isMap(node[key])) {
+      node[key] = {}
+    }
+    node = node[key]
   }
   node[path[path.length - 1]] = forms
 }

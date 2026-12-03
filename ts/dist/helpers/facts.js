@@ -15,6 +15,7 @@ const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
+const optiondoc_1 = require("./optiondoc");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -57,7 +58,8 @@ function applyFacts(model) {
     const server = ruleServer(kit.info);
     const servers = declaredServers(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
-    const texts = (0, doctext_1.docTexts)(model);
+    const optdoc = (0, optiondoc_1.optionDocRows)(model);
+    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
     const src = JSON.stringify({
@@ -82,6 +84,7 @@ function applyFacts(model) {
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
     kit.fact.package = projectPackages(model);
     kit.fact.option = optionRows(kit.optspec);
+    kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, kit.fact.optdoc);
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
     kit.fact.field = mapOr(kit.fact.field);
@@ -281,10 +284,17 @@ function consumed(target, name, wraps) {
     }
     return found[0] ?? '';
 }
+// Written only when made: writing back a node read through a wrapping proxy nests it.
 function place(at, path, forms) {
-    let node = at.fact = isMap(at.fact) ? at.fact : {};
+    if (!isMap(at.fact)) {
+        at.fact = {};
+    }
+    let node = at.fact;
     for (const key of path.slice(0, -1)) {
-        node = node[key] = isMap(node[key]) ? node[key] : {};
+        if (!isMap(node[key])) {
+            node[key] = {};
+        }
+        node = node[key];
     }
     node[path[path.length - 1]] = forms;
 }

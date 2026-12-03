@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.optionSpec = optionSpec;
+exports.assembledOptionSpec = assembledOptionSpec;
 exports.featureOptionSpec = featureOptionSpec;
 exports.entitySpecMap = entitySpecMap;
 const jostraca_1 = require("jostraca");
@@ -50,6 +51,9 @@ function featureOptionSpec(feat) {
 // target must not validate against — or document — a feature it has no
 // implementation for. Without a name every active feature is included.
 function optionSpec(model, targetname) {
+    return checkedSpec(targetname, assembledOptionSpec(model, targetname));
+}
+function assembledOptionSpec(model, targetname) {
     const base = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.optspec`, { required: false, only_active: false }) || {};
     const spec = JSON.parse(JSON.stringify(base));
     const feature = {
@@ -66,7 +70,7 @@ function optionSpec(model, targetname) {
         feature[f.name] = optional(featureOptionSpec(f));
     });
     spec.feature = feature;
-    return checkedSpec(targetname, spec);
+    return spec;
 }
 function entitySpecMap(model, targetname) {
     const feats = (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname);

@@ -19,7 +19,7 @@ import type {
 
 import { SdkGenError, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, credentialPlacement, isAuthSuppressed, isHttpBasicAuth,
   CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr,
-  configReprSetting, configDefinition, clean, rawStringLiteral } from './utility'
+  configReprSetting, configDefinition, configOptions, clean, rawStringLiteral } from './utility'
 
 import { Main } from './cmp/Main'
 import { featureApplies, targetFeatures, featureTags, unknownTags, TAGS } from './helpers/applicability'
@@ -56,6 +56,8 @@ import { ReadmeExplanation } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
 import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
+import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
@@ -1055,6 +1057,7 @@ export type {
   Manifest,
   ManifestRead,
   FeatureDoc,
+  OptionDoc,
 }
 
 export type {
@@ -1135,6 +1138,7 @@ export {
   ReadmeRef,
   ReadmeRefFeatures,
   ReadmeRefServers,
+  ReadmeRefOptions,
   FeatureHook,
   registerComponent,
   resolvedFor,
@@ -1172,6 +1176,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configOptions,
   clean,
   rawStringLiteral,
 
@@ -1343,6 +1348,7 @@ export {
   featureApplies,
   targetFeatures,
   featureDocs,
+  optionDocs,
   featureTags,
   unknownTags,
   TAGS,
