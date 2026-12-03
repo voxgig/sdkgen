@@ -98,7 +98,9 @@ it, naming the section left empty and the file to write:
 `ReadmeEntity_<lang>`, `ReadmeHowto_<lang>`, `ReadmeExplanation_<lang>`,
 `ReadmeRef_<lang>` (which writes `REFERENCE.md`), and for the top-level
 README: `ReadmeTopQuick_<lang>`, `ReadmeTopTest_<lang>`,
-`ReadmeTopHowto_<lang>`.
+`ReadmeTopHowto_<lang>`. A `ReadmeRef_<lang>` writes its client options
+table by calling the shared `ReadmeRefOptions`, and its feature notes by
+calling `ReadmeRefFeatures`, so neither is written per language.
 
 These replace or extend a shared default, so a target without them gets
 the default and no warning: `ReadmeModel_<lang>` and
