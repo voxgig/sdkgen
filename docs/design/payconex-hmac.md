@@ -57,6 +57,7 @@ configurable rather than assume: whether a query string is part of
   taken at the shared vendor tag. A second route in
   `ts/vendor/routes.json` can place the same upstream file beside the
   signer, so no target needs a new dependency or hand-written crypto.
+  Those modules carry SHA-256 only, so `sha512` is refused there (H5).
 
 ## 3. Proposal
 
@@ -152,6 +153,7 @@ Asked and answered on 2026-12-03.
 | H2 | Where the scheme is declared | **The project's apidef guide.** The guide declares the scheme and apidef records it in the model, in both apidef ports, as ADR-001 describes for a fact the specification leaves out. 3.2's block is therefore the shape apidef writes into the model, not a block a project writes into its sdkgen model. |
 | H3 | Choosing between Basic and HMAC | `auth.scheme`, defaulting to the model's choice, with a per-server default through #566's named servers (3.3). |
 | H4 | The time and nonce seam | Plain-data `system.now` and `system.nonce`, honoured in test mode only (3.4). |
+| H5 | `sha512` where the vendored crypto has only SHA-256 | In rust, c, cpp, swift, ocaml and lua, generation warns about a `sha512` scheme and the client refuses it at construction with a clear error. SHA-512 follows when sekreto adds it upstream and the vendor tag moves; no target writes the digest itself. |
 
 H2 moves part of the work into apidef: a guide entry for a security scheme
 the specification does not declare, the model field it writes, and the same

@@ -821,10 +821,10 @@ tm/java/utility/struct/Struct.java 058dd0582702
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu bdcbef6ea684
 model/sdk.aontu deb90c7d4659
-model/target/js.aontu 26d5273454f9
+model/target/js.aontu f302a6b2b156
 model/target/target-index.aontu 13dc9d60ce5c
 src/cmp/js/CodecIndex_js.ts a8038f32da98
-src/cmp/js/Config_js.ts ccdf4641336a
+src/cmp/js/Config_js.ts e417d5458d86
 src/cmp/js/EntityBase_js.ts 7ba0da47729e
 src/cmp/js/EntityOperation_js.ts 3ebacb552b98
 src/cmp/js/EntityTypes_js.ts c01a6959e9c8
@@ -833,7 +833,7 @@ src/cmp/js/Gitignore_js.ts 7e1f5ab06113
 src/cmp/js/MainEntity_js.ts f00696d7bf80
 src/cmp/js/Main_js.ts c612326be525
 src/cmp/js/Package_js.ts 73ad4edc64b8
-src/cmp/js/PrepareAuth_js.ts d06055ab9d7b
+src/cmp/js/PrepareAuth_js.ts da5e53aa2453
 src/cmp/js/ReadmeEntity_js.ts 14d3fc7d1aa0
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
 src/cmp/js/ReadmeHowto_js.ts f1bac96885a7
@@ -847,7 +847,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 9c5dbef24768
 src/cmp/js/ReadmeTopTest_js.ts 523343d49664
 src/cmp/js/Schema_js.ts a94653832d67
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts 0549d4572f23
+src/cmp/js/TestClean_js.ts e1e09fb1e03c
 src/cmp/js/TestDefinition_js.ts 9bd45df6b9d9
 src/cmp/js/TestDirect_js.ts c295c58e959f
 src/cmp/js/TestEntity_js.ts 682d566196e0
@@ -866,7 +866,7 @@ src/cmp/js/fragment/EntityLoadOp.fragment.js 8c075e4eab35
 src/cmp/js/fragment/EntityPatchOp.fragment.js 90faecde13ad
 src/cmp/js/fragment/EntityRemoveOp.fragment.js 0a17ff716feb
 src/cmp/js/fragment/EntityUpdateOp.fragment.js c23b9e1db61c
-src/cmp/js/fragment/Main.fragment.js 3065d66802fc
+src/cmp/js/fragment/Main.fragment.js 92f3bf14917f
 src/cmp/js/fragment/MainStation.fragment.js c19757d85e46
 src/cmp/js/fragment/SdkError.fragment.js 22b5a9cd3050
 src/cmp/js/utility_js.ts ddc2dcd4344a
@@ -895,7 +895,7 @@ tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
 tm/js/src/utility/MakeFetchDefUtility.js 1a8ea2f2fd01
-tm/js/src/utility/MakeOptionsUtility.js b4eeaf543045
+tm/js/src/utility/MakeOptionsUtility.js 7793a1556a24
 tm/js/src/utility/MakePointUtility.js d7d3f159362c
 tm/js/src/utility/MakeRequestUtility.js c4a36be5ea0d
 tm/js/src/utility/MakeResponseUtility.js e6fe699ed109
@@ -928,7 +928,7 @@ tm/js/test/codec.test.js 5d17757f7bf7
 tm/js/test/definition-runner.js 86ca8914eebb
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js 6e7b83a0f474
-tm/js/test/feature/Corpus.test.js f7b43782d3c3
+tm/js/test/feature/Corpus.test.js 28eaa785c28d
 tm/js/test/feature/harness.js 3f94cc222874
 tm/js/test/live-contract.js 348bc8916e69
 tm/js/test/live-entity.js 65f42e90b65d
@@ -2137,9 +2137,9 @@ model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu bdcbef6ea684
 model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu a647be8acc33
-model/target/ts.aontu a491657e932b
+model/target/ts.aontu 6558fa633baf
 src/cmp/ts/CodecIndex_ts.ts 636428b35964
-src/cmp/ts/Config_ts.ts e25aedc2eb87
+src/cmp/ts/Config_ts.ts 7f0655f5974c
 src/cmp/ts/EntityBase_ts.ts 2f55fa7ec160
 src/cmp/ts/EntityOperation_ts.ts 8e35c5f506d0
 src/cmp/ts/EntityTypes_ts.ts a67c2b9aa22e
@@ -2148,7 +2148,7 @@ src/cmp/ts/Gitignore_ts.ts e445d077a3ac
 src/cmp/ts/MainEntity_ts.ts 98bad12cdf9e
 src/cmp/ts/Main_ts.ts 69bb60e6542f
 src/cmp/ts/Package_ts.ts 02b0be2013fd
-src/cmp/ts/PrepareAuth_ts.ts e1215917a43c
+src/cmp/ts/PrepareAuth_ts.ts e410cedc0d57
 src/cmp/ts/ReadmeEntity_ts.ts 26f51e10539e
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
 src/cmp/ts/ReadmeExamplesTest_ts.ts 98f2fa5c3cd2
@@ -2164,7 +2164,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 8a9f310beda7
 src/cmp/ts/ReadmeTopTest_ts.ts dd560e176240
 src/cmp/ts/Schema_ts.ts 0797698d1129
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts ce317bc20660
+src/cmp/ts/TestClean_ts.ts cafa83168d3a
 src/cmp/ts/TestDefinition_ts.ts f75c97be6281
 src/cmp/ts/TestDirect_ts.ts e1f2a9cde1e3
 src/cmp/ts/TestEntity_ts.ts a69c61908495
@@ -2183,7 +2183,7 @@ src/cmp/ts/fragment/EntityLoadOp.fragment.ts 9c50b3351959
 src/cmp/ts/fragment/EntityPatchOp.fragment.ts acff18d7348b
 src/cmp/ts/fragment/EntityRemoveOp.fragment.ts 94240ccb1d62
 src/cmp/ts/fragment/EntityUpdateOp.fragment.ts 0986c1cd1303
-src/cmp/ts/fragment/Main.fragment.ts aa49bef9758d
+src/cmp/ts/fragment/Main.fragment.ts 9e8977de263c
 src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
@@ -2213,7 +2213,7 @@ tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts 3db0a1c9a799
-tm/ts/src/utility/MakeOptionsUtility.ts 7f9264efd9fe
+tm/ts/src/utility/MakeOptionsUtility.ts b7d183c34088
 tm/ts/src/utility/MakePointUtility.ts 2116613a6a9f
 tm/ts/src/utility/MakeRequestUtility.ts 2f7d85dcb115
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
@@ -2246,7 +2246,7 @@ tm/ts/test/codec.test.ts 328ca4c6505f
 tm/ts/test/definition-runner.ts 9a45747c62fe
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts fa2f5d6f48d7
-tm/ts/test/feature/Corpus.test.ts defcc5778c4c
+tm/ts/test/feature/Corpus.test.ts feb2080dfe91
 tm/ts/test/feature/harness.ts e4d07c0699a7
 tm/ts/test/live-contract.ts 54ee4d2e6fe6
 tm/ts/test/live-entity.ts 8746be16e63b
@@ -2434,6 +2434,8 @@ tm/zig/utility/voxgigstruct/struct.zig ed9660d564ee
 ## feature cost
 
 ## feature debug
+
+## feature hmac
 
 ## feature idempotency
 

@@ -99,6 +99,7 @@ const TAGS = [
   'sekreto',
 
   'schema',
+  'sign',
 ]
 
 

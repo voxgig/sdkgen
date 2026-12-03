@@ -92,7 +92,10 @@ main: kit: derive: auth: {
   prefix: match(maybe($.main.kit.info.security.prefix), false, "Bearer", maybe($.main.kit.info.security.prefix))
   static: match(maybe($.main.kit.info.security.type), "",
     match(maybe($.main.kit.config.auth.active), true, true, false),
-    match(lower(maybe($.main.kit.info.security.type)), "http", true, "basic", true, "apikey", true, false))
+    match(lower(maybe($.main.kit.info.security.type)), "http", true, "basic", true, "apikey", true,
+      "hmac", true, false))
+  hmac: match(maybe($.main.kit.info.security.type), "", false,
+    match(lower(maybe($.main.kit.info.security.type)), "hmac", true, false))
 }
 
 main: kit: fact: auth: {
@@ -107,14 +110,67 @@ main: kit: fact: auth: {
     maybe($.main.kit.config.auth.name))
   prefix: match(maybe($.main.kit.config.auth.prefix), false, maybe($.main.kit.derive.auth.prefix),
     maybe($.main.kit.config.auth.prefix))
-  secret: match(maybe($.main.kit.fact.auth.basic), true,
-    match(maybe($.main.kit.fact.auth.in), "header",
-      match(maybe($.main.kit.fact.auth.suppressed), false, true, false), false), false)
+  secret: match(maybe($.main.kit.fact.auth.suppressed), true, false,
+    match(maybe($.main.kit.derive.auth.hmac), true, true,
+      match(maybe($.main.kit.fact.auth.basic), true,
+        match(maybe($.main.kit.fact.auth.in), "header", true, false), false)))
   # The options construction is refused without; the API sets a cookie itself.
   credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
     match(maybe($.main.kit.fact.auth.in), "cookie", [],
       match(maybe($.main.kit.derive.auth.static), false, [],
         match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))))
+}
+
+# Every scheme the client can be told to use, the primary first, as the pass
+# lists them. A signing scheme's templates are split at their braces: literal
+# parts at even places, token names at odd.
+schemes: &: {
+  type: *'' | top
+  in: *'' | top
+  name: *'' | top
+  prefix: *false | top
+  primary: *false | boolean
+  hmac: {
+    digest: *'sha256' | string
+    key: *'utf8' | string
+    output: *'hex' | string
+    body: { digest: *'sha256' | string, output: *'hex' | string }
+    nonce: { bytes: *32 | number, output: *'hex' | string }
+    time: *'unix' | string
+    path: *'path' | string
+  }
+  fact: {
+    kind: match(lower(maybe(..type)), "hmac", "hmac",
+      match(maybe(..primary), true, match(maybe($.main.kit.fact.auth.basic), true, "basic", "key"),
+        match(lower(maybe(..type)), "basic", "basic", "http",
+          match(maybe(..prefix), false, "key", match(lower(maybe(..prefix)), "basic", "basic", "key")),
+          "key")))
+    in: match(maybe(..primary), true, maybe($.main.kit.fact.auth.in),
+      match(maybe(..in), "", "header", lower(maybe(..in))))
+    name: match(maybe(..primary), true, maybe($.main.kit.fact.auth.name),
+      match(maybe(..name), "", "Authorization", maybe(..name)))
+    prefix: match(maybe(..primary), true, maybe($.main.kit.fact.auth.prefix),
+      match(maybe(..prefix), false, "Bearer", maybe(..prefix)))
+    static: match(lower(maybe(..type)), "http", true, "basic", true, "apikey", true, "hmac", true, false)
+    credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
+      match(maybe(.kind), "hmac", ["apikey", "secret"],
+        match(maybe(..primary), true, maybe($.main.kit.fact.auth.credential),
+          match(maybe(.in), "cookie", [], match(maybe(.static), false, [],
+            match(maybe(.kind), "basic", match(maybe(.in), "header", ["apikey", "secret"], ["apikey"]),
+              ["apikey"]))))))
+    hmac: match(maybe(.kind), "hmac", {
+      header: lower(maybe(...hmac.header))
+      value: split(maybe(...hmac.value), re("[{}]"))
+      sign: split(maybe(...hmac.sign), re("[{}]"))
+      digest: maybe(...hmac.digest)
+      decode: maybe(...hmac.key)
+      output: maybe(...hmac.output)
+      body: maybe(...hmac.body)
+      nonce: maybe(...hmac.nonce)
+      time: maybe(...hmac.time)
+      path: maybe(...hmac.path)
+    }, {})
+  }
 }
 
 # A credential and its placement are listed only where the client takes it.

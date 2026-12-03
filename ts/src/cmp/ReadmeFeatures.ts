@@ -97,6 +97,13 @@ activated earlier.
 
 `)
     }
+
+    if (f.signs) {
+      Content(`\`${f.name}\` signs each attempt next to the base transport, inside every
+wrapping feature, wherever you activate it.
+
+`)
+    }
   }
 })
 

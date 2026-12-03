@@ -89,6 +89,7 @@ An empty row means the feature works at the transport seam instead.
 | `log` | every lifecycle, entity-state and pipeline hook |
 | `test` | every lifecycle and pipeline hook (plus the base transport) |
 | `retry`, `timeout`, `ratelimit`, `cache`, `proxy`, `netsim` | none — transport seam |
+| `hmac` | none — transport seam, innermost (`sign`) |
 
 `cost` is the one bundled feature that uses both seams: it wraps the
 transport to price every HTTP attempt, and hooks the pipeline to enforce a
@@ -117,12 +118,15 @@ and still fire exactly one `PreDone`.
 | `'none'` | Uses pipeline hooks only. The default. |
 | `'wrap'` | Wraps the current transport. May also dispatch hooks (`cost` does). |
 | `'base'` | *Replaces* the transport (the `test` feature's mock). |
+| `'sign'` | Wraps the base transport, inside every `'wrap'` feature, whatever its position (the `hmac` signer). |
 
 Because each wrapper wraps whatever is already installed, **init order is
 nesting order**: the feature initialised last is outermost. Order is
 deterministic (`test` first, then names sorted) and can be set explicitly
 by passing `feature` as an array. See
-[Ordering](./features.md#ordering-and-why-it-matters).
+[Ordering](./features.md#ordering-and-why-it-matters). A `'sign'` feature
+is the exception: the constructor initialises it after the last `'base'`
+feature and before every `'wrap'` feature, wherever the order puts it.
 
 ## Enabling a hook
 

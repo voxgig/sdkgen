@@ -11,6 +11,7 @@
 @"./ratelimit.aontu"
 @"./cache.aontu"
 @"./cost.aontu"
+@"./hmac.aontu"
 @"./idempotency.aontu"
 @"./paging.aontu"
 @"./streaming.aontu"
