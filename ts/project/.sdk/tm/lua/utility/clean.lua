@@ -15,7 +15,7 @@ local BINARY = "binary$"
 
 -- The schema's own default, for a context that reaches clean before any
 -- options exist (the raw template tree has no generated schema to read).
-local DEFAULT_KEYS = "key,secret,token,password,passwd,authorization,cookie,credential,signature"
+local DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature"
 
 local B64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

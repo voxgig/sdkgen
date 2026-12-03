@@ -118,6 +118,7 @@ const CLIENT_SECRET = "client.secret";
 const Exchange = struct {
     client: bool,
     path: []const u8,
+    url: []const u8,
     method: []const u8,
     request: []const u8,
     response: []const u8,
@@ -282,7 +283,8 @@ pub const SecretsFeature = struct {
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
         // and the raw paths run none - and the exchange additionally needs
-        // to SEE responses, since expiry is only ever discovered from one.
+        // to SEE responses, since a spent token is only ever discovered from
+        // one.
         // Installed before the chain is built so that nothing below can
         // leave an active feature with an unguarded transport.
         const util = ctx.util();
@@ -304,6 +306,7 @@ pub const SecretsFeature = struct {
             st.exchange = .{
                 .client = std.mem.eql(u8, sup.fopt_str(xopts, "grant", "refresh_token"), GRANT_CLIENT),
                 .path = sup.fopt_str(xopts, "path", "auth/token"),
+                .url = sup.fopt_str(xopts, "url", ""),
                 .method = sup.fopt_str(xopts, "method", "POST"),
                 .request = sup.fopt_str(xopts, "request", "refresh_token"),
                 .response = sup.fopt_str(xopts, "response", "access_token"),
@@ -880,11 +883,11 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     const options: Value = if (ctx.client) |client| client.options_map() else st.liveopts;
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     const base = std.mem.trimEnd(u8, h.get_str(options, "base") orelse "", "/");
     const path = std.mem.trimStart(u8, x.path, "/");
-    const url = std.fmt.allocPrint(h.A(), "{s}/{s}", .{ base, path }) catch x.path;
+    const url = if (0 < x.url.len) x.url else std.fmt.allocPrint(h.A(), "{s}/{s}", .{ base, path }) catch x.path;
 
     // The body is SERIALISED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
@@ -933,7 +936,7 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     ctx.util().clean_add(ctx, token);
 
-    if (x.client) st.renewat = expiry(h.getp(payload, "expires_in"));
+    st.renewat = expiry(h.getp(payload, "expires_in"));
 
     st.cred = token;
     return token;

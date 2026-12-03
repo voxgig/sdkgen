@@ -1494,24 +1494,40 @@ in order, and moving a credential out of code becomes a configuration change.
 **Exchange.** Some APIs will not take a long-lived credential at all: what
 the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
 from a token endpoint, and the access token expires. With
-`exchange.active`, the resolved secret is POSTed to `exchange.path` (relative
-to `base` — so a templated server URL's account or tenant segment is already
-in it), the feature holds the access token that comes back and every request
-carries it, and a response in `exchange.statuses` buys another and retries
-the request once.
+`exchange.active`, the resolved secret is POSTed to the token endpoint, the
+feature holds the access token that comes back and every request carries it,
+and a response in `exchange.statuses` buys another and retries the request
+once.
+
+The token endpoint is `exchange.path`, relative to `base`, so a templated
+server URL's account or tenant segment is already in it. A token server on
+another host is named by `exchange.url` instead, an absolute `http` or
+`https` URL: when it is set it is the endpoint, and `exchange.path` is not
+read. Any other `url` is refused when the client is constructed, with an
+error that names `feature.secrets` and quotes the `url`, so no token
+request goes to a relative address.
+
+When the token response states `expires_in`, the feature renews the token
+a minute before it expires, and no sooner than a second after the purchase:
+the first request at or past that point buys the next token before it is
+sent, so the API is not asked to refuse one first. A response in
+`exchange.statuses` still buys another, and a renewal that fails leaves the
+token in place for the API to judge. Without `expires_in` a token is
+replaced only on a refusal. Both grants renew this way.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
 that names. The refresh token is the longest-lived credential the SDK
-holds, so it goes to the token endpoint under `base` and nowhere else. A
+holds, so it goes to the token endpoint and nowhere else. A
 `system.fetch` the caller supplies is handed `redirect: 'manual'` in the
 fetch definition.
 
 A token endpoint that answers with a redirect to its own origin needs
 `exchange.redirect: 'same-origin'`. A `307` or `308` whose `Location`
-resolves to the exchange's own origin is then asked again there, with the
-same request, for five hops at most. Nothing else is followed: a redirect
+resolves to the exchange's own origin, which is the origin of `exchange.url`
+when that is set and of `base` otherwise, is then asked again there, with
+the same request, for five hops at most. Nothing else is followed: a redirect
 to another origin stays a failed exchange, and so does a `301`, `302` or
 `303`, which would turn the request into a `GET` without the token. In a
 browser the option has no effect, since a script cannot read where a
@@ -1551,19 +1567,26 @@ authentication: each half form-encoded, the two joined by a colon, and the
 result base64-encoded, as section 2.3.1 says. Its body is form-encoded:
 `grant_type=client_credentials`, and `scope` when `exchange.scope` is set.
 The access token comes back in `exchange.response`, as for the refresh
-grant, and `name` is not asked for.
+grant, and `name` is not asked for. The renewal on `expires_in`, the
+redirect rule, the GET-only guard, the `test` feature's block and test mode
+apply to this grant as they do to the refresh grant. The client id, the
+client secret and the Basic value join the clean registry, so none of them
+reaches `options()`, an error, or a log line.
 
-When the token response states `expires_in`, the feature renews the token
-a minute before it expires, and no sooner than a second after the purchase:
-the first request at or past that point buys the next token before it is
-sent, so the API is not asked to refuse one first. A response in
-`exchange.statuses` still buys another,
-and a renewal that fails leaves the token in place for the API to judge.
-Without `expires_in` a token is replaced only on a refusal. The redirect
-rule, the GET-only guard, the `test` feature's block and test mode apply to
-this grant as they do to the refresh grant. The client id, the client
-secret and the Basic value join the clean registry, so none of them reaches
-`options()`, an error, or a log line.
+**From the definition.** An API definition whose `oauth2` security scheme
+declares a client-credentials flow sets the exchange up in the generated
+config: `grant: 'client_credentials'`, the flow's scopes in `scope`, and its
+token URL in `path` when that URL lies under the server URL and in `url`
+when it does not. A definition that declares no flow, but whose token
+operation apidef recognises by its shape, sets `path`, `method` and
+`response` the same way, with `request` when apidef recognises the
+credential field. Either way the exchange stays off: the project switches
+it on with `exchange.active: true` under
+`main: kit: feature: secrets: config: options:` in its own model, so a
+regeneration never starts an exchange the project did not choose. A caller
+then supplies the client id and secret alone. An `exchange` passed in code
+replaces the configured one whole, so a caller who passes one names every
+field it needs, the endpoint among them.
 
 **Auth off.** The feature places a credential only where `prepareAuth`
 places one: the generated config declares auth, and the caller has not
@@ -1581,7 +1604,8 @@ a token bought on a refusal.
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
 synchronously inside `makeSpec`, so `PreSpec` is the one place a lookup can
-happen and still land in time. Expiry, by contrast, is only ever discovered
+happen and still land in time, and the one place a token past its
+`expires_in` is renewed. A refusal, by contrast, is only ever discovered
 from a RESPONSE, which is why the exchange needs the transport seam as well.
 
 **Applicability:** `needs: { sekreto: true }` — the feature is a thin layer
@@ -1658,7 +1682,8 @@ rather than hidden.
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
 | `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |
-| `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. |
+| `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. Not read when `exchange.url` is set. |
+| `exchange.url` | `''` | Token endpoint on another host, an absolute `http` or `https` URL, used in place of `exchange.path`. Construction refuses any other value. |
 | `exchange.method` | `'POST'` | |
 | `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |

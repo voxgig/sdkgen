@@ -268,13 +268,16 @@ sub cases {
               my $text = "caf\xc3\xa9 $label";
               my $net = serve({ type => $rs->{media}, body => $text });
               my $ent = client_for($net)->$accessor();
-              my $got = $ent->load({ %{ params($point) }, %{ select_of($point) } });
+              my $explain = {};
+              my $got = $ent->load({ %{ params($point) }, %{ select_of($point) } },
+                { explain => $explain });
               $net->{arrived}->();
               same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent),
                 "$label: load answers the entity");
               my $want = $text;
               utf8::decode($want);
               same($ent->data_get->{'$body'}, $want, "$label: the text");
+              same($explain->{result}{text}, $want, "$label: the result's text");
             }
           } };
         }

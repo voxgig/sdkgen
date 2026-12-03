@@ -840,6 +840,63 @@
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1, the secret kept" "PASS01")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry, the secret kept" "PASS01"))))
 
+      ;; The refresh grant renews a token past its expires_in before it is
+      ;; sent, as the client grant does, and keeps one still in its life.
+      (chk "secrets-exchange-a-token-past-its-expires-in-is-renewed-before-it-is-sent"
+           (fn []
+             (let [stub (grant-fetch :expires 3600)
+                   sdk (live-sdk stub :secrets (xsecrets))]
+               (client/direct sdk (vs/jm "path" "/one"))
+               (client/direct sdk (vs/jm "path" "/two"))
+               (t/is-eq (count (token-calls stub)) 1 "a token still in its life was rebought"))
+             (let [stub (grant-fetch :expires 1)
+                   sdk (live-sdk stub :secrets (xsecrets))
+                   _ (client/direct sdk (vs/jm "path" "/one"))
+                   before (count (token-calls stub))
+                   _ (Thread/sleep 1100)
+                   _ (client/direct sdk (vs/jm "path" "/two"))
+                   renewed (- (count (token-calls stub)) before)]
+               (t/is-true (< 0 renewed) "an expired token went out instead of a new one")
+               (doseq [c (token-calls stub)]
+                 (t/is-eq (vs/getprop (core/json-parse (str (:body c))) "refresh_token")
+                          "REFRESH01" "the renewal is bought with the refresh token"))
+               (t/is-eq (count (api-calls stub)) 2 "the renewal waited for a refusal")
+               (credential-is (:auth (second (api-calls stub)))
+                              (str "ACCESS0" (count (token-calls stub))) "the renewed token")
+               (println (str "secrets: refresh grant renewed " renewed " token(s) on expiry")))))
+
+      ;; exchange.url is the token endpoint and path is not read, and a client
+      ;; cannot be built with a url that is not absolute http(s).
+      (chk "secrets-exchange-url-is-the-token-endpoint-and-one-not-absolute-http-is-refused"
+           (fn []
+             (let [url "https://auth.example.com/auth/token"
+                   stub (grant-fetch)
+                   sdk (live-sdk stub :secrets (doto (xsecrets)
+                                                 (vs/setprop "exchange"
+                                                             (doto (xopts)
+                                                               (vs/setprop "url" url)
+                                                               (vs/setprop "path" "not/here")))))
+                   _ (client/direct sdk (vs/jm "path" "/thing"))
+                   bad ["auth/token" "/auth/token" "ftp://auth.example.com/token" "https://"
+                        "auth.example.com/token" "http://?x"]]
+               (t/is-eq (mapv #(str (:url %)) (token-calls stub)) [url]
+                        (str "the purchase did not go to exchange.url: " (wire stub)))
+               (t/is-eq (count (api-calls stub)) 1 (str "one API call: " (wire stub)))
+               (t/is-true (str/starts-with? (str (:url (first (api-calls stub)))) (str BASE "/"))
+                          (str "the API left the base: " (wire stub)))
+               (credential-is (:auth (first (api-calls stub))) "ACCESS01" "the token bought there")
+               (doseq [b bad]
+                 (let [message (try (live-sdk (grant-fetch) :secrets
+                                              (doto (xsecrets)
+                                                (vs/setprop "exchange" (doto (xopts) (vs/setprop "url" b)))))
+                                    ""
+                                    (catch Exception e (str (.getMessage e))))]
+                   (t/is-true (and (str/includes? message "feature.secrets")
+                                   (str/includes? message (str "url:" b)))
+                              (str "exchange.url " b " was not refused at construction: " message))))
+               (println (str "secrets: exchange.url bought " (count (token-calls stub))
+                             " token(s) at its endpoint, and construction refused " (count bad) " url(s)")))))
+
       (chk "secrets-exchange-with-auth-nil-never-buys-or-retries"
            (fn []
              (let [stub (counting-fetch

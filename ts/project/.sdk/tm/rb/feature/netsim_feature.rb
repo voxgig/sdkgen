@@ -142,7 +142,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
       "status" => status,
       "statusText" => "OK",
       "json" => -> { data },
-      "body" => "not-used",
+      "body" => ["not-used"],
       "headers" => {},
     }
     if extra.is_a?(Hash)

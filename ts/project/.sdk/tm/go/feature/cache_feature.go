@@ -39,6 +39,7 @@ type cacheSnapshot struct {
 	statusText string
 	data       any
 	headers    map[string]any
+	text       *string
 }
 
 func NewCacheFeature() *CacheFeature {
@@ -269,6 +270,9 @@ func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
 	if jf, ok := rm["json"].(func() any); ok {
 		snap.data = jf()
 	}
+	if text, ok := rm["body"].(string); ok {
+		snap.text = &text
+	}
 	if headers, ok := rm["headers"].(map[string]any); ok {
 		for k, v := range headers {
 			snap.headers[strings.ToLower(k)] = v
@@ -279,17 +283,22 @@ func (f *CacheFeature) snapshot(res any) *cacheSnapshot {
 }
 
 // replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer.
+// re-readable for every consumer. Its body is the text the transport read, or
+// bytes when it read none, so a replay offers no text the original did not.
 func (f *CacheFeature) replay(snap *cacheSnapshot) map[string]any {
 	data := snap.data
 	headers := map[string]any{}
 	for k, v := range snap.headers {
 		headers[k] = v
 	}
+	var body any = []byte("not-used")
+	if snap.text != nil {
+		body = *snap.text
+	}
 	return map[string]any{
 		"status":     snap.status,
 		"statusText": snap.statusText,
-		"body":       "not-used",
+		"body":       body,
 		"json":       (func() any)(func() any { return data }),
 		"headers":    headers,
 	}

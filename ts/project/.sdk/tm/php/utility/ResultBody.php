@@ -20,7 +20,7 @@ class ProjectNameResultBody
             $raw($ctx);
             return $result;
         }
-        if ($result && $response && $response->json_func && $response->body) {
+        if ($result && $response && $response->json_func && null !== $response->body) {
             $result->body = ($response->json_func)();
         }
         if ($result && $response && is_string($response->body)) {

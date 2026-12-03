@@ -6,7 +6,7 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { unreadableBody } from './utility/ResultBodyUtility'
+import { noBody, unreadableBody } from './utility/ResultBodyUtility'
 import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { allowed } from './utility/PrepareMethodUtility'
@@ -248,15 +248,12 @@ class ProjectNameSDK {
       // zero content-length must skip JSON parsing — fetched.json() would
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
-      const contentLength = headers && 'function' === typeof headers.get
-        ? headers.get('content-length')
-        : (headers || {})['content-length']
-      const noBody = 204 === status || 304 === status || '0' === String(contentLength)
+      const empty = noBody(status, headers)
 
       let json: any = undefined
-      let text: any = noBody ? '' : undefined
+      let text: any = empty ? '' : undefined
       let err: any = undefined
-      if (!noBody) {
+      if (!empty) {
         try {
           const raw: any = fetched
           if ('function' === typeof raw.text) {
