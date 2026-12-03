@@ -2,7 +2,9 @@
 
 Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
 ruled and revised 2026-12-03). Nothing here is implemented. Checked against
-sdkgen `main` at f9b9a422 (4.57.0) and apidef `main` at c9ff187 (8.36.0).
+sdkgen `main` at 7e9f6ac7 (4.58.0) and apidef `main` at 95a865c (8.37.1),
+and read beside sdkgen pull request #579, open at 0ddd61b3, which is the
+PayConex review's second release and changes the options (section 3.7).
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
@@ -61,8 +63,11 @@ in ts, and the plan removes them. The change is a gain in speed, not a
 cost.
 
 The first package (P1) is the generator's core alone and changes no
-generated source. By ruling R13 it lands before the PayConex review's
-second release, which is then written on records.
+generated source. Ruling R13 put it ahead of the PayConex review's second
+release, so that the options work would be written once. That release was
+built while the questions were open and is in review as #579, on today's
+declarations. Section 11 says what P1 takes over from it, and section 14
+puts the order back to the maintainer.
 
 ## 2. The request, as requirements
 
@@ -208,10 +213,13 @@ variables into `base`, and resolve the feature order.
 apidef publishes one primary scheme in `main.kit.info.security`, as
 `{scheme, type, in, name, prefix}`; the other requirement sets the
 operations accept under `alternatives`, each a list of schemes sent
-together; and a token-exchange endpoint under `exchange` where it finds one
-(`ts/src/transform/top.ts:372` in apidef). A project overrides the primary
-in `main.kit.config.auth`, and `ts/model/fact.aontu:95` computes the auth
-facts.
+together; and under `exchange`, how a client buys an access token
+(`resolveSecurity` and `declaredExchange` in apidef's
+`ts/src/transform/top.ts`). Since apidef 8.37.0 a project's guide can
+declare a scheme the definition omits, an `hmac` scheme among them, and can
+name each server and the scheme it uses by default. A project overrides the
+primary in `main.kit.config.auth`, and `ts/model/fact.aontu:95` computes
+the auth facts.
 
 - **F9.** The client has two credential options whatever the scheme.
   `apikey` is the API key, the bearer token or the Basic user name, and
@@ -220,15 +228,16 @@ facts.
   model and sent by no target. An SDK of an API that takes a client id and
   a client token in two headers can only be given them through `headers`.
 - **F11.** An OAuth2 scheme is treated as a bearer token the caller
-  already holds. Its flows, token URL and scopes do not reach the model.
-  The `secrets` feature's exchange has two grants since 4.57.0: a refresh
-  token posted as one named JSON field, and the client-credentials grant,
-  with the client id and secret sent as HTTP Basic over a form body. The
-  grant is chosen by hand, and the endpoint comes from apidef's search for
-  a token operation or from the project. The client id and secret are
-  options of the feature (`exchange.clientid`, `exchange.clientsecret`) or
-  names in its provider chain (`client.id`, `client.secret`), and no
-  scheme of the model is tied to them.
+  already holds. Since apidef 8.37.0 a client-credentials flow that the
+  primary scheme declares reaches the model as the `exchange`: its grant,
+  its token endpoint and its scopes. The other flows do not. The `secrets`
+  feature's exchange has two grants since 4.57.0: a refresh token posted
+  as one named JSON field, and the client-credentials grant, with the
+  client id and secret sent as HTTP Basic over a form body. The feature
+  takes the model's exchange as its defaults, and the project switches it
+  on. The client id and secret are options of the feature
+  (`exchange.clientid`, `exchange.clientsecret`) or names in its provider
+  chain (`client.id`, `client.secret`), under names no scheme decides.
 - **F12.** An operation's own security requirement feeds the choice of
   the primary scheme and the list of alternatives. Which operation asked
   for which is not kept: the client sends one credential to every
@@ -272,6 +281,38 @@ a property read, so it cannot sit on the request path. It is cheap enough
 to run once per option when the client is built: the whole table costs a
 twelfth of what one request's copies cost today.
 
+### 3.7 In review beside this plan
+
+The PayConex review's second release was built while this plan's questions
+were open. It is sdkgen pull request #579, open at 0ddd61b3 on 2026-12-03
+and not merged, and it works on today's declarations.
+
+- **F24.** `main.kit.optdoc` is a new block of the base model: a
+  description and a `credential` flag for each client option, keyed by
+  dotted path. Each target's REFERENCE gains a client options table
+  derived from the assembled spec, the config's defaults and that block
+  (`ts/src/helpers/optiondoc.ts`). That answers F3 for the client options.
+  `DOCUMENTED` stays beside it and gains a row.
+- **F25.** Two options change in `main.kit.optspec`. `params` is new: a
+  map of strings or numbers. `server` takes a string as well as its map of
+  variables, and the string names a declared server
+  (`main.kit.fact.servers`).
+- **F26.** The constructor refuses a client that lacks the static
+  credential its API's scheme needs. One fact says which,
+  `main.kit.fact.auth.credential`: `apikey`, or `apikey` and `secret`.
+  `auth: null`, test mode in either spelling and an active `secrets`
+  feature are exempt.
+- **F27.** The `debug` feature gains a `trace` option, which makes 109
+  feature options.
+- **F28.** The pull request also carries the design note for HMAC signing,
+  `docs/design/payconex-hmac.md`, with four rulings of 2026-12-03 for that
+  plan's fourth release. Signing is a feature, `hmac`. The scheme is
+  declared in the project's apidef guide. A client option `auth.scheme`
+  chooses between the schemes an API declares, with a default for each
+  named server. Two plain-data options, `system.now` and `system.nonce`,
+  fix the time and the nonce in test mode. Its credentials are today's
+  pair: `apikey` is the key's id and `secret` the signing secret.
+
 ## 4. What is accidental
 
 Beyond F3, F4, F9 to F13:
@@ -292,7 +333,7 @@ Beyond F3, F4, F9 to F13:
   zig or ocaml, whose options are a closed value union with one fixed
   shape of function.
 - **F22.** `server` is a map of URL variables, and PayConex D12 adds a
-  string form naming a server.
+  string form naming a server, built in #579 (F25).
 - **F23.** Missing, against section 5: a timeout and a retry count that
   need no feature name, default parameters, a named server, a second
   credential, an environment fallback, an option one call can override,
@@ -389,7 +430,9 @@ main: kit: option: {
   project that still writes keys under `main.kit.optspec` has each adopted
   as a record whose id is its path, with a warning at generation that
   names the record to write. The adoption lasts one minor release and then
-  refuses with the fix.
+  refuses with the fix. `main.kit.optdoc`, where #579 has merged it (F24),
+  is folded into the records the same way: its `desc` is the record's, and
+  its `credential` flag is `secret`.
 - **D3.** A feature's options stay in its own model, in `config.options`
   and `config.optspec`, beside its source, so a packaged feature travels
   whole. The fact pass derives a record from each, whose id is
@@ -563,12 +606,15 @@ target keeps literal keys.
 | `basic` | `user`, `pass` | `username`, `password` | `Authorization: Basic` over the pair |
 | `client` | `id`, `secret`, optional `scope` | `client.id`, `client.secret`, `client.scope` | exchanged at the token endpoint for a bearer token |
 | `refresh` | `token` | `refresh` | exchanged at the token endpoint for a bearer token |
-| `hmac` | settled by PayConex WP4's design note | | a signature over the final request |
+| `hmac` | `id`, `secret` | `key.id`, `key.secret` | a signature over each attempt, made by the `hmac` feature (F28) |
 | `mtls` | `cert`, `key` | `tls.cert`, `tls.key` | a client certificate on the transport; not in the first release (R8) |
 
 - **D24.** A slot is bound to an option record by id. A credential is then
   an ordinary option: typed, renamed, documented and redacted like any
-  other, and RQ2 is met by the same mechanism as RQ4.
+  other, and RQ2 is met by the same mechanism as RQ4. Two schemes can
+  share a record. PayConex sends one key pair as Basic to its
+  certification server and signs with the same pair in production, so its
+  project binds both schemes to one pair.
 - **D25.** A scheme takes the role options of its kind. Where an API
   declares more than one scheme of a kind, each takes its own name
   instead, reduced to a word as PayConex D13 names servers, and
@@ -586,38 +632,47 @@ target keeps literal keys.
   scheme, and `password` at `secret`.
 - **D27.** The requirement is a list of sets, as OpenAPI writes it: any
   one set satisfies it, and the schemes of a set are sent together. The
-  client uses the first set whose every slot has a value. That covers
-  several keys sent together and alternatives, the first two shapes of
-  R8.
-- **D28.** PayConex D7 and D8 generalise: the constructor refuses a client
-  when the API declares security and no set can be satisfied, with the
-  exemptions D8 lists. The error names the options of the first set by
-  path. PayConex #565 is implemented once, on this rule.
+  client uses the set that `auth.scheme` names when the caller gives one,
+  else the default scheme of a server chosen by name, else the first set
+  whose every slot has a value. The first two are ruling H3 of the HMAC
+  note (F28), and the third is what several keys sent together and
+  alternatives need, the first two shapes of R8.
+- **D28.** The refusal that #579 builds (F26) generalises: the constructor
+  refuses a client when the API declares security and no set can be
+  satisfied, with the same exemptions. The error names the options of the
+  first set by path. `main.kit.fact.auth.credential` is then computed from
+  the records, so PayConex #565 keeps one rule.
 - **D29.** `auth.active`, default `true`, replaces `auth: null`.
   `auth.basic` and `auth.in` are retired: the kind and the placement of a
   scheme are facts of the model, and no caller's option.
-- **D30.** A project declares a scheme the definition cannot express, or
-  rebinds a slot, under `main.kit.config.auth`, where its other auth
+- **D30.** A scheme the definition cannot express is declared in the
+  project's apidef guide, which apidef records in the model since 8.37.0.
+  That is ruling H2 of the HMAC note. A project rebinds a slot in its
+  sdkgen model, under `main.kit.config.auth`, where its other auth
   overrides already are.
 - **D31.** The `client` and `refresh` kinds are served by the `secrets`
-  feature's exchange, which has both grants since 4.57.0 (F11), so no
-  grant is written. Their options are the feature's four credential
-  options under their canonical names (section 8.4), and the feature
-  reads them under its own keys (D4). A bound scheme also sets
-  `exchange.grant` and, with D32, the token endpoint and scopes, as
-  defaults of the model. A model whose bound scheme needs the feature
-  while the feature is off is reported at generation. That is the third
-  shape of R8.
-- **D32.** apidef publishes what the kinds need and does not yet: every
-  requirement set in declared order, and the flow, token URL and scopes of
-  an OAuth2 scheme. TypeScript first, then the Go port, the shared
-  fixtures and the downstream goldens, as that repository requires.
-  `mutualTLS` waits with its kind.
-- **D33.** A design note precedes P7, as PayConex WP4 has one, and is put
-  to the maintainer before any target is written. It settles the model
-  keys of a scheme and its binding, the apidef keys of D32, how `clean`
-  treats each slot, and what the `secrets` feature asks its provider
-  chain for once credentials have role names.
+  feature's exchange, which has both grants since 4.57.0, so no grant is
+  written. Their options are the feature's four credential options under
+  their canonical names (section 8.4), and the feature reads them under
+  its own keys (D4). The grant, the token endpoint and the scopes already
+  reach the feature as defaults of the model where the primary scheme
+  declares the flow (F11). What P7 adds is the binding: the role options,
+  the requirement, and a report at generation when a bound scheme needs
+  the feature and the feature is off. That is the third shape of R8. The
+  `hmac` kind is served by its feature in the same way (F28).
+- **D32.** apidef publishes most of what the kinds need since 8.37.0. Two
+  things are missing. The requirement sets are not kept in declared order
+  where the first needs several schemes, since the primary is always one
+  scheme and such a set goes to `alternatives`. And an exchange is
+  published for the primary scheme alone. Both are added in TypeScript
+  first, then the Go port, the shared fixtures and the downstream goldens,
+  as that repository requires. `mutualTLS` waits with its kind.
+- **D33.** A design note precedes P7 and is put to the maintainer before
+  any target is written. It settles the model keys of a scheme and its
+  binding, the apidef keys of D32, how `clean` treats each slot, and what
+  the `secrets` feature asks its provider chain for once credentials have
+  role names. It is written beside the HMAC note, since the two share
+  `auth.scheme` and the binding.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -714,11 +769,11 @@ Every option belongs to one of nine concerns, which is its record's
 
 | Concern | What it answers | Options |
 | --- | --- | --- |
-| credential | Who is calling. | `apikey`, `token`, `username`, `password`, `client.id`, `client.secret`, `client.scope`, `refresh`, and an option per named scheme |
-| auth | How a credential is sent. | `auth.active`, `auth.name`, `auth.prefix` |
+| credential | Who is calling. | `apikey`, `token`, `username`, `password`, `client.id`, `client.secret`, `client.scope`, `refresh`, `key.id`, `key.secret`, and an option per named scheme |
+| auth | How a credential is sent. | `auth.active`, `auth.scheme`, `auth.name`, `auth.prefix` |
 | endpoint | Where a request goes. | `base`, `server.name`, `server.variable`, `path.prefix`, `path.suffix` |
 | request | What every request carries. | `headers`, `params` |
-| transport | How a request is carried. | `fetch`, `tls.ca`, `tls.fingerprint`, `limit.buffer` |
+| transport | How a request is carried. | `system.fetch`, `system.now`, `system.nonce`, `tls.ca`, `tls.fingerprint`, `limit.buffer` |
 | policy | What the client will do at all. | `allow.method`, `allow.op` |
 | redaction | What is masked in everything emitted. | `clean.active`, `clean.keys`, `clean.values`, `clean.mask`, `clean.hint`, `clean.min` |
 | extension | What the caller supplies as code. | `feature` in its list form, `extend`, `utility` |
@@ -738,16 +793,19 @@ still sets it is told the new one (D8).
 | `password` | `` `$STRING` `` | `''` | `secret` |
 | `client.id`, `client.secret`, `client.scope` | `` `$STRING` `` | `''` | `feature.secrets.exchange.clientid`, `.clientsecret`, `.scope` |
 | `refresh` | `` `$STRING` `` | `''` | `feature.secrets.exchange.refresh` |
+| `key.id`, `key.secret` | `` `$STRING` `` | `''` | `apikey` and `secret`, where the scheme is HMAC (F28) |
 | `<scheme>`, or `<scheme>.<slot>` | `` `$STRING` `` | `''` | none: a caller passes such a credential through `headers` (F10) |
 | `auth.active` | `` `$BOOLEAN` `` | `true` | `auth: null` |
+| `auth.scheme` | `` `$STRING` `` | the model's choice | the same, when the HMAC release adds it (F28) |
 | `auth.name`, `auth.prefix` | `` `$STRING` `` | from the definition | the same |
 | `base` | `` `$STRING` `` | the first server's URL | the same |
-| `server.name` | `` `$STRING` `` | none | none: PayConex D12 plans it as a string given to `server` |
-| `server.variable` | a map of `` `$STRING` `` | `{}` | `server` |
+| `server.name` | `` `$STRING` `` | none | `server` given a string, in #579 (F25) |
+| `server.variable` | a map of `` `$STRING` `` | `{}` | `server` given a map |
 | `path.prefix`, `path.suffix` | `` `$STRING` `` | `''` | `prefix`, `suffix` |
 | `headers` | a map of `` `$STRING` `` | `{}` | the same; also on a call's control (D21) |
-| `params` | a map of `` `$ANY` `` | `{}` | none: PayConex D10 |
-| `fetch` | `` `$ANY` `` | the platform's | `system.fetch` |
+| `params` | a map of `` `$STRING` `` or `` `$NUMBER` `` | `{}` | the same, in #579 (F25) |
+| `system.fetch` | `` `$ANY` `` | the platform's | the same |
+| `system.now`, `system.nonce` | `` `$NUMBER` ``, `` `$STRING` `` | none | the same, when the HMAC release adds them, for test mode only (F28) |
 | `tls.ca`, `tls.fingerprint` | `` `$STRING` `` | `''` | the same |
 | `limit.buffer` | `` `$NUMBER` ``, in bytes | 16777216 | `maxBuffer` |
 | `allow.method`, `allow.op` | a list of `` `$STRING` `` | today's values, as lists | the same keys, as comma-separated strings |
@@ -782,7 +840,9 @@ option. `__derived__` leaves the map as well (D18): it was never declared.
 Of the 108 options the twenty features declare, 34 change and 74 keep
 their names. Twenty-eight of the 34 are the camel-case names, which rule 1
 ends. The others are `retries` (rule 7), `latency` (rule 4) and the four
-credentials of the `secrets` feature.
+credentials of the `secrets` feature. `feature.debug.trace`, which #579
+adds (F27), keeps its name, and the options of the `hmac` feature arrive
+as records when it is written (F28).
 
 | Feature | Today | Canonical |
 | --- | --- | --- |
@@ -893,6 +953,14 @@ and 34 feature options change in all (section 8.4). The example shown
 with R5 carried a top-level `timeout`, which R10 then ruled out, so the
 set has none.
 
+R13 was asked on a premise that no longer held. The question described the
+PayConex review's second release as planned and not yet written. It had
+been opened for review minutes earlier as #579, built on today's
+declarations (section 3.7). The ruling's aim is that the options work is
+written once, and order alone can no longer deliver that. Section 11 sets
+out the two orders that remain, and section 14 puts the choice back to the
+maintainer.
+
 ## 10. Work packages
 
 Each follows the repository's standing rules: ts and js first, then every
@@ -912,14 +980,20 @@ target whose toolchain is absent named as unverified in the pull request.
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
 - `clientOptions` reads the records, and `DOCUMENTED` goes.
+- Where #579 has merged, its options parts become records (section 3.7):
+  `main.kit.optdoc` is folded in (D2), `params` and the string form of
+  `server` are records at today's keys, `main.kit.fact.auth.credential`
+  is computed from the records, and its options table reads them.
 - Proof: the `OPTSPEC` of every bundled target, characterised before and
-  after, is the same text; `test/generate.test.ts` and the text guard pass
-  with no new pin.
+  after, is the same text, and so is each REFERENCE's options table where
+  #579 has merged; `test/generate.test.ts` and the text guard pass with no
+  new pin.
 - `docs/reference/model.md`, `docs/reference/api.md` and the agent
   guide's row on adding an option.
 
-No template or component of any target changes. By ruling R13 the PayConex
-review's second release follows this package.
+No template or component of any target changes. Ruling R13 put this
+package ahead of the PayConex review's second release, and section 11 says
+where that stands.
 
 ### P2. The boundary, in ts and js
 
@@ -952,9 +1026,10 @@ fixed in the target's own pull request.
 ### P5. Documents read the model
 
 The language-neutral components and the text guard: the options table by
-group (D34), the path helper (D35), and the two variations with their
-pins (D38). A target's own components move to the helper in that target's
-change, P3 or P4.
+group (D34), for which the table #579 adds is the starting point (F24),
+the path helper (D35), and the two variations with their pins (D38). A
+target's own components move to the helper in that target's change, P3 or
+P4.
 
 ### P6. The canonical release
 
@@ -979,8 +1054,9 @@ The one breaking package. Nothing in it works alone, so it is one window.
   `was` lists, so it cannot disagree with what the constructors refuse.
 - **Outside.** The corpus in canonical ids, the scaffold, the reference
   SDKs, station and the packs (P8).
-- **The named server.** `server.name` ships here, unless the PayConex
-  review's second release moves the server variables first (section 11).
+- **The server option.** The string form of `server` that #579 adds
+  becomes `server.name`, and the map becomes `server.variable`. Both old
+  forms sit at one path, so the refusal tells them apart by type.
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.
@@ -993,7 +1069,8 @@ The one breaking package. Nothing in it works alone, so it is one window.
 - Kinds, slots, binding, requirement sets, alternatives and the refusal,
   in every target's `PrepareAuth` and make-options (D23 to D30).
 - The `client` and `refresh` kinds bound to the `secrets` exchange (D31).
-  The exchange keeps its source.
+  The exchange keeps its source. The `hmac` kind is bound to its feature
+  the same way, where the HMAC release has landed.
 - A corpus case per kind, with a scripted token endpoint for `client`; a
   `refused` case for a requirement no set can satisfy, and one for each
   exemption.
@@ -1035,19 +1112,33 @@ is the maintainer's to say (section 14).
 
 Where it meets other plans:
 
-- **The PayConex review.** This is the options-customisation design that
-  plan's open point waits on. By ruling R13, S1 lands before that plan's
-  second release, which is then written on records: #564 adds the
-  `params` record, #565 is D28 for the three static kinds, with an error
-  that names options by path, and #568 is D34. PayConex WP4's HMAC is a
-  kind of D23 and binds its credentials as D24 says.
-- **The named server, #566.** The canonical set has it as `server.name`,
-  which replaces the string form of `server` that PayConex D12 planned. It
-  cannot stand beside today's map of variables at `server`, where a
-  variable may itself be called `name`. So it ships at S4, unless that
-  plan's second release moves the variables to `server.variable` itself,
-  which is a breaking change to make there. Section 14 puts the choice to
-  the maintainer.
+- **The PayConex review's second release.** This plan is the
+  options-customisation design that plan's open point waits on. Ruling
+  R13 put S1 first, so that its options work would be written on records.
+  That release is already built on today's declarations and in review as
+  #579 (section 3.7), and the publication of that plan's first release
+  waits on its merge. Two orders remain.
+  1. **#579 merges as built, and P1 takes it over.** Its four options
+     parts become records in P1, with no generated change: #564's `params`
+     and #566's string form of `server` at today's keys, #565's refusal as
+     D28 for the three static kinds, and #568's table as the start of D34.
+     P6 then moves them with every other key.
+  2. **#579 waits for P1 and is rewritten on records.** That holds six
+     closed issues and two releases behind P1, to save a conversion that
+     is small and mechanical.
+
+  This plan recommends the first. It departs from the letter of R13, so
+  section 14 puts it to the maintainer.
+- **The named server, #566.** The canonical set has it as `server.name`.
+  It cannot stand beside a map of variables at `server`, where a variable
+  may itself be called `name`, so the string form that #579 ships moves
+  at P6 with the rest.
+- **HMAC, the PayConex review's fourth release.** Ruled in its own note
+  (F28). It meets this plan in three places. Its scheme is D23's `hmac`
+  kind, served by its feature as `client` is served by `secrets`.
+  `auth.scheme` is the first rule of D27. Its credentials are `apikey` and
+  `secret` if it is written before P6, and take the role names `key.id`
+  and `key.secret` at P6 or from the start if written after.
 - **File handling.** A transfer's options are per call already and are
   untouched.
 - **API versioning.** Its version option arrives as a record.
@@ -1066,8 +1157,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   (`tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift:136`).
 - swift's schema falls back to an empty spec when its JSON fails to parse
   (`src/cmp/swift/Schema_swift.ts`), so validation would pass anything.
-- lua has no `auth: null`: a nil in a table is an absent key. D29's
-  `auth.active` gives it one.
+- lua has no `auth: null`: a nil in a table is an absent key. #579 spells
+  it `auth = false` there, and D29's `auth.active` gives every target one
+  spelling.
 - py and rb: F16's divergence. D20 closes it.
 - clojure copies the options on every operation in `op-allowed?`.
 - ocaml parses a dotted path on every `getpath_s` call.
@@ -1104,15 +1196,25 @@ To be confirmed and filed, and fixed in P4 unless noted.
   after P6, and the migration page says so.
 - **The fleet.** A generated runner skips a corpus section its project
   does not have yet, as the standing rule requires.
+- **A second track adds options while this plan is in review.** #579 and
+  the HMAC release add options on today's declarations (section 3.7).
+  Each addition is a record once P1 lands, and until then each is one more
+  key for P6 to move. The sooner P1 lands, the less is written twice.
 
 ## 14. Open points
 
 - **Review of this revision.** No implementation starts before it.
+- **The order against #579.** R13 ruled records first, on a question that
+  described that release as not yet written (section 9). Recommended:
+  merge #579 as built, and have P1 take its options over (section 11).
 - **The names.** The rulings set the rules and this plan chose the names
   under them. The choices most worth a second look:
   - `path.prefix` and `path.suffix` for `prefix` and `suffix`, which rule
     3 moves off the top level;
-  - `fetch` for `system.fetch`, and `limit.buffer` for `maxBuffer`;
+  - `limit.buffer` for `maxBuffer`, while `system.fetch` keeps its name
+    beside the `system.now` and `system.nonce` the HMAC note rules;
+  - `key.id` and `key.secret` for the pair the HMAC note calls `apikey`
+    and `secret`;
   - the split of `server` into `server.name` and `server.variable`;
   - retiring `auth.basic`, and folding `test.active` into
     `feature.test.active`;
@@ -1120,9 +1222,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
     feature options, and `latency` as two options;
   - `feature.timeout.ms` keeping its name, since it meets the rules and
     the alternatives stutter or say less.
-- **Where the named server ships.** At S4 with the rest of the set, or in
-  the PayConex review's second release if that release moves the server
-  variables to `server.variable` itself (section 11).
+- **The binding of PayConex's two schemes.** Its Basic and HMAC schemes
+  send one key pair. By default each kind takes its own role options, so
+  its project binds both to one pair (D24). Whether the generator should
+  propose that binding itself is for the note of D33.
 - **Lists and integers in every port.** The base model notes that the two
   numbers of `clean` are strings so that each target reads the same
   schema. P6 starts by finding which port needs that, before `allow` and
