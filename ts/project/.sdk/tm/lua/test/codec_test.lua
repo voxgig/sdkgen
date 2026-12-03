@@ -7,7 +7,7 @@
 
 local sdk = require("project-name-_sdk")
 
-local PROBE = sdk.new({ base = "http://127.0.0.1:1" })
+local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
 local CONFIG = PROBE:get_root_ctx().config
 
 
@@ -272,7 +272,7 @@ local function cases()
         if type(rb) == "table" and writes and (rb.kind == "form" or rb.kind == "multipart") then
           out[#out + 1] = { name = label .. " sends a " .. rb.kind .. " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
-            local client = sdk.new({ base = net.base })
+            local client = sdk.new({ base = net.base, auth = false })
             local data, expect = plan(client, rb)
             local ent = client[accessor](client)
             local _, err = ent[opname](ent, merge(params(point), select_of(point), data))
@@ -293,7 +293,7 @@ local function cases()
           out[#out + 1] = { name = label .. " sends a raw " .. (rb.binary == true and "binary" or "text") ..
             " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
-            local client = sdk.new({ base = net.base })
+            local client = sdk.new({ base = net.base, auth = false })
             local ent = client[accessor](client)
             ent:data_set(params(point))
             ent:match_set(params(point))
@@ -319,7 +319,7 @@ local function cases()
             " body", run = function()
             if rs.binary == true then
               local net = serve({ type = rs.media, body = content(label) })
-              local client = sdk.new({ base = net.base })
+              local client = sdk.new({ base = net.base, auth = false })
               local ent = client[accessor](client)
               ent:data_set(params(point))
               ent:match_set(params(point))
@@ -331,7 +331,7 @@ local function cases()
               assert.are.equal("binary_sink_required", type(refused) == "table" and refused.code or refused)
             else
               local net = serve({ type = rs.media, body = "caf\195\169 " .. label })
-              local client = sdk.new({ base = net.base })
+              local client = sdk.new({ base = net.base, auth = false })
               local ent = client[accessor](client)
               local got, err = ent:load(merge(params(point), select_of(point)))
               net.arrived()

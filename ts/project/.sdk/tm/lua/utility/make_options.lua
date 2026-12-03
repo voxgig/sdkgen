@@ -193,6 +193,13 @@ local function make_options_util(ctx)
     opts = {}
   end
 
+  -- A table stores no nil, so `auth = false` is how a caller sends no
+  -- credential: held out of validate, then dropped, as prepare_auth reads it.
+  local auth_suppressed = type(options) == "table" and options["auth"] == false
+  if auth_suppressed then
+    opts["auth"] = nil
+  end
+
   local config = ctx.config or {}
   local cfgopts = {}
   local co = config["options"]
@@ -335,21 +342,54 @@ local function make_options_util(ctx)
     opts["entity"] = entity
   end
 
+  if auth_suppressed then
+    opts["auth"] = nil
+  end
+
+  local testmode = vs.getpath(opts, "test.active") == true
+    or vs.getpath(opts, "feature.test.active") == true
+  local sdkname = vs.getpath(config, "main.name")
+  if type(sdkname) ~= "string" or sdkname == "" then
+    sdkname = "SDK"
+  end
+
+  -- A server named by the caller gives the base URL, unless the caller gave
+  -- one, and its own variables' defaults.
+  local server = opts.server
+  local wanted = type(options) == "table" and options["server"] or nil
+  if type(wanted) == "string" then
+    local named = nil
+    local names = {}
+    if type(config["servers"]) == "table" then
+      for _, s in ipairs(config["servers"]) do
+        if type(s) == "table" and type(s.name) == "string" then
+          table.insert(names, s.name)
+          if named == nil and s.name == wanted then
+            named = s
+          end
+        end
+      end
+    end
+    if named == nil then
+      error(cleanmod.clean(cleanctx, ctx:make_error("server_unknown",
+        sdkname .. ": no server is named '" .. wanted .. "': the API declares " ..
+        (#names == 0 and "none" or table.concat(names, ", ")))), 0)
+    end
+    local givenbase = options["base"]
+    if type(givenbase) ~= "string" or givenbase == "" then
+      opts.base = named.url
+    end
+    server = named.variables
+  end
+
   -- Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-  -- Every placeholder must resolve to a non-empty value: from
-  -- options.server (user), else the config default. A placeholder that
-  -- resolves to "" is a construction ERROR in live mode — the URL cannot
-  -- work — but in test mode substitutes the deterministic value
-  -- "test-<name>" so offline tests need no configuration.
+  -- Every placeholder must resolve to a non-empty value: from the server
+  -- variables. A placeholder that resolves to "" is a construction ERROR in
+  -- live mode — the URL cannot work — but in test mode substitutes the
+  -- deterministic value "test-<name>" so offline tests need no configuration.
   local base = opts.base
   if type(base) == "string" and string.find(base, "{", 1, true) then
-    local testmode = vs.getpath(opts, "test.active") == true
-      or vs.getpath(opts, "feature.test.active") == true
-    local server = type(opts.server) == "table" and opts.server or {}
-    local sdkname = vs.getpath(config, "main.name")
-    if type(sdkname) ~= "string" or sdkname == "" then
-      sdkname = "SDK"
-    end
+    server = type(server) == "table" and server or {}
     opts.base = string.gsub(base, "{([%w_]+)}", function(name)
       local val = server[name]
       if type(val) ~= "string" then
@@ -365,6 +405,25 @@ local function make_options_util(ctx)
       end
       return val
     end)
+  end
+
+  -- Refused without the credential the API's scheme needs, unless auth is
+  -- off, the client is in test mode, or the secrets feature supplies it later.
+  local missing = {}
+  if type(config["credential"]) == "table" then
+    for _, name in ipairs(config["credential"]) do
+      local val = opts[name]
+      if type(val) ~= "string" or val == "" then
+        table.insert(missing, name)
+      end
+    end
+  end
+  if #missing > 0 and not auth_suppressed and not testmode
+      and vs.getpath(opts, "feature.secrets.active") ~= true then
+    error(cleanmod.clean(cleanctx, ctx:make_error("auth_required",
+      sdkname .. ": the API requires a credential: set the " .. table.concat(missing, " and ") ..
+      " option" .. (#missing > 1 and "s" or "") .. ", or, for a client that calls only " ..
+      "endpoints needing no credential, pass auth = false")), 0)
   end
 
   -- Restore system.fetch.

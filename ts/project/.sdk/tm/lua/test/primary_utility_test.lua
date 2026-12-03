@@ -449,6 +449,7 @@ describe("PrimaryUtility", function()
   it("fetcher-live", function()
     local calls = {}
     local live_client = sdk.new({
+      auth = false,
       -- Concrete base: a live construction must satisfy any server variables
       -- a templated base URL declares; a literal base sidesteps the requirement.
       base = "http://localhost:8080",
@@ -476,6 +477,7 @@ describe("PrimaryUtility", function()
 
   it("fetcher-blocked-test-mode", function()
     local blocked_client = sdk.new({
+      auth = false,
       base = "http://localhost:8080",
       system = {
         fetch = function(url, fetchdef)
@@ -542,7 +544,7 @@ describe("PrimaryUtility", function()
     local child = assert(io.popen(string.format("%q %q", lua, script)))
     local base = "http://127.0.0.1:" .. assert(child:read("*l"))
 
-    local live_client = sdk.new({ base = base })
+    local live_client = sdk.new({ base = base, auth = false })
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "load",
@@ -633,7 +635,7 @@ describe("PrimaryUtility", function()
     local port = assert(child:read("*l"))
     local base = "http://127.0.0.1:" .. port
 
-    local live_options = { base = base, apikey = REDIRECT_SECRET }
+    local live_options = { base = base, apikey = REDIRECT_SECRET, auth = false }
     for k, v in pairs(options) do
       live_options[k] = v
     end
@@ -720,7 +722,7 @@ describe("PrimaryUtility", function()
   -- Nothing listens on port 9: a request the guard let through fails there.
   -- Lua cannot set its own environment, so the test answers for os.getenv.
   it("fetcher-getonly-guard", function()
-    local live_client = sdk.new({ base = "http://127.0.0.1:9" })
+    local live_client = sdk.new({ base = "http://127.0.0.1:9", auth = false })
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "create",

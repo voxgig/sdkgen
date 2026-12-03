@@ -5146,6 +5146,10 @@ const AUTHNULL_UNCOVERED: Record<string, string> = {
     '("testAuthNullSuppressesTheCredentialChainOrNoChain"), which the swift ' +
     'secrets lane in this file runs through `swift test`',
 
+  lua: 'a table stores no nil, so the suppression is spelt `auth = false`, which ' +
+    'make_options holds out of validate and then drops, leaving prepare_auth no ' +
+    'auth block; no lane pins it yet',
+
   clojure: 'pinned by the shipped tm/clojure/test/sdk/test/feature/' +
     'secrets.clj ("secrets-auth-nil-suppresses-the-credential"), which the ' +
     'clojure secrets lane in this file runs through the generated runner',
@@ -5169,11 +5173,8 @@ const AUTHNULL_OUTSTANDING: Record<string, string> = {
 }
 
 
-// Cannot express the suppression at all. A Lua table stores no nil -
-// `t.auth = nil` removes the key - and the port has no null sentinel, so
-// `auth = nil` and an omitted auth are the same value. There is nothing for
-// makeOptions to detect and nothing to pin.
-const AUTHNULL_INEXPRESSIBLE = ['lua']
+// Targets that cannot express the suppression at all.
+const AUTHNULL_INEXPRESSIBLE: string[] = []
 
 
 const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
