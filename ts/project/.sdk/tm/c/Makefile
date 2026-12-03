@@ -135,11 +135,13 @@ TEST_BINS := $(TEST_SRCS:.c=.out)
 OMNI_SRCS := $(wildcard tests/vendor/omni/*.c)
 OMNI_OBJS := $(OMNI_SRCS:.c=.o)
 
-.PHONY: all build test clean publish ldlibs check-tls FORCE
+.PHONY: all build lib test clean publish ldlibs check-tls FORCE
 
 all: build
 
 build: libsdk.a
+
+lib: libsdk.a
 
 # What a program linking libsdk.a links beside it, as `make -s ldlibs`
 # prints it: run it with the TLS= the archive was built with.
