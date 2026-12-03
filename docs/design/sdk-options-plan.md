@@ -1123,9 +1123,10 @@ Where it meets other plans:
      and #566's string form of `server` at today's keys, #565's refusal as
      D28 for the three static kinds, and #568's table as the start of D34.
      P6 then moves them with every other key.
-  2. **#579 waits for P1 and is rewritten on records.** That holds six
-     closed issues and two releases behind P1, to save a conversion that
-     is small and mechanical.
+  2. **#579 waits for P1 and is rewritten on records.** That holds the
+     six issues it closes, and the npm release that carries that plan's
+     first two releases, behind P1, to save a conversion that is small
+     and mechanical.
 
   This plan recommends the first. It departs from the letter of R13, so
   section 14 puts it to the maintainer.
@@ -1226,10 +1227,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   send one key pair. By default each kind takes its own role options, so
   its project binds both to one pair (D24). Whether the generator should
   propose that binding itself is for the note of D33.
-- **Lists and integers in every port.** The base model notes that the two
-  numbers of `clean` are strings so that each target reads the same
-  schema. P6 starts by finding which port needs that, before `allow` and
-  `clean` are retyped.
+- **Lists and integers in every port.** The two numbers of `clean` are
+  strings today so that each target reads the same schema, as
+  `docs/explanation/secret-redaction.md` says. P6 starts by finding which
+  port needs that, before `allow` and `clean` are retyped.
 - **What the S4 release is called.** It breaks the option keys of every
   generated SDK, so each regenerated SDK takes a major version. Whether
   the generator's own version does is the maintainer's to say.
