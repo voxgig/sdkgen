@@ -1,6 +1,6 @@
-// make_options over a config that declares a credential and its servers: a
-// client without the credential is refused unless exempt, and a server is
-// chosen by name.
+// make_options over a config that declares a credential, its servers and its
+// features: a client without the credential is refused unless exempt, a server
+// is chosen by name, and only a generated feature can be switched on.
 
 #include "ctest.h"
 
@@ -9,8 +9,9 @@
 static ProjectNameSDK* CLIENT = NULL;
 
 static voxgig_value* construct_config(void) {
-  return cmap(4,
+  return cmap(5,
     "main", cmap(1, "name", v_str("Probe")),
+    "feature", cmap(2, "secrets", v_map(), "test", v_map()),
     "options", cmap(2,
       "base", v_str("https://{region}.api.example.test"),
       "server", cmap(1, "region", v_str("eu"))),
@@ -86,6 +87,22 @@ int main(void) {
   refused(cmap(3, "auth", v_null(), "server", v_str("prod"), "test",
     cmap(1, "active", v_bool(true))), "server_unknown", "'prod'",
     "an unknown name is refused in test mode too");
+
+  voxgig_value* nosuch = cmap(1, "nosuch", cmap(1, "active", v_bool(true)));
+  refused(cmap(2, "auth", v_null(), "feature", nosuch), "feature_unknown", "'nosuch'",
+    "an unknown active feature is refused, naming it");
+  refused(cmap(2, "auth", v_null(), "feature", v_clone(nosuch)), "feature_unknown",
+    "the SDK generates secrets, test", "the refusal lists the generated features");
+  refused(cmap(2, "auth", v_null(), "feature",
+    clist(1, cmap(2, "name", v_str("nosuch"), "active", v_bool(true)))), "feature_unknown",
+    "'nosuch'", "an unknown active feature in the list form is refused");
+  refused(cmap(1, "feature", cmap(2, "nosuch", cmap(1, "active", v_bool(true)),
+    "secrets", cmap(1, "active", v_bool(true)))), "feature_unknown", "'nosuch'",
+    "an unknown feature is refused before the credential exemption is read");
+  constructs(cmap(2, "auth", v_null(), "feature",
+    cmap(1, "nosuch", cmap(1, "active", v_bool(false)))), "an unknown inactive feature constructs");
+  constructs(cmap(2, "auth", v_null(), "feature", cmap(1, "nosuch", v_map())),
+    "an unknown feature with no active flag constructs");
 
   TEST_SUMMARY("construction_test");
 }

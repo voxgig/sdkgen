@@ -371,6 +371,37 @@ public static partial class SdkUtility
             });
         }
 
+        // An active feature is one this SDK generates, or one an extend
+        // instance carries (station's adopt path): the constructor can add no
+        // other.
+        {
+            var generated = (Helpers.ToMapAny(StructUtils.GetProp(config, "feature"))?.Keys
+                ?? Enumerable.Empty<string>()).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var known = new HashSet<string>(generated);
+            if (StructUtils.GetProp(opts, "extend") is IList extendList)
+            {
+                foreach (var ef in extendList)
+                {
+                    if (ef is global::ProjectNameSdk.Feature.BaseFeature bf)
+                    {
+                        known.Add(bf.GetName());
+                    }
+                }
+            }
+            var featureOptions = Helpers.ToMapAny(StructUtils.GetProp(opts, "feature"))
+                ?? new Dictionary<string, object?>();
+            foreach (var fname in featureOptions.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                if (!known.Contains(fname) && Helpers.ToMapAny(featureOptions[fname]) is { } fo &&
+                    fo.TryGetValue("active", out var fa) && fa is bool fab && fab)
+                {
+                    throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("feature_unknown",
+                        sdkname + ": no feature is named '" + fname + "': the SDK generates " +
+                        (generated.Count == 0 ? "none" : string.Join(", ", generated)), ctx))!;
+                }
+            }
+        }
+
         // Refused without the credential the API's scheme needs, unless auth
         // is off, the client is in test mode, or the secrets feature supplies
         // it later.

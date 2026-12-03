@@ -19,7 +19,7 @@ import { aliasCmpText } from '../dist/action/target.js'
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
-  FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY,
+  FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
@@ -4360,6 +4360,32 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       if (!reads) gaps.push(`${target}:${entity[0]} does not read a listed record`)
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // A flow with no step, as apidef writes it for an entity it finds no
+  // sequence for, runs nothing. PHPUnit reports a test that asserts nothing
+  // as risky, so php skips it with the reason; and a rust test whose live
+  // gates read no LIVE_STRICT must not warn that it is unused.
+  test('a flow with no step skips in php and leaves rust nothing to warn of', async () => {
+    const out = await generate(['php', 'rust'], undefined, STEPLESS_ENTITY)
+
+    const php = findFile(out, 'php/test/QuietEntityTest.php') ?? ''
+    const basic = php.slice(php.indexOf('function test_basic_flow'))
+    const body = basic.slice(0, basic.indexOf('\n    }\n'))
+    ok(body.includes("$this->markTestSkipped('quiet: the basic flow has no step to run');"),
+      'php: the stepless basic flow does not skip')
+    ok(!/\btry \{/.test(body), 'php: the stepless basic flow opens a try it never closes')
+    ok(!(findFile(out, 'php/test/PlanetEntityTest.php') ?? '').includes('has no step to run'),
+      'php: a flow with steps skips')
+
+    const unread = testFiles(out, 'rust')
+      .filter(([, src]) => 1 === (src.match(/LIVE_STRICT/g) || []).length)
+    ok(unread.some(([name]) => /quiet_entity_test/.test(name)),
+      'rust: the stepless flow reads LIVE_STRICT, so the fixture no longer pins the warning')
+    deepStrictEqual(unread
+      .filter(([, src]) => !/#\[allow\(dead_code\)\]\nconst LIVE_STRICT/.test(src))
+      .map(([name]) => name), [], 'rust: LIVE_STRICT is declared, never read, and warned of')
   })
 
 

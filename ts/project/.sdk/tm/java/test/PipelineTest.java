@@ -60,7 +60,8 @@ public class PipelineTest {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list)
   // and returns the derived options so __derived__.featureorder can be
-  // asserted.
+  // asserted. The config declares each feature named here: makeOptions
+  // refuses any other.
   static Map<String, Object> resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
@@ -68,6 +69,11 @@ public class PipelineTest {
     options.put("feature", feature);
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    Map<String, Object> generated = new LinkedHashMap<>();
+    for (String name : List.of("cache", "metrics", "retry", "test")) {
+      generated.put(name, new LinkedHashMap<>());
+    }
+    cfg.put("feature", generated);
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);

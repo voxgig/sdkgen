@@ -505,12 +505,20 @@ fn pipeline_feature_add_ordering_before_after_replace() {
 
 // --- feature order (array form + test-first default) --------------------
 
+// The config declares each feature named here: make_options refuses any other.
 fn make_opts_with_feature(utility: &Rc<Utility>, feature: Value) -> Value {
+    let generated = ["cache", "metrics", "retry", "test"]
+        .iter()
+        .map(|name| (*name, Value::empty_map()))
+        .collect();
     let ctx = utility.make_context(
         CtxSpec {
             utility: Some(utility.clone()),
             options: Some(jo(vec![("feature", feature)])),
-            config: Some(jo(vec![("options", Value::empty_map())])),
+            config: Some(jo(vec![
+                ("options", Value::empty_map()),
+                ("feature", jo(generated)),
+            ])),
             ..Default::default()
         },
         None,

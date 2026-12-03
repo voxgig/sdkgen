@@ -152,10 +152,16 @@ public class PipelineTest
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
     // and returns the derived options so __derived__.featureorder can be
-    // asserted.
+    // asserted. The config declares each feature named here: makeOptions
+    // refuses any other.
     private static Dictionary<string, object?> ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
+        var generated = new Dictionary<string, object?>();
+        foreach (var name in new[] { "cache", "metrics", "retry", "test" })
+        {
+            generated[name] = new Dictionary<string, object?>();
+        }
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["client"] = client,
@@ -164,6 +170,7 @@ public class PipelineTest
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
+                ["feature"] = generated,
             },
         }, client.GetRootCtx());
         return utility.MakeOptions(ctx);

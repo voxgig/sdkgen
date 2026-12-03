@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
@@ -199,6 +200,21 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
             "'$base' - pass \"server\" to mapOf(\"$name\" to \"...\") in the SDK options", ctx)
       }
     }
+  }
+
+  // An active feature is one this SDK generates, or one an extend instance
+  // carries (station's adopt path): the constructor can add no other.
+  val generated = (Helpers.toMapAny(config["feature"])?.keys ?: setOf()).sorted()
+  val extended = (opts["extend"] as? List<*>)?.filterIsInstance<Feature>()?.map { it.name } ?: listOf()
+  val fmap = Helpers.toMapAny(opts["feature"]) ?: linkedMapOf()
+  val unknown = fmap.keys.sorted().firstOrNull { fname ->
+    true == Helpers.toMapAny(fmap[fname])?.get("active") &&
+      fname !in generated && fname !in extended
+  }
+  if (unknown != null) {
+    throw cleanWith(cleancfg, SdkError("feature_unknown",
+      "$sdkname: no feature is named '$unknown': the SDK generates " +
+        (if (generated.isEmpty()) "none" else generated.joinToString(", ")), ctx)) as SdkError
   }
 
   // Refused without the credential the API's scheme needs, unless auth is off,

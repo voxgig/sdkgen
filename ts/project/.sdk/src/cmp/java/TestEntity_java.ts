@@ -308,7 +308,8 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     featureOpts.put("streaming", streamingOpts);
     streamingActive.put("feature", featureOpts);
 
-    RunnerSupport.EntityTestSetup setup = ${accessor}BasicSetup(streamingActive);
+    RunnerSupport.EntityTestSetup setup =
+        ${accessor}BasicSetup(hasFeature("streaming") ? streamingActive : null);
     Assumptions.assumeFalse(setup.live,
         "stream test streams the seeded fixture data (unit mode only)");
 

@@ -13,6 +13,8 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
+import { CPP_RESERVED } from './utility_cpp'
+
 
 const LANG = 'cpp'
 
@@ -22,8 +24,21 @@ function cppIdent(name: string): boolean {
 }
 
 
+// A keyword takes a trailing underscore, as cppVarName gives it.
+function cppMember(name: string): string {
+  return CPP_RESERVED.has(name) ? name + '_' : name
+}
+
+
 function emitStruct(typeName: string, items: any[], log?: any): void {
-  const usable = items.filter((it: any) => it && null != it.name && cppIdent(it.name))
+  const seen = new Set<string>()
+  const usable = items.filter((it: any) => {
+    if (!it || null == it.name || !cppIdent(it.name) || seen.has(cppMember(it.name))) {
+      return false
+    }
+    seen.add(cppMember(it.name))
+    return true
+  })
 
   items.forEach((it: any) => {
     if (it && null != it.name && !cppIdent(it.name) && log && log.warn) {
@@ -47,7 +62,7 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
 `)
   usable.forEach((it: any) => {
     const opt = it.optional ? '  // optional' : ''
-    Content(`  ${canonToType(it.type, LANG)} ${it.name};${opt}
+    Content(`  ${canonToType(it.type, LANG)} ${cppMember(it.name)};${opt}
 `)
   })
   Content(`};

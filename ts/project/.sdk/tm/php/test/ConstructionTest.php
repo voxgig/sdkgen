@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 // ProjectName SDK construction test
 //
-// make_options over a config that declares a credential and its servers: a
-// client without the credential is refused unless exempt, and a server is
-// chosen by name.
+// make_options over a config that declares a credential, its servers and its
+// features: a client without the credential is refused unless exempt, a server
+// is chosen by name, and only a generated feature can be switched on.
 
 require_once __DIR__ . '/../projectname_sdk.php';
 
@@ -15,6 +15,7 @@ class ConstructionTest extends TestCase
 {
     private const CONFIG = [
         'main' => ['name' => 'Probe'],
+        'feature' => ['secrets' => [], 'test' => []],
         'options' => [
             'base' => 'https://{region}.api.example.test',
             'server' => ['region' => 'eu'],
@@ -88,5 +89,27 @@ class ConstructionTest extends TestCase
             "'prod'", 'production, sandbox');
         $this->refused(['auth' => null, 'server' => 'prod', 'test' => ['active' => true]],
             'server_unknown');
+    }
+
+    public function test_construction_refuses_a_feature_the_sdk_does_not_generate(): void
+    {
+        $on = ['active' => true];
+        $this->refused(['auth' => null, 'feature' => ['nosuch' => $on]], 'feature_unknown',
+            "no feature is named 'nosuch'", 'the SDK generates secrets, test');
+        $this->refused(['auth' => null, 'feature' => [['name' => 'nosuch', 'active' => true]]],
+            'feature_unknown', "'nosuch'");
+        $this->refused(['feature' => ['nosuch' => $on, 'secrets' => $on]], 'feature_unknown', "'nosuch'");
+        $this->refused(['auth' => null, 'clean' => ['values' => 'nosuch'], 'feature' => ['nosuch' => $on]],
+            'feature_unknown', "no feature is named '[redacted]'");
+        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => ['active' => false]]]));
+        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => []]]));
+        $carrier = new class {
+            public function get_name(): string
+            {
+                return 'nosuch';
+            }
+        };
+        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => $on],
+            'extend' => [$carrier]]));
     }
 }

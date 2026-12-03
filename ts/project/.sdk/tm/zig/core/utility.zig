@@ -1011,6 +1011,45 @@ pub fn make_options_util(ctx: *Context) E!Value {
         else => {},
     }
 
+    // An active feature is one this SDK generates. The options are pure data,
+    // so no extend instance can carry another.
+    {
+        var generated: std.ArrayList([]const u8) = .empty;
+        const genv = h.getp(config, "feature");
+        if (genv == .object) {
+            var git = genv.object.iterator();
+            while (git.next()) |kv| generated.append(h.A(), kv.key_ptr.*) catch {};
+        }
+        std.mem.sort([]const u8, generated.items, {}, mo_str_less);
+        var unknown: ?[]const u8 = null;
+        const fmapv = h.getp(opts, "feature");
+        if (fmapv == .object) {
+            var fit = fmapv.object.iterator();
+            while (fit.next()) |kv| {
+                if (!is_true(h.getp(kv.value_ptr.*, "active"))) continue;
+                var known = false;
+                for (generated.items) |g| {
+                    if (std.mem.eql(u8, g, kv.key_ptr.*)) known = true;
+                }
+                if (!known and (null == unknown or mo_str_less({}, kv.key_ptr.*, unknown.?))) {
+                    unknown = kv.key_ptr.*;
+                }
+            }
+        }
+        if (unknown) |fname| {
+            var names: std.ArrayList(u8) = .empty;
+            for (generated.items) |g| {
+                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+                names.appendSlice(h.A(), g) catch {};
+            }
+            const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+            return ctx.fail("feature_unknown", clean_string(clean_view(cleancfg), fmt(
+                "{s}: no feature is named '{s}': the SDK generates {s}",
+                .{ sdkname, fname, declared },
+            )));
+        }
+    }
+
     // Refused without the credential the API's scheme needs, unless auth is
     // off, the client is in test mode, or the secrets feature supplies it later.
     if (!auth_suppressed and !testmode and

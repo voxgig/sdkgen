@@ -364,6 +364,49 @@ describe('EntityTypes emitters — fixture model output', () => {
 })
 
 
+// A keyword the language can escape keeps its field.
+describe('EntityTypes emitters — a field named with a keyword', () => {
+  function keywordModel(): any {
+    const model: any = makeModel()
+    model.main[KIT].entity.sun.fields.type = { n: 'type', t: '`$STRING`', r: false }
+    model.main[KIT].entity.sun.fields.in = { n: 'in', t: '`$STRING`', r: false }
+    model.main[KIT].entity.sun.fields.default = { n: 'default', t: '`$STRING`', r: false }
+    return model
+  }
+
+  async function sunLine(lang: string, ext: string, re: RegExp, decl: RegExp) {
+    const { files, warnings } = await render(lang, { name: lang, ext }, keywordModel())
+    const line = findFile(files, re).split('\n').find((l) => decl.test(l))
+    ok(line, `${lang}: no Sun declaration`)
+    ok(!warnings.some((w) => 'entity-types-skip-field' === w.point &&
+      ('type' === w.field || 'in' === w.field)), `${lang}: a keyword field was skipped`)
+    return line!
+  }
+
+  test('scala: a keyword is backquoted, not dropped', async () => {
+    const line = await sunLine('scala', 'scala', /DemoTypes\.scala$/, /final case class Sun\(/)
+    ok(line.includes('`type`: String'), line)
+    ok(line.includes(' in: String'), line)
+  })
+
+  test('kotlin: a hard keyword is backquoted, not dropped', async () => {
+    const line = await sunLine('kotlin', 'kt', /DemoTypes\.kt$/, /data class Sun\(/)
+    ok(line.includes('val `in`: String?'), line)
+    ok(line.includes('val type: String?'), line)
+  })
+
+  test('cpp: a keyword takes a trailing underscore', async () => {
+    const { files } = await render('cpp', { name: 'cpp', ext: 'hpp' }, keywordModel())
+    const hpp = findFile(files, /demo_types\.hpp$/)
+    const start = hpp.indexOf('struct Sun {')
+    const sun = hpp.slice(start, hpp.indexOf('};', start))
+    ok(/ default_;/.test(sun), sun)
+    ok(!/ default;/.test(sun), sun)
+    ok(/ type;/.test(sun), sun)
+  })
+})
+
+
 describe('entityTypeCollisions', () => {
   const { entityTypeCollisions, warnEntityTypeCollisions, names } = sdkgen
 

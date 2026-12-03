@@ -340,8 +340,10 @@ describe('pipeline:featureAdd ordering', () => {
 
 describe('pipeline:feature order', () => {
 
+  // The config declares each feature named here: makeOptions refuses any other.
   function resolve(feature: any) {
-    const ctx = { utility: stdutil, options: { feature }, config: { options: {} } } as any
+    const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } }
+    const ctx = { utility: stdutil, options: { feature }, config } as any
     return (stdutil as any).makeOptions(ctx)
   }
 

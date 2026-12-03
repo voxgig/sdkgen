@@ -1890,6 +1890,8 @@
                          err))))))))
     fa))
 
+;; Every feature is compiled in, since this target cannot be trimmed;
+;; make-options refuses to activate one the config does not carry.
 (defn make-feature [name]
   (case name
     "base" (base-feature)

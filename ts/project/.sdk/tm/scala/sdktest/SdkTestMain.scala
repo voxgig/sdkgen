@@ -1029,9 +1029,11 @@ object SdkTestMain {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
 
+    // The config declares each feature named here: makeOptions refuses any other.
     def resolve(feature: Object): JMap[String, Object] = {
       val options = om("feature" -> feature)
-      val cfg = om("options" -> new LinkedHashMap[String, Object]())
+      val cfg = om("options" -> new LinkedHashMap[String, Object](),
+        "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
       ctxmap.put("options", options); ctxmap.put("config", cfg)

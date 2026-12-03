@@ -523,13 +523,22 @@ test "pipeline prepare_auth: public api no auth block drops the credential" {
 
 // --- feature order (array form + test-first default) ------------------------
 
+// The config declares each feature named here: make_options refuses any other.
 fn makeOptsFeature(feature: Value) Value {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
         .options = h.jo(&.{.{ "feature", feature }}),
-        .config = h.jo(&.{.{ "options", h.omap() }}),
+        .config = h.jo(&.{
+            .{ "options", h.omap() },
+            .{ "feature", h.jo(&.{
+                .{ "cache", h.omap() },
+                .{ "metrics", h.omap() },
+                .{ "retry", h.omap() },
+                .{ "test", h.omap() },
+            }) },
+        }),
     }, null);
     return utility.make_options(ctx) catch unreachable;
 }

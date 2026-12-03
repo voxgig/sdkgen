@@ -221,6 +221,42 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		opts["base"] = resolved
 	}
 
+	// An active feature is one this SDK generates, or one an extend instance
+	// carries (station's adopt path): the constructor can add no other.
+	generated := []string{}
+	for fname := range core.ToMapAny(config["feature"]) {
+		generated = append(generated, fname)
+	}
+	sort.Strings(generated)
+	known := map[string]bool{}
+	for _, fname := range generated {
+		known[fname] = true
+	}
+	if el, ok := opts["extend"].([]any); ok {
+		for _, f := range el {
+			if feat, ok := f.(core.Feature); ok {
+				known[feat.GetName()] = true
+			}
+		}
+	}
+	fmap := core.ToMapAny(opts["feature"])
+	fnames := []string{}
+	for fname := range fmap {
+		fnames = append(fnames, fname)
+	}
+	sort.Strings(fnames)
+	for _, fname := range fnames {
+		if fa, _ := core.ToMapAny(fmap[fname])["active"].(bool); fa && !known[fname] {
+			declared := "none"
+			if 0 < len(generated) {
+				declared = strings.Join(generated, ", ")
+			}
+			return nil, cleanUtil(cleanctx, core.NewProjectNameError("feature_unknown",
+				sdkname+": no feature is named '"+fname+"': the SDK generates "+declared,
+				ctx)).(*core.ProjectNameError)
+		}
+	}
+
 	// Refused without the credential the API's scheme needs, unless auth is
 	// off, the client is in test mode, or the secrets feature supplies it later.
 	needed := []string{}

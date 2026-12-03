@@ -2,6 +2,7 @@ package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,6 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
@@ -262,6 +264,36 @@ final class MakeOptions {
       resolved.append(base.substring(at));
 
       opts.put("base", resolved.toString());
+    }
+
+    // An active feature is one this SDK generates, or one an extend instance
+    // carries (station's adopt path): the constructor can add no other.
+    {
+      Map<String, Object> cfgFeature = Helpers.toMapAny(config.get("feature"));
+      List<String> generated = new ArrayList<>();
+      if (cfgFeature != null) {
+        generated.addAll(cfgFeature.keySet());
+      }
+      Collections.sort(generated);
+      List<String> known = new ArrayList<>(generated);
+      if (opts.get("extend") instanceof List) {
+        for (Object f : (List<Object>) opts.get("extend")) {
+          if (f instanceof Feature) {
+            known.add(((Feature) f).getName());
+          }
+        }
+      }
+      Map<String, Object> fmap = Helpers.toMapAny(opts.get("feature"));
+      List<String> fnames = new ArrayList<>(fmap == null ? List.of() : fmap.keySet());
+      Collections.sort(fnames);
+      for (String fname : fnames) {
+        Map<String, Object> fopts = Helpers.toMapAny(fmap.get(fname));
+        if (fopts != null && Boolean.TRUE.equals(fopts.get("active")) && !known.contains(fname)) {
+          throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("feature_unknown",
+              sdkname + ": no feature is named '" + fname + "': the SDK generates "
+              + (generated.isEmpty() ? "none" : String.join(", ", generated))));
+        }
+      }
     }
 
     // Refused without the credential the API's scheme needs, unless auth is

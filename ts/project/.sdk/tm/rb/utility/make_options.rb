@@ -198,6 +198,23 @@ module ProjectNameUtilities
       end
     end
 
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    generated = config["feature"].is_a?(Hash) ? config["feature"].keys.map(&:to_s).sort : []
+    extended = (opts["extend"].is_a?(Array) ? opts["extend"] : [])
+      .select { |f| f.respond_to?(:get_name) }.map(&:get_name)
+    fmap = opts["feature"].is_a?(Hash) ? opts["feature"] : {}
+    unknown = fmap.keys.map(&:to_s).sort.find do |fname|
+      fopts = fmap[fname]
+      fopts.is_a?(Hash) && fopts["active"] == true &&
+        !generated.include?(fname) && !extended.include?(fname)
+    end
+    unless unknown.nil?
+      raise CleanSupport.clean(cleanctx, ctx.make_error("feature_unknown",
+        "#{sdkname}: no feature is named '#{unknown}': the SDK generates " +
+        (generated.empty? ? "none" : generated.join(", ")))), cause: nil
+    end
+
     # Refused without the credential the API's scheme needs, unless auth is
     # off, the client is in test mode, or the secrets feature supplies it later.
     credential = config["credential"].is_a?(Array) ? config["credential"] : []

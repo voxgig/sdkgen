@@ -74,11 +74,13 @@ test "${method}_stream_smoke" {
         .{ "strm01", h.jo(&.{.{ "id", h.vstr("strm01") }}) },
         .{ "strm02", h.jo(&.{.{ "id", h.vstr("strm02") }}) },
     }) }});
-    const sdkopts = h.jo(&.{.{ "feature", h.jo(&.{.{ "streaming", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
-    const testsdk = sdk.test_sdk(h.jo(&.{.{ "entity", fixture }}), sdkopts);
-    const e = testsdk.${method}(vnull());
-    const items = e.stream("list", vnull(), vnull());
-    try std.testing.expect(items == .ok and items.ok.len == 2);
+    if (fh.fh_has_feature("streaming")) {
+        const sdkopts = h.jo(&.{.{ "feature", h.jo(&.{.{ "streaming", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
+        const testsdk = sdk.test_sdk(h.jo(&.{.{ "entity", fixture }}), sdkopts);
+        const e = testsdk.${method}(vnull());
+        const items = e.stream("list", vnull(), vnull());
+        try std.testing.expect(items == .ok and items.ok.len == 2);
+    }
 
     // Fallback: streaming inactive still yields both materialised items.
     const plainsdk = sdk.test_sdk(h.jo(&.{.{ "entity", fixture }}), vnull());

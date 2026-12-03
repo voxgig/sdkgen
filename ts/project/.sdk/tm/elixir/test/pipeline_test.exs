@@ -70,11 +70,13 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into __derived__.featureorder:
   # a map defaults test-first (so the test mock is the base transport), an
   # explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted).
+  # deterministic (names sorted). The config declares each feature named here:
+  # make_options refuses any other.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
     S.setprop(ctx, "options", S.jm(["feature", feature]))
-    S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
+    generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
     Utility.make_options(ctx)
   end
 

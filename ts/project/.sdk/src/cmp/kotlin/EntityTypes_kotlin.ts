@@ -15,7 +15,7 @@ import {
 import { kotlinPackage } from './utility_kotlin'
 
 
-// Kotlin hard keywords that cannot be a (non-escaped) property name.
+// Kotlin hard keywords, which a property takes backquoted.
 const KOTLIN_KEYWORDS = new Set<string>([
   'as', 'break', 'class', 'continue', 'do', 'else', 'false', 'for', 'fun',
   'if', 'in', 'interface', 'is', 'null', 'object', 'package', 'return',
@@ -25,7 +25,12 @@ const KOTLIN_KEYWORDS = new Set<string>([
 
 
 function kotlinIdent(name: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !KOTLIN_KEYWORDS.has(name)
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+}
+
+
+function kotlinProp(name: string): string {
+  return KOTLIN_KEYWORDS.has(name) ? '`' + name + '`' : name
 }
 
 
@@ -64,7 +69,7 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
   }
 
   const params = usable
-    .map((it: any) => `val ${it.name}: ${canonToType(it.type, LANG)}`)
+    .map((it: any) => `val ${kotlinProp(it.name)}: ${canonToType(it.type, LANG)}`)
     .join(', ')
   Content(`  data class ${typeName}(${params})
 

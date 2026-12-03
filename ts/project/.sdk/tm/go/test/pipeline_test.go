@@ -480,6 +480,7 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
+	// The config declares each feature named here: makeOptions refuses any other.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -487,7 +488,9 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = map[string]any{"feature": feature}
-		ctx.Config = map[string]any{"options": map[string]any{}}
+		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
+			"cache": map[string]any{}, "metrics": map[string]any{},
+			"retry": map[string]any{}, "test": map[string]any{}}}
 		opts, err := utility.MakeOptions(ctx)
 		if err != nil {
 			t.Fatal(err)

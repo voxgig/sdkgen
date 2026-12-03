@@ -454,13 +454,15 @@ static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
 
 // --- feature order (array form + test-first default) ------------------------
 
+// The config declares each feature named here: makeOptions refuses any other.
 static Value featureOrderOpts(const Value& feature) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
   cs.options = fhMap({{"feature", feature}});
-  cs.config = fhMap({{"options", vmap()}});
+  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
+    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   return utility->makeOptions(ctx);
 }
