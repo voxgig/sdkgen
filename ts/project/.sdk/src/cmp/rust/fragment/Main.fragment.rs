@@ -81,8 +81,28 @@ impl ProjectNameSDK {
         // option; rust options are pure data (Value), so extension features
         // are added with utility.feature_add directly instead.
 
-        // Initialize features.
-        let features: Vec<FeatureRef> = sdk.features.borrow().iter().cloned().collect();
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
+        let cfg = rootctx.config.borrow().clone();
+        let role = |f: &FeatureRef| match getpath(&["feature", &f.borrow().name(), "transport"], &cfg) {
+            Value::Str(s) => s,
+            _ => String::new(),
+        };
+        let mut features: Vec<FeatureRef> = Vec::new();
+        let mut signers: Vec<FeatureRef> = Vec::new();
+        let mut at = 0;
+        for f in sdk.features.borrow().iter() {
+            match role(f).as_str() {
+                "sign" => signers.push(f.clone()),
+                r => {
+                    features.push(f.clone());
+                    if "base" == r {
+                        at = features.len();
+                    }
+                }
+            }
+        }
+        features.splice(at..at, signers);
         for f in features {
             sdk.utility.feature_init(&rootctx, &f);
         }
