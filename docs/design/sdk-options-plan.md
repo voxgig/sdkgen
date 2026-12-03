@@ -1,66 +1,68 @@
 # Plan: a standard set of SDK options
 
-Status: **plan, draft for rulings** (2026-12-02, checked again on
-2026-12-03). Nothing here is implemented. Checked against sdkgen `main` at
-f9b9a422 (4.57.0) and apidef `main` at c9ff187 (8.36.0). Paths are relative
-to the sdkgen repository
-root unless another repository is named, and `tm/` and `src/cmp/` stand for
-`ts/project/.sdk/tm/` and `ts/project/.sdk/src/cmp/`.
+Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
+ruled and revised 2026-12-03). Nothing here is implemented. Checked against
+sdkgen `main` at f9b9a422 (4.57.0) and apidef `main` at c9ff187 (8.36.0).
+Paths are relative to the sdkgen repository root unless another repository
+is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
+`ts/project/.sdk/src/cmp/`.
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-holds the questions this plan needs ruled on before any package starts.
+records the thirteen rulings given on the draft, and sections 6 to 11 are
+written to them. The draft the rulings were given on is commit 06453bf7 of
+this file; decisions and packages are renumbered here.
 
 **Identifiers.** RQ names a requirement of the request, F a finding about
-what exists, D a decision this plan makes, which can be reversed before its
-package starts, Q a question put to the maintainer, which becomes a ruling
-when answered, P a work package and S a release stage. An identifier of
-another plan is written with that plan's name: PayConex WP2 is a work
-package of `docs/design/payconex-review-plan.md`.
+what exists, R a ruling of the maintainer, D a decision this plan makes
+under the rulings, which review can still reverse, P a work package and S a
+release stage. An identifier of another plan is written with that plan's
+name: PayConex WP2 is a work package of
+`docs/design/payconex-review-plan.md`.
 
 ## 1. Summary
 
 An SDK's options are declared in five places today and read by a literal
 key at every use, in each of the twenty bundled SDK targets. Nothing lets a
-project rename one, and the credentials are two strings whose meaning
-depends on the API's scheme.
+project rename one, the keys follow three styles, and the credentials are
+two strings whose meaning depends on the API's scheme.
 
-The plan has seven parts.
+By the rulings of section 9 the plan has six parts.
 
-1. **One record per option, in the model.** `main.kit.option.<id>` holds
-   an option's place in the options map, its type in struct's validation
-   notation, its default, its description and its flags. The seed of this
-   exists and is read by nothing (F1).
-2. **An id and a path.** Generated code names an option by its id, which
-   never changes. A caller sets it at its path, which a project can change
-   in its model. Documents and error messages print the path.
-3. **A validation spec in the SDK's own key names.** Generation assembles
+1. **A canonical set.** Section 8 defines the options of an SDK in general:
+   ten rules, nine concerns, and a name and a type for every client option
+   and every feature option. A key is one lowercase word and structure
+   carries the rest. The set replaces today's names in one breaking
+   release.
+2. **One record per option, in the model.** `main.kit.option.<id>` holds an
+   option's place in the options map, its type in struct's validation
+   notation, its default, its description and its flags. The id is the
+   canonical name. The seed of this exists and is read by nothing (F1).
+3. **An id and a path.** Generated code names an option by its id. A caller
+   sets it at its path, which is the id unless a project's model moves it.
+   Documents and error messages print the path.
+4. **A validation spec in the SDK's own key names.** Generation assembles
    the spec each target already validates against from the records, placed
    by path, and emits a table of ids beside it.
-4. **One accessor.** Generated code reads `option(ctx, id)`. The value
-   comes from a table resolved when the client is built, by struct's path
-   reader over the validated options, so a read is one indexed load.
-5. **One way to change options afterwards.** A client method validates a
-   change, registers a new credential for redaction, rebuilds the table
-   and swaps it in.
-6. **Credentials as schemes with slots.** A scheme has a kind from a
-   closed list, each kind has fixed credential slots, and each slot is
-   bound to an option record. Two keys sent together, alternatives and
-   OAuth2 client credentials become cases of one mechanism.
-7. **A standard set**, section 8: what exists, kept; what is missing,
-   added; what validates and does nothing, retired.
+5. **One accessor.** Generated code reads `option(ctx, id)`. The value
+   comes from a table resolved once, when the client is built, by struct's
+   path reader over the validated options, so a read is one indexed load.
+   Options do not change afterwards.
+6. **Credentials by role.** A scheme has a kind, a kind has slots, and each
+   slot is an option named for its role: `apikey`, `token`, `username` and
+   `password`, `client.id` and `client.secret`. Keys an API sends together
+   are named after its schemes.
 
 Measured on the ts target (section 3.6): a read through the proposed table
-costs 0.9 ns against 2.6 ns for today's direct property read, and
-rebuilding the table costs about 12 µs. Each request today makes three or
-more deep copies of the options in every target, measured at about 49 µs
-each in ts, and the plan removes them. The change is a gain in speed, not
-a cost.
+costs 0.9 ns against 2.6 ns for today's direct property read, and building
+the table costs about 12 µs, once. Each request today makes three or more
+deep copies of the options in every target, measured at about 49 µs each
+in ts, and the plan removes them. The change is a gain in speed, not a
+cost.
 
-The first package (P1) is the generator's core alone. It changes no
-generated source for a project that renames nothing, and it is what
-PayConex WP2 needs, so that plan's option work can be written on records
-from its first line.
+The first package (P1) is the generator's core alone and changes no
+generated source. By ruling R13 it lands before the PayConex review's
+second release, which is then written on records.
 
 ## 2. The request, as requirements
 
@@ -78,6 +80,10 @@ from its first line.
 - **RQ7.** An option's type is written in struct's validation notation,
   such as `` `$STRING` ``, because the model language is not present when
   an SDK runs.
+
+Ruling R3 narrowed RQ6. No current SDK supports a change to an option
+after construction (F14), so none is added, and its second sentence is met
+by saying what is not supported (D19, D20).
 
 ## 3. What exists today
 
@@ -259,12 +265,12 @@ indicative and are for ts alone.
 | Other | Cost |
 | --- | --- |
 | The deep copy `options()` makes, three times a request | 49 µs each |
-| Rebuilding a sixty-option table with struct `getpath` | 12 µs |
+| Building a sixty-option table with struct `getpath` | 12 µs |
 
 Struct's `getpath` is built for injection and costs about seventy times
 a property read, so it cannot sit on the request path. It is cheap enough
-to run once per option when the options change: a rebuild costs a twelfth
-of what one request's copies cost today.
+to run once per option when the client is built: the whole table costs a
+twelfth of what one request's copies cost today.
 
 ## 4. What is accidental
 
@@ -274,7 +280,8 @@ Beyond F3, F4, F9 to F13:
   `clean.keys`, `clean.values`) and two numbers are strings (`clean.hint`,
   `clean.min`).
 - **F18.** Three naming styles: joined lower case (`apikey`), camel case
-  (`maxBuffer`, and most feature options), and dotted groups (`allow.op`).
+  (`maxBuffer`, and 28 of the 108 feature options), and dotted groups
+  (`allow.op`).
 - **F19.** Units are implicit: `timeout.ms` names its unit, `retry.minDelay`
   and `cache.ttl` do not.
 - **F20.** Test mode is two options. `feature.test.active` switches the
@@ -289,7 +296,8 @@ Beyond F3, F4, F9 to F13:
 - **F23.** Missing, against section 5: a timeout and a retry count that
   need no feature name, default parameters, a named server, a second
   credential, an environment fallback, an option one call can override,
-  and a sanctioned way to change an option.
+  and a sanctioned way to change an option. Section 8.5 says which of
+  these the rulings left out.
 
 ## 5. Practice elsewhere
 
@@ -340,36 +348,39 @@ RQ4 goes further than the practice found. Section 15 lists what was read.
 
 ## 6. Design
 
+Each decision names the ruling it follows, where one decided it.
+
 ### 6.1 An option is a record
 
 - **D1.** Each option is a record under `main.kit.option`, keyed by its
-  **id**: the dotted path the option has in the standard layout, such as
-  `apikey`, `auth.prefix` or `feature.retry.retries`. The base model
-  declares the record's shape once and the standard set as records.
+  **id** (R1). The base model declares the record's shape once and the
+  canonical set of section 8 as records.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `name` | `key()` | The id. Generated code names the option by it. |
+| `name` | `key()` | The id: the option's canonical name (D5). Generated code names the option by it. |
 | `active` | `true` | `false` takes the option off the SDK's surface: the constructor refuses it and generated code reads its default. |
-| `path` | the id | Where a caller sets it: a dotted path in the options map. This is the field a rename changes. |
-| `was` | none | Earlier paths still accepted. A value found at one is moved to `path`. |
+| `path` | the id | Where a caller sets it: a dotted path in the options map. This is the field a project's rename changes. |
+| `was` | none | Earlier paths. A caller who sets one is refused, with an error naming `path` (D8). |
 | `type` | by example from `default` | The valid values, in struct's validation notation. |
 | `default` | none | The value when the caller gives none. |
 | `required` | `false` | The constructor refuses a client without it. |
 | `secret` | `false` | A credential: registered for redaction, and shown in no document's example. |
-| `dynamic` | `false` | May be changed after construction (section 6.6). |
-| `call` | `false` | May be overridden for one call (section 6.7). |
-| `group` | none | Its section of the generated options table. |
+| `group` | none | The concern it belongs to (section 8.2), which orders the generated options table. |
 | `desc` | none | One line for the generated tables. Replaces `DOCUMENTED`. |
-| `target` | none | What differs by target: the targets that carry the option (D11), and a path of a target's own if Q9 rules for one. |
+| `target` | none | The targets that carry the option, where not all do (D12). |
 
 A project renames an option, retires one and adds its own in its model:
 
 ```aontu
 main: kit: option: {
   apikey: path: 'credentials.key'
-  suffix: active: false
-  region: { type: '`$STRING`' default: 'eu' desc: 'The region the account is in.' }
+  'path.suffix': active: false
+  region: {
+    type: '`$STRING`'
+    default: 'eu'
+    desc: 'The region the account is in.'
+  }
 }
 ```
 
@@ -381,33 +392,63 @@ main: kit: option: {
   refuses with the fix.
 - **D3.** A feature's options stay in its own model, in `config.options`
   and `config.optspec`, beside its source, so a packaged feature travels
-  whole. The fact pass derives a record `feature.<name>.<key>` from each.
-  A project moves or retires one by writing that id under
-  `main.kit.option`. One mechanism then renames, validates and documents
-  both kinds.
-- **D4.** A feature may add `config.optdesc`, a description per option,
-  where `FeatureDocs` has none to print today. The exact key is settled in
-  P1.
+  whole. The fact pass derives a record from each, whose id is
+  `feature.<name>.` followed by the option's canonical name. A project
+  moves or retires one by writing that id under `main.kit.option`. One
+  mechanism then renames, validates and documents both kinds.
+- **D4.** A feature's option has two names: the canonical name a caller
+  types, and the key the feature's source reads (R6). Where they differ
+  the feature's model says so, in a `config.option` block that also holds
+  the option's description, for which `FeatureDocs` has no source today.
+  The feature's source keeps its keys: its initialiser receives its
+  options in the shape its own model declares (D17). The canonical names
+  are then a change to twenty models and no feature's code. An option of a
+  feature can instead name a client option, and then it has no record of
+  its own: the `secrets` feature's four credentials do (D31). The exact
+  keys of the block are settled in P1.
+
+```aontu
+main: kit: feature: retry: config: {
+  options: { retries: 2, minDelay: 50, maxDelay: 2000, factor: 2 }
+  option: {
+    retries: { name: 'count' desc: 'Attempts after the first.' }
+    minDelay: { name: 'delay.min' desc: 'The first wait, in milliseconds.' }
+    maxDelay: { name: 'delay.max' desc: 'The longest wait, in milliseconds.' }
+  }
+}
+```
 
 ### 6.2 Id and path
 
-- **D5.** The id is fixed and is the generator's vocabulary: generated
-  code, the shared corpus and a reusable feature name an option by id. The
-  path is the SDK's vocabulary: what a caller types, and what the options
-  table, an example, a validation error and `options()` show.
+- **D5.** The id is the option's canonical name, and it is fixed:
+  generated code, the shared corpus and a reusable feature name an option
+  by id. The path is the SDK's vocabulary: what a caller types, and what
+  the options table, an example, a validation error and `options()` show.
+  The path is the id unless a project's model says otherwise (RQ4).
 - **D6.** The fact pass refuses a model in which two active records share
   a path, a path runs through another record that is not a map, a path
-  lies under an open map (`headers`, `server`, a feature that declares
-  `strict: false`), or a segment is not a word. The rule lives in one
-  function.
-- **D7.** A value at a `was` path is moved to `path` before validation.
-  Given at both, the one at `path` wins. The first use in a process is
-  reported through the SDK's log seam where the `log` feature is on, and
-  silently otherwise.
+  lies under an open map (`headers`, `server.variable`, a feature that
+  declares `strict: false`), or a segment is not a word. The rule lives in
+  one function.
+- **D7.** The canonical names arrive in every target at once. Until every
+  bundled target reads through the table (P4), the base model gives each
+  record whose canonical name is new the path of today's key, and each
+  feature's options keep their keys as paths, so no generated SDK changes.
+  An option whose type the set changes keeps today's type until then, and
+  an option the set retires stays. The canonical release (P6) deletes
+  those paths in one change to the models and lists each old key under
+  `was`. An option that is new, and whose path collides with nothing, is
+  canonical from the day it is added, as `params` is.
+- **D8.** A caller who sets an earlier path is refused at construction,
+  before validation, with an error that names the option's path (R7).
+  Nothing is moved, and no old key is accepted for a transition. A retired
+  option is refused the same way, with the reason from its record. The
+  check reads a generated list, and it is also how a project that renames
+  an option tells its own callers.
 
 ### 6.3 Types
 
-- **D8.** A record's `type` is a struct validation spec, as RQ7 asks and as
+- **D9.** A record's `type` is a struct validation spec, as RQ7 asks and as
   `main.kit.optspec` already is. The notation is what every port's
   `validate` accepts: the type names `` `$STRING` ``, `` `$NUMBER` ``,
   `` `$INTEGER` ``, `` `$DECIMAL` ``, `` `$BOOLEAN` ``, `` `$MAP` ``,
@@ -415,13 +456,13 @@ main: kit: option: {
   `` `$NIL` `` and `` `$ANY` ``, and the forms `` `$CHILD` ``, `` `$NOF` ``,
   `` `$ALL` ``, `` `$EXACT` ``, `` `$LEN` ``, `` `$RANGE` ``, `` `$LIKE` ``,
   `` `$REST` `` and the `` `$OPEN` `` marker.
-- **D9.** A record with a `default` and no `type` is typed by example, as
+- **D10.** A record with a `default` and no `type` is typed by example, as
   today. A record with neither is refused.
-- **D10.** Generation checks each record: `` `$ONE` `` is refused, as
+- **D11.** Generation checks each record: `` `$ONE` `` is refused, as
   `checkedSpec` refuses it now, and the `default` must validate against
   the `type`, run with the struct package the generator already depends
   on. A model mistake then fails at generation and not in every client.
-- **D11.** The boundary of rust, c, cpp, zig and ocaml stands: their
+- **D12.** The boundary of rust, c, cpp, zig and ocaml stands: their
   options are a closed value union whose function has one fixed shape, so
   `utility` is not expressible there. A record can name the targets that
   carry it, and the fact pass leaves it out of the others' tables and
@@ -432,18 +473,18 @@ main: kit: option: {
 For each target, in its `Schema` module:
 
 - `OPTSPEC`: the validation spec, each record's type placed at its path.
-  For a project that renames nothing it is the spec emitted today.
+  Until the canonical release it is the spec emitted today.
 - `OPTION`: one entry per active record, in id order: the id's constant,
-  its slot in the table, its path as the model wrote it, and its flags.
+  its slot in the table, its path, its earlier paths and its flags.
 
 The generated config keeps the per-SDK defaults, keyed by path. Validation
 runs on the caller's own map, so its errors name the keys the caller typed.
 
 ### 6.5 Reading an option
 
-- **D12.** Generated code reads an option through one utility,
+- **D13.** Generated code reads an option through one utility,
   `option(ctx, id)`, named in ts and carried to every target in its own
-  casing. No template or component reads an option any other way.
+  casing (R2). No template or component reads an option any other way.
 
 ```ts
 // today, in the generated PrepareAuth
@@ -454,314 +495,403 @@ const apikey = getprop(options, OPTION_apikey, NOTFOUND)
 const apikey = option(ctx, OPTION.apikey)        // one indexed load
 ```
 
-- **D13.** The accessor reads a **table**: one slot per record, holding
+- **D14.** The accessor reads a **table**: one slot per record, holding
   the option's value. Make-options builds it as its last step, by calling
   struct's `getpath` with each record's path over the validated options
-  map. That is RQ5's read by path string, done once per option when the
-  options change, and it is RQ6's cache.
-- **D14.** The context carries the table, as it carries `options` now.
+  map. That is RQ5's read by path string, done once per option, and it is
+  RQ6's cache.
+- **D15.** The context carries the table, as it carries `options` now.
   `ctx.options` stays the validated map in the SDK's own key names, which
   is what a project's hook expects to see.
-- **D15.** The pipeline stops calling the options accessor. `options()`
+- **D16.** The pipeline stops calling the options accessor. `options()`
   remains the public method and still returns a copy.
-- **D16.** A feature's initialiser receives its options as a map in the
+- **D17.** A feature's initialiser receives its options as a map in the
   shape its own model declares, built from the table. A feature's source
-  is then unchanged wherever a project has moved its options, except
-  where it reads a client option (F8), and those reads move to the
-  accessor.
-- **D17.** What make-options derives, and what the pipeline derives again
+  is then unchanged wherever its options sit and whatever they are called
+  (D4), except where it reads a client option (F8), and those reads move
+  to the accessor.
+- **D18.** What make-options derives, and what the pipeline derives again
   on each call, moves into the table under ids of its own: the feature
   order and the parsed allow sets. `__derived__` leaves the options map.
 
-Two alternatives were weighed, and Q2 puts the choice to the maintainer.
+Two other mechanisms were weighed, and the maintainer chose the table.
 
-| Mechanism | Read cost in ts | What changes per target | After a change |
-| --- | --- | --- | --- |
-| **Table behind an accessor (D13)** | 0.9 ns | make-options, the accessor, every read site | rebuilt by the update method |
-| A walk over a compiled path on each read | 12.6 ns | the same sites | nothing to rebuild; values are never cached |
-| Translate to the standard layout at construction and leave every read as it is | 2.6 ns | make-options and `options()` only | re-translated by the update method |
+| Mechanism | Read cost in ts | What changes per target |
+| --- | --- | --- |
+| **Table behind an accessor (D14)** | 0.9 ns | make-options, the accessor, every read site |
+| A walk over a compiled path on each read | 12.6 ns | the same sites |
+| Translate to one fixed layout at construction and leave every read as it is | 2.6 ns | make-options and `options()` only |
 
-The third is the smallest change by far, since the 400 to 760 read sites
-across the targets stay as they are. It is not recommended, because it
-leaves two shapes in memory: a project's hook would see `ctx.options` in
-names its SDK never documented, and each target keeps literal keys with no
-single place to add a per-call override or a guard. The accessor is that
-place, and a one-time mechanical edit buys it.
+The third is the smallest change, since the 400 to 760 read sites across
+the targets stay as they are. It leaves two shapes in memory: a project's
+hook would see `ctx.options` in names its SDK never documented, and each
+target keeps literal keys.
 
-### 6.6 Changing options after construction
+### 6.6 Options are fixed at construction
 
-- **D18.** A client gains one method for it, with the working name
-  `configure`. It takes a partial options map in the SDK's key names,
-  merges it over the current one, validates the result, registers each
-  new secret for redaction, recomputes what make-options derives, rebuilds
-  the table, and swaps map and table together. A change that fails
-  validation changes nothing.
-- **D19.** Redaction makes the method necessary and not merely tidy. A
-  credential written straight into a live map would be sent on the next
-  request and masked by nothing, because the registry is filled when
-  options are made (ADR-003).
-- **D20.** Only a record marked `dynamic` can be changed: the credentials,
-  `base`, `prefix`, `suffix`, `server`, `headers`, `params`, `allow.*`,
-  `tls.*` and `maxBuffer`. A feature's options, `extend`, `utility`,
-  `system`, `clean.*` and `test` are fixed at construction, and
-  `configure` refuses them by name. A feature that can re-read its options
-  can declare so later.
-- **D21.** A call in flight keeps the table it started with. The swap is
-  one reference assignment, atomic where a target has threads, and nothing
-  is locked on the read path.
-- **D22.** Assignment to the options slot (F16) is closed where the
-  language can intercept it, with an error that names `configure`, and
-  documented as unsupported where it cannot.
-- **D23.** A credential given as a function, which seven of the eight
-  surveyed SDKs accept, is not proposed for the first releases. The
-  `secrets` feature already resolves a credential through a provider
-  chain, `configure` covers rotation in every target, and a function in
-  the closed-union targets has the struct library's own shape. Q3 asks
-  whether to add it.
+- **D19.** Options do not change after a client is built. No current SDK
+  supports a change (F14), so by ruling R3 none is added: there is no
+  method to change an option, no option is marked as changeable, and the
+  table is built once. The `secrets` feature keeps what it resolves in its
+  own state and is not affected.
+- **D20.** A write into the live options map has no effect on a request
+  once the pipeline reads the table. Assignment to the options slot (F16)
+  is closed where the language can intercept it, and documented as
+  unsupported where it cannot. A caller who needs other options builds
+  another client.
 
-### 6.7 An option for one call
+### 6.7 Headers for one call
 
-- **D24.** A record marked `call` may be given in the call's control
-  argument, where it applies to that call alone. The accessor looks there
-  first for those records and nowhere else changes.
-- **D25.** `headers` is the first, because the corpus needs a sanctioned
-  replacement for F15. The others that practice suggests (`params`, a
-  timeout, a retry count, a credential) are marked when their own package
-  lands. Q8 asks how far the first release goes.
+- **D21.** A call's control argument gains `headers`, beside the `accept`
+  and `signal` it carries today (R12). They are merged over the client's
+  `headers` for that call alone. A value given for a credential header is
+  registered for redaction, as `prepareAuth` registers one today. It is
+  the only option a call can override.
+- **D22.** The shipped corpus runners pass a step's `headers` this way,
+  which ends F15. It lands in each target with the accessor (P3, P4),
+  since the write into the live map stops working at the same moment.
 
 ### 6.8 Credentials
 
-- **D26.** A scheme has a **kind** from a closed list, and a kind has
-  fixed **slots**.
+- **D23.** A scheme has a **kind** from a closed list, a kind has fixed
+  **slots**, and each slot is an option named for its role (R9).
 
-| Kind | Slots | Sent as |
-| --- | --- | --- |
-| `apikey` | `key` | a header, query parameter or cookie, with an optional prefix |
-| `bearer` | `token` | `Authorization: Bearer` |
-| `basic` | `user`, `pass` | `Authorization: Basic` over the pair |
-| `client` | `id`, `secret`, optional `scope` | exchanged at the token endpoint for a bearer token |
-| `refresh` | `token` | exchanged at the token endpoint for a bearer token |
-| `hmac` | settled by PayConex WP4's design note | a signature over the final request |
-| `mtls` | `cert`, `key` | a client certificate on the transport |
-| `custom` | declared by the project | the project's own feature |
+| Kind | Slots | Options | Sent as |
+| --- | --- | --- | --- |
+| `apikey` | `key` | `apikey` | a header, query parameter or cookie, with an optional prefix |
+| `bearer` | `token` | `token` | `Authorization: Bearer` |
+| `basic` | `user`, `pass` | `username`, `password` | `Authorization: Basic` over the pair |
+| `client` | `id`, `secret`, optional `scope` | `client.id`, `client.secret`, `client.scope` | exchanged at the token endpoint for a bearer token |
+| `refresh` | `token` | `refresh` | exchanged at the token endpoint for a bearer token |
+| `hmac` | settled by PayConex WP4's design note | | a signature over the final request |
+| `mtls` | `cert`, `key` | `tls.cert`, `tls.key` | a client certificate on the transport; not in the first release (R8) |
 
-- **D27.** A slot is bound to an option record by id. A credential is then
-  an ordinary option: typed, renamed, documented, redacted and changed
-  like any other, and RQ2 is met by the same mechanism as RQ4.
-- **D28.** The default binding keeps today's names where today has them.
-  A scheme of kind `apikey`, `bearer` or `basic` that stands alone in its
-  requirement binds `apikey`, and `secret` for the Basic password, as now.
-  The new kinds have paths of their own: `client.id`, `client.secret`
-  and `client.scope`; `refresh`; `tls.cert` and `tls.key`. The first four
-  are records the `secrets` feature already declares (D33), and
-  `client.id` and `client.secret` are the names its provider chain already
-  asks for. A scheme sent
-  together with another binds an option named after the scheme, reduced
-  to a word as PayConex D13 names servers, and `<scheme>.<slot>` where
-  its kind has two slots. An SDK of an API with one key is unchanged. An
-  SDK of an API declaring `ClientId` and `ClientToken` together gains
-  `clientid` and `clienttoken`, and its project renames them as it likes.
-  An OAuth2 scheme with a client-credentials flow offers two sets: a
-  token the caller already holds, in `apikey`, or a client id and secret
-  to exchange.
-- **D29.** The requirement is a list of sets, as OpenAPI writes it: any
+- **D24.** A slot is bound to an option record by id. A credential is then
+  an ordinary option: typed, renamed, documented and redacted like any
+  other, and RQ2 is met by the same mechanism as RQ4.
+- **D25.** A scheme takes the role options of its kind. Where an API
+  declares more than one scheme of a kind, each takes its own name
+  instead, reduced to a word as PayConex D13 names servers, and
+  `<scheme>.<slot>` where its kind has two slots. An SDK of an API
+  declaring `ClientId` and `ClientToken` together has `clientid` and
+  `clienttoken`, and its project renames them as it likes. No option has
+  two meanings: `apikey` is an API key and nothing else.
+- **D26.** An SDK carries the credential options its API's schemes call
+  for, and the four of the `secrets` feature where it carries that
+  feature. The fact pass switches a credential record on where a scheme or
+  a feature of the SDK uses it. An SDK of an API that declares no security
+  has none, and its project declares a scheme if the definition is wrong
+  (D30). Until the canonical release every SDK keeps today's two keys
+  (D7): one record at `apikey`, whose id is the role of its primary
+  scheme, and `password` at `secret`.
+- **D27.** The requirement is a list of sets, as OpenAPI writes it: any
   one set satisfies it, and the schemes of a set are sent together. The
-  client uses the first set whose every slot has a value.
-- **D30.** PayConex D7 and D8 generalise: the constructor refuses a client
+  client uses the first set whose every slot has a value. That covers
+  several keys sent together and alternatives, the first two shapes of
+  R8.
+- **D28.** PayConex D7 and D8 generalise: the constructor refuses a client
   when the API declares security and no set can be satisfied, with the
   exemptions D8 lists. The error names the options of the first set by
   path. PayConex #565 is implemented once, on this rule.
-- **D31.** `auth.active`, default `true`, replaces `auth: null`, which
-  stays accepted as the same thing. `auth.in` is retired (F4), with a line
-  in the release notes.
-- **D32.** A project declares a scheme the definition cannot express, or
+- **D29.** `auth.active`, default `true`, replaces `auth: null`.
+  `auth.basic` and `auth.in` are retired: the kind and the placement of a
+  scheme are facts of the model, and no caller's option.
+- **D30.** A project declares a scheme the definition cannot express, or
   rebinds a slot, under `main.kit.config.auth`, where its other auth
   overrides already are.
-- **D33.** The `client` and `refresh` kinds are served by the `secrets`
+- **D31.** The `client` and `refresh` kinds are served by the `secrets`
   feature's exchange, which has both grants since 4.57.0 (F11), so no
-  grant is written. Their slots bind the feature's own records:
-  `feature.secrets.exchange.clientid`, `.clientsecret`, `.scope` and
-  `.refresh`. The binding gives those records the paths of D28 and keeps
-  each feature path as `was`, and the feature's source needs no change for
-  the move (D16). A bound scheme also sets `exchange.grant` and, with D34, the
-  token endpoint and scopes, as defaults of the model. An SDK that uses
-  the exchange with no scheme bound keeps the feature paths it has. These
-  credentials are fixed at construction until the feature can read them
-  again (D20). A model whose bound scheme needs the feature while the
-  feature is off is reported at generation.
-- **D34.** apidef publishes what the kinds need and does not yet: every
-  requirement set in declared order, the flow, token URL and scopes of an
-  OAuth2 scheme, and `mutualTLS`. TypeScript first, then the Go port, the
-  shared fixtures and the downstream goldens, as that repository requires.
-- **D35.** A design note precedes P5, as PayConex WP4 has one, and is put
+  grant is written. Their options are the feature's four credential
+  options under their canonical names (section 8.4), and the feature
+  reads them under its own keys (D4). A bound scheme also sets
+  `exchange.grant` and, with D32, the token endpoint and scopes, as
+  defaults of the model. A model whose bound scheme needs the feature
+  while the feature is off is reported at generation. That is the third
+  shape of R8.
+- **D32.** apidef publishes what the kinds need and does not yet: every
+  requirement set in declared order, and the flow, token URL and scopes of
+  an OAuth2 scheme. TypeScript first, then the Go port, the shared
+  fixtures and the downstream goldens, as that repository requires.
+  `mutualTLS` waits with its kind.
+- **D33.** A design note precedes P7, as PayConex WP4 has one, and is put
   to the maintainer before any target is written. It settles the model
-  keys of a scheme and its binding, the apidef keys of D34, and how
-  `clean` treats each slot.
+  keys of a scheme and its binding, the apidef keys of D32, how `clean`
+  treats each slot, and what the `secrets` feature asks its provider
+  chain for once credentials have role names.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
-`auth`. D28 keeps them at the top level, and a project that wants another
+`auth`. R9 keeps them at the top level, and a project that wants another
 layout writes `path`.
 
 ### 6.9 Documents, tests and the corpus follow the model
 
-- **D36.** The client options table of each target's REFERENCE derives
+- **D34.** The client options table of each target's REFERENCE derives
   from the records: path, type, default and description, by group. That is
   PayConex #568, and the `DOCUMENTED` table goes.
-- **D37.** A component that prints an option's key reads its path through
+- **D35.** A component that prints an option's key reads its path through
   one helper. That covers the quick-start examples, the redaction sweep's
   canaries and every error message naming an option.
-- **D38.** The shared corpus keeps naming options by id. Each runner
-  translates a case's options to its SDK's paths with the generated table
-  before it constructs a client, so a project that renames still runs the
-  shared cases.
-- **D39.** The proof that no read was missed is behavioural. A lane in
+- **D36.** The shared corpus names options by id. Each runner translates a
+  case's options to its SDK's paths with the generated table before it
+  constructs a client, so a project that renames still runs the shared
+  cases. A corpus key that is an earlier path translates too, so a project
+  whose materialised corpus predates the canonical release still runs.
+  That is the runner's reading of test data, and no exception to D8.
+- **D37.** The proof that no read was missed is behavioural. A lane in
   `ts/test/generatedcompile.test.ts` generates each SDK from a model that
   moves every movable option, builds it, and runs its whole suite and the
   corpus. A read that still uses a literal key then fails as a missing
   credential or header. A scan of the templates for the old read forms is
   kept beside it as the cheap first check.
-- **D40.** The text guard gains two variations, an option renamed and an
+- **D38.** The text guard gains two variations, an option renamed and an
   option retired, so a document that still prints the old key is a
   finding.
-- **D41.** A target states that it reads options through the table, as
-  `provides: { option: true }`. The fact pass refuses a model that renames
-  an option for a target that does not say so, by name. A target from a
-  package written before this plan then keeps working until a project
-  renames, and fails clearly when one does.
+- **D39.** A target states that it reads options through the table, as
+  `provides: { option: true }`. Until the canonical release the fact pass
+  refuses a project's rename for a target that does not say so, by name.
+  From the canonical release it refuses to generate such a target at all,
+  naming it and the release in which targets adopted the table. The two
+  packs adopt before that release (P8).
 
 ## 7. What stays as it is
 
 - The options map is untyped in every target. A typed options type per
   language is a separate question, with PayConex WP6's typed signatures.
-- A feature's options are declared in the feature's model.
-- The boundary of the five closed-union targets (D11).
+- A feature's options are declared in the feature's model, and its source
+  keeps its keys (D4).
+- The boundary of the five closed-union targets (D12).
 - `options()` returns a copy of what the caller set, with defaults.
 - The redaction registry stays beside the options, never in them.
-- A default SDK still has every feature off, subject to Q6.
+- Every feature is off in a default SDK, and a timeout and a retry count
+  stay options of their features (R10).
+- The constructor reads no environment variable. The `secrets` feature is
+  the route to one (R11).
+- `feature` given as a list still states the features' order.
 
-## 8. The standard set
+## 8. The canonical set
 
-Ids are also the default paths, except where a row gives an existing
-record a new path. "Kept" means the id and default path are today's key.
+By ruling R4 the set is designed, and it may break today's keys. By R5 a
+key is lowercase words, nested, with one spelling in every target. By R6
+it covers the feature options as well as the client's. This section is the
+set: the rules a name follows, the concerns an option belongs to, and each
+option with the key it replaces. The names are this plan's judgement under
+those rulings, and section 14 lists the ones most worth a second look.
 
-### 8.1 Credentials and scheme settings
+### 8.1 Rules
 
-| Id | Type | Default | Status |
+1. **A key is one lowercase word.** Structure carries the rest:
+   `delay.min`, never `minDelay` or `min_delay`.
+2. **Joined words are a closed list.** `apikey`, `username`, `password`,
+   `idgen` and `keygen` each read as one term, and a feature's own name
+   (`ratelimit`, `clienttrack`) is a word wherever it appears. A
+   credential option named after a scheme (D25) is the scheme's name
+   reduced to one word. Nothing else is joined.
+3. **The top level is for what a caller commonly sets.** Everything else
+   sits in a group named for its concern.
+4. **One type per option.** No option takes a list or a comma-separated
+   string, a number or a range, a map or a name. `feature` given as a list
+   is the one exception, because the list states an order a map cannot.
+5. **One meaning per option**, whatever the API. `apikey` is an API key
+   in every SDK that has it.
+6. **Nothing inert.** An option that validates and is read by nothing is
+   not in the set.
+7. **No stutter.** A feature's option does not repeat the feature's name:
+   `feature.retry.count`, not `feature.retry.retries`.
+8. **A role that recurs has one name.** `active` is the switch, `now` a
+   clock, `sleep` a wait, `sink` a function that receives what a feature
+   records, `ops` and `methods` the lists that select operations and HTTP
+   methods, `max` a bound on what is kept, and `headers` a map of header
+   names to values.
+9. **Durations are milliseconds and sizes are bytes**, unless an option's
+   description says otherwise.
+10. **A key that meets the rules keeps its name.** A rename needs one of
+    the rules behind it.
+
+### 8.2 Concerns
+
+Every option belongs to one of nine concerns, which is its record's
+`group` and the order of the generated options table.
+
+| Concern | What it answers | Options |
+| --- | --- | --- |
+| credential | Who is calling. | `apikey`, `token`, `username`, `password`, `client.id`, `client.secret`, `client.scope`, `refresh`, and an option per named scheme |
+| auth | How a credential is sent. | `auth.active`, `auth.name`, `auth.prefix` |
+| endpoint | Where a request goes. | `base`, `server.name`, `server.variable`, `path.prefix`, `path.suffix` |
+| request | What every request carries. | `headers`, `params` |
+| transport | How a request is carried. | `fetch`, `tls.ca`, `tls.fingerprint`, `limit.buffer` |
+| policy | What the client will do at all. | `allow.method`, `allow.op` |
+| redaction | What is masked in everything emitted. | `clean.active`, `clean.keys`, `clean.values`, `clean.mask`, `clean.hint`, `clean.min` |
+| extension | What the caller supplies as code. | `feature` in its list form, `extend`, `utility` |
+| feature | The options of each feature. | `feature.<name>.*` |
+
+### 8.3 The client options
+
+"Today" is the key the option has now. Where it differs, the old key is
+listed under the record's `was` at the canonical release, so a caller who
+still sets it is told the new one (D8).
+
+| Option | Type | Default | Today |
 | --- | --- | --- | --- |
-| `apikey` | `` `$STRING` `` | `''` | Kept. The credential of a scheme that has one. |
-| `secret` | `` `$STRING` `` | `''` | Kept. The second static part of a scheme that has two. |
-| `<scheme>` | `` `$STRING` `` | `''` | New (D28). One per scheme of a set that sends several together. |
-| `client.id`, `client.secret`, `client.scope` | `` `$STRING` `` | `''` | New paths, with the `client` kind (D33). The records are the `secrets` feature's `exchange.clientid`, `exchange.clientsecret` and `exchange.scope`, whose own paths stay as `was`. |
-| `refresh` | `` `$STRING` `` | `''` | New path, with the `refresh` kind (D33). The record is the feature's `exchange.refresh`, whose own path stays as `was`. |
-| `tls.cert`, `tls.key` | `` `$STRING` `` | `''` | New, with the `mtls` kind. |
-| `auth.active` | `` `$BOOLEAN` `` | `true` | New (D31). `auth: null` stays accepted. |
-| `auth.prefix`, `auth.name` | `` `$STRING` `` | from the definition | Kept. |
-| `auth.basic` | `` `$BOOLEAN` `` | from the definition | Kept. |
-| `auth.in` | | | Retired (F4). |
+| `apikey` | `` `$STRING` `` | `''` | `apikey`, where the scheme is an API key |
+| `token` | `` `$STRING` `` | `''` | `apikey`, where the scheme is a bearer token |
+| `username` | `` `$STRING` `` | `''` | `apikey`, where the scheme is Basic |
+| `password` | `` `$STRING` `` | `''` | `secret` |
+| `client.id`, `client.secret`, `client.scope` | `` `$STRING` `` | `''` | `feature.secrets.exchange.clientid`, `.clientsecret`, `.scope` |
+| `refresh` | `` `$STRING` `` | `''` | `feature.secrets.exchange.refresh` |
+| `<scheme>`, or `<scheme>.<slot>` | `` `$STRING` `` | `''` | none: a caller passes such a credential through `headers` (F10) |
+| `auth.active` | `` `$BOOLEAN` `` | `true` | `auth: null` |
+| `auth.name`, `auth.prefix` | `` `$STRING` `` | from the definition | the same |
+| `base` | `` `$STRING` `` | the first server's URL | the same |
+| `server.name` | `` `$STRING` `` | none | none: PayConex D12 plans it as a string given to `server` |
+| `server.variable` | a map of `` `$STRING` `` | `{}` | `server` |
+| `path.prefix`, `path.suffix` | `` `$STRING` `` | `''` | `prefix`, `suffix` |
+| `headers` | a map of `` `$STRING` `` | `{}` | the same; also on a call's control (D21) |
+| `params` | a map of `` `$ANY` `` | `{}` | none: PayConex D10 |
+| `fetch` | `` `$ANY` `` | the platform's | `system.fetch` |
+| `tls.ca`, `tls.fingerprint` | `` `$STRING` `` | `''` | the same |
+| `limit.buffer` | `` `$NUMBER` ``, in bytes | 16777216 | `maxBuffer` |
+| `allow.method`, `allow.op` | a list of `` `$STRING` `` | today's values, as lists | the same keys, as comma-separated strings |
+| `clean.active` | `` `$BOOLEAN` `` | `true` | the same |
+| `clean.keys`, `clean.values` | a list of `` `$STRING` `` | today's nine key names, and none | the same keys, as comma-separated strings |
+| `clean.mask` | `` `$STRING` `` | `'[redacted]'` | the same |
+| `clean.hint`, `clean.min` | `` `$INTEGER` `` | `0`, `4` | the same keys, as strings |
+| `feature` | a map by feature name, or a list that states order | none | the same |
+| `extend` | a `` `$LIST` `` | none | the same key, typed `` `$ANY` `` |
+| `utility` | a `` `$MAP` `` | `{}` | the same; not in rust, c, cpp, zig or ocaml (D12) |
 
-### 8.2 Endpoint and request defaults
+An SDK has the credential rows its API's schemes call for, and the four
+of the `secrets` feature where it carries that feature (D26). One whose
+API declares a single API key has `apikey` alone, and one whose API
+declares Basic has `username` and `password`.
 
-| Id | Type | Default | Status |
-| --- | --- | --- | --- |
-| `base` | `` `$STRING` `` | the first server's URL | Kept. |
-| `prefix`, `suffix` | `` `$STRING` `` | `''` | Kept. |
-| `server` | a map of `` `$STRING` ``, or a `` `$STRING` `` | `{}` | Kept; the string form is PayConex D12. |
-| `headers` | a map of `` `$STRING` `` | `{}` | Kept. Also `call`. |
-| `params` | a map of `` `$ANY` `` | `{}` | New: PayConex D10. |
+Five options are retired.
 
-### 8.3 Transport
+| Today | Why |
+| --- | --- |
+| `auth.basic` | Whether a scheme is Basic is a fact of the model (D29). |
+| `auth.in` | Read by nothing; the placement is fixed at generation (F4). |
+| `entity` | Read by nothing (F4). |
+| `test.entity` | Read by nothing; the `test` feature reads its own `entity` (F4). |
+| `test.active` | Does what `feature.test.active` already does (F20). |
 
-| Id | Type | Default | Status |
-| --- | --- | --- | --- |
-| `system.fetch` | `` `$ANY` `` | the platform's | Kept. |
-| `tls.fingerprint`, `tls.ca` | `` `$STRING` `` | `''` | Kept. |
-| `maxBuffer` | `` `$NUMBER` `` or absent | 16 MiB | Kept. |
-| `timeout` | `` `$NUMBER` ``, milliseconds | none | New, if Q6 says so: sets `feature.timeout.ms` and switches the feature on. |
-| `retries` | `` `$INTEGER` `` | none | New, if Q6 says so: sets `feature.retry.retries` and switches the feature on. |
+Each retirement waits on P6's check that no packaged target reads the
+option. `__derived__` leaves the map as well (D18): it was never declared.
 
-### 8.4 Policy, redaction, extension and test
+### 8.4 The feature options
 
-| Id | Type | Default | Status |
-| --- | --- | --- | --- |
-| `allow.method`, `allow.op` | `` `$STRING` ``, or a `` `$LIST` `` of them | as today | Kept; the list form is new (F17). |
-| `clean.active` | `` `$BOOLEAN` `` | `true` | Kept. |
-| `clean.keys`, `clean.values` | `` `$STRING` ``, or a `` `$LIST` `` | as today | Kept; the list form is new. |
-| `clean.mask` | `` `$STRING` `` | `'[redacted]'` | Kept. |
-| `clean.hint`, `clean.min` | `` `$STRING` ``, or an `` `$INTEGER` `` | `'0'`, `'4'` | Kept; the number form is new. |
-| `feature.<name>.*` | per feature | per feature | Kept, as derived records (D3). |
-| `extend` | `` `$ANY` `` | none | Kept. |
-| `utility` | `` `$MAP` `` | `{}` | Kept. |
-| `test.active` | `` `$BOOLEAN` `` | `false` | Kept. Whether it folds into `feature.test.active` (F20) is settled in P6. |
-| `entity`, `test.entity` | | | Retired (F4). |
+Of the 108 options the twenty features declare, 34 change and 74 keep
+their names. Twenty-eight of the 34 are the camel-case names, which rule 1
+ends. The others are `retries` (rule 7), `latency` (rule 4) and the four
+credentials of the `secrets` feature.
+
+| Feature | Today | Canonical |
+| --- | --- | --- |
+| clienttrack | `clientName`, `clientVersion`, `sessionId` | `name`, `version`, `session` |
+| cost | `perUnit`, `onBudget` | `price`, `overrun` |
+| debug | `onEntry` | `sink` |
+| netsim | `failTimes`, `failStatus`, `failEvery`, `failRate` | `fail.times`, `fail.status`, `fail.every`, `fail.rate` |
+| netsim | `errorTimes` | `error.times` |
+| netsim | `rateLimitTimes`, `retryAfter` | `ratelimit.times`, `ratelimit.after` |
+| netsim | `latency`, a number or a map | `latency.min`, `latency.max` |
+| paging | `pageParam`, `limitParam`, `cursorParam` | `param.page`, `param.limit`, `param.cursor` |
+| paging | `afterVar`, `firstVar` | `variable.after`, `variable.first` |
+| paging | `startPage` | `start` |
+| proxy | `fromEnv`, `noProxy` | `env`, `bypass` |
+| retry | `retries`, `minDelay`, `maxDelay` | `count`, `delay.min`, `delay.max` |
+| secrets | `exchange.clientid`, `exchange.clientsecret`, `exchange.scope`, `exchange.refresh` | the client options `client.id`, `client.secret`, `client.scope` and `refresh` |
+| streaming | `chunkSize`, `chunkDelay` | `chunk.size`, `chunk.delay` |
+| timeout | `setTimer`, `clearTimer` | `timer.set`, `timer.clear` |
+| validate | `onInvalid` | `sink` |
+
+Two of these change a type as well, by rule 4. `feature.netsim.latency`
+was a number or a `{ min, max }` map and is two numbers: a fixed latency
+sets both. `feature.proxy.bypass` is a list, where `noProxy` also took a
+comma-separated string. The four `secrets` options leave the feature's
+map for the top level, since a credential is a client option (D31).
+
+The other 74 keep their names, among them `feature.timeout.ms`,
+`feature.cache.ttl` and every `active`, `now`, `sleep`, `sink`, `ops`,
+`methods` and `max`. The map a caller gives `feature.test.net` is not a
+declared option, and its keys take netsim's names with it.
+
+A feature's source keeps the keys it reads today (D4), so these 34 names
+change in the feature models, the documents, the tests and the corpus,
+and in no feature's code.
 
 ### 8.5 Considered and not proposed
 
+- **A timeout and a retry count at the top level.** Six and seven of the
+  eight clients surveyed have them (F23). By ruling R10 the feature
+  options are the only way: `feature.timeout.ms` and `feature.retry.count`.
+- **A credential read from the environment.** Four of the eight do it. By
+  ruling R11 the constructor reads no environment variable, and the
+  `secrets` feature's provider chain is the route.
+- **A credential given as a function.** Seven of the eight take one. The
+  `secrets` feature is the route here too, and the five closed-union
+  targets could not carry a function in an option.
+- **A method that changes an option.** Ruling R3.
 - **A user agent option.** The default is a model key,
   `main.kit.http.useragent`, and a caller's `headers` replaces it.
 - **An API version option.** `docs/design/api-versioning.md` owns it. Its
   option is added as a record when that plan reaches it.
 - **A logger and a log level at the top level.** The `log` feature has
-  both. Q6 can promote them with the timeout.
-- **Renaming the existing keys** to one style (F18). Records make the
-  spelling a project's choice, and Q4 asks whether the standard should
-  move.
-- **Units in names** (F19). A feature option's unit goes in its
-  description, which D4 gives it a place for.
+  both, and R10's reasoning applies.
+- **The language's own casing in each target.** By ruling R5 a key has one
+  spelling everywhere, which keeps the corpus and the documents the same
+  across targets. A per-target `path` can express it later if wanted.
+- **A client certificate, and a requirement per operation.** `tls.cert`,
+  `tls.key` and the `mtls` kind wait for a need, as does keeping which
+  operation asked for which scheme (F12). Ruling R8 left both out of the
+  first credentials release.
 
-## 9. Questions for ruling
+## 9. Rulings
 
-Each has a recommendation, given first.
+The draft of 2026-12-02 put its questions to the maintainer, who ruled on
+thirteen points on 2026-12-03. Two rulings were given in the maintainer's
+own words and are quoted. The others chose one of the answers offered.
 
-- **Q1. Where is an option declared?** (a) One record per option under
-  `main.kit.option`, with the validation spec derived (D1 to D3).
-  (b) Keep `main.kit.optspec` as the declaration and add a separate map of
-  renames. (b) is a smaller change to the model and leaves descriptions,
-  flags and renames in three places.
-- **Q2. How does generated code read an option?** (a) An accessor over a
-  table resolved at construction (D12, D13). (b) An accessor that walks a
-  compiled path on each read, with no table. (c) Translate to the standard
-  layout at construction and leave every read as it is. Section 6.5
-  compares them.
-- **Q3. What does "changed dynamically" have to cover?** (a) A `configure`
-  method: validated, redaction-safe, atomic, for the options marked
-  `dynamic` (D18 to D22). (b) As (a), and a credential may also be a
-  function called for each request, in the targets that can carry one.
-  (c) A write into the live options map must take effect by itself.
-  (c) rules out the table, and cannot be made safe for a credential (D19).
-- **Q4. Do the existing keys keep their names?** (a) Yes: today's keys are
-  the standard, the missing ones are added, and a project renames what it
-  wants. (b) The standard moves to designed names, with each old key kept
-  as `was`, so nothing breaks and every document changes. (c) Designed
-  names for new projects only, chosen by a model key.
-- **Q5. Which credential kinds does the first credentials release
-  carry?** Recommended: several schemes sent together, alternatives, and
-  the `client` kind, whose grant 4.57.0 already ships, so that what is
-  left is its binding (D33). HMAC is already PayConex R4. Mutual TLS and
-  a requirement per operation (F12) can wait for a need.
-- **Q6. Does a timeout or a retry count get a top-level option?**
-  (a) Yes, `timeout` and `retries`, each setting its feature's option and
-  switching the feature on. (b) No: the feature options are the only way.
-  (c) As (a), with `proxy` and a logger as well.
-- **Q7. Does an SDK read its credentials from the environment?** (a) No:
-  the `secrets` feature is the route, and its provider chain already has
-  the environment. (b) Yes: where a credential option is absent the
-  constructor reads `<PREFIX>_<ID>`, in every target. Four of the eight
-  surveyed do. It is a behaviour change for an SDK constructed without
-  credentials, and it meets PayConex D7.
-- **Q8. How far do per-call options go in the first release?**
-  (a) `headers` only, which the corpus needs (D25). (b) `headers`,
-  `params`, `timeout` and `retries`. (c) None, and the corpus runners use
-  `configure`.
-- **Q9. One spelling of a key in every target, or the language's own
-  casing?** (a) One spelling everywhere, as today, which keeps the corpus
-  and the documents the same across targets. (b) A per-target casing rule,
-  so py reads `api_key` and ts `apiKey`. (b) is expressible as a
-  per-target `path`, and it multiplies every table and example by the
-  number of styles.
-- **Q10. Where does this meet PayConex R2?** (a) P1 lands first, and
-  PayConex WP2 adds `params`, the named `server`, the refusal and the
-  options table as records. (b) PayConex R2 goes ahead on
-  `main.kit.optspec` as planned and is converted afterwards.
+| | Question | Ruling |
+| --- | --- | --- |
+| R1 | Where is an option declared? | One record per option under `main.kit.option`, with the validation spec derived. |
+| R2 | How does generated code read an option? | Through an accessor over a table resolved at construction. |
+| R3 | What must "changed dynamically" cover? | "since this feature is not supported in current SDKs, it is not needed here either" |
+| R4 | Do the existing keys keep their names? | "this can be a breaking change, we need to define a canonical set of options that are the core ontology representing sdk options in general" |
+| R5 | What is the naming rule? | Lowercase words, nested, with one spelling in every target. |
+| R6 | How far does the canonical set reach? | Client and feature options, in one release. A feature's source keeps its internal keys and receives its options in that shape. |
+| R7 | What happens to a key a caller still uses? | It is refused at once, with an error naming the new key. Generator, corpus, packs and every SDK move together. |
+| R8 | Which credential shapes does the first credentials release carry? | Several keys sent together, alternatives, and OAuth2 client credentials. Mutual TLS and a requirement per operation are not in it. |
+| R9 | How are credential options named? | By role: `apikey`, `token`, `username` and `password`, `client.id` and `client.secret`. Keys sent together are named after the API's own schemes. |
+| R10 | Does a timeout or a retry count get a top-level option? | No. Both stay feature options. |
+| R11 | Does an SDK read its credentials from the environment? | No. The `secrets` feature is the only route. |
+| R12 | How far do per-call options go? | `headers` on the call's control, and nothing else. |
+| R13 | Where does this meet the PayConex review's second release? | Records first: P1 lands before it, and that release is written on records and canonical names. |
+
+What the rulings changed, against the draft:
+
+- **R3** removed the method that changed an option, the flag that marked
+  an option as changeable, and the package that carried both. RQ6's
+  second half is met by saying plainly what is not supported (D19, D20).
+- **R4 and R5** replaced "today's keys are the standard" with the
+  canonical set of section 8, and added the canonical release (P6), which
+  the draft did not have.
+- **R6** added the two names of a feature's option (D4) and the 34
+  renamed feature options.
+- **R7** replaced the draft's acceptance of an earlier path with the
+  refusal of D8. That makes P6 one change across the generator, the
+  corpus, the scaffold, the packs and every regenerated SDK.
+- **R9** replaced one `apikey` and one `secret` for every scheme with the
+  role options of D23 and the scheme names of D25.
+- **R10 and R11** took the top-level `timeout` and `retries` and the
+  environment fallback out of the set.
+- **R12** confirmed D21. With R3 it makes a call's `headers` the only
+  thing that varies after a client is built.
+- **R13** put P1 ahead of the PayConex review's second release.
+
+Two things said with the questions need correcting. The question on reach
+said that some 35 of the feature options are camel case: the count is 28,
+and 34 feature options change in all (section 8.4). The example shown
+with R5 carried a top-level `timeout`, which R10 then ruled out, so the
+set has none.
 
 ## 10. Work packages
 
@@ -772,10 +902,13 @@ target whose toolchain is absent named as unverified in the pull request.
 
 ### P1. Records and facts (generator core)
 
-- The record's shape in `ts/model/sdkgen.aontu`, and the standard set of
-  section 8 as records, with `path`, `default`, `desc` and `active`
-  written so a project can override them.
-- The fact pass: the resolved records, the checks of D6 and D10, the
+- The record's shape in `ts/model/sdkgen.aontu`, and the canonical set of
+  section 8 as records: `path`, `type`, `default`, `desc` and `group`,
+  written so a project can override them. A record whose canonical name
+  is new carries today's key as its path until P6 (D7).
+- Each bundled feature's model gains its `config.option` block: the
+  canonical names and a description per option (D4).
+- The fact pass: the resolved records, the checks of D6 and D11, the
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
 - `clientOptions` reads the records, and `DOCUMENTED` goes.
@@ -785,22 +918,27 @@ target whose toolchain is absent named as unverified in the pull request.
 - `docs/reference/model.md`, `docs/reference/api.md` and the agent
   guide's row on adding an option.
 
-No template or component of any target changes.
+No template or component of any target changes. By ruling R13 the PayConex
+review's second release follows this package.
 
 ### P2. The boundary, in ts and js
 
-Make-options adopts `was` paths, validates against the path-shaped spec,
-checks `required`, and builds the table. `options()` returns the map.
-The generated `Schema` gains `OPTION`. Corpus sections `option.rename`,
-`option.was` and `option.required`, with the runner's translation of D38.
+Make-options refuses an earlier path (D8), validates against the
+path-shaped spec, checks `required`, and builds the table. `options()`
+returns the map. The generated `Schema` gains `OPTION`. Corpus sections
+`option.rename`, `option.was` and `option.required`, with the runner's
+translation of D36; a case that needs a moved option skips, by name, in
+an SDK that has none.
 
 ### P3. The accessor, in ts and js
 
 Every option read in the ts and js templates and components goes through
-`option`. The pipeline's three copies per request go. The moved-options
-lane of D39 for both targets, the scan beside it, and a benchmark lane
-that fails if a read through the accessor costs more than a direct
-property read.
+`option`, and a feature's initialiser receives the map of D17. The
+pipeline's three copies per request go. A call's control gains `headers`
+(D21), and the two corpus runners stop writing the live map (D22). The
+moved-options lane of D37 for both targets, the scan beside it, and a
+benchmark lane that fails if a read through the accessor costs more than
+a direct property read.
 
 ### P4. The other eighteen SDK targets
 
@@ -811,68 +949,105 @@ The consumer targets, go-cli, go-mcp and py-data, pass options to the
 target they wrap and are checked with it. The defects of section 12 are
 fixed in the target's own pull request.
 
-### P5. Credentials
-
-The design note of D35; the apidef change of D34, released first; then
-kinds, slots, binding, requirement sets and the refusal, in every target's
-`PrepareAuth` and make-options. The `secrets` exchange keeps its source:
-its two grants are bound to the `refresh` and `client` kinds through its
-option records (D33). Each kind has a corpus case, with a scripted token
-endpoint for `client`.
-
-### P6. The additions to the set
-
-`params`, the string form of `server`, the list forms of F17, `timeout`
-and `retries` if ruled, `auth.active`, and the retirements of F4. `params`
-and `server` are PayConex D10 to D13 and are built once, there or here, by
-Q10.
-
-### P7. Documents read the model
+### P5. Documents read the model
 
 The language-neutral components and the text guard: the options table by
-group (D36), the path helper (D37), and the two variations with their
-pins (D40). A target's own components move to the helper in that target's
+group (D34), the path helper (D35), and the two variations with their
+pins (D38). A target's own components move to the helper in that target's
 change, P3 or P4.
 
-### P8. Change after construction, and per call
+### P6. The canonical release
 
-`configure` in every target, with the swap of D21 and the closed slots of
-D22. Per-call `headers` through the accessor, and the corpus runners
-moved off F15. Corpus sections `option.configure` and `option.call`.
+The one breaking package. Nothing in it works alone, so it is one window.
 
-### P9. Outside this repository
+- **The models.** The transition paths are deleted and each old key is
+  listed under `was` (D7). Each feature's canonical names become its
+  paths. `auth.active` replaces `auth: null` (D29). The five retirements
+  of section 8.3, after the check that no packaged target reads them. The
+  retyping of `allow`, `clean`, `extend`, `feature.netsim.latency` and
+  `feature.proxy.bypass`. The map given to `feature.test.net` gains a
+  declared shape, so an old key inside it is refused like any other.
+- **Every target.** The make-options and redaction code that reads the
+  retyped options. The role records of the three static kinds in
+  `PrepareAuth` (D23, D26). A value of an earlier type, such as a
+  comma-separated string where a list now stands, is refused with an
+  error that shows the new form.
+- **Everything that writes a key.** Templates, components, each target's
+  tests, the generated README and REFERENCE, and this repository's
+  reference pages.
+- **A migration page.** Every old key and its new one, generated from the
+  `was` lists, so it cannot disagree with what the constructors refuse.
+- **Outside.** The corpus in canonical ids, the scaffold, the reference
+  SDKs, station and the packs (P8).
+- **The named server.** `server.name` ships here, unless the PayConex
+  review's second release moves the server variables first (section 11).
+- **Proof.** The moved-options lanes stay green with no transition path.
+  A lane constructs a client with each old key and requires the refusal
+  naming the new one. The whole-suite lanes run in the nightly.
 
-- create-sdkgen: the corpus sections, and the scaffold's model.
-- The language pack and the infrastructure pack: their targets'
-  make-options and reads, behind D41.
-- station: it constructs clients and names a secret per credential, so it
-  reads the generated table.
-- The two reference SDKs: regenerated, and the customisation reference
-  given a renamed option as its worked example.
+### P7. Credentials
+
+- The design note of D33, put to the maintainer before any target is
+  written.
+- The apidef change of D32, released first.
+- Kinds, slots, binding, requirement sets, alternatives and the refusal,
+  in every target's `PrepareAuth` and make-options (D23 to D30).
+- The `client` and `refresh` kinds bound to the `secrets` exchange (D31).
+  The exchange keeps its source.
+- A corpus case per kind, with a scripted token endpoint for `client`; a
+  `refused` case for a requirement no set can satisfy, and one for each
+  exemption.
+- The redaction sweep's canaries cover each new credential option.
+
+### P8. Outside this repository
+
+- **create-sdkgen.** The corpus sections of P2, the corpus in canonical
+  ids at P6, and the scaffold's model.
+- **The language pack and the infrastructure pack.** Their targets'
+  make-options and reads, with `provides: { option: true }`, before P6
+  (D39).
+- **station.** It constructs clients and names a secret per credential,
+  so it reads the generated table.
+- **The two reference SDKs.** Regenerated at P6, and the customisation
+  reference given a renamed option as its worked example.
+- **apidef.** D32: TypeScript, then the Go port, the shared fixtures and
+  the downstream goldens.
 
 ## 11. Order and releases
 
 | Stage | Packages | Kind |
 | --- | --- | --- |
 | S1 | P1 | minor; no generated source changes |
-| S2 | P2, P3, P7 | minor; renaming works in ts and js |
-| S3 | P4 | minor, one or more; renaming works in every bundled target |
-| S4 | P5 | minor, after an apidef release |
-| S5 | P6 | minor, with a note for each retirement |
-| S6 | P8 | minor |
-| S7 | P9 | each repository's own release |
+| S2 | P2, P3, P5 | minor; a project's rename works in ts and js |
+| S3 | P4, and the packs' part of P8 | minor, one or more; a rename works in every target |
+| S4 | P6, with the rest of P8 | breaking; every key moves at once |
+| S5 | P7 | minor, after an apidef release |
 
 P1 is independent of everything else. P2 and P3 are one change in
-practice. P5 needs P1 only and can run beside P4. P6's `params` and
-`server` need P1 only.
+practice. P6 needs every target of P4 and both packs, since from that
+release a target that does not read through the table is refused (D39).
+P7's design note and its apidef change can start beside P4; its work in
+the targets follows P6, because it is written on the role names.
+
+Each SDK regenerated at S4 changes the keys its callers type, so each
+takes a major version of its own. What the generator's release is called
+is the maintainer's to say (section 14).
 
 Where it meets other plans:
 
 - **The PayConex review.** This is the options-customisation design that
-  plan's open point waits on. Under Q10(a), S1 lands before PayConex R2,
-  and PayConex WP2 is written on records: #564 and #566 add records, #565
-  is D30, #568 is D36. PayConex WP4's HMAC is a kind of D26 and binds its
-  credentials as D27 says.
+  plan's open point waits on. By ruling R13, S1 lands before that plan's
+  second release, which is then written on records: #564 adds the
+  `params` record, #565 is D28 for the three static kinds, with an error
+  that names options by path, and #568 is D34. PayConex WP4's HMAC is a
+  kind of D23 and binds its credentials as D24 says.
+- **The named server, #566.** The canonical set has it as `server.name`,
+  which replaces the string form of `server` that PayConex D12 planned. It
+  cannot stand beside today's map of variables at `server`, where a
+  variable may itself be called `name`. So it ships at S4, unless that
+  plan's second release moves the variables to `server.variable` itself,
+  which is a breaking change to make there. Section 14 puts the choice to
+  the maintainer.
 - **File handling.** A transfer's options are per call already and are
   untouched.
 - **API versioning.** Its version option arrives as a record.
@@ -891,35 +1066,75 @@ To be confirmed and filed, and fixed in P4 unless noted.
   (`tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift:136`).
 - swift's schema falls back to an empty spec when its JSON fails to parse
   (`src/cmp/swift/Schema_swift.ts`), so validation would pass anything.
-- lua has no `auth: null`: a nil in a table is an absent key. D31's
+- lua has no `auth: null`: a nil in a table is an absent key. D29's
   `auth.active` gives it one.
-- py and rb: F16's divergence. D22 closes it.
+- py and rb: F16's divergence. D20 closes it.
 - clojure copies the options on every operation in `op-allowed?`.
 - ocaml parses a dotted path on every `getpath_s` call.
-- F4's three options, in every target.
+- F4's three options, in every target, retired in P6.
 
 ## 13. Risks
 
 - **Twenty targets.** P4 is mechanical and wide. The moved-options lane is
   what makes a missed read fail here and not in a consumer's SDK.
+- **One release moves every key.** By ruling R7 there is no period in
+  which an old key and its new one both work, so the generator, the
+  corpus, the scaffold, the packs, station and each regenerated SDK move
+  in one window. Three things bound it. A project whose materialised
+  corpus predates the release still runs it (D36). A packaged target that
+  has not adopted the table is refused by name, and never generated wrong
+  (D39). A caller's old key fails at construction with the new key in the
+  message, and never passes unread.
+- **An old key inside an open map.** The refusal reads declared paths, so
+  it cannot see a key inside a map the spec leaves open. `feature.test.net`
+  is the one such map whose keys change, and P6 gives it a declared shape.
+  A feature that declares `strict: false` has the same exposure; none of
+  the twenty bundled features does.
 - **The struct ports differ on null.** The table is built with each port's
   own `getpath`, and `ts/test/structnull.test.ts` characterises how the
   ports differ on a null. The corpus sections pin the table's behaviour
   for an absent, a null and an empty option in each target with a runner.
-- **Two names for one thing.** An id that differs from its path is a
-  source of confusion. Documents print paths only; ids appear in generated
-  code and the corpus.
+- **Two names for one thing, twice.** An option's id differs from its path
+  only where a project renames it, and documents print paths only. A
+  feature's source keys differ from its canonical names wherever section
+  8.4 renames one, and the two meet in one place, the feature's model.
 - **A project's own templates.** A project that keeps edited copies of a
-  target's templates keeps its literal reads. They work until that project
-  renames an option, and the migration notes say so.
+  target's templates has its copies merged with each change. A line the
+  project wrote itself that reads an old key by a literal reads nothing
+  after P6, and the migration page says so.
 - **The fleet.** A generated runner skips a corpus section its project
   does not have yet, as the standing rule requires.
 
 ## 14. Open points
 
-- The ten questions of section 9.
-- The design note of D35, after Q5.
-- No implementation starts until this plan is reviewed.
+- **Review of this revision.** No implementation starts before it.
+- **The names.** The rulings set the rules and this plan chose the names
+  under them. The choices most worth a second look:
+  - `path.prefix` and `path.suffix` for `prefix` and `suffix`, which rule
+    3 moves off the top level;
+  - `fetch` for `system.fetch`, and `limit.buffer` for `maxBuffer`;
+  - the split of `server` into `server.name` and `server.variable`;
+  - retiring `auth.basic`, and folding `test.active` into
+    `feature.test.active`;
+  - `count`, `price`, `overrun`, `bypass`, `env` and `sink` among the
+    feature options, and `latency` as two options;
+  - `feature.timeout.ms` keeping its name, since it meets the rules and
+    the alternatives stutter or say less.
+- **Where the named server ships.** At S4 with the rest of the set, or in
+  the PayConex review's second release if that release moves the server
+  variables to `server.variable` itself (section 11).
+- **Lists and integers in every port.** The base model notes that the two
+  numbers of `clean` are strings so that each target reads the same
+  schema. P6 starts by finding which port needs that, before `allow` and
+  `clean` are retyped.
+- **What the S4 release is called.** It breaks the option keys of every
+  generated SDK, so each regenerated SDK takes a major version. Whether
+  the generator's own version does is the maintainer's to say.
+- **The design note of D33**, before P7.
+- **Three retirements wait on a check.** `entity`, `test.entity` and
+  `auth.in` are retired once P6 confirms that no packaged target reads
+  them.
+- **The keys of a feature's `config.option` block** (D4), settled in P1.
 
 ## 15. Sources for section 5
 
