@@ -5627,7 +5627,8 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       const line = /^(\d+) passed(?:, (\d+) skipped)? in /m.exec(out)
       return null == line ? null : { passed: Number(line[1]), skipped: Number(line[2] || 0) }
     },
-  },  {
+  },
+  {
     target: 'rb',
     needs: 'ruby with minitest',
     command: () => {
@@ -5641,7 +5642,8 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       return null == line ? null
         : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
     },
-  },  {
+  },
+  {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
@@ -5651,6 +5653,30 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       return null != ok ? { passed: Number(ok[1]), skipped: 0 }
         : null == some ? null
         : { passed: Number(some[1]) - Number(some[2] || 0), skipped: Number(some[2] || 0) }
+    },
+  },
+  {
+    target: 'perl',
+    needs: 'perl with Test::More',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
+        : { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'hmac', 'hmac.t')] }
+    },
+    tally: (out) => !/^1\.\.\d+$/m.test(out) ? null : {
+      passed: (out.match(/^ok \d+ - /mg) || []).length,
+      skipped: (out.match(/^ok \d+ # skip/mg) || []).length,
+    },
+  },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    command: () => maven(['-Dtest=HmacFeatureTest']),
+    tally: (out) => {
+      const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
+        .exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
     },
   },
 ]

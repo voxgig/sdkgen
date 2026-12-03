@@ -474,6 +474,11 @@ sub construct {
   return $client;
 }
 
+# A signing scheme places no credential in the request: its signature is
+# written on the transport's own copy, which no diagnostic reads.
+my $SIGNS = 'hmac' eq (${Name}Helpers::gpath(construct({ 'apikey' => $CANARY{apikey},
+  'secret' => $CANARY{secret} })->options_map(), '__derived__.scheme.kind') // '');
+
 sub make_sdk {
   my ($scenario, $sinks, $cleanopts, $extra, $auth) = @_;
   my $capture = sub {
@@ -818,7 +823,7 @@ SKIP: {
   ok(Scalar::Util::blessed($notfound) && $notfound->isa('${Name}Error'),
     'the 404 scenario dies with the SDK error');
   is($notfound->{status}, 404, 'the error carries the status');
-  unless ($AUTH{suppressed}) {
+  unless ($AUTH{suppressed} || $SIGNS) {
     my $spec = ref $notfound->{spec} ? $notfound->{spec} : {};
     if ('query' eq $AUTH{where}) {
       is(header($spec->{query}, $AUTH{name}), $MASK, "$AUTH{name} is masked");
@@ -876,7 +881,7 @@ SKIP: {
   my @leaked = grep { leaks($_->{text}) } @sinks;
   ok(scalar(@leaked) > 0, 'with clean off, the canary shows: the sweep is not blind');
 
-  unless ($AUTH{suppressed}) {
+  unless ($AUTH{suppressed} || $SIGNS) {
     # With clean off the spec is the live object; the struct's own
     # serialiser prints every field.
     my $text = Voxgig::Struct::stringify($err->{spec});

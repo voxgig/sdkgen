@@ -37,6 +37,61 @@ sub feature_defaults {
   return \%out;
 }
 
+# The caller's scheme, else the named server's, else the default server's
+# where the caller gave no base, else the primary.
+sub auth_scheme {
+  my ($ctx, $cleanctx, $config, $given, $authsuppressed, $sdkname) = @_;
+  my $str = sub { defined $_[0] && !ref $_[0] && '' ne $_[0] };
+  my @schemes = grep { Voxgig::Struct::ismap($_) }
+    @{ Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [] };
+  return undef if $authsuppressed || !@schemes;
+
+  my @servers = grep { Voxgig::Struct::ismap($_) }
+    @{ Voxgig::Struct::islist($config->{servers}) ? $config->{servers} : [] };
+  my $server;
+  if (defined $given->{server} && !ref $given->{server}) {
+    ($server) = grep { defined $_->{name} && $given->{server} eq $_->{name} } @servers;
+  }
+  elsif (!$str->($given->{base})) {
+    $server = $servers[0];
+  }
+  my $asked = ProjectNameHelpers::gpath($given, 'auth.scheme');
+  my $name = $str->($asked) ? $asked : ($server ? $server->{scheme} : undef);
+  return $schemes[0] unless $str->($name);
+
+  # A declared name, else a kind exactly one scheme has.
+  my ($found) = grep { defined $_->{name} && $name eq $_->{name} } @schemes;
+  my @kinded = grep { defined $_->{kind} && $name eq $_->{kind} } @schemes;
+  $found = $kinded[0] if !defined $found && 1 == @kinded;
+  if (!defined $found && 1 < @kinded) {
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_ambiguous',
+      "$sdkname: the API declares " . scalar(@kinded) . " '$name' schemes: name one of "
+      . join(', ', map { $_->{name} // '' } @kinded), $ctx));
+  }
+  if (!defined $found) {
+    my @names = grep { '' ne $_ } map { $_->{name} // '' } @schemes;
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_unknown',
+      "$sdkname: no auth scheme is named '$name': the API declares "
+      . (@names ? join(', ', @names) : 'none'), $ctx));
+  }
+
+  # prepare_auth places a credential where the primary scheme does, and nowhere else.
+  my $where = sub {
+    my ($auth) = @_;
+    my $in = Voxgig::Struct::ismap($auth) ? $auth->{in} : undef;
+    $str->($in) ? $in : 'header';
+  };
+  my $cfgauth = ProjectNameHelpers::gpath($config, 'options.auth');
+  if ('hmac' ne ($found->{kind} // '') && $where->($found->{auth}) ne $where->($cfgauth)) {
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_placement',
+      "$sdkname: the auth scheme '$name' sends its credential in the "
+      . $where->($found->{auth}) . ', and this client places one in the ' . $where->($cfgauth),
+      $ctx));
+  }
+
+  return $found;
+}
+
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{options} || {};
@@ -156,6 +211,16 @@ $REGISTRY{make_options} = sub {
   my $fdefaults = ProjectNameUtilities::feature_defaults($config->{feature}, $opts->{feature});
   $opts->{feature} = $fdefaults if defined $fdefaults;
 
+  my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
+  $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
+  my $given = ref($options) eq 'HASH' ? $options : {};
+
+  # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  my $scheme = ProjectNameUtilities::auth_scheme($ctx, $cleanctx, $config, $given,
+    $authsuppressed, $sdkname);
+  $cfgopts = { %$cfgopts, auth => $scheme->{auth} }
+    if defined $scheme && Voxgig::Struct::ismap($scheme->{auth});
+
   # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
   #
   # Built from the model: `main.kit.optspec` for the standard options, plus one
@@ -212,9 +277,6 @@ $REGISTRY{make_options} = sub {
   # where it becomes test-<name>.
   my $testmode = ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'test.active'))
     || ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.test.active'));
-  my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
-  $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
-  my $given = ref($options) eq 'HASH' ? $options : {};
 
   # A server named by the caller gives the base URL, unless the caller gave
   # one, and its own variables' defaults.
@@ -268,18 +330,32 @@ $REGISTRY{make_options} = sub {
       . (@generated ? join(', ', @generated) : 'none'), $ctx));
   }
 
-  # Refused without the credential the API's scheme needs, unless auth is off,
-  # the client is in test mode, or the secrets feature supplies it later.
+  # Refused without the credential the scheme needs, unless auth is off, the
+  # client is in test mode, or the secrets feature supplies it later.
+  my $credential = defined $scheme && Voxgig::Struct::islist($scheme->{credential})
+    ? $scheme->{credential} : $config->{credential};
   my @missing = grep {
     my $val = $opts->{$_};
     !(defined $val && !ref $val && '' ne $val)
-  } @{ Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [] };
+  } @{ Voxgig::Struct::islist($credential) ? $credential : [] };
   if (@missing && !$authsuppressed && !$testmode
     && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.secrets.active'))) {
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('auth_required',
       "$sdkname: the API requires a credential: set the " . join(' and ', @missing)
       . ' option' . (1 < @missing ? 's' : '') . ', or, for a client that calls only endpoints'
       . ' needing no credential, pass auth => undef', $ctx));
+  }
+
+  if (defined $scheme) {
+    $opts->{auth}{scheme} = $scheme->{name} if Voxgig::Struct::ismap($opts->{auth});
+    if ('hmac' eq ($scheme->{kind} // '') && !$testmode
+      && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.hmac.active'))) {
+      my $which = (grep { 'hmac' eq $_ } @generated)
+        ? 'is not active: set feature.hmac.active, or' : 'is not in this SDK:';
+      die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('hmac_inactive',
+        "$sdkname: the auth scheme '" . ($scheme->{name} // '') . "' signs every request, and"
+        . " the hmac feature that signs $which choose another scheme with auth.scheme", $ctx));
+    }
   }
 
   # Resolve the feature add-order: an explicit array order (above) wins, and
@@ -309,7 +385,10 @@ $REGISTRY{make_options} = sub {
     push @featureorder, @rest;
   }
 
-  $opts->{__derived__} = { 'featureorder' => \@featureorder };
+  $opts->{__derived__} = {
+    'featureorder' => \@featureorder, 'testmode' => ($testmode ? 1 : 0),
+    'scheme' => defined $scheme ? Voxgig::Struct::clone($scheme) : undef,
+  };
 
   # Beside the options, not in them: options_map hands them to callers.
   $ctx->{cleancfg} = $cleancfg;

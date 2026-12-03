@@ -8,10 +8,9 @@ main: kit: target: perl: {
   base: 'BASE'
   srcfeature: false
 
-  # Applicability (docs/design/feature-tags.md). A vendored sekreto port
-  # lives in this target's feature container (tm/perl/feature/secrets/),
-  # so a feature that resolves secrets through sekreto can apply here.
-  provides: { sekreto: true, schema: true }
+  # Applicability (docs/design/feature-tags.md): a vendored sekreto port
+  # (tm/perl/feature/secrets/) and the hmac signer (`sign`) live here.
+  provides: { sekreto: true, schema: true, sign: true }
   codec: tier: 'encoded'
 
   # Files earlier toolchains generated that this target has RETIRED
