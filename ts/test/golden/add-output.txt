@@ -992,7 +992,7 @@ tm/js/test/definition-runner.js 86ca8914eebb
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js 7b6a04dd355a
 tm/js/test/feature/Corpus.test.js 46e81655969e
-tm/js/test/feature/harness.js 3f94cc222874
+tm/js/test/feature/harness.js f4bbf8ad6714
 tm/js/test/live-contract.js 348bc8916e69
 tm/js/test/live-entity.js 65f42e90b65d
 tm/js/test/live-runner.js 815b06d9f0f0
@@ -2310,7 +2310,7 @@ tm/ts/test/definition-runner.ts 9a45747c62fe
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts f88f44c5f5ec
 tm/ts/test/feature/Corpus.test.ts f580ebd66915
-tm/ts/test/feature/harness.ts e4d07c0699a7
+tm/ts/test/feature/harness.ts 9c07f83ac819
 tm/ts/test/live-contract.ts 54ee4d2e6fe6
 tm/ts/test/live-entity.ts 8746be16e63b
 tm/ts/test/live-runner.ts 4e9bd0e296d5
