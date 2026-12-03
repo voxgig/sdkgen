@@ -5599,6 +5599,68 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 })
 
 
+// The same suite in each port that has no node runner: built and run by the
+// target's own toolchain, every test counted, none skipped.
+const HMAC_PORT_LANES: FeatureSuiteLane[] = [
+  {
+    target: 'kotlin',
+    runner: 'test/feature/hmac/HmacTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.HmacTest'),
+    passed: (out) => counted(out,
+      /<testsuite name="[^"]*\.HmacTest" tests="(\d+)" skipped="0" failures="0" errors="0"/),
+    report: (sdkroot) => junitReport(sdkroot, 'HmacTest'),
+  },
+]
+
+describe('the shipped hmac suite runs in each port', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmacport-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_PORT_LANES) {
+    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
+      ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+        'expected ' + lane.runner)
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      if (null != gap && !ran.ok) {
+        return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+          tail(ran.out))
+      }
+
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
+      const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+        (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
+        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
+      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+    })
+  }
+})
+
+
 // The py transport through a CONNECT proxy, plain and over TLS: the
 // generated test answers both with local listeners, under both transports.
 describe('py: the default transport through a CONNECT proxy', () => {

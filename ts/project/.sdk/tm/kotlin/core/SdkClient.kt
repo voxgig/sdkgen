@@ -90,8 +90,14 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
       }
     }
 
-    // Initialize features.
-    for (f in ArrayList(this.features)) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    val cfgfeature = Helpers.toMapAny(config["feature"])
+    fun role(f: Feature): Any? = Helpers.toMapAny(cfgfeature?.get(f.name))?.get("transport")
+    val rest = this.features.filter { "sign" != role(it) }
+    val at = rest.indexOfLast { "base" == role(it) } + 1
+    val signers = this.features.filter { "sign" == role(it) }
+    for (f in rest.subList(0, at) + signers + rest.subList(at, rest.size)) {
       this.util.featureInit(this.rootctx, f)
     }
 

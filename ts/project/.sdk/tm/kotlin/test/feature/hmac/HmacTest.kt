@@ -1,0 +1,427 @@
+package KOTLINPACKAGE.sdktest
+
+import java.io.ByteArrayInputStream
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.net.URI
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.function.BiFunction
+import java.util.function.Supplier
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+
+import KOTLINPACKAGE.core.Config
+import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.SdkEntity
+import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.feature.HmacFeature
+import KOTLINPACKAGE.utility.struct.Struct
+
+// The kotlin port of tm/ts/test/feature/hmac/Hmac.test.ts.
+@Suppress("UNCHECKED_CAST")
+class HmacTest {
+
+  class Sent(val url: String, val method: String, val headers: Map<String, Any?>, val body: Any?)
+
+  class Target(val accessor: Method, val op: String, val match: Map<String, Any?>)
+
+  companion object {
+    // The vendor's published example request, and the same request as a POST.
+    const val APIKEY = "api_0c169931aa624727a6d7202ab1e9d320"
+    const val SECRET = "6bf6b48e1794489598bbef89aab69948"
+    const val NONCE = "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67"
+    const val NOW = 1664932648L
+    const val BASE = "https://api.payconex.net"
+    const val PATH = "/api/v4/accounts/220614966801/webhooks/wbh_5249941f13564471b3be9f96a6d532c1"
+    const val HEADER = "Hmac id=\"api_0c169931aa624727a6d7202ab1e9d320\", " +
+      "nonce=\"42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67\", " +
+      "timestamp=\"1664932648\", " +
+      "response=\"9c478d98a80468e42c7acdcd070b7a531042725b28752e631d25118099f9460a\""
+
+    const val POSTED_BODY = "{\"url\":\"https://example.test/hook\",\"events\":[\"payment.created\"]}"
+    const val POSTED_HEADER = "Hmac id=\"api_0c169931aa624727a6d7202ab1e9d320\", " +
+      "nonce=\"42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67\", " +
+      "timestamp=\"1664932648\", " +
+      "response=\"71defdfbb5d3835c147534dd8f8d35cf17980f63d51984e73254b7641d227882\""
+
+    // The vendor's format as the generator compiles it.
+    val VENDOR_FORMAT: Map<String, Any?> = mapOf(
+      "header" to "authorization",
+      "value" to listOf("Hmac id=\"", "id", "\", nonce=\"", "nonce", "\", timestamp=\"", "timestamp",
+        "\", response=\"", "signature", "\""),
+      "sign" to listOf("", "method", " ", "path", "\n", "nonce", "\n", "timestamp", "\n\n", "bodyhash", ""),
+      "digest" to "sha256", "decode" to "utf8", "output" to "hex",
+      "body" to mapOf("digest" to "sha256", "output" to "hex"),
+      "nonce" to mapOf("bytes" to 32, "output" to "hex"),
+      "time" to "unix", "path" to "path",
+    )
+
+    const val RFC4231_KEY = "Jefe"
+    const val RFC4231_DATA = "what do ya want for nothing?"
+    val RFC4231_2 = mapOf(
+      "sha256" to "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+      "sha512" to "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a99" +
+        "4a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+    )
+
+    val SCHEME: Map<String, Any?>? = (Config.sharedConfig()["schemes"] as? List<*>)
+      ?.mapNotNull { it as? Map<String, Any?> }?.firstOrNull { "hmac" == it["kind"] }
+
+    val FORMAT: Map<String, Any?> = (SCHEME?.get("hmac") as? Map<String, Any?>) ?: mapOf()
+
+    val SIGNHEADER: String = FORMAT["header"]?.toString() ?: "authorization"
+
+    // Numbers parse from the config as whichever type the JSON reader picks.
+    fun plain(v: Any?): Any? = when (v) {
+      is Number -> v.toLong()
+      is Map<*, *> -> v.entries.associate { it.key.toString() to plain(it.value) }
+      is List<*> -> v.map { plain(it) }
+      else -> v
+    }
+
+    val VENDOR: Boolean = null != SCHEME && plain(FORMAT) == plain(VENDOR_FORMAT)
+
+    val HASHES: Boolean = ((FORMAT["sign"] as? List<*> ?: listOf<Any?>()) +
+      (FORMAT["value"] as? List<*> ?: listOf<Any?>())).contains("bodyhash")
+
+    fun hasFeature(name: String): Boolean =
+      null != Helpers.toMapAny(Config.sharedConfig()["feature"])?.get(name)
+
+    fun hex(bytes: ByteArray): String = bytes.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
+  }
+
+  private fun scheme() = assumeTrue(null != SCHEME, "this SDK's API declares no hmac scheme")
+
+  private fun vendor() {
+    scheme()
+    assumeTrue(VENDOR, "this SDK's hmac scheme does not sign as the vendor example does")
+  }
+
+  private fun need(name: String) =
+    assumeTrue(hasFeature(name), "this SDK was generated without the $name feature")
+
+  private fun hmacOn(): MutableMap<String, Any?> =
+    linkedMapOf("hmac" to linkedMapOf<String, Any?>("active" to true))
+
+  // A client of the hmac scheme, in test mode unless told otherwise, whose
+  // transport records what it is sent and answers with the statuses given.
+  private fun client(
+    feature: Any? = hmacOn(),
+    statuses: List<Int> = listOf(200),
+    seam: Map<String, Any?> = mapOf("now" to NOW, "nonce" to NONCE),
+    test: Boolean = true,
+    apikey: String = APIKEY,
+    secret: String = SECRET,
+  ): Pair<ProjectNameSDK, MutableList<Sent>> {
+    val sent = mutableListOf<Sent>()
+    val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { url, fetchdef ->
+      synchronized(sent) {
+        sent.add(Sent(url, fetchdef["method"].toString(),
+          LinkedHashMap((fetchdef["headers"] as? Map<String, Any?>) ?: mapOf()), fetchdef["body"]))
+        val status = statuses[minOf(sent.size, statuses.size) - 1]
+        linkedMapOf<String, Any?>(
+          "status" to status,
+          "statusText" to if (status < 400) "OK" else "ERR",
+          "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
+          "json" to Supplier<Any?> { linkedMapOf<String, Any?>("id" to "i1") },
+        )
+      }
+    }
+    val system = linkedMapOf<String, Any?>("fetch" to fetch)
+    system.putAll(seam)
+    val sdk = ProjectNameSDK(linkedMapOf(
+      "test" to linkedMapOf<String, Any?>("active" to test),
+      "apikey" to apikey,
+      "secret" to secret,
+      "base" to BASE, "prefix" to "", "suffix" to "",
+      "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
+      "system" to system,
+      "feature" to feature,
+    ))
+    return sdk to sent
+  }
+
+  private fun hmacOf(sdk: ProjectNameSDK): HmacFeature = sdk.features.first { it is HmacFeature } as HmacFeature
+
+  private fun counts(sdk: ProjectNameSDK): Pair<Int, Int> = hmacOf(sdk).let { it.signed to it.refused }
+
+  private fun direct(sdk: ProjectNameSDK, method: String, body: Any? = null): Map<String, Any?> {
+    val args = linkedMapOf<String, Any?>("method" to method, "path" to PATH)
+    if (null != body) {
+      args["body"] = body
+    }
+    return sdk.direct(args)
+  }
+
+  // What javax.crypto signs for a request the transport received, in the vendor's format.
+  private fun verify(req: Sent): String {
+    val m = Regex("nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"")
+      .find(req.headers["authorization"].toString())!!
+    val (nonce, timestamp, response) = m.destructured
+    val body = (req.body as? String ?: "").toByteArray(Charsets.UTF_8)
+    val bodyhash = hex(MessageDigest.getInstance("SHA-256").digest(body))
+    val signed = req.method + " " + URI(req.url).rawPath + "\n" + nonce + "\n" + timestamp + "\n\n" + bodyhash
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(SECRET.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    assertEquals(hex(mac.doFinal(signed.toByteArray(Charsets.UTF_8))), response)
+    return nonce
+  }
+
+  private fun accessors(): List<Method> =
+    ProjectNameSDK::class.java.methods
+      .filter {
+        SdkEntity::class.java.isAssignableFrom(it.returnType) &&
+          it.parameterCount == 1 && Modifier.isPublic(it.modifiers)
+      }
+      .sortedBy { it.name }
+
+  private fun entityOf(sdk: ProjectNameSDK, m: Method): SdkEntity? =
+    try {
+      m.invoke(sdk, *arrayOf<Any?>(null)) as? SdkEntity
+    } catch (e: Throwable) {
+      null
+    }
+
+  private fun call(sdk: ProjectNameSDK, target: Target): Any? {
+    val ent = entityOf(sdk, target.accessor)!!
+    val arg = LinkedHashMap<String, Any?>(target.match)
+    return when (target.op) {
+      "list" -> ent.list(arg, null)
+      "load" -> ent.load(arg, null)
+      "create" -> ent.create(arg, null)
+      "update" -> ent.update(arg, null)
+      "patch" -> ent.patch(arg, null)
+      "remove" -> ent.remove(arg, null)
+      else -> throw IllegalArgumentException("no such op: " + target.op)
+    }
+  }
+
+  // The first operation, of those named, that completes against a plain 200:
+  // with no arguments, else with every path parameter its points declare.
+  private fun usableOp(only: List<String>? = null): Target? {
+    val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
+    for (m in accessors()) {
+      val inst = entityOf(client(feature = linkedMapOf<String, Any?>()).first, m) ?: continue
+      val opdefs = Helpers.toMapAny(Helpers.toMapAny(entities[inst.name])?.get("op")) ?: continue
+      for (op in opdefs.keys.filter { null == only || it in only }.sorted()) {
+        val filled = linkedMapOf<String, Any?>()
+        for (point in Struct.getprop(opdefs[op], "points", null) as? List<*> ?: listOf<Any?>()) {
+          for (p in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: listOf<Any?>()) {
+            val name = Struct.getprop(p, "name", null)
+            if (name is String) {
+              filled[name] = "p1"
+            }
+          }
+        }
+        for (match in listOf(linkedMapOf<String, Any?>(), filled)) {
+          val target = Target(m, op, match)
+          try {
+            call(client(feature = linkedMapOf<String, Any?>()).first, target)
+            return target
+          } catch (e: Throwable) {
+            continue
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  @Test
+  fun aGetIsSignedAsTheVendorExampleIs() {
+    vendor()
+    val (sdk, sent) = client()
+    val res = direct(sdk, "GET")
+    assertEquals(true, res["ok"], res["err"].toString())
+    assertEquals(HEADER, sent[0].headers["authorization"])
+    assertEquals(1 to 0, counts(sdk))
+  }
+
+  @Test
+  fun aPostHashesItsBodyExactlyAsSent() {
+    vendor()
+    val (sdk, sent) = client()
+    val res = direct(sdk, "POST", POSTED_BODY)
+    assertEquals(true, res["ok"], res["err"].toString())
+    assertEquals(POSTED_BODY, sent[0].body)
+    assertEquals(POSTED_HEADER, sent[0].headers["authorization"])
+  }
+
+  @Test
+  fun theSigningPrimitiveMeetsRfc4231TestCase2() {
+    for ((digest, expected) in RFC4231_2) {
+      val mac = HmacFeature.hmac(digest, RFC4231_KEY.toByteArray(Charsets.UTF_8),
+        RFC4231_DATA.toByteArray(Charsets.UTF_8))
+      assertEquals(expected, hex(mac), digest)
+    }
+  }
+
+  @Test
+  fun aRetryIsSignedAfreshWhereverHmacIsActivated() {
+    scheme()
+    need("retry")
+    val retry = linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false)
+    val hmac = linkedMapOf<String, Any?>("name" to "hmac", "active" to true)
+    for (feature in listOf(mutableListOf<Any?>(hmac, retry), mutableListOf<Any?>(retry, hmac))) {
+      val (sdk, sent) = client(feature = feature, statuses = listOf(503, 200), seam = mapOf("now" to NOW))
+      val res = direct(sdk, "GET")
+      assertEquals(true, res["ok"], res["err"].toString())
+      assertEquals(2, sent.size)
+      assertNotEquals(sent[0].headers[SIGNHEADER], sent[1].headers[SIGNHEADER], "one signature per attempt")
+      if (VENDOR) {
+        assertNotEquals(verify(sent[0]), verify(sent[1]))
+      }
+      assertEquals(2 to 0, counts(sdk))
+    }
+  }
+
+  @Test
+  fun aRetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh() {
+    scheme()
+    need("retry")
+    need("idempotency")
+    val write = usableOp(listOf("create", "update", "remove"))
+    assumeTrue(null != write, "no write of this SDK completes against a plain 200")
+    val (sdk, sent) = client(statuses = listOf(503, 200), seam = mapOf("now" to NOW), feature = mutableListOf<Any?>(
+      linkedMapOf<String, Any?>("name" to "idempotency", "active" to true),
+      linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false),
+      linkedMapOf<String, Any?>("name" to "hmac", "active" to true),
+    ))
+    call(sdk, write!!)
+    assertEquals(2, sent.size)
+    val key = { req: Sent -> req.headers["Idempotency-Key"] }
+    assertTrue(key(sent[0]) is String && key(sent[0]) == key(sent[1]), "one key for both")
+    assertNotEquals(sent[0].headers[SIGNHEADER], sent[1].headers[SIGNHEADER], "one signature per attempt")
+  }
+
+  @Test
+  fun aResponseServedFromTheCacheIsNeverSigned() {
+    scheme()
+    need("cache")
+    val (sdk, sent) = client(feature = mutableListOf<Any?>(
+      linkedMapOf<String, Any?>("name" to "cache", "active" to true, "ttl" to 10000),
+      linkedMapOf<String, Any?>("name" to "hmac", "active" to true),
+    ))
+    direct(sdk, "GET")
+    direct(sdk, "GET")
+    assertEquals(1, sent.size)
+    assertEquals(1 to 0, counts(sdk))
+  }
+
+  @Test
+  fun aStreamBodyIsRefusedNamingItBeforeItIsSent() {
+    scheme()
+    assumeTrue(HASHES, "this SDK's hmac scheme does not hash the body")
+    val (sdk, sent) = client()
+    val res = direct(sdk, "POST", ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+    assertEquals(false, res["ok"])
+    val err = res["err"] as SdkError
+    assertEquals("hmac_body", err.code)
+    assertTrue(err.message!!.contains("a stream body"), err.message)
+    assertEquals(0, sent.size)
+    assertEquals(0 to 1, counts(sdk))
+  }
+
+  @Test
+  fun theTimeAndNonceOptionsAreReadInTestModeOnly() {
+    scheme()
+    val first = client()
+    val second = client()
+    direct(first.first, "GET")
+    direct(second.first, "GET")
+    assertEquals(first.second[0].headers[SIGNHEADER], second.second[0].headers[SIGNHEADER])
+
+    val live = client(test = false)
+    direct(live.first, "GET")
+    assertNotEquals(first.second[0].headers[SIGNHEADER], live.second[0].headers[SIGNHEADER])
+    assertFalse(live.second[0].headers[SIGNHEADER].toString().contains(NONCE))
+  }
+
+  @Test
+  fun aTestClientWithoutItsCredentialsIsSentUnsigned() {
+    scheme()
+    val (sdk, sent) = client(apikey = "", secret = "")
+    assertEquals(true, direct(sdk, "GET")["ok"])
+    assertNull(sent[0].headers[SIGNHEADER])
+    assertEquals(0 to 0, counts(sdk))
+  }
+
+  @Test
+  fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
+    scheme()
+    val err = assertThrows(SdkError::class.java) { client(test = false, feature = linkedMapOf<String, Any?>()) }
+    assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
+      err.message)
+  }
+
+  @Test
+  fun neitherACredentialNorASignatureReachesADiagnostic() {
+    scheme()
+    val canary = listOf("CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4")
+    val forms = canary.flatMap { v ->
+      listOf(v, Base64.getEncoder().encodeToString(v.toByteArray(Charsets.UTF_8)),
+        java.net.URLEncoder.encode(v, "UTF-8"))
+    }
+    val records = mutableListOf<Any?>()
+    val sink = java.util.function.Consumer<Any?> { rec -> synchronized(records) { records.add(rec) } }
+    val feature = hmacOn()
+    if (hasFeature("log")) {
+      feature["log"] = linkedMapOf<String, Any?>("active" to true, "logger" to
+        listOf("trace", "debug", "info", "warn", "error", "fatal").associateWith { sink }.toMutableMap())
+    }
+    if (hasFeature("debug")) {
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "onEntry" to sink)
+    }
+    if (hasFeature("audit")) {
+      feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to sink)
+    }
+    if (hasFeature("telemetry")) {
+      feature["telemetry"] = linkedMapOf<String, Any?>("active" to true, "exporter" to sink)
+    }
+
+    // Each call is answered once with success and once with a failure.
+    val op = usableOp()
+    val (sdk, sent) = client(apikey = canary[0], secret = canary[1], feature = feature,
+      statuses = listOf(200, 401, 200, 401))
+    val results = mutableListOf<Any?>()
+    for (target in if (null == op) listOf() else listOf(op, op)) {
+      try {
+        results.add(call(sdk, target))
+      } catch (e: Throwable) {
+        results.add(e)
+      }
+    }
+    for (body in listOf(null, POSTED_BODY)) {
+      val res = direct(sdk, if (null == body) "GET" else "POST", body)
+      results.add(res)
+      results.add(res["err"])
+    }
+
+    assertTrue(sent.isNotEmpty() && sent.all { it.headers[SIGNHEADER] is String })
+    if (null != op && 1 < feature.size) {
+      assertTrue(records.isNotEmpty(), "the diagnostics recorded the calls they are swept for")
+    }
+    // The context an error carries stays out of every serialiser, so it is not read here.
+    fun text(v: Any?): String = when (v) {
+      is SdkError -> v.toString() + " " + v.toJson() + " " + v.stackTraceToString()
+      is Throwable -> v.toString() + " " + v.stackTraceToString()
+      is Map<*, *> -> v.toString() + " " + v.values.joinToString(" ") { text(it) }
+      else -> v.toString() + " " + (try { Struct.jsonify(v) } catch (e: RuntimeException) { "" })
+    }
+    val swept = (records + results + listOf(sdk)).joinToString("\n") { text(it) }
+    for (value in forms + sent.map { it.headers[SIGNHEADER].toString() }) {
+      assertFalse(swept.contains(value), "emitted: " + value)
+    }
+  }
+}
