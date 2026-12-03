@@ -935,8 +935,8 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 }
 
 
-// An invalid request fails with validate's own error, before it is sent.
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -947,7 +947,9 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
     public function test_create_route(): void
     {
         $client = ${model.const.Name}SDK::test(null, null);
-        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}]] as [$ent, $data]) {
+        $dflt = ${model.const.Name}SDK::test(null, ["params" => ${given}]);
+        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
+            [$dflt->${accessor}(null), []]] as [$ent, $data]) {
             $this->assertSame($ent, $ent->create($data, null));
         }
     }
@@ -955,6 +957,7 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
 }
 
 
+// An invalid request fails with validate's own error, before it is sent.
 function validateTest(model: Model, entity: ModelEntity, accessor: string): string {
   const bad = invalidRequest(entity)
   if (null == bad) {

@@ -892,7 +892,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -907,6 +908,8 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     assertTrue(onEntity === onEntity.create(linkedMapOf<String, Any?>(), null))
     val inData = client.${accessor}(null)
     assertTrue(inData === inData.create(${given}, null))
+    val byOption = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to ${given})).${accessor}(null)
+    assertTrue(byOption === byOption.create(linkedMapOf<String, Any?>(), null))
   }
 
 `

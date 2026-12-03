@@ -853,7 +853,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -861,9 +862,11 @@ function routeTest(model: Model, entity: ModelEntity): string {
   }
   const given = '{' + params.map((p) => JSON.stringify(p.name) + ': ' + pyLit(p.value)).join(', ') + '}'
   return `
-    def test_should_take_create_route_params_from_entity_or_data(self):
+    def test_should_take_create_route_params(self):
         client = ${model.const.Name}SDK.test(None, None)
-        for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given})]:
+        dflt = ${model.const.Name}SDK.test(None, {"params": ${given}})
+        for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given}),
+                          (dflt.${entity.Name}(None), {})]:
             assert ent.create(data, None) is ent
 `
 }

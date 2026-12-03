@@ -992,7 +992,8 @@ fn ${evar}_entity_validate() {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(entity: ModelEntity, evar: string, method: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1005,7 +1006,9 @@ function routeTest(entity: ModelEntity, evar: string, method: string): string {
 #[test]
 fn ${evar}_entity_create_route() {
     let client = test_sdk(Value::Noval, Value::Noval);
-    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given})] {
+    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given}),
+        (dflt.${method}(Value::Noval), jo(vec![]))] {
         let out = ent.create(data, Value::Noval).expect("create should reach its route");
         assert!(Rc::ptr_eq(&out, &ent));
     }

@@ -1088,7 +1088,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1100,10 +1101,12 @@ function routeTest(model: Model, entity: ModelEntity): string {
 	t.Run("create-route", func(t *testing.T) {
 		client := sdk.TestSDK(nil, nil)
 		given := func() map[string]any { return map[string]any{${given}} }
+		dflt := sdk.TestSDK(nil, map[string]any{"params": given()})
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase
 			data map[string]any
-		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()}} {
+		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()},
+			{dflt.${entity.Name}(nil), map[string]any{}}} {
 			explain := map[string]any{}
 			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
 				t.Fatalf("create %d: %v", i, err)

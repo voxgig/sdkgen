@@ -31,7 +31,7 @@ import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
-  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY,
+  namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -10502,6 +10502,180 @@ describe('a basic flow loads an entity with no id by the values its record holds
       ok(res.ok && new RegExp('^' + name + '_entity_test: [1-9]\\d* tests, [1-9]\\d* checks, 0 failures$', 'm').test(res.out),
         'cpp: ' + name + '_entity_test failed:\n' + tail(res.out))
     }
+  })
+})
+
+
+// Each target's generated create-route test creates an iframe under its
+// account with the account given on the entity, in the data, and by the
+// client's params option alone; a route left unfilled fails the create.
+describe('a create takes its route parameters from the entity, the data or the params option', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-createroute-'))
+    const model = makeModel(['ts'], undefined, nestedEntity())
+    const dir = Path.join(tmp, '.sdk', 'test', 'entity', 'iframe')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, 'IframeTestData.json'),
+      JSON.stringify(entityTestData(model.main.kit.entity.iframe)))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': the create-route test passes', async () => {
+      const root = Path.join(tmp, target)
+      await generateTo(target, root, nestedEntity())
+      linkDeps(root)
+      if ('ts' === target) {
+        for (const tree of ['src', 'test']) {
+          const built = tsc(root, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+        }
+      }
+      const res = run(process.execPath, ['--test', '--test-reporter=tap',
+        Path.join('ts' === target ? 'dist-test' : 'test', 'entity', 'iframe', 'IframeEntity.test.js')],
+      root, nestedTestEnv())
+      ok(res.ok && /^\s*ok \d+ - create-route$/m.test(res.out), target + ': create-route failed:\n' + tail(res.out))
+    })
+  }
+
+
+  test('go: the create-route test passes', async (t) => {
+    const go = toolchain('go')
+    if (null == go) return t.skip('needs go')
+    const root = Path.join(tmp, 'go')
+    await generateTo('go', root, nestedEntity())
+    const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestIframeEntity$/^create-route$'], root)
+    if (res.timedOut) return t.skip('go: ' + res.out)
+    ok(res.ok && res.out.includes('--- PASS: TestIframeEntity/create-route'), 'go: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('py: the create-route test passes', async (t) => {
+    const cmd = pytest(['-v', 'test_iframe_entity.py', '-k', 'test_should_take_create_route_params'])
+    if (null == cmd) return t.skip('needs python3 with pytest')
+    const root = Path.join(tmp, 'py')
+    await generateTo('py', root, nestedEntity())
+    const res = run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
+    if (res.timedOut) return t.skip('py: ' + res.out)
+    ok(res.ok && /::test_should_take_create_route_params PASSED/.test(res.out), 'py: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('rb: the create-route test passes', async (t) => {
+    const rb = minitest([])
+    if (null == rb) return t.skip('needs ruby with minitest')
+    const root = Path.join(tmp, 'rb')
+    await generateTo('rb', root, nestedEntity())
+    const res = run(rb.bin, ['test/iframe_entity_test.rb', '-v', '-n', 'test_create_route'], root, rb.env)
+    if (res.timedOut) return t.skip('rb: ' + res.out)
+    ok(res.ok && /#test_create_route = [\d.]+ s = \./.test(res.out), 'rb: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('php: the create-route test passes', async (t) => {
+    const cmd = phpunitViaComposer(['--filter', 'test_create_route', 'test/IframeEntityTest.php'])
+    if (null == cmd) return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
+    const root = Path.join(tmp, 'php')
+    await generateTo('php', root, nestedEntity())
+    const res = run(cmd.bin, cmd.args, root)
+    if (res.timedOut) return t.skip('php: ' + res.out)
+    ok(res.ok && /OK \(1 test/.test(res.out), 'php: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('perl: the create-route test passes', async (t) => {
+    const perl = toolchain('perl')
+    if (null == perl) return t.skip('needs perl')
+    if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
+    const root = Path.join(tmp, 'perl')
+    await generateTo('perl', root, nestedEntity())
+    const res = run(perl, ['-Ilib', 't/iframe_entity.t'], root)
+    if (res.timedOut) return t.skip('perl: ' + res.out)
+    const passed = res.out.match(/^ok \d+ - iframe: create takes its route parameters from the entity, the data or the params option$/gm)
+    ok(res.ok && !/^not ok/m.test(res.out) && 3 === passed?.length, 'perl: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('java: the create-route test passes', async (t) => {
+    const cmd = maven(['-Dtest=IframeEntityTest#createRoute'])
+    if (null == cmd) return t.skip('needs java and maven')
+    const root = Path.join(tmp, 'java')
+    await generateTo('java', root, nestedEntity())
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('java: ' + res.out)
+    ok(res.ok && /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, .* in [\w.]*IframeEntityTest/.test(res.out),
+      'java: create-route failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('kotlin: the create-route test passes', async (t) => {
+    const cmd = gradleTest('*IframeEntityTest.createRoute')
+    if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
+    const root = Path.join(tmp, 'kotlin')
+    await generateTo('kotlin', root, nestedEntity())
+    const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('kotlin: ' + res.out)
+    ok(res.ok && /tests="1" skipped="0" failures="0" errors="0"/.test(junitReport(root, 'IframeEntityTest')),
+      'kotlin: create-route failed:\n' + tail(res.out, 80))
+  })
+
+
+  test('rust: the create-route test passes', async (t) => {
+    const cmd = cargoTest(['--test', 'iframe_entity_test', 'iframe_entity_create_route'])
+    if (null == cmd) return t.skip('needs cargo')
+    const root = Path.join(tmp, 'rust')
+    await generateTo('rust', root, nestedEntity())
+    const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
+    if (res.timedOut) return t.skip('rust: ' + res.out)
+    ok(res.ok && /^test iframe_entity_create_route \.\.\. ok$/m.test(res.out), 'rust: create-route failed:\n' + tail(res.out))
+  })
+
+
+  test('c: the create-route checks pass', async (t) => {
+    const make = toolchain('make')
+    const configured = process.env.CC
+    const cc = null == configured || '' === configured
+      ? (toolchain('cc') || toolchain('gcc'))
+      : toolchain(configured)
+    if (null == make || null == cc) {
+      return t.skip('needs make and a C compiler (make: ' + make + ', cc: ' + cc + ')')
+    }
+    const root = Path.join(tmp, 'c')
+    const files = await generateTo('c', root, nestedEntity())
+    ok(Object.values(files).some((text) => text.includes('from the params option')),
+      'c: no create-route check reads the params option')
+    const built = run(make, ['CC=' + cc, 'tests/iframe_entity_test.out'], root)
+    if (built.timedOut) return t.skip('c: ' + built.out)
+    ok(built.ok, 'c: the iframe entity test did not build:\n' + tail(built.out))
+    const res = run(Path.join(root, 'tests', 'iframe_entity_test.out'), [], root)
+    ok(res.ok && /^iframe_entity: \d+ checks, 0 failed$/m.test(res.out), 'c: the iframe entity test failed:\n' + tail(res.out))
+  })
+
+
+  test('cpp: the create-route test passes', async (t) => {
+    const make = toolchain('make')
+    const cxx = cleanCxx()
+    if (null == make || null == cxx) {
+      return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
+    }
+    const root = Path.join(tmp, 'cpp')
+    const files = await generateTo('cpp', root, nestedEntity())
+    ok(Object.values(files).some((text) => text.includes('from the params option')),
+      'cpp: no create-route check reads the params option')
+    const out = 'test/iframe_entity_test.out'
+    const built = run(make, ['-j2', 'CXX=' + cxx, out], root)
+    if (built.timedOut) return t.skip('cpp: ' + built.out)
+    ok(built.ok, 'cpp: iframe_entity_test did not build:\n' + tail(built.out))
+    const res = run(Path.join(root, out), [], root)
+    ok(res.ok && /^iframe_entity_test: [1-9]\d* tests, [1-9]\d* checks, 0 failures$/m.test(res.out),
+      'cpp: iframe_entity_test failed:\n' + tail(res.out))
   })
 })
 

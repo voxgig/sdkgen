@@ -703,7 +703,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -716,7 +717,8 @@ function routeTest(model: Model, entity: ModelEntity): string {
   test('create-route', async () => {
     const client = ${SDK}.test()
     const given = ${args}
-    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given]]) {
+    const dflt = ${SDK}.test(undefined, { params: given })
+    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given], [dflt.${E}(), {}]]) {
       const explain = {}
       await ent.create({ ...data }, { explain })
       for (const val of Object.values(given)) {
