@@ -47,13 +47,32 @@ defmodule ProjectName.SecretsTest do
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
-  # The header the credential travels in: the DEFAULT client's auth.name,
-  # lower-cased as prepare_auth sends it. Read from a default client because
-  # a test's `auth: nil` leaves no name to read.
-  defp credheader do
-    name = S.getpath(ProjectName.options_map(ProjectName.test()), "auth.name")
-    if is_binary(name) and name != "", do: String.downcase(name), else: "authorization"
+  # The DEFAULT client's auth, read once: a test's `auth: nil` leaves nothing
+  # to read, and building a client validates the whole option spec, which
+  # takes seconds on a slow runner in an SDK carrying every feature.
+  defp default_auth do
+    case :persistent_term.get({__MODULE__, :default_auth}, nil) do
+      nil ->
+        auth = S.getprop(ProjectName.options_map(ProjectName.test()), "auth")
+        name = S.getprop(auth, "name")
+        prefix = S.getprop(auth, "prefix")
+
+        found = %{
+          header: if(is_binary(name) and name != "", do: String.downcase(name), else: "authorization"),
+          prefix: if(is_binary(prefix), do: prefix, else: ""),
+          basic: S.getprop(auth, "basic") == true
+        }
+
+        :persistent_term.put({__MODULE__, :default_auth}, found)
+        found
+
+      found ->
+        found
+    end
   end
+
+  # The header the credential travels in, lower-cased as prepare_auth sends it.
+  defp credheader, do: default_auth().header
 
   # ---- the recorder --------------------------------------------------------
 
@@ -196,10 +215,9 @@ defmodule ProjectName.SecretsTest do
   # client's auth gives: under Basic the token is the key half of the encoded
   # pair, and a prefix is space-joined.
   defp credential(token, secret) do
-    auth = S.getprop(ProjectName.options_map(ProjectName.test()), "auth")
-    prefix = S.getprop(auth, "prefix")
-    value = if S.getprop(auth, "basic") == true, do: Base.encode64(token <> ":" <> secret), else: token
-    if is_binary(prefix) and prefix != "", do: prefix <> " " <> value, else: value
+    %{prefix: prefix, basic: basic} = default_auth()
+    value = if basic, do: Base.encode64(token <> ":" <> secret), else: token
+    if prefix != "", do: prefix <> " " <> value, else: value
   end
 
   defp credential_is(header, token, secret \\ "") do
@@ -799,22 +817,32 @@ defmodule ProjectName.SecretsTest do
       r = recorder()
       parent = self()
 
-      spawn(fn ->
-        client =
-          sdk(r, [{"feature",
-            secrets([{"providers",
-              providers([spec(["kind", "memory", "values", S.jm(["APIKEY", "CELLKEY01"])])])}])}])
+      {builder, ref} =
+        spawn_monitor(fn ->
+          client =
+            sdk(r, [{"feature",
+              secrets([{"providers",
+                providers([spec(["kind", "memory", "values", S.jm(["APIKEY", "CELLKEY01"])])])}])}])
 
-        send(parent, {:client, client})
-        Process.sleep(20)
-        exit(:boom)
-      end)
+          send(parent, {:client, self(), client})
+          Process.sleep(20)
+          exit(:boom)
+        end)
 
-      client = receive do
-        {:client, c} -> c
-      after
-        2000 -> flunk("the builder process never handed the client back")
-      end
+      # A builder that crashes says why; one still building after ten seconds
+      # is a slow runner's construction, which can take seconds on its own.
+      client =
+        receive do
+          {:client, ^builder, c} ->
+            c
+
+          {:DOWN, ^ref, :process, ^builder, reason} ->
+            flunk("the builder process exited before handing the client back: " <> inspect(reason))
+        after
+          10_000 -> flunk("the builder process never handed the client back")
+        end
+
+      Process.demonitor(ref, [:flush])
 
       # Wait for the owner's exit to take the Agent with it, and prove it
       # did: without a dead cell this test asserts nothing.
