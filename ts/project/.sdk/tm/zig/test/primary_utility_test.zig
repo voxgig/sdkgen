@@ -116,7 +116,7 @@ test "primary utility exists" {
     try testing.expect(utility.prepare_headers(ctx) == .object);
     try testing.expect(util.prepare_query_util(ctx) == .object);
     try testing.expect(util.prepare_params_util(ctx) == .object);
-    ctx.options = h.omap();
+    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
     try testing.expect((try utility.make_options(ctx)) == .object);
     _ = utility.clean(ctx, h.vstr("x"));
 }
@@ -144,7 +144,7 @@ test "primary make_options basic" {
     const client = baseClient();
     const utility = client.get_utility();
     const ctx = makeTestCtx(client, utility);
-    ctx.options = h.omap();
+    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
     const opts = try utility.make_options(ctx);
     try testing.expect(opts == .object);
     try testing.expect(!h.is_noval(h.getp(opts, "base")));
