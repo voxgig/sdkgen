@@ -573,7 +573,30 @@ let () =
     test "debug.inactive" (fun () ->
         let h = make_client [("debug", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ());
-        check_int "entries" (size (getp (track h "debug") "entries")) 0)
+        check_int "entries" (size (getp (track h "debug") "entries")) 0);
+    test "debug.trace_context_spec_fetchdef" (fun () ->
+        let off = make_client [("debug", empty_map ())] in
+        ignore (op off ~op:"load" ());
+        let e0 = getelem (getp (track off "debug") "entries") (Num 0.) in
+        check "trace off by default" (getp e0 "trace" = Noval);
+        let h = make_client [("debug", jo [("trace", Bool true)])] in
+        ignore (op h ~op:"create" ~reqdata:(jo [("name", Str "w1")]) ~query:(jo [("q", Str "x")])
+                  ~body:(jo [("name", Str "w1")])
+                  ~headers:[("authorization", Str "Bearer secret"); ("x-plain", Str "kept")] ());
+        let trace = getp (getelem (getp (track h "debug") "entries") (Num 0.)) "trace" in
+        let context = getp trace "context" and spec = getp trace "spec"
+        and fetchdef = getp trace "fetchdef" in
+        check_vstr "context op" (getp context "op") "create";
+        check "reqdata names" (getp context "reqdata" = ja [Str "name"]);
+        check_vstr "spec method" (getp spec "method") "POST";
+        check_vstr "spec query" (getp (getp spec "query") "q") "x";
+        check_vstr "spec body" (getp (getp spec "body") "name") "w1";
+        check_vstr "spec auth" (getp (getp spec "headers") "authorization") "[redacted]";
+        check_vstr "fetchdef method" (getp fetchdef "method") "POST";
+        let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
+        let rec has i = i + 3 <= String.length url && (String.sub url i 3 = "q=x" || has (i + 1)) in
+        check "fetchdef url" (has 0);
+        check_vstr "fetchdef headers" (getp (getp fetchdef "headers") "x-plain") "kept")
   end;
 
   (* ---------------- audit ---------------- *)

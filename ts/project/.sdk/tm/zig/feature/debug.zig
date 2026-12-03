@@ -1,10 +1,8 @@
 // Request/response capture for debugging (mirrors go feature/debug_feature.go
-// / rust feature/debug.rs). Records a bounded ring buffer of per-operation
-// traces — method, URL, redacted headers, response status and timing — on the
-// feature's entries. Every entry passes through the SDK's clean rules
-// (clean.keys and every registered secret); the `redact` option ADDS header
-// names on top of them. An optional `onEntry` callback receives each finished
-// entry. `max` caps the buffer (default 100).
+// and rust feature/debug.rs): a bounded ring buffer (`max`) of per-operation
+// traces, cleaned whole, with header names in `redact` masked on top. With
+// `trace` on, each entry also holds the context, the spec and the fetch
+// definition, by step. `onEntry` receives each finished entry.
 
 const std = @import("std");
 const h = @import("../core/helpers.zig");
@@ -99,8 +97,13 @@ pub const DebugFeature = struct {
         }
     }
 
-    fn pre_request(self: *DebugFeature, ctx: *Context) void {
-        if (!self.active) return;
+    fn tracing(self: *DebugFeature) bool {
+        return sup.fopt_bool(self.options, "trace", false);
+    }
+
+    fn open(self: *DebugFeature, ctx: *Context) Value {
+        const prior = ctx.out_val(DEBUG_ENTRY_KEY);
+        if (prior == .object) return prior;
 
         const entity = ctx.op.entity;
         const opname = ctx.op.name;
@@ -109,6 +112,59 @@ pub const DebugFeature = struct {
         h.setp(entry, "op", h.vstr(std.fmt.allocPrint(h.A(), "{s}.{s}", .{ entity, opname }) catch ""));
         h.setp(entry, "correlationId", h.vstr(ctx.id));
         h.setp(entry, "start", h.vnum(sup.fopt_now(self.options)));
+        if (self.tracing()) h.setp(entry, "trace", h.omap());
+        ctx.out_set(DEBUG_ENTRY_KEY, OutVal{ .val = entry });
+        return entry;
+    }
+
+    fn name_less(_: void, a: []const u8, b: []const u8) bool {
+        return std.mem.lessThan(u8, a, b);
+    }
+
+    // Names, never values: bounded whatever the call carries.
+    fn key_names(val: Value) Value {
+        const out = h.olist();
+        if (val != .object) return out;
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = val.object.iterator();
+        while (it.next()) |kv| names.append(h.A(), kv.key_ptr.*) catch {};
+        std.mem.sort([]const u8, names.items, {}, name_less);
+        for (names.items) |n| out.array.append(h.vstr(n)) catch {};
+        return out;
+    }
+
+    fn context_summary(ctx: *Context) Value {
+        const out = h.omap();
+        h.setp(out, "op", h.vstr(ctx.op.name));
+        h.setp(out, "entity", h.vstr(ctx.op.entity));
+        h.setp(out, "match", key_names(ctx.mtch));
+        h.setp(out, "data", key_names(ctx.data));
+        h.setp(out, "reqmatch", key_names(ctx.reqmatch));
+        h.setp(out, "reqdata", key_names(ctx.reqdata));
+        return out;
+    }
+
+    fn copy_map(val: Value) Value {
+        const out = h.omap();
+        if (val == .object) {
+            var it = val.object.iterator();
+            while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        return out;
+    }
+
+    // A trace opens the entry with the call, so a call that stops before its
+    // request is recorded too.
+    fn pre_point(self: *DebugFeature, ctx: *Context) void {
+        if (!self.active or !self.tracing()) return;
+        const trace = h.getp(self.open(ctx), "trace");
+        if (trace == .object) h.setp(trace, "context", context_summary(ctx));
+    }
+
+    fn pre_request(self: *DebugFeature, ctx: *Context) void {
+        if (!self.active) return;
+
+        const entry = self.open(ctx);
         if (ctx.spec) |sp| {
             h.setp(entry, "method", h.vstr(sp.method));
             if (sp.url.len != 0) {
@@ -116,9 +172,23 @@ pub const DebugFeature = struct {
             } else {
                 h.setp(entry, "url", h.vstr(sp.path));
             }
-            h.setp(entry, "headers", self.redact(ctx, sp.headers));
+            const headers = self.redact(ctx, sp.headers);
+            h.setp(entry, "headers", headers);
+
+            // Copied now: a later hook adds to the live spec.
+            const trace = h.getp(entry, "trace");
+            if (trace == .object) {
+                const snap = h.omap();
+                h.setp(snap, "method", h.vstr(sp.method));
+                if (sp.url.len != 0) h.setp(snap, "url", h.vstr(sp.url));
+                h.setp(snap, "path", h.vstr(sp.path));
+                h.setp(snap, "params", copy_map(sp.params));
+                h.setp(snap, "query", copy_map(sp.query));
+                h.setp(snap, "headers", headers);
+                if (!h.is_noval(sp.body)) h.setp(snap, "body", sp.body);
+                h.setp(trace, "spec", snap);
+            }
         }
-        ctx.out_set(DEBUG_ENTRY_KEY, OutVal{ .val = entry });
     }
 
     fn pre_response(self: *DebugFeature, ctx: *Context) void {
@@ -132,6 +202,18 @@ pub const DebugFeature = struct {
             if (url.len == 0) {
                 if (ctx.spec) |sp| h.setp(entry, "url", h.vstr(sp.url));
             }
+        }
+
+        const trace = h.getp(entry, "trace");
+        const fetchdef = ctx.out_val("fetchdef");
+        if (trace == .object and fetchdef == .object) {
+            const sent = h.omap();
+            h.setp(sent, "url", h.getp(fetchdef, "url"));
+            h.setp(sent, "method", h.getp(fetchdef, "method"));
+            h.setp(sent, "headers", self.redact(ctx, h.getp(fetchdef, "headers")));
+            const body = h.getp(fetchdef, "body");
+            if (!h.is_noval(body)) h.setp(sent, "body", body);
+            h.setp(trace, "fetchdef", sent);
         }
     }
 
@@ -166,7 +248,9 @@ pub const DebugFeature = struct {
     }
     fn vdispatch(p: *anyopaque, name: []const u8, ctx: *Context) void {
         const self = self_of(p);
-        if (std.mem.eql(u8, name, "PreRequest")) {
+        if (std.mem.eql(u8, name, "PrePoint")) {
+            self.pre_point(ctx);
+        } else if (std.mem.eql(u8, name, "PreRequest")) {
             self.pre_request(ctx);
         } else if (std.mem.eql(u8, name, "PreResponse")) {
             self.pre_response(ctx);

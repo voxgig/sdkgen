@@ -320,7 +320,7 @@ class ${Name}CleanTest < Minitest::Test
     capture = ->(name) { ->(rec) { sinks.concat(Sweep.forms(name, rec)) } }
     feature = {}
     feature["log"] = { "active" => true, "logger" => CaptureLogger.new(sinks) } if has_feature?("log")
-    feature["debug"] = { "active" => true, "onEntry" => capture.call("debug") } if has_feature?("debug")
+    feature["debug"] = { "active" => true, "trace" => true, "onEntry" => capture.call("debug") } if has_feature?("debug")
     feature["audit"] = { "active" => true, "sink" => capture.call("audit") } if has_feature?("audit")
     feature["telemetry"] = { "active" => true, "exporter" => capture.call("telemetry") } if has_feature?("telemetry")
     feature["cost"] = { "active" => true, "sink" => capture.call("cost") } if has_feature?("cost")

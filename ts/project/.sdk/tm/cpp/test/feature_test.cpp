@@ -801,6 +801,38 @@ static void debug_inactiveRecordsNothing() {
   ASSERT_EQ((int)f->entries.as_list()->size(), 0, "expected no entries");
 }
 
+static void debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+  if (!have({"debug"})) return;
+  auto off = std::make_shared<DebugFeature>();
+  fhMake(nullptr, {FF(off, Value::undef())})->op(fhOp("load"));
+  ASSERT_TRUE(getp((*off->entries.as_list())[0], "trace").is_undef(), "expected no trace by default");
+
+  auto f = std::make_shared<DebugFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"trace", Value(true)}}))});
+  h->op(fhOp("create")
+    .setReqdata(fhMap({{"name", Value("w1")}}))
+    .setQuery(fhMap({{"q", Value("x")}}))
+    .setBody(fhMap({{"name", Value("w1")}}))
+    .setHeaders(fhMap({{"authorization", Value("Bearer secret")}, {"x-plain", Value("kept")}})));
+  Value trace = getp((*f->entries.as_list())[0], "trace");
+  Value context = getp(trace, "context");
+  Value spec = getp(trace, "spec");
+  Value fetchdef = getp(trace, "fetchdef");
+  ASSERT_EQ_VAL(getp(context, "op"), Value("create"), "expected the context's operation");
+  ASSERT_EQ_VAL(getp(context, "reqdata"), vlist({Value("name")}), "expected the reqdata key names");
+  ASSERT_EQ_VAL(getp(spec, "method"), Value("POST"), "expected the spec's method");
+  ASSERT_EQ_VAL(getp(getp(spec, "query"), "q"), Value("x"), "expected the spec's query");
+  ASSERT_EQ_VAL(getp(getp(spec, "body"), "name"), Value("w1"), "expected the spec's body");
+  ASSERT_EQ_VAL(getp(getp(spec, "headers"), "authorization"), Value("[redacted]"),
+    "expected the spec's authorization redacted");
+  ASSERT_EQ_VAL(getp(fetchdef, "method"), Value("POST"), "expected the fetch definition's method");
+  Value url = getp(fetchdef, "url");
+  ASSERT_TRUE(url.is_string() && url.as_string().find("q=x") != std::string::npos,
+    "expected the fetch definition's url");
+  ASSERT_EQ_VAL(getp(getp(fetchdef, "headers"), "x-plain"), Value("kept"),
+    "expected the fetch definition's headers");
+}
+
 // ============================ action keys ==============================
 // A custom action is `$action` in the request argument, and its keys name
 // it, `<entity>.<op>:<action>` first.
@@ -1478,6 +1510,7 @@ int main() {
   T_RUN(debug_capturesFailures);
   T_RUN(debug_injectedClockAndCustomRedact);
   T_RUN(debug_inactiveRecordsNothing);
+  T_RUN(debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef);
 
   T_RUN(actionKeys_rbacRecordGrantedActionRefused);
   T_RUN(actionKeys_rbacActionGrantedRecordRefused);

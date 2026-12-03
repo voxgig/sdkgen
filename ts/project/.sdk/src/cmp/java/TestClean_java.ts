@@ -546,7 +546,7 @@ public class CleanTest {
       feature.put("log", jm("active", true));
     }
     if (hasFeature("debug")) {
-      feature.put("debug", jm("active", true, "onEntry", new Capture(sinks, "debug")));
+      feature.put("debug", jm("active", true, "trace", true, "onEntry", new Capture(sinks, "debug")));
     }
     if (hasFeature("audit")) {
       feature.put("audit", jm("active", true, "sink", new Capture(sinks, "audit")));

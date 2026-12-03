@@ -1,15 +1,14 @@
-// ProjectName SDK — debug feature (mirrors java feature/DebugFeature.java).
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces — method, URL, redacted headers, response status and
-// timing — on the feature's entries. The SDK's own clean rules apply to the
-// whole entry; the `redact` option ADDS header names on top of them. An
-// optional `onEntry` callback receives each finished entry. `max` caps the
-// buffer (default 100). The per-context entry marker (java ctx.out) is kept
-// here keyed by ctx.id.
+// ProjectName SDK — debug feature (mirrors java feature/DebugFeature.java):
+// a bounded ring buffer (`max`) of per-operation traces, cleaned whole, with
+// header names in `redact` masked on top. With `trace` on, each entry also
+// holds the context, the spec and the fetch definition, by step. `onEntry`
+// receives each finished entry. The per-context entry marker (java ctx.out)
+// is kept here keyed by ctx.id.
 
 #ifndef SDK_FEATURE_DEBUG_HPP
 #define SDK_FEATURE_DEBUG_HPP
 
+#include <algorithm>
 #include <cctype>
 #include <map>
 #include <string>
@@ -37,20 +36,20 @@ public:
     active = fopt::foptBool(options, "active", false);
   }
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  void prePoint(CtxPtr ctx) override {
+    if (!active || !tracing()) return;
+    Value trace = getp(open(ctx), "trace");
+    if (trace.is_map()) {
+      map_put(trace, "context", context(ctx));
+    }
+  }
+
   void preRequest(CtxPtr ctx) override {
     if (!active) return;
 
-    std::string entity = "_";
-    std::string opname = "_";
-    if (ctx->op) {
-      entity = ctx->op->entity;
-      opname = ctx->op->name;
-    }
-
-    Value entry = vmap();
-    map_put(entry, "op", Value(entity + "." + opname));
-    map_put(entry, "correlationId", Value(ctx->id));
-    map_put(entry, "start", Value((long long) fopt::foptNow(options)()));
+    Value entry = open(ctx);
     if (ctx->spec) {
       map_put(entry, "method", Value(ctx->spec->method));
       if (!ctx->spec->url.empty()) {
@@ -58,9 +57,27 @@ public:
       } else {
         map_put(entry, "url", Value(ctx->spec->path));
       }
-      map_put(entry, "headers", redact(ctx, ctx->spec->headers));
+      Value headers = redact(ctx, ctx->spec->headers);
+      map_put(entry, "headers", headers);
+
+      // Copied now: a later hook adds to the live spec.
+      Value trace = getp(entry, "trace");
+      if (trace.is_map()) {
+        Value snap = vmap();
+        map_put(snap, "method", Value(ctx->spec->method));
+        if (!ctx->spec->url.empty()) {
+          map_put(snap, "url", Value(ctx->spec->url));
+        }
+        map_put(snap, "path", Value(ctx->spec->path));
+        map_put(snap, "params", copy(ctx->spec->params));
+        map_put(snap, "query", copy(ctx->spec->query));
+        map_put(snap, "headers", headers);
+        if (!ctx->spec->body.is_undef()) {
+          map_put(snap, "body", ctx->spec->body);
+        }
+        map_put(trace, "spec", snap);
+      }
     }
-    pending[ctx->id] = entry;
   }
 
   void preResponse(CtxPtr ctx) override {
@@ -74,6 +91,21 @@ public:
       if ((is_nullish(url) || (url.is_string() && url.as_string().empty())) && ctx->spec) {
         map_put(entry, "url", Value(ctx->spec->url));
       }
+    }
+
+    Value trace = getp(entry, "trace");
+    auto fd = ctx->out.extra.find("fetchdef");
+    if (trace.is_map() && fd != ctx->out.extra.end() && fd->second.is_map()) {
+      const Value& fetchdef = fd->second;
+      Value sent = vmap();
+      map_put(sent, "url", getp(fetchdef, "url"));
+      map_put(sent, "method", getp(fetchdef, "method"));
+      map_put(sent, "headers", redact(ctx, getp(fetchdef, "headers")));
+      Value body = getp(fetchdef, "body");
+      if (!body.is_undef()) {
+        map_put(sent, "body", body);
+      }
+      map_put(trace, "fetchdef", sent);
     }
   }
 
@@ -95,6 +127,65 @@ private:
   Value getPending(CtxPtr ctx) {
     auto it = pending.find(ctx->id);
     return it == pending.end() ? Value::undef() : it->second;
+  }
+
+  bool tracing() {
+    return fopt::foptBool(options, "trace", false);
+  }
+
+  Value open(CtxPtr ctx) {
+    Value prior = Helpers::toMapAny(getPending(ctx));
+    if (prior.is_map()) return prior;
+
+    std::string entity = "_";
+    std::string opname = "_";
+    if (ctx->op) {
+      entity = ctx->op->entity;
+      opname = ctx->op->name;
+    }
+
+    Value entry = vmap();
+    map_put(entry, "op", Value(entity + "." + opname));
+    map_put(entry, "correlationId", Value(ctx->id));
+    map_put(entry, "start", Value((long long) fopt::foptNow(options)()));
+    if (tracing()) {
+      map_put(entry, "trace", vmap());
+    }
+    pending[ctx->id] = entry;
+    return entry;
+  }
+
+  // Names, never values: bounded whatever the call carries.
+  static Value keys(const Value& val) {
+    std::vector<std::string> names;
+    if (val.is_map()) {
+      for (const auto& kv : *val.as_map()) names.push_back(kv.first);
+    }
+    std::sort(names.begin(), names.end());
+    Value out = vlist();
+    for (const auto& n : names) out.as_list()->push_back(Value(n));
+    return out;
+  }
+
+  static Value context(CtxPtr ctx) {
+    Value out = vmap();
+    if (ctx->op) {
+      map_put(out, "op", Value(ctx->op->name));
+      map_put(out, "entity", Value(ctx->op->entity));
+    }
+    map_put(out, "match", keys(ctx->match));
+    map_put(out, "data", keys(ctx->data));
+    map_put(out, "reqmatch", keys(ctx->reqmatch));
+    map_put(out, "reqdata", keys(ctx->reqdata));
+    return out;
+  }
+
+  static Value copy(const Value& val) {
+    Value out = vmap();
+    if (val.is_map()) {
+      for (const auto& kv : *val.as_map()) map_put(out, kv.first, kv.second);
+    }
+    return out;
   }
 
   void finish(CtxPtr ctx, bool ok) {

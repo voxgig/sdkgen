@@ -1519,6 +1519,9 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     const c = ctx.ctrl;
     if (c.has_explain()) h.setp(c.explain, "fetchdef", fetchdef);
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out_set("fetchdef", .{ .val = fetchdef });
+
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";

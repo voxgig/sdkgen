@@ -206,6 +206,7 @@ object SdkTestMain {
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
       if (ctx.spec.body != null) fetchdef.put("body", ctx.spec.body)
       if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
+      ctx.out.put("fetchdef", fetchdef)
 
       var response: Object = null
       var fetchErr: RuntimeException = null
@@ -728,6 +729,28 @@ object SdkTestMain {
     { val f = new DebugFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false))))
       h.op(fhOp("load")); eqI("debug.inactive", 0, f.entries.size()) }
+    { val off = new DebugFeature()
+      fhMake(null, fhF(off, null)).op(fhOp("load"))
+      eq("debug.trace.off", B(false), B(off.entries.get(0).containsKey("trace")))
+      val f = new DebugFeature()
+      val h = fhMake(null, fhF(f, om("trace" -> B(true))))
+      val o = fhOp("create").withReqdata(om("name" -> "w1")).withQuery(om("q" -> "x"))
+        .withHeaders(om("authorization" -> "Bearer secret", "x-plain" -> "kept"))
+      o.body = om("name" -> "w1")
+      h.op(o)
+      val trace = Helpers.toMapAny(f.entries.get(0).get("trace"))
+      val context = Helpers.toMapAny(trace.get("context"))
+      val spec = Helpers.toMapAny(trace.get("spec"))
+      val fetchdef = Helpers.toMapAny(trace.get("fetchdef"))
+      eq("debug.trace.context.op", "create", context.get("op"))
+      eq("debug.trace.context.reqdata", jl("name"), context.get("reqdata"))
+      eq("debug.trace.spec.method", "POST", spec.get("method"))
+      eq("debug.trace.spec.query", om("q" -> "x"), spec.get("query"))
+      eq("debug.trace.spec.body", om("name" -> "w1"), spec.get("body"))
+      eq("debug.trace.spec.auth", "[redacted]", Helpers.toMapAny(spec.get("headers")).get("authorization"))
+      eq("debug.trace.fetchdef.method", "POST", fetchdef.get("method"))
+      eq("debug.trace.fetchdef.url", B(true), B(String.valueOf(fetchdef.get("url")).contains("q=x")))
+      eq("debug.trace.fetchdef.headers", "kept", Helpers.toMapAny(fetchdef.get("headers")).get("x-plain")) }
   }
 
   private def testAudit(): Unit = {

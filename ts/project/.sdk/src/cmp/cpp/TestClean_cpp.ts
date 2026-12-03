@@ -436,7 +436,7 @@ static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std:
     map_put(feature, "log", vmap({{"active", Value(true)}, {"logger", capture(sinks, "log", 1)}}));
   }
   if (hasFeature("debug")) {
-    map_put(feature, "debug", vmap({{"active", Value(true)}, {"onEntry", capture(sinks, "debug", 0)}}));
+    map_put(feature, "debug", vmap({{"active", Value(true)}, {"trace", Value(true)}, {"onEntry", capture(sinks, "debug", 0)}}));
   }
   if (hasFeature("audit")) {
     map_put(feature, "audit", vmap({{"active", Value(true)}, {"sink", capture(sinks, "audit", 0)}}));

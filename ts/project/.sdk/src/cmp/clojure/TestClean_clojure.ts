@@ -243,7 +243,7 @@ function render(model: any, entity: any[], auth: {
         on (fn [name & kvs] (when (feature/feature-present? name)
                               (.put ^java.util.Map feature name (apply vs/jm "active" true kvs))))]
     (on "log" "logger" (capture "log"))
-    (on "debug" "onEntry" (capture "debug"))
+    (on "debug" "onEntry" (capture "debug") "trace" true)
     (on "audit" "sink" (capture "audit"))
     (on "telemetry" "exporter" (capture "telemetry"))
     (on "cost" "sink" (capture "cost"))

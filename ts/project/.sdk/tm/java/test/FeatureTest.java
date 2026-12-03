@@ -1044,6 +1044,36 @@ public class FeatureTest {
     assertEquals(0, f.entries.size(), "expected no entries");
   }
 
+  @Test
+  public void debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+    assumeFeatures("debug");
+    DebugFeature off = new DebugFeature();
+    fhMake(null, fhF(off, null)).op(fhOp("load"));
+    assertEquals(false, off.entries.get(0).containsKey("trace"), "expected no trace by default");
+
+    DebugFeature f = new DebugFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap("trace", true)));
+    h.op(fhOp("create").reqdata(fhMap("name", "w1")).query(fhMap("q", "x"))
+        .body(fhMap("name", "w1"))
+        .headers(fhMap("authorization", "Bearer secret", "x-plain", "kept")));
+    Map<String, Object> trace = (Map<String, Object>) f.entries.get(0).get("trace");
+    Map<String, Object> context = (Map<String, Object>) trace.get("context");
+    Map<String, Object> spec = (Map<String, Object>) trace.get("spec");
+    Map<String, Object> fetchdef = (Map<String, Object>) trace.get("fetchdef");
+    assertEquals("create", context.get("op"), "expected the context's operation");
+    assertEquals(List.of("name"), context.get("reqdata"), "expected the reqdata key names");
+    assertEquals("POST", spec.get("method"), "expected the spec's method");
+    assertEquals(fhMap("q", "x"), spec.get("query"), "expected the spec's query");
+    assertEquals(fhMap("name", "w1"), spec.get("body"), "expected the spec's body");
+    assertEquals("[redacted]", ((Map<String, Object>) spec.get("headers")).get("authorization"),
+        "expected the spec's authorization redacted");
+    assertEquals("POST", fetchdef.get("method"), "expected the fetch definition's method");
+    assertEquals(true, String.valueOf(fetchdef.get("url")).contains("q=x"),
+        "expected the fetch definition's url");
+    assertEquals("kept", ((Map<String, Object>) fetchdef.get("headers")).get("x-plain"),
+        "expected the fetch definition's headers");
+  }
+
   // --- audit ----------------------------------------------------------------------
 
   @Test

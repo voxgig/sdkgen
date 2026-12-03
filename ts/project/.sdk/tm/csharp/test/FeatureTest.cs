@@ -1093,6 +1093,43 @@ public class FeatureDebugTest
         h.Op(new FhOpSpec { Op = "load" });
         Assert.Empty(f.Entries);
     }
+
+    [Fact]
+    public void TraceOffByDefaultAndOnRecordsContextSpecFetchdef()
+    {
+        if (Fh.SkipWithout("debug")) return;
+        var off = new DebugFeature();
+        Fh.Make(null, (off, null)).Op(new FhOpSpec { Op = "load" });
+        Assert.False(off.Entries[0].ContainsKey("trace"), "expected no trace by default");
+
+        var f = new DebugFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?> { ["trace"] = true }));
+        h.Op(new FhOpSpec
+        {
+            Op = "create",
+            Reqdata = new Dictionary<string, object?> { ["name"] = "w1" },
+            Query = new Dictionary<string, object?> { ["q"] = "x" },
+            Body = new Dictionary<string, object?> { ["name"] = "w1" },
+            Headers = new Dictionary<string, object?>
+            {
+                ["authorization"] = "Bearer secret",
+                ["x-plain"] = "kept",
+            },
+        });
+        var trace = (Dictionary<string, object?>)f.Entries[0]["trace"]!;
+        var context = (Dictionary<string, object?>)trace["context"]!;
+        var spec = (Dictionary<string, object?>)trace["spec"]!;
+        var fetchdef = (Dictionary<string, object?>)trace["fetchdef"]!;
+        Assert.Equal("create", context["op"]);
+        Assert.Equal(new List<object?> { "name" }, context["reqdata"] as List<object?>);
+        Assert.Equal("POST", spec["method"]);
+        Assert.Equal("x", ((Dictionary<string, object?>)spec["query"]!)["q"]);
+        Assert.Equal("w1", ((Dictionary<string, object?>)spec["body"]!)["name"]);
+        Assert.Equal("[redacted]", ((Dictionary<string, object?>)spec["headers"]!)["authorization"]);
+        Assert.Equal("POST", fetchdef["method"]);
+        Assert.Contains("q=x", (string)fetchdef["url"]!);
+        Assert.Equal("kept", ((Dictionary<string, object?>)fetchdef["headers"]!)["x-plain"]);
+    }
 }
 
 // --- audit ----------------------------------------------------------------------

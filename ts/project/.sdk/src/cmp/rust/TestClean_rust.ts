@@ -519,7 +519,10 @@ fn make_sdk_fetch(
         let fopts = jo(vec![("active", Value::Bool(true))]);
         match *name {
             "log" => setp(&fopts, "logger", capture(sinks, "log")),
-            "debug" => setp(&fopts, "onEntry", capture(sinks, "debug")),
+            "debug" => {
+                setp(&fopts, "onEntry", capture(sinks, "debug"));
+                setp(&fopts, "trace", Value::Bool(true));
+            }
             "audit" => setp(&fopts, "sink", capture(sinks, "audit")),
             "telemetry" => setp(&fopts, "exporter", capture(sinks, "telemetry")),
             "cost" => setp(&fopts, "sink", capture(sinks, "cost")),

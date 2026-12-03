@@ -1,10 +1,7 @@
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces - method, URL, redacted headers, response status and
-// timing - on the feature's Entries. Every entry passes through the SDK's
-// clean utility (clean.keys and every registered secret value); the
-// `redact` option ADDS header names on top of that. An optional `onEntry`
-// callback receives each finished entry (e.g. to stream to a console).
-// `max` caps the buffer (default 100).
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces on Entries, cleaned whole, with header names in
+// `redact` masked on top. With `trace` on, each entry also holds the context,
+// the spec and the fetch definition, by step. `onEntry` receives each entry.
 
 using static ProjectNameSdk.Feature.FeatureOptions;
 
@@ -34,6 +31,20 @@ public class DebugFeature : BaseFeature
         Active = FoptBool(options, "active", false);
     }
 
+    // A trace opens the entry with the call, so a call that stops before its
+    // request is recorded too.
+    public override void PrePoint(Context ctx)
+    {
+        if (!Active || !Tracing())
+        {
+            return;
+        }
+        if (Open(ctx).TryGetValue("trace", out var t) && t is Dictionary<string, object?> trace)
+        {
+            trace["context"] = ContextSummary(ctx);
+        }
+    }
+
     public override void PreRequest(Context ctx)
     {
         if (!Active)
@@ -41,22 +52,36 @@ public class DebugFeature : BaseFeature
             return;
         }
 
-        var entity = ctx.Op?.Entity ?? "_";
-        var opname = ctx.Op?.Name ?? "_";
-
-        var entry = new Dictionary<string, object?>
-        {
-            ["op"] = entity + "." + opname,
-            ["correlationId"] = ctx.Id,
-            ["start"] = FoptNow(_options)(),
-        };
+        var entry = Open(ctx);
         if (ctx.Spec != null)
         {
             entry["method"] = ctx.Spec.Method;
             entry["url"] = ctx.Spec.Url != "" ? ctx.Spec.Url : ctx.Spec.Path;
-            entry["headers"] = Redact(ctx, ctx.Spec.Headers);
+            var headers = Redact(ctx, ctx.Spec.Headers);
+            entry["headers"] = headers;
+
+            // Copied now: a later hook adds to the live spec.
+            if (entry.TryGetValue("trace", out var t) && t is Dictionary<string, object?> trace)
+            {
+                var spec = new Dictionary<string, object?>
+                {
+                    ["method"] = ctx.Spec.Method,
+                };
+                if (ctx.Spec.Url != "")
+                {
+                    spec["url"] = ctx.Spec.Url;
+                }
+                spec["path"] = ctx.Spec.Path;
+                spec["params"] = new Dictionary<string, object?>(ctx.Spec.Params);
+                spec["query"] = new Dictionary<string, object?>(ctx.Spec.Query);
+                spec["headers"] = headers;
+                if (ctx.Spec.Body != null)
+                {
+                    spec["body"] = ctx.Spec.Body;
+                }
+                trace["spec"] = spec;
+            }
         }
-        ctx.Out[EntryKey] = entry;
     }
 
     public override void PreResponse(Context ctx)
@@ -80,6 +105,67 @@ public class DebugFeature : BaseFeature
                 entry["url"] = ctx.Spec.Url;
             }
         }
+
+        if (entry.TryGetValue("trace", out var t) && t is Dictionary<string, object?> trace &&
+            ctx.Out.TryGetValue("fetchdef", out var fd) && fd is Dictionary<string, object?> fetchdef)
+        {
+            var sent = new Dictionary<string, object?>
+            {
+                ["url"] = fetchdef.TryGetValue("url", out var fu) ? fu : null,
+                ["method"] = fetchdef.TryGetValue("method", out var fm) ? fm : null,
+                ["headers"] = Redact(ctx,
+                    fetchdef.TryGetValue("headers", out var fh) ? fh as Dictionary<string, object?> : null),
+            };
+            if (fetchdef.TryGetValue("body", out var fb) && fb != null)
+            {
+                sent["body"] = fb;
+            }
+            trace["fetchdef"] = sent;
+        }
+    }
+
+    private bool Tracing() => FoptBool(_options, "trace", false);
+
+    private Dictionary<string, object?> Open(Context ctx)
+    {
+        if (ctx.Out.TryGetValue(EntryKey, out var raw) && raw is Dictionary<string, object?> prior)
+        {
+            return prior;
+        }
+
+        var entity = ctx.Op?.Entity ?? "_";
+        var opname = ctx.Op?.Name ?? "_";
+
+        var entry = new Dictionary<string, object?>
+        {
+            ["op"] = entity + "." + opname,
+            ["correlationId"] = ctx.Id,
+            ["start"] = FoptNow(_options)(),
+        };
+        if (Tracing())
+        {
+            entry["trace"] = new Dictionary<string, object?>();
+        }
+        ctx.Out[EntryKey] = entry;
+        return entry;
+    }
+
+    // Names, never values: bounded whatever the call carries.
+    private static Dictionary<string, object?> ContextSummary(Context ctx)
+    {
+        static List<object?> Keys(Dictionary<string, object?>? m) =>
+            (m?.Keys ?? Enumerable.Empty<string>())
+                .OrderBy(k => k, StringComparer.Ordinal).Cast<object?>().ToList();
+
+        return new Dictionary<string, object?>
+        {
+            ["op"] = ctx.Op?.Name,
+            ["entity"] = ctx.Op?.Entity,
+            ["match"] = Keys(ctx.Match),
+            ["data"] = Keys(ctx.Data),
+            ["reqmatch"] = Keys(ctx.Reqmatch),
+            ["reqdata"] = Keys(ctx.Reqdata),
+        };
     }
 
     public override void PreDone(Context ctx)

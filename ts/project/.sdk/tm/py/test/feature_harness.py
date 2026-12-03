@@ -345,6 +345,7 @@ class Harness:
                     "headers": ctx.spec.headers,
                     "body": ctx.spec.body,
                 }
+                ctx.out["fetchdef"] = fetchdef
                 response, fetch_err = self.utility.fetcher(
                     ctx, fetchdef["url"], fetchdef)
             ctx.response = response

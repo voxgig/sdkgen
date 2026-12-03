@@ -217,6 +217,7 @@ module ProjectNameFeatureHarness
           "headers" => ctx.spec.headers,
           "body" => ctx.spec.body,
         }
+        ctx.out["fetchdef"] = fetchdef
         fetched, fetch_err = @utility.fetcher.call(ctx, url, fetchdef)
 
         ctx.response = fetched.is_a?(Hash) ? ProjectNameResponse.new(fetched) : nil
@@ -874,6 +875,28 @@ class FeatureTest < Minitest::Test
     entry = h.track(:@_debug)["entries"][0]
     assert_equal "[redacted]", entry["headers"]["x-secret"]
     assert_equal "show", entry["headers"]["x-ok"]
+  end
+
+  def test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef
+    skip_unless_feature("debug")
+    off = harness([fspec("debug")])
+    off.op
+    refute off.track(:@_debug)["entries"][0].key?("trace")
+
+    h = harness([fspec("debug", "trace" => true)])
+    h.op(opname: "create", reqdata: { "name" => "w1" }, query: { "q" => "x" },
+         body: { "name" => "w1" },
+         headers: { "authorization" => "Bearer secret", "x-plain" => "kept" })
+    trace = h.track(:@_debug)["entries"][0]["trace"]
+    assert_equal "create", trace["context"]["op"]
+    assert_equal ["name"], trace["context"]["reqdata"]
+    assert_equal "POST", trace["spec"]["method"]
+    assert_equal({ "q" => "x" }, trace["spec"]["query"])
+    assert_equal({ "name" => "w1" }, trace["spec"]["body"])
+    assert_equal "[redacted]", trace["spec"]["headers"]["authorization"]
+    assert_equal "POST", trace["fetchdef"]["method"]
+    assert_includes trace["fetchdef"]["url"], "q=x"
+    assert_equal "kept", trace["fetchdef"]["headers"]["x-plain"]
   end
 
 

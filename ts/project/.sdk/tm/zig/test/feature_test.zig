@@ -931,6 +931,41 @@ test "feature debug: inactive records nothing" {
     try testing.expect(df.entries.items.len == 0);
 }
 
+test "feature debug: trace off by default, on records context, spec and fetch definition" {
+    if (!fh.fh_present(&.{"debug"})) return;
+    const off = sdk.DebugFeature.make();
+    const doff: *sdk.DebugFeature = @ptrCast(@alignCast(off.ptr));
+    _ = fh.fh_make(null, &.{.{ .feat = off, .options = vnull() }}).op(.{ .op = "load" });
+    try testing.expect(h.is_noval(h.getp(doff.entries.items[0], "trace")));
+
+    const f = sdk.DebugFeature.make();
+    const df: *sdk.DebugFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(null, &.{.{ .feat = f, .options = h.jo(&.{.{ "trace", h.vbool(true) }}) }});
+    _ = hh.op(.{
+        .op = "create",
+        .reqdata = h.jo(&.{.{ "name", h.vstr("w1") }}),
+        .query = h.jo(&.{.{ "q", h.vstr("x") }}),
+        .body = h.jo(&.{.{ "name", h.vstr("w1") }}),
+        .headers = h.jo(&.{
+            .{ "authorization", h.vstr("Bearer secret") },
+            .{ "x-plain", h.vstr("kept") },
+        }),
+    });
+    const trace = h.getp(df.entries.items[0], "trace");
+    const context = h.getp(trace, "context");
+    const spec = h.getp(trace, "spec");
+    const fetchdef = h.getp(trace, "fetchdef");
+    try testing.expect(h.veq(h.getp(context, "op"), h.vstr("create")));
+    try testing.expect(h.veq(h.getp(context, "reqdata"), h.ja(&.{h.vstr("name")})));
+    try testing.expect(h.veq(h.getp(spec, "method"), h.vstr("POST")));
+    try testing.expect(h.veq(h.getp(h.getp(spec, "query"), "q"), h.vstr("x")));
+    try testing.expect(h.veq(h.getp(h.getp(spec, "body"), "name"), h.vstr("w1")));
+    try testing.expect(h.veq(h.getp(h.getp(spec, "headers"), "authorization"), h.vstr("[redacted]")));
+    try testing.expect(h.veq(h.getp(fetchdef, "method"), h.vstr("POST")));
+    try testing.expect(std.mem.indexOf(u8, h.get_str(fetchdef, "url") orelse "", "q=x") != null);
+    try testing.expect(h.veq(h.getp(h.getp(fetchdef, "headers"), "x-plain"), h.vstr("kept")));
+}
+
 // =====================================================================
 // audit
 // =====================================================================

@@ -491,7 +491,7 @@ class CleanTest extends TestCase
             $feature['log'] = ['active' => true, 'logger' => $capture('log')];
         }
         if (self::has_feature('debug')) {
-            $feature['debug'] = ['active' => true, 'onEntry' => $capture('debug')];
+            $feature['debug'] = ['active' => true, 'trace' => true, 'onEntry' => $capture('debug')];
         }
         if (self::has_feature('audit')) {
             $feature['audit'] = ['active' => true, 'sink' => $capture('audit')];

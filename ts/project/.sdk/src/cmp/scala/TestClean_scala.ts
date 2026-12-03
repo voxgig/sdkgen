@@ -342,7 +342,7 @@ object SdkCleanTestMain {
       })
       feature.put("log", om("active" -> B(true), "logger" -> logger))
     }
-    if (hasFeature("debug")) feature.put("debug", om("active" -> B(true), "onEntry" -> capture("debug")))
+    if (hasFeature("debug")) feature.put("debug", om("active" -> B(true), "trace" -> B(true), "onEntry" -> capture("debug")))
     if (hasFeature("audit")) feature.put("audit", om("active" -> B(true), "sink" -> capture("audit")))
     if (hasFeature("telemetry")) feature.put("telemetry", om("active" -> B(true), "exporter" -> capture("telemetry")))
     if (hasFeature("cost")) feature.put("cost", om("active" -> B(true), "sink" -> capture("cost")))

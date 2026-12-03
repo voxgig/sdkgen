@@ -6,9 +6,10 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces — method, URL, redacted headers, response status and
-// timing. `max` caps the buffer (default 100).
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces, cleaned whole, with header names in `redact` masked
+// on top. With `trace` on, each entry also holds the context, the spec and
+// the fetch definition, by step. `onEntry` receives each finished entry.
 @Suppress("UNCHECKED_CAST")
 class DebugFeature : BaseFeature("debug", "0.0.1", true) {
 
@@ -24,18 +25,21 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
     this.active = FeatureOptions.foptBool(options, "active", false)
   }
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  override fun prePoint(ctx: Context) {
+    if (!this.active || !tracing()) {
+      return
+    }
+    Helpers.toMapAny(openEntry(ctx)["trace"])?.set("context", context(ctx))
+  }
+
   override fun preRequest(ctx: Context) {
     if (!this.active) {
       return
     }
 
-    val entity = ctx.op.entity
-    val opname = ctx.op.name
-
-    val entry = linkedMapOf<String, Any?>()
-    entry["op"] = "$entity.$opname"
-    entry["correlationId"] = ctx.id
-    entry["start"] = FeatureOptions.foptNow(this.options).getAsLong()
+    val entry = openEntry(ctx)
     val spec = ctx.spec
     if (spec != null) {
       entry["method"] = spec.method
@@ -44,9 +48,27 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
       } else {
         entry["url"] = spec.path
       }
-      entry["headers"] = redact(ctx, spec.headers)
+      val headers = redact(ctx, spec.headers)
+      entry["headers"] = headers
+
+      // Copied now: a later hook adds to the live spec.
+      val trace = Helpers.toMapAny(entry["trace"])
+      if (trace != null) {
+        val snap = linkedMapOf<String, Any?>()
+        snap["method"] = spec.method
+        if ("" != spec.url) {
+          snap["url"] = spec.url
+        }
+        snap["path"] = spec.path
+        snap["params"] = LinkedHashMap(spec.params)
+        snap["query"] = LinkedHashMap(spec.query)
+        snap["headers"] = headers
+        if (spec.body != null) {
+          snap["body"] = spec.body
+        }
+        trace["spec"] = snap
+      }
     }
-    ctx.out[DEBUG_ENTRY_KEY] = entry
   }
 
   override fun preResponse(ctx: Context) {
@@ -63,6 +85,19 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
         entry["url"] = ctx.spec!!.url
       }
     }
+
+    val trace = Helpers.toMapAny(entry["trace"])
+    val fetchdef = Helpers.toMapAny(ctx.out["fetchdef"])
+    if (trace != null && fetchdef != null) {
+      val fd = linkedMapOf<String, Any?>()
+      fd["url"] = fetchdef["url"]
+      fd["method"] = fetchdef["method"]
+      fd["headers"] = redact(ctx, Helpers.toMapAny(fetchdef["headers"]))
+      if (fetchdef["body"] != null) {
+        fd["body"] = fetchdef["body"]
+      }
+      trace["fetchdef"] = fd
+    }
   }
 
   override fun preDone(ctx: Context) {
@@ -75,6 +110,37 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
       entry["error"] = ctx.ctrl.err!!.message
     }
     finish(ctx, false)
+  }
+
+  private fun tracing(): Boolean = FeatureOptions.foptBool(this.options, "trace", false)
+
+  private fun openEntry(ctx: Context): MutableMap<String, Any?> {
+    val prior = Helpers.toMapAny(ctx.out[DEBUG_ENTRY_KEY])
+    if (prior != null) {
+      return prior
+    }
+    val entry = linkedMapOf<String, Any?>()
+    entry["op"] = "${ctx.op.entity}.${ctx.op.name}"
+    entry["correlationId"] = ctx.id
+    entry["start"] = FeatureOptions.foptNow(this.options).getAsLong()
+    if (tracing()) {
+      entry["trace"] = linkedMapOf<String, Any?>()
+    }
+    ctx.out[DEBUG_ENTRY_KEY] = entry
+    return entry
+  }
+
+  // Names, never values: bounded whatever the call carries.
+  private fun context(ctx: Context): MutableMap<String, Any?> {
+    val keys = { m: Map<String, Any?>? -> ArrayList<Any?>(m?.keys?.sorted() ?: emptyList()) }
+    val out = linkedMapOf<String, Any?>()
+    out["op"] = ctx.op.name
+    out["entity"] = ctx.op.entity
+    out["match"] = keys(ctx.match)
+    out["data"] = keys(ctx.data)
+    out["reqmatch"] = keys(ctx.reqmatch)
+    out["reqdata"] = keys(ctx.reqdata)
+    return out
   }
 
   private fun finish(ctx: Context, ok: Boolean) {

@@ -480,7 +480,7 @@ public class CleanTest
         {
             feature["debug"] = new Dictionary<string, object?>
             {
-                ["active"] = true, ["onEntry"] = Capture("debug"),
+                ["active"] = true, ["trace"] = true, ["onEntry"] = Capture("debug"),
             };
         }
         if (Fh.HasFeature("audit"))

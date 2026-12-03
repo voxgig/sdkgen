@@ -30,7 +30,7 @@ type Row = {
   call: RegExp
 }
 
-const CLEAN_CALL = /clean\w*\s*\(|\bclean_\w+\s*\(|\bClean\.\w*clean\w*\s*\(|\(:clean\b|:clean\)|\bu-clean\b|\bu_clean\b|\bcleanUtil\b|clean_util\b|\bclean\b.*\bctx\b/i
+const CLEAN_CALL = /clean\w*\s*\(|\bclean_\w+\s*\(|\bClean\.\w*clean\w*\s*\(|\(:clean\b|:clean\)|\bucall\s+ctx\s+:clean\b|\bu-clean\b|\bu_clean\b|\bcleanUtil\b|clean_util\b|\bclean\b.*\bctx\b/i
 
 const FIXED: Row[] = [
   { target: 'ts', error: 'ts/src/utility/MakeErrorUtility.ts', done: 'ts/src/utility/DoneUtility.ts',
@@ -140,6 +140,44 @@ describe('secret redaction coverage is honest', () => {
       const aggregator = Path.join(CMP, row.target, 'Test_' + row.target + '.ts')
       ok(Fs.readFileSync(aggregator, 'utf8').includes('TestClean'),
         row.target + ': Test_' + row.target + '.ts does not register TestClean')
+    })
+  }
+})
+
+
+// A debug trace copies the spec and the fetch definition into its entry, so
+// each debug feature records it on the entry it cleans, and the sweep, which
+// is what proves nothing leaks, runs with the trace on.
+describe('the debug trace is recorded and swept', () => {
+
+  // clojure and ocaml hold every feature in one file.
+  function debugSection(src: string): string {
+    const start = src.search(/^(\(defn debug-feature|let debug_feature)\b/m)
+    if (start < 0) {
+      return src
+    }
+    const end = src.slice(start + 1).search(/^(\(defn |let )\S/m)
+    return src.slice(start, end < 0 ? undefined : start + 1 + end)
+  }
+
+  for (const row of FIXED) {
+    test(row.target + ': the debug feature traces from PrePoint and cleans what it records', () => {
+      const section = debugSection(Fs.readFileSync(Path.join(TM, row.debug), 'utf8'))
+      ok(/PrePoint|prePoint|pre_point/.test(section), row.target + ': ' + row.debug +
+        ' has no PrePoint hook, where the trace takes the context')
+      ok(/\btrace\b/.test(section) && /fetchdef/.test(section), row.target + ': ' + row.debug +
+        ' does not record the trace and the fetch definition')
+      ok(row.call.test(section), row.target + ': the debug feature in ' + row.debug +
+        ' never calls clean')
+    })
+
+    test(row.target + ': the canary sweep turns the debug trace on', () => {
+      const lines = Fs.readFileSync(Path.join(CMP, row.target, 'TestClean_' + row.target + '.ts'),
+        'utf8').split('\n')
+      const at = lines.findIndex((line: string) => /onEntry.*debug/.test(line))
+      ok(0 <= at, row.target + ': the sweep never captures the debug feature\'s entries')
+      ok(/\btrace\b/.test(lines.slice(at - 1, at + 3).join('\n')),
+        row.target + ': the sweep runs the debug feature without its trace')
     })
   }
 })

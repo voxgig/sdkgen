@@ -333,6 +333,7 @@ class FtHarness
             $fetchdef['body'] = is_string($ctx->spec->body)
                 ? $ctx->spec->body : json_encode($ctx->spec->body);
         }
+        $ctx->out['fetchdef'] = $fetchdef;
 
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $fetchdef['url'], $fetchdef);
 
@@ -1091,6 +1092,29 @@ class FeatureTest extends TestCase
         $e = $h->client->_debug['entries'][0];
         $this->assertSame('[redacted]', $e['headers']['x-secret']);
         $this->assertSame('show', $e['headers']['x-ok']);
+    }
+
+    public function test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef(): void
+    {
+        $this->needs('debug');
+        $off = new FtHarness([['name' => 'debug']]);
+        $off->op(['op' => 'load']);
+        $this->assertArrayNotHasKey('trace', $off->client->_debug['entries'][0]);
+
+        $h = new FtHarness([['name' => 'debug', 'options' => ['trace' => true]]]);
+        $h->op(['op' => 'create', 'reqdata' => ['name' => 'w1'], 'query' => ['q' => 'x'],
+            'body' => ['name' => 'w1'],
+            'headers' => ['authorization' => 'Bearer secret', 'x-plain' => 'kept']]);
+        $trace = $h->client->_debug['entries'][0]['trace'];
+        $this->assertSame('create', $trace['context']['op']);
+        $this->assertSame(['name'], $trace['context']['reqdata']);
+        $this->assertSame('POST', $trace['spec']['method']);
+        $this->assertSame(['q' => 'x'], $trace['spec']['query']);
+        $this->assertSame(['name' => 'w1'], $trace['spec']['body']);
+        $this->assertSame('[redacted]', $trace['spec']['headers']['authorization']);
+        $this->assertSame('POST', $trace['fetchdef']['method']);
+        $this->assertStringContainsString('q=x', $trace['fetchdef']['url']);
+        $this->assertSame('kept', $trace['fetchdef']['headers']['x-plain']);
     }
 
 

@@ -289,6 +289,7 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	if ctx.Spec.Body != nil {
 		fetchdef["body"] = ctx.Spec.Body
 	}
+	ctx.Out["fetchdef"] = fetchdef
 
 	var response any
 	var fetchErr error

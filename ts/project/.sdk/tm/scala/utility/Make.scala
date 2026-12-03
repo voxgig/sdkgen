@@ -669,6 +669,9 @@ object MakeRequest {
 
     if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("fetchdef", fetchdef)
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out.put("fetchdef", fetchdef)
+
     spec.step = "prerequest"
 
     val url = fetchdef.get("url")
