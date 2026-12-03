@@ -312,6 +312,9 @@ ${listLiveQueryLines}
 			if core.ToInt(result["status"]) != 200 {
 				t.Fatalf("expected status 200, got %v", result["status"])
 			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
+			}
 		}
 
 		if !setup.live {
@@ -532,6 +535,9 @@ ${loadSkipBlock}		if setup.live {
 			if result["data"] == nil {
 				t.Fatal("expected data to be non-nil")
 			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
+			}
 		}
 
 		if !setup.live {
@@ -574,6 +580,7 @@ type ${entity.name}DirectSetupResult struct {
 	calls  *[]map[string]any
 	live   bool
 	idmap  map[string]any
+	body   string
 }
 
 func ${entity.name}DirectSetup(mockres any) *${entity.name}DirectSetupResult {
@@ -613,18 +620,20 @@ ${exampleIdBlock}
 		return &${entity.name}DirectSetupResult{client: client, calls: calls, live: true, idmap: idmap}
 	}
 
+	if mockres == nil {
+		mockres = map[string]any{"id": "direct01"}
+	}
+	sent, _ := json.Marshal(mockres)
+	body := string(sent)
+
 	mockFetch := func(url string, init map[string]any) (map[string]any, error) {
 		*calls = append(*calls, map[string]any{"url": url, "init": init})
 		return map[string]any{
 			"status":     200,
 			"statusText": "OK",
 			"headers":    map[string]any{},
-			"json": (func() any)(func() any {
-				if mockres != nil {
-					return mockres
-				}
-				return map[string]any{"id": "direct01"}
-			}),
+			"json":       (func() any)(func() any { return mockres }),
+			"body":       body,
 		}, nil
 	}
 
@@ -635,7 +644,7 @@ ${exampleIdBlock}
 		},
 	})
 
-	return &${entity.name}DirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}}
+	return &${entity.name}DirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}, body: body}
 }
 `)
 

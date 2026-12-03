@@ -88,10 +88,13 @@ public final class SecretsFeature: BaseFeature {
   private var cache = true
   private var sek: Sekreto?
 
-  // Exchange state: nil config when off; the refresh credential the chain
-  // resolved; the single in-flight purchase.
+  // Exchange state: nil config when off; the refresh credential, or the
+  // client's own id and secret, the chain resolved; the single in-flight
+  // purchase.
   private var exchange: SecretsExchange?
   private var refresh = ""
+  private var clientid = ""
+  private var clientsecret = ""
 
   // Anything that made construction impossible (a bad chain spec, an
   // unknown plugin kind, a providers entry that is neither a provider nor
@@ -108,22 +111,32 @@ public final class SecretsFeature: BaseFeature {
   private var buying: SecretsBuy?
 
   // The RESOLVED credential, injected into each request at the transport
-  // seam. Guarded by `mu`; see the note at the head of this file.
+  // seam, and when a token bought is to be renewed. Guarded by `mu`; see the
+  // note at the head of this file.
   private var cred = ""
+  private var renewat: Double?
 
   // Normalised exchange config: nil when off, so every later decision is a
   // nil check rather than a repeated `true == ...active`.
   private struct SecretsExchange {
+    let client: Bool
     let path: String
     let method: String
     let request: String
     let response: String
+    let scope: String
     let statuses: [Int]
     let retries: Int
     let sameOrigin: Bool
   }
 
   private static let redirectMax = 5
+
+  private static let grantClient = "client_credentials"
+
+  // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  private static let clientID = "client.id"
+  private static let clientSecret = "client.secret"
 
   // One shared in-flight resolution: late arrivals wait on `done` and read
   // `err`.
@@ -205,10 +218,12 @@ public final class SecretsFeature: BaseFeature {
         statuses = [401]
       }
       exchange = SecretsExchange(
+        client: SecretsFeature.grantClient == foptStr(xopts, "grant", "refresh_token"),
         path: foptStr(xopts, "path", "auth/token"),
         method: foptStr(xopts, "method", "POST"),
         request: foptStr(xopts, "request", "refresh_token"),
         response: foptStr(xopts, "response", "access_token"),
+        scope: foptStr(xopts, "scope", ""),
         statuses: statuses,
         retries: foptInt(xopts, "retries", 1),
         sameOrigin: "same-origin" == foptStr(xopts, "redirect", "refuse"))
@@ -231,30 +246,36 @@ public final class SecretsFeature: BaseFeature {
     //
     // WHICH option that is depends on the exchange. Without one, the secret
     // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolveonce).
-    var explicit = ""
-    if nil == exchange {
-      explicit = gp(liveopts, "apikey").asString ?? ""
-    } else {
-      explicit = foptStr(xopts, "refresh", "")
+    // it. With one, the secret is a REFRESH token, or the client's own id and
+    // secret, and `apikey` means the opposite thing - an access token the
+    // caller already holds - so the explicit seats belong to the exchange's
+    // options, and apikey is left alone to serve as the starting access
+    // token (see hold).
+    var seats: [(String, String)] = [(secretname, gp(liveopts, "apikey").asString ?? "")]
+    if let x = exchange {
+      seats = x.client
+        ? [(SecretsFeature.clientID, foptStr(xopts, "clientid", "")),
+           (SecretsFeature.clientSecret, foptStr(xopts, "clientsecret", ""))]
+        : [(secretname, foptStr(xopts, "refresh", ""))]
     }
 
     var chain: [Sekreto.ChainItem] = []
+    var seated: [(String, String)] = []
 
-    if "" != explicit {
+    for (seat, explicit) in seats where "" != explicit {
       register(explicit)
       do {
-        let key = try envkey(secretname)
-        chain.append(.spec(ProviderSpec(
-          kind: "memory",
-          name: "options",
-          values: Ordered<String>([(key, explicit)]))))
+        seated.append((try envkey(seat), explicit))
       } catch {
-        initerr = error
+        initerr = initerr ?? error
       }
+    }
+
+    if !seated.isEmpty {
+      chain.append(.spec(ProviderSpec(
+        kind: "memory",
+        name: "options",
+        values: Ordered<String>(seated))))
     }
 
     if let providers = foptList(options, "providers") {
@@ -384,6 +405,12 @@ public final class SecretsFeature: BaseFeature {
       return
     }
 
+    if let x = exchange, x.client {
+      clientid = try secret(s, SecretsFeature.clientID)
+      clientsecret = try secret(s, SecretsFeature.clientSecret)
+      return try hold()
+    }
+
     // A provider ERROR throws out of here and fails the op (via the
     // transport gate); only a MISS (nil) falls through.
     let found = try s.tryget(secretname)
@@ -406,6 +433,16 @@ public final class SecretsFeature: BaseFeature {
     // say whether it does.
     refresh = found ?? ""
 
+    try hold()
+  }
+
+  private func secret(_ s: Sekreto, _ name: String) throws -> String {
+    let found = try s.tryget(name)
+    register(found)
+    return found ?? ""
+  }
+
+  private func hold() throws {
     var apikey = getcred()
     if "" == apikey {
       // A starting access token supplied as the OPTION: read from the
@@ -437,6 +474,7 @@ public final class SecretsFeature: BaseFeature {
       throw e
     }
     try resolve()
+    renew()
 
     // Inject the resolved credential into THIS request's header. The header
     // was built by prepareAuth from the options apikey; the chain-resolved
@@ -453,6 +491,18 @@ public final class SecretsFeature: BaseFeature {
     }
 
     return try withrefresh(ctx, url, fetchdef, inner)
+  }
+
+  // renew replaces a token past the life its purchase stated. A failed
+  // purchase leaves the token held for the API to judge, as a failed purchase
+  // on a refusal does.
+  private func renew() {
+    mu.lock()
+    let expired = nil != renewat && Date().timeIntervalSince1970 >= renewat!
+    mu.unlock()
+    if expired {
+      _ = try? buy()
+    }
   }
 
   // withrefresh buys a token and tries the request again when the API says
@@ -630,7 +680,15 @@ public final class SecretsFeature: BaseFeature {
   private func buyonce() throws -> String {
     let x = exchange!
 
-    if "" == refresh {
+    if x.client {
+      for (held, name, option) in [(clientid, SecretsFeature.clientID, "clientid"),
+                                   (clientsecret, SecretsFeature.clientSecret, "clientsecret")]
+      where "" == held {
+        throw SekretoError(
+          "secrets: no client credentials: the provider chain has no '" + name +
+            "', and feature.secrets.exchange." + option + " is unset")
+      }
+    } else if "" == refresh {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
           secretname + "', and feature.secrets.exchange.refresh is unset")
@@ -649,11 +707,16 @@ public final class SecretsFeature: BaseFeature {
     // The body is ENCODED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    let body = JSON.stringify(.map(vm((x.request, .string(refresh)))))
+    let body = x.client
+      ? grantbody(x)
+      : JSON.stringify(.map(vm((x.request, .string(refresh)))))
 
     let fetchdef = VMap()
     fetchdef.entries["method"] = .string(x.method)
-    fetchdef.entries["headers"] = .map(vm(("content-type", .string("application/json"))))
+    fetchdef.entries["headers"] = .map(x.client
+      ? vm(("content-type", .string("application/x-www-form-urlencoded")),
+           ("authorization", .string("Basic " + clientpair())))
+      : vm(("content-type", .string("application/json"))))
     fetchdef.entries["body"] = .string(body)
     // Never followed by the client: a redirect would carry the refresh token on.
     fetchdef.entries["redirect"] = .string("manual")
@@ -701,7 +764,59 @@ public final class SecretsFeature: BaseFeature {
 
     register(token)
 
+    if x.client {
+      let renewal = SecretsFeature.expiry(gp(payload, "expires_in"))
+      mu.lock()
+      renewat = renewal
+      mu.unlock()
+    }
+
     return token
+  }
+
+  // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  private func clientpair() -> String {
+    let joined = SecretsFeature.formPart(clientid) + ":" + SecretsFeature.formPart(clientsecret)
+    let pair = Data(joined.utf8).base64EncodedString()
+    register(pair)
+    return pair
+  }
+
+  private func grantbody(_ x: SecretsExchange) -> String {
+    return "grant_type=" + SecretsFeature.grantClient
+      + ("" == x.scope ? "" : "&scope=" + SecretsFeature.formPart(x.scope))
+  }
+
+  // The form codec ships only with a model whose points send a form body, and
+  // the grant is chosen at run time, so its serialisation is repeated here.
+  private static func formPart(_ value: String) -> String {
+    var out = ""
+    for byte in value.utf8 {
+      switch byte {
+      case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+        UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "*"), UInt8(ascii: "-"),
+        UInt8(ascii: "."), UInt8(ascii: "_"):
+        out.append(Character(UnicodeScalar(byte)))
+      case UInt8(ascii: " "):
+        out.append("+")
+      default:
+        out += String(format: "%%%02X", byte)
+      }
+    }
+    return out
+  }
+
+  // Renewed a minute early, as sekreto renews its own tokens, and never within
+  // a second of the purchase. A response without expires_in sets no expiry.
+  private static func expiry(_ expires: Value) -> Double? {
+    var seconds = 0.0
+    switch expires {
+    case .int(let n): seconds = Double(n)
+    case .double(let d): seconds = d
+    case .string(let s): seconds = Double(s.trimmingCharacters(in: .whitespaces)) ?? 0
+    default: return nil
+    }
+    return 0 < seconds ? Date().timeIntervalSince1970 + max(seconds - 60, 1) : nil
   }
 
   // Where a redirect that keeps method and body points, when that is on the

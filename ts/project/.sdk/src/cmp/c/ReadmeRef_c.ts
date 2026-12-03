@@ -161,7 +161,7 @@ options.
     Content(`#### \`voxgig_value* sdk_direct(${Name}SDK* client, voxgig_value* fetchargs, PNError** err)\`
 
 Make a direct HTTP request to any API endpoint. Returns a result map with
-\`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape
+\`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape
 hatch never sets \`*err\` for a non-2xx response — branch on
 \`getp(result, "ok")\`.
 

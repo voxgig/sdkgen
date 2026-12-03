@@ -111,9 +111,19 @@ public class SecretsFeature : BaseFeature
 
     private SecretsExchange? _exchange;
     private string _refresh = "";
+    private string _clientid = "";
+    private string _clientsecret = "";
+    private long? _renewat;
 
-    // The state lock. It guards `_cred`, `_refresh`, `_resolving` and
-    // `_buying` - AND it serialises every call into Sekreto, which is not
+    private const string GrantClient = "client_credentials";
+
+    // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+    private const string ClientIdName = "client.id";
+    private const string ClientSecretName = "client.secret";
+
+    // The state lock. It guards `_cred`, `_refresh`, the client credentials,
+    // `_renewat`, `_resolving` and `_buying` - AND it serialises every call
+    // into Sekreto, which is not
     // internally thread-safe (Resolve() appends to plain List<T> caches
     // with no lock of its own). Only the owner of an in-flight resolution
     // runs ResolveOnce, so at most one thread is ever inside the chain.
@@ -178,10 +188,12 @@ public class SecretsFeature : BaseFeature
             }
             _exchange = new SecretsExchange
             {
+                Client = GrantClient == FoptStr(xopts, "grant", "refresh_token"),
                 Path = FoptStr(xopts, "path", "auth/token"),
                 Method = FoptStr(xopts, "method", "POST"),
                 Request = FoptStr(xopts, "request", "refresh_token"),
                 Response = FoptStr(xopts, "response", "access_token"),
+                Scope = FoptStr(xopts, "scope", ""),
                 Statuses = statuses,
                 Retries = FoptInt(xopts, "retries", 1),
                 SameOrigin = "same-origin" == FoptStr(xopts, "redirect", "refuse"),
@@ -193,25 +205,41 @@ public class SecretsFeature : BaseFeature
         //
         // WHICH option that is depends on the exchange. Without one, the
         // secret being resolved IS the credential the transport sends, so
-        // `apikey` is it. With one, the secret is a REFRESH token and
-        // `apikey` means the opposite thing - an access token the caller
-        // already holds - so the explicit seat belongs to
-        // `exchange.refresh`, and apikey is left alone to serve as the
-        // starting access token (see ResolveOnce).
-        var seat = null == _exchange
-            ? StructUtils.GetProp(_liveopts, "apikey") as string ?? ""
-            : FoptStr(xopts, "refresh", "");
+        // `apikey` is it. With one, the secret is a REFRESH token, or the
+        // client's own id and secret, and `apikey` means the opposite thing
+        // - an access token the caller already holds - so the explicit
+        // seats belong to the exchange's options, and apikey is left alone
+        // to serve as the starting access token (see Hold).
+        var seats = new List<(string Name, string Value)>();
+        if (null == _exchange)
+        {
+            seats.Add((_secretname, StructUtils.GetProp(_liveopts, "apikey") as string ?? ""));
+        }
+        else if (_exchange.Client)
+        {
+            seats.Add((ClientIdName, FoptStr(xopts, "clientid", "")));
+            seats.Add((ClientSecretName, FoptStr(xopts, "clientsecret", "")));
+        }
+        else
+        {
+            seats.Add((_secretname, FoptStr(xopts, "refresh", "")));
+        }
 
         var specs = new List<object>();
+        var seated = new Dictionary<string, object>();
 
-        if ("" != seat)
+        foreach (var (name, seat) in seats)
         {
+            if ("" == seat)
+            {
+                continue;
+            }
+
             Register(seat);
 
-            string key;
             try
             {
-                key = Names.EnvKey(_secretname);
+                seated[Names.EnvKey(name)] = seat;
             }
             catch (Exception ex)
             {
@@ -221,12 +249,15 @@ public class SecretsFeature : BaseFeature
                 _initerr = ex;
                 return;
             }
+        }
 
+        if (0 < seated.Count)
+        {
             specs.Add(new Dictionary<string, object>
             {
                 ["kind"] = "memory",
                 ["name"] = "options",
-                ["values"] = new Dictionary<string, object> { [key] = seat },
+                ["values"] = seated,
             });
         }
 
@@ -432,6 +463,18 @@ public class SecretsFeature : BaseFeature
             return false;
         }
 
+        if (null != _exchange && _exchange.Client)
+        {
+            var id = Secret(ClientIdName);
+            var secret = Secret(ClientSecretName);
+            lock (_mu)
+            {
+                _clientid = id;
+                _clientsecret = secret;
+            }
+            return Hold();
+        }
+
         // TryGet returns null on a MISS and THROWS on a provider error -
         // sekreto's invariant, and the whole of this feature's fail-closed
         // behaviour rides on the difference.
@@ -457,10 +500,26 @@ public class SecretsFeature : BaseFeature
         // for every later purchase. A miss is not fatal here - an explicit
         // `apikey` may already hold a usable access token, and the API is
         // what gets to say whether it does.
-        string apikey;
         lock (_mu)
         {
             _refresh = found ?? "";
+        }
+
+        return Hold();
+    }
+
+    private string Secret(string name)
+    {
+        var found = _sek!.TryGet(name);
+        Register(found);
+        return found ?? "";
+    }
+
+    private bool Hold()
+    {
+        string apikey;
+        lock (_mu)
+        {
             apikey = _cred;
         }
 
@@ -503,6 +562,7 @@ public class SecretsFeature : BaseFeature
         // option's meaning. A provider ERROR refuses the request with the
         // PROVIDER'S OWN error - never an unauthenticated send.
         Resolve();
+        Renew();
 
         // Inject the resolved credential into THIS request's header. The
         // header was built by PrepareAuth from the options apikey; the
@@ -521,6 +581,29 @@ public class SecretsFeature : BaseFeature
         }
 
         return WithRefresh(ctx, url, fetchdef, inner);
+    }
+
+    // Replaces a token past the life its purchase stated. A failed purchase
+    // leaves the token held for the API to judge, as a failed purchase on a
+    // refusal does.
+    private void Renew()
+    {
+        bool expired;
+        lock (_mu)
+        {
+            expired = null != _renewat && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= _renewat;
+        }
+
+        if (expired)
+        {
+            try
+            {
+                Buy();
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     // Buy a token and try the request again when the API says the current
@@ -754,12 +837,32 @@ public class SecretsFeature : BaseFeature
         var x = _exchange!;
 
         string refresh;
+        string clientid;
+        string clientsecret;
         lock (_mu)
         {
             refresh = _refresh;
+            clientid = _clientid;
+            clientsecret = _clientsecret;
         }
 
-        if ("" == refresh)
+        if (x.Client)
+        {
+            foreach (var (held, name, option) in new[]
+            {
+                (clientid, ClientIdName, "clientid"),
+                (clientsecret, ClientSecretName, "clientsecret"),
+            })
+            {
+                if ("" == held)
+                {
+                    throw new SekretoError(
+                        "secrets: no client credentials: the provider chain has no '" + name +
+                        "', and feature.secrets.exchange." + option + " is unset");
+                }
+            }
+        }
+        else if ("" == refresh)
         {
             throw new SekretoError(
                 "secrets: no refresh token: the provider chain has no '" +
@@ -776,16 +879,23 @@ public class SecretsFeature : BaseFeature
         // The body is SERIALISED, never concatenated: a refresh token (or a
         // configured request-field name) carrying a quote, backslash or
         // newline must arrive as that literal value, not as malformed JSON.
-        var body = JsonSerializer.Serialize(
-            new Dictionary<string, string> { [x.Request] = refresh });
+        var body = x.Client
+            ? GrantBody(x)
+            : JsonSerializer.Serialize(new Dictionary<string, string> { [x.Request] = refresh });
 
         var fetchdef = new Dictionary<string, object?>
         {
             ["method"] = x.Method,
-            ["headers"] = new Dictionary<string, object?>
-            {
-                ["content-type"] = "application/json",
-            },
+            ["headers"] = x.Client
+                ? new Dictionary<string, object?>
+                {
+                    ["content-type"] = "application/x-www-form-urlencoded",
+                    ["authorization"] = "Basic " + ClientPair(clientid, clientsecret),
+                }
+                : new Dictionary<string, object?>
+                {
+                    ["content-type"] = "application/json",
+                },
             ["body"] = body,
             // Never followed by the client: a redirect would carry the refresh token on.
             ["redirect"] = "manual",
@@ -832,22 +942,7 @@ public class SecretsFeature : BaseFeature
             payload = StructUtils.GetProp(res, "body");
         }
 
-        // Read BOTH closed generics. The SDK's own fetchers hand back the
-        // loose model, but a caller-supplied system.fetch is free to build
-        // its body with Dictionary<string, object> - and StructUtils.GetProp
-        // matches only Dictionary<string, object?>, so it would answer
-        // "no token" for a perfectly good response.
-        object? raw = null;
-        if (payload is Dictionary<string, object?> loosebody)
-        {
-            loosebody.TryGetValue(x.Response, out raw);
-        }
-        else if (payload is Dictionary<string, object> tightbody)
-        {
-            tightbody.TryGetValue(x.Response, out raw);
-        }
-
-        var token = raw as string ?? "";
+        var token = BodyField(payload, x.Response) as string ?? "";
 
         if ("" == token)
         {
@@ -858,7 +953,95 @@ public class SecretsFeature : BaseFeature
 
         Register(token);
 
+        if (x.Client)
+        {
+            var renewal = Expiry(BodyField(payload, "expires_in"));
+            lock (_mu)
+            {
+                _renewat = renewal;
+            }
+        }
+
         return token;
+    }
+
+    // Read BOTH closed generics. The SDK's own fetchers hand back the loose
+    // model, but a caller-supplied system.fetch is free to build its body
+    // with Dictionary<string, object> - and StructUtils.GetProp matches only
+    // Dictionary<string, object?>, so it would answer "no token" for a
+    // perfectly good response.
+    private static object? BodyField(object? payload, string name)
+    {
+        object? raw = null;
+        if (payload is Dictionary<string, object?> loosebody)
+        {
+            loosebody.TryGetValue(name, out raw);
+        }
+        else if (payload is Dictionary<string, object> tightbody)
+        {
+            tightbody.TryGetValue(name, out raw);
+        }
+        return raw;
+    }
+
+    // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+    private string ClientPair(string clientid, string clientsecret)
+    {
+        var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            FormPart(clientid) + ":" + FormPart(clientsecret)));
+        Register(pair);
+        return pair;
+    }
+
+    private static string GrantBody(SecretsExchange x)
+    {
+        return "grant_type=" + GrantClient + ("" == x.Scope ? "" : "&scope=" + FormPart(x.Scope));
+    }
+
+    // The form codec ships only with a model whose points send a form body,
+    // and the grant is chosen at run time, so its serialisation is repeated
+    // here.
+    private static string FormPart(string value)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var b in System.Text.Encoding.UTF8.GetBytes(value))
+        {
+            if (('0' <= b && b <= '9') || ('A' <= b && b <= 'Z') || ('a' <= b && b <= 'z') ||
+                '*' == b || '-' == b || '.' == b || '_' == b)
+            {
+                sb.Append((char)b);
+            }
+            else if (' ' == b)
+            {
+                sb.Append('+');
+            }
+            else
+            {
+                sb.Append('%').Append(b.ToString("X2"));
+            }
+        }
+        return sb.ToString();
+    }
+
+    // Renewed a minute early, as sekreto renews its own tokens, and never
+    // within a second of the purchase. A response without expires_in sets
+    // no expiry.
+    private static long? Expiry(object? expires)
+    {
+        double seconds = expires switch
+        {
+            int n => n,
+            long n => n,
+            double n => n,
+            float n => n,
+            decimal n => (double)n,
+            string text => double.TryParse(text.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0,
+            _ => 0,
+        };
+        return 0 < seconds
+            ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)(Math.Max(seconds - 60, 1) * 1000)
+            : null;
     }
 
     private const int RedirectMax = 5;
@@ -934,10 +1117,12 @@ public class SecretsFeature : BaseFeature
 // is off, so every later decision is a null check.
 internal sealed class SecretsExchange
 {
+    public bool Client;
     public string Path = "auth/token";
     public string Method = "POST";
     public string Request = "refresh_token";
     public string Response = "access_token";
+    public string Scope = "";
     public List<int> Statuses = new() { 401 };
     public int Retries = 1;
     public bool SameOrigin;

@@ -310,6 +310,7 @@ ${listLiveQueryLines ? '        if (setup.Live)\n        {\n' + listLiveQueryLin
             var dataList = result["data"] as List<object?>;
             Assert.True(dataList != null, "expected data to be a list");
             Assert.Equal(2, dataList!.Count);
+            Assert.Equal(setup.Body, result.GetValueOrDefault("text") as string);
 
             Assert.True(setup.Calls.Count == 1,
                 $"expected 1 call, got {setup.Calls.Count}");
@@ -522,6 +523,7 @@ ${loadSkipBlock}        if (setup.Live)
                 Assert.True(Equals(dataMap["id"], "direct01"),
                     $"expected data.id to be direct01, got {dataMap["id"]}");
             }
+            Assert.Equal(setup.Body, result.GetValueOrDefault("text") as string);
 
             Assert.True(setup.Calls.Count == 1,
                 $"expected 1 call, got {setup.Calls.Count}");
@@ -548,6 +550,7 @@ ${loadSkipBlock}        if (setup.Live)
         public List<Dictionary<string, object?>> Calls = new();
         public bool Live;
         public Dictionary<string, object?> Idmap = new();
+        public string Body = "";
     }
 
     private static ${entity.Name}DirectSetupResult ${entity.Name}DirectSetup(object? mockres)
@@ -609,6 +612,9 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd("${key}", ${formatCsVa
             };
         }
 
+        var mockdata = mockres ?? new Dictionary<string, object?> { ["id"] = "direct01" };
+        var body = JsonSerializer.Serialize(mockdata);
+
         Func<string, Dictionary<string, object?>, Dictionary<string, object?>> mockFetch =
             (url, init) =>
             {
@@ -622,8 +628,8 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd("${key}", ${formatCsVa
                     ["status"] = 200,
                     ["statusText"] = "OK",
                     ["headers"] = new Dictionary<string, object?>(),
-                    ["json"] = (Func<object?>)(() =>
-                        mockres ?? new Dictionary<string, object?> { ["id"] = "direct01" }),
+                    ["json"] = (Func<object?>)(() => mockdata),
+                    ["body"] = body,
                 };
             };
 
@@ -642,6 +648,7 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd("${key}", ${formatCsVa
             Calls = calls,
             Live = false,
             Idmap = new Dictionary<string, object?>(),
+            Body = body,
         };
     }
 }

@@ -191,6 +191,20 @@ Both accept a map with `path`, `method`, `params`, `query`, `headers`,
 and `body`. A request whose headers name no `accept` asks for
 `application/json`, the format the SDK reads.
 
+`direct()` answers with `ok`, `status`, `headers`, `data`, the parsed
+body, and `text`, the body as the transport read it before parsing, so a
+caller can show a payload verbatim. A response with no body, such as a
+`204`, a `304`, or a zero `content-length`, has the empty string as its
+`text`. A body that is not JSON keeps its `text` beside the error that
+says so. A response that declares a type other than text, such as an
+image, has no `text`, since bytes decoded as characters are not the
+payload. A failure before any response, or a transport that offers no
+text, leaves `text` unset. `graphql()` returns the same `text`.
+
+**Migration.** Before this release a `direct()` result carried no
+`text`. The field is new, and nothing that read the other fields
+changes.
+
 ## See also
 
 - [Operation pipeline and feature hooks — reference](../reference/hooks.md)

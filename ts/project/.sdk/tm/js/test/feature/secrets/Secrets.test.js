@@ -89,8 +89,14 @@ function stubfetch(opts) {
       if (true === o.tokenfails) {
         return { status: 401, json: async () => ({ error: 'nope' }), headers: {} }
       }
+      if (null != o.tokenok && o.tokenok <= issued) {
+        return { status: 500, json: async () => ({}), headers: {} }
+      }
       const body = {}
       body[o.response || 'access_token'] = tokens[Math.min(issued, tokens.length - 1)]
+      if (null != o.expires) {
+        body.expires_in = o.expires
+      }
       issued++
       return { status: 200, json: async () => body, headers: {} }
     }
@@ -1241,6 +1247,216 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
       assert.equal(looped, 6)
     })
   })
+
+})
+
+
+describe('secrets client credentials', { skip: NOAUTH }, () => {
+
+  const BASE = 'http://grant.test/api'
+  const CLIENTID = 'CLIENT01'
+  // Each half is form-encoded before the pair is joined: the colon, the slash
+  // and the space below must not reach the Basic value as they are.
+  const CLIENTSECRET = 'S3CR:ET/01 x'
+  const PAIR = Buffer.from('CLIENT01:S3CR%3AET%2F01+x').toString('base64')
+  const GRANT = 'grant_type=client_credentials'
+
+  // What the cases saw, for the line the lanes read.
+  const seen = { bought: 0, refusal: 0, expiry: 0, getonly: 0, leaks: 0 }
+
+
+  beforeEach(() => {
+    process.env[ENVPREFIX + 'CLIENT_ID'] = CLIENTID
+    process.env[ENVPREFIX + 'CLIENT_SECRET'] = CLIENTSECRET
+  })
+
+
+  after(() => {
+    delete process.env[ENVPREFIX + 'CLIENT_ID']
+    delete process.env[ENVPREFIX + 'CLIENT_SECRET']
+    console.log('secrets: client credentials grant bought ' + seen.bought + ' token(s), renewed ' +
+      seen.refusal + ' on a refusal and ' + seen.expiry + ' on expiry, refused ' + seen.getonly +
+      ' under GET-only, ' + seen.leaks + ' leak(s)')
+  })
+
+
+  function grantSdk(stub, exchange) {
+    return new SDK({
+      base: BASE,
+      system: { fetch: stub.fetch },
+      feature: {
+        secrets: {
+          active: true,
+          providers: [{ kind: 'env', prefix: ENVPREFIX }],
+          exchange: { active: true, grant: 'client_credentials', ...(exchange || {}) },
+        },
+      },
+    })
+  }
+
+
+  // Every purchase was the grant: this form body, and the client's own Basic credentials.
+  function granted(stub, body, pair) {
+    for (const call of stub.token()) {
+      assert.equal(call.init.method, 'POST')
+      assert.equal(call.init.headers['content-type'], 'application/x-www-form-urlencoded')
+      assert.equal(call.init.headers.authorization, 'Basic ' + (pair || PAIR))
+      assert.equal(call.init.body, body)
+      assert.equal(call.init.redirect, 'manual')
+    }
+    seen.bought += stub.token().length
+  }
+
+
+  test('the grant posts a form body with Basic client authentication, and the request carries the token',
+    async () => {
+      const stub = stubfetch()
+      await grantSdk(stub, { scope: 'payments:read accounts' }).direct({ path: '/thing' })
+
+      assert.equal(stub.token().length, 1)
+      granted(stub, GRANT + '&scope=payments%3Aread+accounts')
+      assert.equal(stub.api().length, 1)
+      authIs(stub.api()[0], 'ACCESS01')
+    })
+
+
+  test('without a scope the body is the grant alone, and a token with a life serves the next request',
+    async () => {
+      const stub = stubfetch({ expires: 3600 })
+      const sdk = grantSdk(stub)
+
+      await sdk.direct({ path: '/one' })
+      await sdk.direct({ path: '/two' })
+
+      assert.equal(stub.token().length, 1)
+      granted(stub, GRANT)
+      authIs(stub.api()[1], 'ACCESS01')
+    })
+
+
+  test('an explicit clientid and clientsecret win over the chain', async () => {
+    const stub = stubfetch()
+    const sdk = grantSdk(stub, { clientid: 'EXPLICITID01', clientsecret: 'EXPLICITSECRET01' })
+
+    await sdk.direct({ path: '/thing' })
+
+    granted(stub, GRANT, Buffer.from('EXPLICITID01:EXPLICITSECRET01').toString('base64'))
+    assert.equal(await sdk.secrets().getfrom('options', 'client.id'), 'EXPLICITID01')
+  })
+
+
+  test('a 401 buys another token with the grant and retries the request', async () => {
+    const stub = stubfetch({ apiStatus: [401, 200] })
+
+    const res = await grantSdk(stub).direct({ path: '/thing' })
+
+    assert.equal(stub.token().length, 2, 'expected a second purchase')
+    granted(stub, GRANT)
+    assert.equal(stub.api().length, 2, 'expected the request to be retried')
+    authIs(stub.api()[1], 'ACCESS02')
+    assert.equal(res.ok, true)
+    seen.refusal++
+  })
+
+
+  test('a token past its expires_in is renewed before it is sent', async () => {
+    const stub = stubfetch({ expires: 1 })
+    const sdk = grantSdk(stub)
+
+    await sdk.direct({ path: '/one' })
+    const before = stub.token().length
+
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    await sdk.direct({ path: '/two' })
+
+    assert.ok(stub.token().length > before, 'an expired token went out instead of a new one')
+    granted(stub, GRANT)
+    assert.equal(stub.api().length, 2, 'the renewal waited for a refusal')
+    authIs(stub.api()[1], 'ACCESS0' + stub.token().length)
+    seen.expiry++
+  })
+
+
+  test('no client credentials anywhere is an error, not an unauthenticated call', async () => {
+    delete process.env[ENVPREFIX + 'CLIENT_SECRET']
+
+    const stub = stubfetch()
+    const res = await grantSdk(stub).direct({ path: '/thing' })
+
+    assert.ok(res && false === res.ok && null != res.err, 'expected a failure, got: ' + JSON.stringify(res))
+    assert.match(String(res.err.message),
+      /no client credentials: the provider chain has no 'client\.secret'/)
+    assert.equal(stub.calls.length, 0, 'a request went out without the client credentials')
+  })
+
+
+  test('a GET-only run refuses the purchase before anything is sent', async () => {
+    const kept = process.env.VOXGIG_GETONLY_GUARD
+    process.env.VOXGIG_GETONLY_GUARD = 'TRUE'
+
+    try {
+      // The platform fetch: a supplied one is the caller's, and is not guarded.
+      // Nothing listens on port 9, so a purchase the guard let through fails there.
+      const sdk = new SDK({
+        base: 'http://127.0.0.1:9/api',
+        feature: {
+          secrets: {
+            active: true,
+            providers: [{ kind: 'env', prefix: ENVPREFIX }],
+            exchange: { active: true, grant: 'client_credentials' },
+          },
+        },
+      })
+
+      const res = await sdk.direct({ path: '/thing' })
+
+      assert.ok(false === res.ok && null != res.err, 'expected a refusal, got: ' + JSON.stringify(res))
+      assert.equal(res.err.code, 'fetch_getonly_block')
+      assert.match(String(res.err.message), /blocked POST \/api\/auth\/token/)
+      seen.getonly++
+    }
+    finally {
+      if (undefined === kept) {
+        delete process.env.VOXGIG_GETONLY_GUARD
+      }
+      else {
+        process.env.VOXGIG_GETONLY_GUARD = kept
+      }
+    }
+  })
+
+
+  test('the client credentials stay in the feature: options() and an error hold none of them',
+    async () => {
+      // Bought, refused, and the second purchase fails: the refusal is the answer.
+      const refused = stubfetch({ apiStatus: [401], tokenok: 1 })
+      const sdk = grantSdk(refused)
+      const failed = await sdk.direct({ path: '/thing' })
+
+      assert.equal(refused.token().length, 2)
+      assert.equal(failed.ok, false)
+
+      // The first purchase fails: that error is the answer.
+      const broken = await grantSdk(stubfetch({ tokenok: 0 })).direct({ path: '/thing' })
+      assert.ok(false === broken.ok && null != broken.err)
+      assert.match(String(broken.err.message), /token exchange failed: 500/)
+
+      const surfaces = [
+        JSON.stringify(sdk.options()),
+        JSON.stringify(failed),
+        JSON.stringify(broken),
+        String(broken.err.message),
+        String(broken.err.stack),
+        sdk._utility.clean(sdk._rootctx, 'id ' + CLIENTID + ', secret ' + CLIENTSECRET +
+          ', basic ' + PAIR),
+      ]
+
+      const held = [CLIENTID, CLIENTSECRET, PAIR]
+      const leaked = surfaces.filter((s) => held.some((v) => s.includes(v)))
+      seen.leaks += leaked.length
+
+      assert.deepEqual(leaked, [], 'a client credential was carried out')
+    })
 
 })
 

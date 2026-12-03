@@ -2029,6 +2029,7 @@ describe('auth null', () => {
       '\n' + tail(probe.out))
     exchangeRefused('js', probe.out)
     authOff('js', probe.out, 'option')
+    clientGrant('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2126,6 +2127,7 @@ describe('auth null', () => {
       ' failures, ' + errors + ' errors (vault group, native helper built)')
 
     authOff('lua', out, 'option')
+    clientGrant('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2182,6 +2184,7 @@ describe('auth null', () => {
       '\n' + tail(probe.out))
     exchangeRefused('rb', probe.out)
     authOff('rb', probe.out, 'option')
+    clientGrant('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2288,6 +2291,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       exchangeRefused('c', out)
     }
     authOff('c', out, 'option')
+    clientGrant('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2691,6 +2695,7 @@ int main(void) {
       '\n' + tail(probe.out))
     exchangeRefused('perl', probe.out)
     authOff('perl', probe.out, 'option')
+    clientGrant('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -2756,6 +2761,7 @@ int main(void) {
       '\n' + tail(out))
     exchangeRefused('zig', out)
     authOff('zig', out, 'option')
+    clientGrant('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -2822,6 +2828,7 @@ int main(void) {
       '\n' + tail(probe.out))
     exchangeRefused('swift', probe.out)
     authOff('swift', probe.out, 'option')
+    clientGrant('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -2973,6 +2980,7 @@ func TestTypesProbe(t *testing.T) {
       ' tests - it was trimmed, not run:\n' + tail(probe.out))
     exchangeRefused('csharp', probe.out)
     authOff('csharp', probe.out, 'option')
+    clientGrant('csharp', probe.out)
   })
 
 
@@ -3021,6 +3029,7 @@ func TestTypesProbe(t *testing.T) {
     ok(probe.ok, 'cpp secrets suite failed:\n' + failed.join('\n') + '\n' + tail(out))
     exchangeRefused('cpp', out)
     authOff('cpp', out, 'option')
+    clientGrant('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3367,6 +3376,7 @@ echo get_class($client->ContactsField(null)), ' ',
       '\n' + tail(probe.out))
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
+    clientGrant('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3433,6 +3443,7 @@ echo get_class($client->ContactsField(null)), ' ',
     ok(probe.ok, 'ocaml secrets suite failed:\n' + failed.join('\n') + '\n' + tail(out))
     exchangeRefused('ocaml', out)
     authOff('ocaml', out, 'option')
+    clientGrant('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3565,6 +3576,25 @@ function exchangeRefused(target: string, out: string) {
   ok(0 < Number(optin![2]), target + ': with the option, no redirect was refused')
   strictEqual(Number(optin![3]), 0,
     target + ': with the option, the token exchange reached another origin')
+}
+
+
+// The shipped secrets suite makes the client-credentials grant and says what
+// it bought: tokens with the client's own credentials, one more on a refusal
+// and one once a token's stated life was spent, a purchase the GET-only guard
+// refused before it was sent, and how many credentials it found carried out.
+const GRANT_LINE = new RegExp('secrets: client credentials grant bought (\\d+) token\\(s\\), ' +
+  'renewed (\\d+) on a refusal and (\\d+) on expiry, refused (\\d+) under GET-only, (\\d+) leak\\(s\\)')
+
+function clientGrant(target: string, out: string) {
+  const line = GRANT_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what its client-credentials ' +
+    'grant bought:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': the grant bought no token')
+  ok(0 < Number(line![2]), target + ': the grant bought nothing on a refusal')
+  ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
+  ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
+  strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
 }
 
 
@@ -4817,6 +4847,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
       'elixir: ' + counted!.failed + ' secrets tests failed:\n' + tail(out))
     exchangeRefused('elixir', out)
     authOff('elixir', out, 'option')
+    clientGrant('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5097,6 +5128,7 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         ok(!out.includes(SECRETS_SKIP_REASON),
           lane.target + ': the secrets suite skipped under HTTP Basic:\n' + tail(out))
         authOff(lane.target, out, 'option')
+        clientGrant(lane.target, out)
       })
   }
 })
@@ -9714,6 +9746,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       }
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
+      clientGrant(lane.target, ran.out)
     })
   }
 
