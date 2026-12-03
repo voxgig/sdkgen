@@ -100,7 +100,8 @@ describe('client options table', () => {
   // the reader passes it as has a row of its own, ahead of its members.
   test('a block optdoc describes is a row too, with its members\' defaults as its own', async () => {
     const rows = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
-    deepStrictEqual(rows.auth.slice(0, 2), ['map', "`{basic: true, in: '', name: '', prefix: 'Basic'}`"])
+    deepStrictEqual(rows.auth.slice(0, 2),
+      ['map', "`{basic: true, in: '', name: '', prefix: 'Basic', scheme: ''}`"])
     ok(rows.auth[2].includes('Null sends no credential'), rows.auth[2])
 
     const described = table(await render(makeModel(['ts'], undefined,
