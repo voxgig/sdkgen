@@ -48,4 +48,4 @@ main: kit: target: cpp: feature: {
 }
 
 
-main: kit: target: cpp: make: unix: ['clean', 'test']
+main: kit: target: cpp: make: unix: ['build', 'clean', 'lib', 'test']

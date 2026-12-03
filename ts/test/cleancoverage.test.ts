@@ -51,7 +51,7 @@ const FIXED: Row[] = [
   { target: 'php', error: 'php/utility/MakeError.php', done: 'php/utility/Done.php',
     log: 'php/feature/LogFeature.php', debug: 'php/feature/DebugFeature.php',
     secrets: 'php/feature/SecretsFeature.php', call: CLEAN_CALL },
-  { target: 'cpp', error: 'cpp/utility/pipeline.hpp', done: 'cpp/utility/pipeline.hpp',
+  { target: 'cpp', error: 'cpp/utility/make_error.cpp', done: 'cpp/utility/done.cpp',
     log: 'cpp/feature/log.hpp', debug: 'cpp/feature/debug.hpp',
     secrets: 'cpp/feature/secrets.hpp', call: CLEAN_CALL },
   { target: 'go', error: 'go/utility/make_error.go', done: 'go/utility/done.go',
