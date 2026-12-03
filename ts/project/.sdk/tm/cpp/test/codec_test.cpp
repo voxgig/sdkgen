@@ -346,9 +346,12 @@ void rawReadCase(const std::string& ename, const Value& point, const std::string
 #endif
   } else {
     ANSWER.body = "caf\xC3\xA9 " + label;
-    SdkEntityPtr got = e->load(callData(point), Value::undef());
+    Value explain = vmap();
+    SdkEntityPtr got = e->load(callData(point), vmap({ { "explain", explain } }));
     Value body = getp(e->data(), "$body");
-    ok = got == e && body.is_string() && body.as_string() == ANSWER.body;
+    Value text = getp(getp(explain, "result"), "text");
+    ok = got == e && body.is_string() && body.as_string() == ANSWER.body &&
+      text.is_string() && text.as_string() == ANSWER.body;
   }
   report(ok, label);
 }

@@ -105,7 +105,7 @@ returns a result \`Hash\` with these keys:
 | \`err\` | \`Error\` | Present when \`ok\` is \`false\`. |
 
 \`text\` is empty when the response has no body, and absent when the body is
-bytes rather than text.
+bytes rather than text or the client is in test mode.
 
 `)
 

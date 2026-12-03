@@ -421,11 +421,16 @@ let cache_feature () : feature =
     let data = match getp res "json" with Func _ as fn -> (try call_json fn with _ -> Noval) | _ -> Noval in
     let headers = empty_map () in
     (match getp res "headers" with Map _ as h -> List.iter (fun k -> setp headers (string_lower k) (getp h k)) (keysof h) | _ -> ());
-    jo [("status", getp res "status"); ("statusText", getp res "statusText"); ("data", data); ("headers", headers)] in
+    let text = match getp res "body" with Str _ as t -> t | _ -> Noval in
+    jo [("status", getp res "status"); ("statusText", getp res "statusText"); ("data", data); ("headers", headers);
+        ("text", text)] in
+  (* The text the transport read, or chunks when it read none: a replay offers
+   * no text the original did not. *)
   let replay snap =
     let data = getp snap "data" in
+    let body = match getp snap "text" with Str _ as t -> t | _ -> ja [Str "not-used"] in
     jo [("status", getp snap "status"); ("statusText", getp snap "statusText");
-        ("body", Str "not-used"); ("json", json_thunk data);
+        ("body", body); ("json", json_thunk data);
         ("headers", (match clone (getp snap "headers") with Map _ as m -> m | _ -> empty_map ()))] in
   let evict () =
     let mx = opt_int !options "max" ~default:256 in
@@ -1745,7 +1750,7 @@ let netsim_feature () : feature =
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "netsim" bucket | _ -> ()) in
   let respond ctx status data extra =
     ignore ctx;
-    let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk data); ("body", Str "not-used")] in
+    let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk data); ("body", ja [Str "not-used"])] in
     (match extra with Map _ -> List.iter (fun k -> setp out k (getp extra k)) (keysof extra) | _ -> ());
     let headers = match getp out "headers" with Map _ as h -> h | _ -> empty_map () in
     let lower = empty_map () in
@@ -1851,8 +1856,10 @@ let test_feature () : feature =
               (List.rev (String.split_on_char '.' inner))
         else data
       | _ -> data in
+  (* Chunks, not text: the mock offers no text. *)
   let respond ctx status data extra =
-    let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk (envelope ctx data)); ("body", Str "not-used")] in
+    let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk (envelope ctx data));
+                  ("body", ja [Str "not-used"])] in
     (match extra with Some (Map _ as e) -> List.iter (fun k -> setp out k (getp e k)) (keysof e) | _ -> ());
     (out, None) in
   let point_terminal p =
@@ -2004,7 +2011,7 @@ let test_feature () : feature =
       else if call <= (match getp net "failTimes" with Num n -> int_of_float n | _ -> 0) then begin
         if sleep (pick_latency ()) then aborted () else
         let status = match getp net "failStatus" with Num n -> int_of_float n | _ -> 503 in
-        (jo [("status", vint_of status); ("statusText", Str "Simulated Failure"); ("body", Str "not-used"); ("json", json_thunk Noval); ("headers", empty_map ())], None)
+        (jo [("status", vint_of status); ("statusText", Str "Simulated Failure"); ("body", ja [Str "not-used"]); ("json", json_thunk Noval); ("headers", empty_map ())], None)
       end
       else (if sleep (pick_latency ()) then aborted () else inner fctx url fetchdef) in
   f.f_init <- (fun ctx opts ->

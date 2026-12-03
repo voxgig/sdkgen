@@ -85,5 +85,16 @@ int main(void) {
   CHECK_INT_EQ(to_int(getp(rres, "status")), 200, "retry: final status 200");
   CHECK_INT_EQ(CALLS, 3, "retry: transport called three times");
 
+  // 4. test mode: the mock offers no text, so a result has none.
+  ProjectNameSDK* mocks[2] = {
+    t, test_sdk(cmap(1, "net", cmap(2, "failTimes", v_num(1), "failStatus", v_num(503))), NULL)};
+  for (int i = 0; i < 2; i++) {
+    PNError* merr = NULL;
+    voxgig_value* mres = sdk_direct(mocks[i],
+      cmap(2, "path", v_str("/ping"), "method", v_str("GET")), &merr);
+    CHECK(merr == NULL, "test mode: no error out-param");
+    CHECK(v_is_noval(getp(mres, "text")), "test mode: a result has no text");
+  }
+
   TEST_SUMMARY("sdk_pipeline");
 }

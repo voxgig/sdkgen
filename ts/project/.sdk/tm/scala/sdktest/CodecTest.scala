@@ -306,9 +306,13 @@ object SdkCodecTestMain {
             }
             else {
               net.answer(rs.get("media").asInstanceOf[String], ("café " + label).getBytes(StandardCharsets.UTF_8))
-              val got = ent.load(merge(params(point), select(point)), null)
+              val explain = new LinkedHashMap[String, Object]()
+              val ctrl = new LinkedHashMap[String, Object]()
+              ctrl.put("explain", explain)
+              val got = ent.load(merge(params(point), select(point)), ctrl)
               check(got eq ent, "load did not resolve to the entity")
               same("$body", "café " + label, mapOf(ent.data()).get("$body"))
+              same("text", "café " + label, mapOf(explain.get("result")).get("text"))
             }
           })
         }
