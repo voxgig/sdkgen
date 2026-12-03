@@ -835,7 +835,7 @@ src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
 src/cmp/js/ReadmeHowto_js.ts f1bac96885a7
 src/cmp/js/ReadmeInstall_js.ts 9518bc782f84
 src/cmp/js/ReadmeIntro_js.ts ccdd0aa4c33c
-src/cmp/js/ReadmeModel_js.ts 94efdf07a2a5
+src/cmp/js/ReadmeModel_js.ts bf50e637231e
 src/cmp/js/ReadmeQuick_js.ts 932113ff4dc8
 src/cmp/js/ReadmeRef_js.ts 93d90f5c71df
 src/cmp/js/ReadmeTopHowto_js.ts 49c407f4e06f
@@ -862,7 +862,7 @@ src/cmp/js/fragment/EntityLoadOp.fragment.js 8c075e4eab35
 src/cmp/js/fragment/EntityPatchOp.fragment.js 90faecde13ad
 src/cmp/js/fragment/EntityRemoveOp.fragment.js 0a17ff716feb
 src/cmp/js/fragment/EntityUpdateOp.fragment.js c23b9e1db61c
-src/cmp/js/fragment/Main.fragment.js f535325ab01b
+src/cmp/js/fragment/Main.fragment.js 014bf18e7e1d
 src/cmp/js/fragment/MainStation.fragment.js c19757d85e46
 src/cmp/js/fragment/SdkError.fragment.js 22b5a9cd3050
 src/cmp/js/utility_js.ts ddc2dcd4344a
@@ -909,7 +909,7 @@ tm/js/src/utility/PreparePathUtility.js 3f15ca0aaa03
 tm/js/src/utility/PrepareQueryUtility.js 6846111fb567
 tm/js/src/utility/README.md 443e45445e95
 tm/js/src/utility/ResultBasicUtility.js 5cbbeb7567d8
-tm/js/src/utility/ResultBodyUtility.js 9ee3a4b04f25
+tm/js/src/utility/ResultBodyUtility.js 46d1d3122dd3
 tm/js/src/utility/ResultHeadersUtility.js 152bcfc7ac7b
 tm/js/src/utility/StructUtility.js 3081b53c8ee1
 tm/js/src/utility/TransformRequestUtility.js 2f8242b5493f
@@ -918,9 +918,9 @@ tm/js/src/utility/Utility.js b797323b667d
 tm/js/src/utility/codec/FormCodec.js b0e7cb9de5d4
 tm/js/src/utility/codec/HandleCodec.js 15befac63230
 tm/js/src/utility/codec/MultipartCodec.js 893f8b412725
-tm/js/src/utility/codec/RawCodec.js a73496acb9cd
+tm/js/src/utility/codec/RawCodec.js d606030d0c5c
 tm/js/test/README.md e621bcce9282
-tm/js/test/codec.test.js 9518ba42a085
+tm/js/test/codec.test.js f7451a62abc9
 tm/js/test/definition-runner.js 159cbf5d1b8b
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js cd82b0cf931a
@@ -930,7 +930,7 @@ tm/js/test/live-contract.js 348bc8916e69
 tm/js/test/live-entity.js 65f42e90b65d
 tm/js/test/live-runner.js 815b06d9f0f0
 tm/js/test/live-scenarios.js 3d82fe88e2ab
-tm/js/test/netsim.test.js 11a4e4a385fa
+tm/js/test/netsim.test.js df5498a8752f
 tm/js/test/omni.js 4cbe528e8289
 tm/js/test/omni.test.js 0ddeaba756b9
 tm/js/test/pipeline.test.js 382c20125d81
@@ -2147,7 +2147,7 @@ src/cmp/ts/ReadmeExplanation_ts.ts b4826fdb74b9
 src/cmp/ts/ReadmeHowto_ts.ts 9595f6cf37e2
 src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
 src/cmp/ts/ReadmeIntro_ts.ts 9082218f835e
-src/cmp/ts/ReadmeModel_ts.ts 351e14640ff0
+src/cmp/ts/ReadmeModel_ts.ts e5f87e0ee1d2
 src/cmp/ts/ReadmeQuick_ts.ts 3e9d1c9347fb
 src/cmp/ts/ReadmeRef_ts.ts 4e7c29a01a68
 src/cmp/ts/ReadmeTopHowto_ts.ts c6c72e7b232a
@@ -2174,7 +2174,7 @@ src/cmp/ts/fragment/EntityLoadOp.fragment.ts 9c50b3351959
 src/cmp/ts/fragment/EntityPatchOp.fragment.ts acff18d7348b
 src/cmp/ts/fragment/EntityRemoveOp.fragment.ts 94240ccb1d62
 src/cmp/ts/fragment/EntityUpdateOp.fragment.ts 0986c1cd1303
-src/cmp/ts/fragment/Main.fragment.ts dde249fda4dd
+src/cmp/ts/fragment/Main.fragment.ts 0e7f94f5c937
 src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
@@ -2222,7 +2222,7 @@ tm/ts/src/utility/PreparePathUtility.ts 536ac7f6c6aa
 tm/ts/src/utility/PrepareQueryUtility.ts ecd6600847d3
 tm/ts/src/utility/README.md b5e4e3a70bcd
 tm/ts/src/utility/ResultBasicUtility.ts 76208bbfaf7d
-tm/ts/src/utility/ResultBodyUtility.ts a0567e2af8ee
+tm/ts/src/utility/ResultBodyUtility.ts 627feef9822c
 tm/ts/src/utility/ResultHeadersUtility.ts 974461285293
 tm/ts/src/utility/StructUtility.ts 4332a84a32b4
 tm/ts/src/utility/TransformRequestUtility.ts 121f2308888e
@@ -2231,9 +2231,9 @@ tm/ts/src/utility/Utility.ts 14c85c4fc7e4
 tm/ts/src/utility/codec/FormCodec.ts 4ba40bf0463d
 tm/ts/src/utility/codec/HandleCodec.ts 1f168c0e5526
 tm/ts/src/utility/codec/MultipartCodec.ts 3165d4b35db6
-tm/ts/src/utility/codec/RawCodec.ts 55af12c8ab87
+tm/ts/src/utility/codec/RawCodec.ts a5ae4e6f3d6d
 tm/ts/test/README.md 087d364e7b4f
-tm/ts/test/codec.test.ts 137bb4103871
+tm/ts/test/codec.test.ts 4e00ddf90b39
 tm/ts/test/definition-runner.ts 586faea432cb
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts 36649c4d1a50
@@ -2243,7 +2243,7 @@ tm/ts/test/live-contract.ts 54ee4d2e6fe6
 tm/ts/test/live-entity.ts 8746be16e63b
 tm/ts/test/live-runner.ts 4e9bd0e296d5
 tm/ts/test/live-scenarios.ts 3543313296c4
-tm/ts/test/netsim.test.ts 350539c6a30b
+tm/ts/test/netsim.test.ts 8d253b2bc980
 tm/ts/test/omni.test.ts 3a59ba8a1d8c
 tm/ts/test/omni.ts 8ddc16d6c9ce
 tm/ts/test/pipeline.test.ts c8964316e077
