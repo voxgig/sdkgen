@@ -28,21 +28,34 @@ class DebugFeature extends BaseFeature {
   }
 
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  PrePoint(this: any, ctx: any) {
+    if (true === this._options.trace) {
+      this._open(ctx).trace.context = this._context(ctx)
+    }
+  }
+
+
   PreRequest(this: any, ctx: any) {
     const spec = ctx.spec || {}
-    const entry = {
-      op: ((ctx.op && ctx.op.entity) || '_') + '.' + ((ctx.op && ctx.op.name) || '_'),
-      correlationId: ctx.id,
-      method: spec.method,
-      url: spec.url || spec.path,
-      headers: this._redact(ctx, spec.headers),
-      start: this._now(),
-      status: undefined as any,
-      ok: undefined as any,
-      durationMs: undefined as any,
-      error: undefined as any,
+    const entry = this._open(ctx)
+    entry.method = spec.method
+    entry.url = spec.url || spec.path
+    entry.headers = this._redact(ctx, spec.headers)
+
+    // Copied now: a later hook adds to the live spec.
+    if (null != entry.trace) {
+      entry.trace.spec = {
+        method: spec.method,
+        url: spec.url,
+        path: spec.path,
+        params: { ...spec.params },
+        query: { ...spec.query },
+        headers: entry.headers,
+        body: spec.body,
+      }
     }
-    this._entries.set(ctx, entry)
   }
 
 
@@ -55,6 +68,16 @@ class DebugFeature extends BaseFeature {
     if (null != response) {
       entry.status = response.status
       entry.url = entry.url || (ctx.spec && ctx.spec.url)
+    }
+
+    const fetchdef = ctx.out.fetchdef
+    if (null != entry.trace && null != fetchdef) {
+      entry.trace.fetchdef = {
+        url: fetchdef.url,
+        method: fetchdef.method,
+        headers: this._redact(ctx, fetchdef.headers),
+        body: fetchdef.body,
+      }
     }
   }
 
@@ -70,6 +93,44 @@ class DebugFeature extends BaseFeature {
       entry.error = ctx.ctrl.err && ctx.ctrl.err.message
     }
     this._finish(ctx, false)
+  }
+
+
+  _open(this: any, ctx: any): any {
+    let entry = this._entries.get(ctx)
+    if (null == entry) {
+      entry = {
+        op: ((ctx.op && ctx.op.entity) || '_') + '.' + ((ctx.op && ctx.op.name) || '_'),
+        correlationId: ctx.id,
+        method: undefined as any,
+        url: undefined as any,
+        headers: undefined as any,
+        start: this._now(),
+        status: undefined as any,
+        ok: undefined as any,
+        durationMs: undefined as any,
+        error: undefined as any,
+      }
+      if (true === this._options.trace) {
+        entry.trace = {}
+      }
+      this._entries.set(ctx, entry)
+    }
+    return entry
+  }
+
+
+  // Names, never values: bounded whatever the call carries.
+  _context(this: any, ctx: any): any {
+    const keys = (val: any) => null == val || 'object' !== typeof val ? [] : Object.keys(val).sort()
+    return {
+      op: ctx.op && ctx.op.name,
+      entity: ctx.op && ctx.op.entity,
+      match: keys(ctx.match),
+      data: keys(ctx.data),
+      reqmatch: keys(ctx.reqmatch),
+      reqdata: keys(ctx.reqdata),
+    }
   }
 
 

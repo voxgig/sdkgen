@@ -42,7 +42,7 @@ steps built and nothing of its own step yet.
 | `PrePoint` | Endpoint resolution | The operation, its arguments and the entity's match and data. No point yet. A hook may refuse the call by placing an error in `ctx.out.point`, as `rbac` and `cost` do. |
 | `PreSpec` | Building the HTTP spec | The resolved point. No spec yet: a hook cannot read the URL, method or headers here. |
 | `PreRequest` | Sending the request | The spec, with URL, method, headers, query and body. Not the wire response: `ctx.out.request` is set by the step that follows. |
-| `PreResponse` | Parsing the response | The transport's answer in `ctx.out.request`. |
+| `PreResponse` | Parsing the response | The transport's answer in `ctx.out.request`, and the fetch definition it was handed in `ctx.out.fetchdef`. |
 | `PreResult` | Extracting result data | The parsed response: the body as `result.body`, and as the text it was parsed from as `result.text`. |
 | `PreDone` | Returning to the caller | The result, or the error the call failed with. Runs once on every exit. |
 | `PreUnexpected` | (on a failed operation) | The error, in `ctx.ctrl.err`. Fired once per failed operation: for the SDK's own error, and when an exception or panic escapes the pipeline. |
@@ -83,7 +83,7 @@ An empty row means the feature works at the transport seam instead.
 | `clienttrack` | `PostConstruct`, `PreRequest` |
 | `paging` | `PreRequest`, `PreResult` |
 | `streaming` | `PreResult` |
-| `debug` | `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
+| `debug` | `PrePoint`, `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | `audit` | `PreDone`, `PreUnexpected` |
 | `cost` | `PrePoint`, `PreDone`, `PreUnexpected` (**and** wraps the transport) |
 | `log` | every lifecycle, entity-state and pipeline hook |
