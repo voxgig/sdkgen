@@ -810,6 +810,9 @@ defmodule ProjectName.Utility do
 
     feature_defaults(opts0, S.getprop(config, "feature"))
 
+    mn = S.getpath(config, "main.name")
+    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `ProjectName.Schema.optspec/0` is built from the model:
@@ -840,6 +843,19 @@ defmodule ProjectName.Utility do
       Enum.each(splitvalues(S.getpath(src, "clean.values")), fn raw -> clean_add_impl(cleanctx, raw) end)
     end)
 
+    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    scheme = auth_scheme(cleanctx, config, options, sdkname)
+    scheme_auth = if scheme != nil, do: S.getprop(scheme, "auth"), else: nil
+
+    cfgopts =
+      if S.ismap(scheme_auth) do
+        c = S.clone(cfgopts)
+        S.setprop(c, "auth", scheme_auth)
+        c
+      else
+        cfgopts
+      end
+
     sys_fetch = S.getpath(opts0, "system.fetch")
 
     # CLONE the config side: `config` is a process-wide singleton
@@ -866,9 +882,6 @@ defmodule ProjectName.Utility do
     testmode =
       true == S.getpath(opts, "test.active") or
         true == S.getpath(opts, "feature.test.active")
-
-    mn = S.getpath(config, "main.name")
-    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
 
     # A server named by the caller gives the base URL, unless the caller gave
     # one, and its own variables' defaults.
@@ -988,9 +1001,11 @@ defmodule ProjectName.Utility do
           )
     end
 
-    # Refused without the credential the API's scheme needs, unless auth is
-    # off, the client is in test mode, or the secrets feature supplies it later.
-    credential = S.getprop(config, "credential")
+    # Refused without the credential the scheme needs, unless auth is off,
+    # the client is in test mode, or the secrets feature supplies it later.
+    credential =
+      H.or_(if(scheme != nil, do: S.getprop(scheme, "credential"), else: nil),
+        S.getprop(config, "credential"))
 
     missing =
       if S.islist(credential) and S.size(credential) > 0 do
@@ -1016,6 +1031,28 @@ defmodule ProjectName.Utility do
               "option#{if length(missing) > 1, do: "s", else: ""}, or, for a client that calls " <>
               "only endpoints needing no credential, pass %{\"auth\" => nil}"
           )
+    end
+
+    if scheme != nil and not auth_suppressed do
+      optauth = S.getprop(opts, "auth")
+      if S.ismap(optauth), do: S.setprop(optauth, "scheme", S.getprop(scheme, "name"))
+
+      if "hmac" == S.getprop(scheme, "kind") and not testmode and
+           true != S.getpath(opts, "feature.hmac.active") do
+        raise ProjectName.Error,
+          code: "hmac_inactive",
+          sdk: "ProjectName",
+          msg:
+            clean_impl(
+              cleanctx,
+              "#{sdkname}: the auth scheme '#{S.getprop(scheme, "name")}' signs every request, " <>
+                "and the hmac feature that signs " <>
+                if("hmac" in generated,
+                  do: "is not active: set feature.hmac.active, or",
+                  else: "is not in this SDK:"
+                ) <> " choose another scheme with auth.scheme"
+            )
+      end
     end
 
     if sys_fetch != nil do
@@ -1063,7 +1100,10 @@ defmodule ProjectName.Utility do
 
     feature_order = given ++ rest
 
-    derived = S.jm(["featureorder", S.jt(feature_order)])
+    derived = S.jm(["featureorder", S.jt(feature_order), "testmode", testmode])
+
+    if scheme != nil and not auth_suppressed,
+      do: S.setprop(derived, "scheme", S.clone(scheme))
     S.setprop(opts, "__derived__", derived)
 
     # Beside the options, not in them: options_map hands them to callers.
@@ -1073,6 +1113,87 @@ defmodule ProjectName.Utility do
     clean_add_sensitive(cleanctx, secret_scan(opts, ["clean", "__derived__"]))
 
     opts
+  end
+
+  # The caller's scheme, else the named server's, else the default server's
+  # where the caller gave no base, else the primary.
+  defp auth_scheme(cleanctx, config, given, sdkname) do
+    schemes = Enum.filter(elems(S.getprop(config, "schemes")), &S.ismap/1)
+    suppressed = S.ismap(given) and "auth" in S.keysof(given) and S.getprop(given, "auth") == nil
+
+    if suppressed or schemes == [] do
+      nil
+    else
+      refuse = fn code, msg ->
+        raise ProjectName.Error, code: code, sdk: "ProjectName", msg: clean_impl(cleanctx, "#{sdkname}: " <> msg)
+      end
+
+      servers = Enum.filter(elems(S.getprop(config, "servers")), &S.ismap/1)
+      gs = S.getprop(given, "server")
+      gb = S.getprop(given, "base")
+
+      server =
+        cond do
+          is_binary(gs) -> Enum.find(servers, &(S.getprop(&1, "name") == gs))
+          not (is_binary(gb) and gb != "") -> List.first(servers)
+          true -> nil
+        end
+
+      ga = S.getprop(given, "auth")
+      asked = if S.ismap(ga), do: S.getprop(ga, "scheme"), else: nil
+
+      name =
+        if is_binary(asked) and asked != "",
+          do: asked,
+          else: if(server != nil, do: S.getprop(server, "scheme"), else: nil)
+
+      if not (is_binary(name) and name != "") do
+        List.first(schemes)
+      else
+        # A declared name, else a kind exactly one scheme has.
+        kinded = Enum.filter(schemes, &(S.getprop(&1, "kind") == name))
+
+        found =
+          Enum.find(schemes, &(S.getprop(&1, "name") == name)) ||
+            if(length(kinded) == 1, do: hd(kinded), else: nil)
+
+        names = schemes |> Enum.map(&S.getprop(&1, "name")) |> Enum.filter(&(is_binary(&1) and &1 != ""))
+
+        if found == nil and length(kinded) > 1 do
+          refuse.("scheme_ambiguous",
+            "the API declares #{length(kinded)} '#{name}' schemes: name one of " <>
+              Enum.map_join(kinded, ", ", &to_string(S.getprop(&1, "name"))))
+        end
+
+        if found == nil do
+          refuse.("scheme_unknown",
+            "no auth scheme is named '#{name}': the API declares " <>
+              if(names == [], do: "none", else: Enum.join(names, ", ")))
+        end
+
+        # PrepareAuth places a credential where the primary scheme does, and nowhere else.
+        where = fn auth ->
+          w = if S.ismap(auth), do: S.getprop(auth, "in"), else: nil
+          if is_binary(w) and w != "", do: w, else: "header"
+        end
+
+        primary = where.(S.getpath(config, "options.auth"))
+
+        if "hmac" != S.getprop(found, "kind") and where.(S.getprop(found, "auth")) != primary do
+          refuse.("scheme_placement",
+            "the auth scheme '#{name}' sends its credential in the " <>
+              "#{where.(S.getprop(found, "auth"))}, and this client places one in the #{primary}")
+        end
+
+        found
+      end
+    end
+  end
+
+  defp elems(v) do
+    if S.islist(v) and S.size(v) > 0,
+      do: Enum.map(0..(S.size(v) - 1), &S.getelem(v, &1)),
+      else: []
   end
 
   # The options to scan for secrets. The feature map is keyed by feature

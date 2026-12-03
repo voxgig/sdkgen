@@ -5653,6 +5653,18 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     passed: (out) => /^SDK: PASS \d+ {2}FAIL 0$/m.test(out) && !/^SKIP hmac: /m.test(out)
       ? counted(out, /^feature\.hmac: ran (\d+) check\(s\)$/m) : null,
   },
+  {
+    target: 'elixir',
+    runner: 'test/feature/hmac/hmac_test.exs',
+    needs: 'elixir + mix',
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
+    // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
+    passed: (out) => {
+      const m = out.match(/^(?:(\d+) tests?, 0 failures|Result: (\d+) passed)\b(.*)$/m)
+      return null == m || /skipped|excluded|invalid|failed/.test(m[3]) || /^SKIP hmac: /m.test(out)
+        ? null : Number(m[1] ?? m[2])
+    },
+  },
 ]
 
 describe('the shipped hmac suite runs in each port', () => {
