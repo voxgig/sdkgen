@@ -6,8 +6,18 @@ require_relative '../core/helpers'
 
 module ProjectName
   class EntyClass
-    def initialize(client, entopts = nil)
-      entopts ||= {}
+    # `active` is the one entity option; any other member of the accessor's
+    # argument starts the match, so `client.Moon({ "planet_id" => ... })` names the parent.
+    def initialize(client, entarg = nil)
+      entopts = {}
+      match = {}
+      (entarg || {}).each do |k, v|
+        if "active" == k.to_s
+          entopts["active"] = v
+        else
+          match[k] = v
+        end
+      end
       if entopts["active"].nil?
         entopts["active"] = true
       elsif entopts["active"] == false
@@ -22,7 +32,7 @@ module ProjectName
       @_entopts = entopts
       @_data = {}
       @_deleted = false
-      @_match = {}
+      @_match = ProjectNameHelpers.to_map(ProjectNameStruct.clone(match)) || {}
 
       @_entctx = @_utility.make_context.call({
         "entity" => self,

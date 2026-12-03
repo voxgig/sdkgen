@@ -28,7 +28,8 @@ function cap(name: string): string {
 
 
 // Transpile a template .ts to CommonJS and evaluate it in a sandbox whose
-// `require` returns the shims map (plus real node_modules as a fallback).
+// `require` returns the shims map (plus real node_modules as a fallback). A
+// shim that is an Error is thrown, as a module that cannot load would be.
 function sandboxLoad(file: string, shims: Record<string, any>): any {
   const src = readFileSync(file, 'utf8')
   const js = transform(src, {
@@ -40,6 +41,9 @@ function sandboxLoad(file: string, shims: Record<string, any>): any {
   const req = (p: string) => {
     for (const key of Object.keys(shims)) {
       if (p === key || p.endsWith(key)) {
+        if (shims[key] instanceof Error) {
+          throw shims[key]
+        }
         return shims[key]
       }
     }
@@ -63,6 +67,11 @@ const fetcherUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'FetcherUtility.t
   { '../types': {}, './MediaUtility': media })
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
+
+const transformRequest: any = sandboxLoad(Path.join(UTILITY_DIR, 'TransformRequestUtility.ts'), {
+  '../types': {},
+  './ParamUtility': sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} }),
+})
 
 
 // The real BaseFeature template, loaded once and shared as the superclass.
@@ -89,6 +98,7 @@ function loadFeatureModule(name: string): any {
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
     '../../utility/FetcherUtility': fetcherUtility,
+    '../../utility/TransformRequestUtility': transformRequest,
 
     // The GENERATED schema module, which exists only inside a real SDK: the
     // validate feature reads its per-entity specs from it. Stubbed EMPTY so
@@ -246,6 +256,7 @@ function makeClient(spec: {
       meta: {},
       op: over.op,
       entity: over.entity,
+      point: over.point,
 
       data: over.data || {},
       reqdata: over.reqdata || {},
@@ -344,6 +355,7 @@ function makeClient(spec: {
     match?: any
     reqdata?: any
     reqmatch?: any
+    point?: any
   }): Promise<any> {
     const entity = o.entity || 'widget'
     const opname = o.op || 'load'
@@ -357,6 +369,7 @@ function makeClient(spec: {
       match: o.match,
       reqdata: o.reqdata,
       reqmatch: o.reqmatch,
+      point: o.point,
     })
 
     await featureHook(ctx, 'PostConstructEntity')
@@ -447,6 +460,7 @@ export {
   UTILITY_DIR,
   struct,
   sandboxLoad,
+  transformRequest,
   loadFeature,
   loadFeatureModule,
   loadBase,

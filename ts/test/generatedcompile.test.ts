@@ -13,6 +13,7 @@ import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 import { memfs } from 'memfs'
 
 import { SdkGen } from '../dist/sdkgen.js'
+import { npmCommand } from '../dist/helpers/npm'
 
 
 const PKG = Path.resolve(__dirname, '..')
@@ -88,16 +89,14 @@ function linkDeps(sdkroot: string) {
   const nm = Path.join(sdkroot, 'node_modules')
 
   // Symlink sdkgen's whole node_modules: the generated package resolves
-  // `@voxgig/struct` and friends, and the `log` feature's pino/pino-pretty,
-  // which sdkgen carries as devDependencies purely so this check can
-  // type-check the feature source a generated SDK ships.
+  // `@voxgig/struct` and friends.
   const from = Path.join(PKG, 'node_modules')
   if (Fs.existsSync(from) && !Fs.existsSync(nm)) {
     Fs.symlinkSync(from, nm, 'dir')
     return
   }
 
-  for (const dep of ['@voxgig', '@types', 'dotenv', 'pino', 'pino-pretty']) {
+  for (const dep of ['@voxgig', '@types', 'dotenv']) {
     const from = Path.join(PKG, 'node_modules', dep)
     if (!Fs.existsSync(from)) continue
     const to = Path.join(nm, dep)
@@ -14635,6 +14634,177 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
       finally {
         Fs.rmSync(project, { recursive: true, force: true })
       }
+    })
+  }
+})
+
+
+// An npm SDK installed alone: no peer, and nothing else beside it.
+const ALONE_TARGETS = ['js', 'ts']
+
+const ALONE_CANARY = 'CANARY-LOG-k9x2m7q4p1'
+
+// Run in the install directory: `mode` picks the logger the log feature gets,
+// and the last line reports what it wrote.
+const ALONE_PROBE = `
+const { SDK } = require(process.argv[2])
+const mode = process.argv[3]
+const CANARY = ${JSON.stringify(ALONE_CANARY)}
+
+const response = (status, data) => ({
+  status,
+  statusText: 'OK',
+  json: async () => data,
+  text: async () => JSON.stringify(data),
+  headers: {
+    get: (key) => 'content-type' === String(key).toLowerCase() ? 'application/json' : undefined,
+    forEach() { },
+  },
+})
+
+async function main() {
+  const caller = []
+  const logger = {}
+  for (const level of ['trace', 'debug', 'info', 'warn', 'error', 'fatal']) {
+    logger[level] = (rec) => caller.push(rec)
+  }
+  const log = { active: true }
+  if ('caller' === mode) log.logger = logger
+  const opts = {
+    apikey: CANARY,
+    feature: { log },
+    utility: { fetcher: async () => response(200, { id: 'p1' }) },
+  }
+  if ('cleanoff' === mode) opts.clean = { active: false }
+
+  const lines = []
+  const write = console.log
+  console.log = (...args) => lines.push(args.join(' '))
+  try {
+    const sdk = new SDK(opts)
+    await sdk.Planet().load({ id: 'p1' })
+  }
+  finally {
+    console.log = write
+  }
+
+  write('PROBE ' + JSON.stringify({
+    lines,
+    caller: caller.length,
+    leaked: lines.some((l) => l.includes(CANARY)) || JSON.stringify(caller).includes(CANARY),
+  }))
+}
+
+main().catch((err) => { console.error(err); process.exit(1) })
+`
+
+function npmRun(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Run {
+  const cmd = npmCommand('npm', args)
+  return run(cmd.file, cmd.args, cwd, env, WHOLE_TIMEOUT_MS)
+}
+
+function aloneProbe(inst: string, pkg: string, mode: string): any {
+  const ran = run(process.execPath, ['probe.js', pkg, mode], inst)
+  ok(ran.ok, mode + ': the installed SDK did not run:\n' + tail(ran.out))
+  const line = ran.out.split(/\r?\n/).find((l) => l.startsWith('PROBE '))
+  ok(null != line, mode + ': the probe reported nothing:\n' + tail(ran.out))
+  return { ...JSON.parse(line!.slice(6)), out: ran.out }
+}
+
+function linkModule(nm: string, name: string) {
+  const to = Path.join(nm, name)
+  Fs.mkdirSync(Path.dirname(to), { recursive: true })
+  Fs.symlinkSync(Path.join(PKG, 'node_modules', name), to, 'junction')
+}
+
+
+describe('an npm SDK installed alone loads, logs and passes its own suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-alone-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of ALONE_TARGETS) {
+    test(target + ': with no logging package installed', async (t) => {
+      if (null == toolchain('npm')) return t.skip('no npm here')
+
+      const project = Path.join(tmp, target)
+      const sdkroot = Path.join(project, target)
+      const generated = await generateTo(target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+      for (const [file, text] of Object.entries(generated)) {
+        ok(!/pino/i.test(text), target + ': ' + file + ' names pino')
+      }
+      const corpus = projectCorpus() ?? PROJECT_CORPUS
+      materialise(projectTestFiles(
+        makeModel([target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
+
+      const pkg = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8'))
+      strictEqual(pkg.peerDependenciesMeta, undefined)
+      deepStrictEqual(pkg.dependencies, {})
+
+      if ('ts' === target) {
+        const nm = Path.join(sdkroot, 'node_modules')
+        linkModule(nm, 'typescript')
+        linkModule(nm, '@types/node')
+        const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+        ok(built.ok, 'ts: the SDK did not build alone:\n' + tail(built.out))
+      }
+
+      await t.test('its own npm test passes', (st) => {
+        if (null == corpus) {
+          return st.skip('no compiled corpus: set SDKGEN_CORPUS or SDKGEN_PROJECT_CORPUS to a ' +
+            'create-sdkgen .sdk/test/test.json, or check create-sdkgen out beside this repository')
+        }
+        const suite = npmRun(['test', '--ignore-scripts'], sdkroot, nestedTestEnv())
+        ok(suite.ok, target + ': the suite failed alone:\n' + suiteFailure(suite.out))
+        ok(/^\s*(?:#|ℹ) pass [1-9]\d*$/m.test(suite.out) && /^\s*(?:#|ℹ) fail 0$/m.test(suite.out),
+          target + ': the suite ran no test:\n' + tail(suite.out))
+      })
+
+      const packs = Path.join(project, 'pack')
+      Fs.mkdirSync(packs)
+      const packed = npmRun(['pack', '--ignore-scripts', '--pack-destination', packs], sdkroot)
+      ok(packed.ok, target + ': npm pack failed:\n' + tail(packed.out))
+      const tarball = Fs.readdirSync(packs).find((f) => f.endsWith('.tgz'))
+      ok(null != tarball, target + ': npm pack wrote no tarball:\n' + tail(packed.out))
+
+      const inst = Path.join(project, 'inst')
+      Fs.mkdirSync(inst)
+      Fs.writeFileSync(Path.join(inst, 'package.json'), '{"name":"alone","private":true}')
+      const installed = npmRun(['install', '--offline', '--no-audit', '--no-fund',
+        '--ignore-scripts', '--omit=peer', '--cache', Path.join(project, 'cache'),
+        Path.join(packs, tarball!)], inst)
+      ok(installed.ok, target + ': the tarball did not install alone:\n' + tail(installed.out))
+      const nm = Path.join(inst, 'node_modules')
+      deepStrictEqual(Fs.readdirSync(nm).filter((f) => !f.startsWith('.')),
+        [pkg.name.split('/')[0]], target + ': the install brought more than the SDK')
+      Fs.writeFileSync(Path.join(inst, 'probe.js'), ALONE_PROBE)
+
+      const builtin = aloneProbe(inst, pkg.name, 'builtin')
+      ok(0 < builtin.lines.length, target + ': the built-in logger wrote nothing:\n' + builtin.out)
+      for (const line of builtin.lines) {
+        const rec = JSON.parse(line)
+        strictEqual(rec.level, 30)
+        strictEqual(rec.name, 'log')
+      }
+      ok(builtin.lines.some((l: string) => l.includes('"hook":"PreRequest"')),
+        target + ': no request was logged:\n' + builtin.out)
+      strictEqual(builtin.leaked, false, target + ': a log line carried the credential')
+
+      const cleanoff = aloneProbe(inst, pkg.name, 'cleanoff')
+      strictEqual(cleanoff.leaked, true,
+        target + ': with clean off the canary is absent, so the check above proves nothing')
+
+      const caller = aloneProbe(inst, pkg.name, 'caller')
+      ok(0 < caller.caller, target + ': the caller\'s logger was not used')
+      deepStrictEqual(caller.lines, [], target + ': the built-in logger wrote beside the caller\'s')
+      strictEqual(caller.leaked, false)
     })
   }
 })

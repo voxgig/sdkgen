@@ -21,9 +21,18 @@ type EntyClass struct {
 	deleted bool
 }
 
-func NewEntyClass(client *core.ProjectNameSDK, entopts map[string]any) *EntyClass {
-	if entopts == nil {
-		entopts = map[string]any{}
+// `active` is the one entity option; any other member of the accessor's
+// argument starts the match, so `client.Moon(map[string]any{"planet_id": ...})`
+// names the parent.
+func NewEntyClass(client *core.ProjectNameSDK, entarg map[string]any) *EntyClass {
+	entopts := map[string]any{}
+	match := map[string]any{}
+	for k, v := range entarg {
+		if k == "active" {
+			entopts[k] = v
+		} else {
+			match[k] = v
+		}
 	}
 	if _, ok := entopts["active"]; !ok {
 		entopts["active"] = true
@@ -39,7 +48,10 @@ func NewEntyClass(client *core.ProjectNameSDK, entopts map[string]any) *EntyClas
 		utility: client.GetUtility(),
 		entopts: entopts,
 		data:    map[string]any{},
-		match:   map[string]any{},
+		match:   match,
+	}
+	if cloned := core.ToMapAny(vs.Clone(match)); cloned != nil {
+		e.match = cloned
 	}
 
 	e.entctx = e.utility.MakeContext(map[string]any{

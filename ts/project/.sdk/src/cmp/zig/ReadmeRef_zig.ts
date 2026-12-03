@@ -148,8 +148,9 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
     publishedEntities.map((ent: any) => {
       Content(`#### \`${zigVarName(ent.name)}(entopts: Value) *${entityClassName(ent, entityCollection(model))}\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`h.vnull()\` for no
-initial options.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`h.vnull()\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

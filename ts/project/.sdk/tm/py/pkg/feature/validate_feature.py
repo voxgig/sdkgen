@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import ENTITYSPEC
+from projectname_sdk.utility.transform_request import canonical_request
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -186,7 +187,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
         # Nor is `$body`, the raw request body.
         out.pop("$body", None)
 
-        return out
+        return canonical_request(getattr(ctx, "point", None), out) if body else out
 
     def _entity_spec(self, ctx):
         if not isinstance(self.spec, dict):

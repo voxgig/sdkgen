@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -226,7 +226,7 @@ ${hasList ? `
                 else:
                     got.append(item)
             assert len(got) == 3
-${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}
+${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}
 ${strict ? '' : `    @runner.live_observe("${ENVVAR.live}", LIVE_STRICT)\n`}    def test_should_run_basic_flow(self):
         setup = _${entity.name}_basic_setup(None)
         # Per-op sdk-test-control.json skip — basic test exercises a flow with
@@ -849,6 +849,22 @@ function validateTest(model: Model, entity: ModelEntity): string {
         with pytest.raises(Exception) as err:
             client.${entity.Name}(None).${bad.op}({${args}}, None)
         assert "validate_failed" == getattr(err.value, "code", None)
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = '{' + params.map((p) => JSON.stringify(p.name) + ': ' + pyLit(p.value)).join(', ') + '}'
+  return `
+    def test_should_take_create_route_params_from_entity_or_data(self):
+        client = ${model.const.Name}SDK.test(None, None)
+        for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given})]:
+            assert ent.create(data, None) is ent
 `
 }
 

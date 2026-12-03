@@ -1,6 +1,8 @@
 // ProjectName SDK utility: transformRequest - apply the point's request
 // transform (when defined) to the request data.
 
+using System.Text.RegularExpressions;
+
 using Voxgig.Struct;
 
 namespace ProjectNameSdk.Util;
@@ -31,12 +33,144 @@ public static partial class SdkUtility
             return StripAction(data);
         }
 
+        var fields = BodyFields(reqform);
+
         var reqdata = StructUtils.Transform(new Dictionary<string, object?>
         {
-            ["reqdata"] = data,
+            ["reqdata"] = CanonicalData(data, fields),
         }, reqform);
 
-        return StripAction(reqdata);
+        return StripAction(PassThrough(ctx, data, reqdata, fields));
+    }
+
+    private static readonly Regex FieldRef = new Regex("^`reqdata\\.([A-Za-z_][A-Za-z0-9_]*)`$");
+
+    // The (original, canonical) name pairs of a request transform that maps
+    // each top-level body field to one request data field; null otherwise.
+    private static List<(string Orig, string Canon)>? BodyFields(object? reqform)
+    {
+        if (reqform is not IDictionary<string, object?> form || form.Count == 0)
+        {
+            return null;
+        }
+        var fields = new List<(string, string)>();
+        foreach (var kv in form)
+        {
+            var m = kv.Value is string s ? FieldRef.Match(s) : null;
+            if (m == null || !m.Success)
+            {
+                return null;
+            }
+            fields.Add((kv.Key, m.Groups[1].Value));
+        }
+        return fields;
+    }
+
+    // The request data with each field given only under its original name
+    // copied to its canonical name, which the transform reads.
+    private static object? CanonicalData(object? data, List<(string Orig, string Canon)>? fields)
+    {
+        if (fields == null || data is not IDictionary<string, object?> src)
+        {
+            return data;
+        }
+        Dictionary<string, object?>? output = null;
+        foreach (var (orig, canon) in fields)
+        {
+            src.TryGetValue(canon, out var given);
+            if (orig != canon && given == null && src.TryGetValue(orig, out var value) && value != null)
+            {
+                output ??= new Dictionary<string, object?>(src);
+                output[canon] = value;
+            }
+        }
+        return output ?? data;
+    }
+
+    // The request data read the way the transform reads it, as a copy holding
+    // each field of a flat transform under its canonical name only.
+    internal static Dictionary<string, object?> CanonicalRequest(object? point, Dictionary<string, object?> data)
+    {
+        var transform = point == null ? null : Helpers.ToMapAny(StructUtils.GetProp(point, "transform"));
+        var fields = transform == null ? null : BodyFields(StructUtils.GetProp(transform, "req"));
+        if (fields == null)
+        {
+            return data;
+        }
+        var output = new Dictionary<string, object?>((IDictionary<string, object?>)CanonicalData(data, fields)!);
+        var canons = new HashSet<string>(fields.Select(f => f.Canon));
+        foreach (var (orig, _) in fields)
+        {
+            if (!canons.Contains(orig))
+            {
+                output.Remove(orig);
+            }
+        }
+        return output;
+    }
+
+    // A field the point neither sends nor routes keeps the name the caller gave.
+    private static object? PassThrough(Context ctx, object? data, object? body,
+        List<(string Orig, string Canon)>? fields)
+    {
+        var kind = ctx.Point == null ? null : StructUtils.GetPath(ctx.Point, StructUtils.Jt("body", "kind")) as string;
+        if (fields == null || data is not IDictionary<string, object?> src ||
+            body is not IDictionary<string, object?> output || kind == "form" || kind == "multipart")
+        {
+            return body;
+        }
+        var known = PointNames(ctx.Point);
+        foreach (var (orig, canon) in fields)
+        {
+            known.Add(orig);
+            known.Add(canon);
+        }
+        foreach (var kv in src)
+        {
+            if (!output.ContainsKey(kv.Key) && !known.Contains(kv.Key) && !kv.Key.StartsWith("$"))
+            {
+                output[kv.Key] = kv.Value;
+            }
+        }
+        return body;
+    }
+
+    // Every name, in either spelling, of a point's arguments and its id alias.
+    private static HashSet<string> PointNames(object? point)
+    {
+        var names = new HashSet<string>();
+        if (point == null)
+        {
+            return names;
+        }
+        foreach (var kind in new[] { "params", "header", "cookie", "query" })
+        {
+            if (StructUtils.GetPath(point, StructUtils.Jt("args", kind)) is List<object?> defs)
+            {
+                foreach (var ad in defs)
+                {
+                    foreach (var key in new[] { "name", "orig" })
+                    {
+                        if (StructUtils.GetProp(ad, key) is string n)
+                        {
+                            names.Add(n);
+                        }
+                    }
+                }
+            }
+        }
+        if (StructUtils.GetProp(point, "alias") is IDictionary<string, object?> alias)
+        {
+            foreach (var kv in alias)
+            {
+                names.Add(kv.Key);
+                if (kv.Value is string n)
+                {
+                    names.Add(n);
+                }
+            }
+        }
+        return names;
     }
 
     // `$action` selects the point (see MakePointUtil); it is never an API

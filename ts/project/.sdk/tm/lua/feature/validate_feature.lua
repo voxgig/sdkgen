@@ -28,6 +28,7 @@
 local BaseFeature = require("feature.base_feature")
 local schema = require("schema")
 local vs = require("utility.struct.struct")
+local transform_request = require("utility.transform_request")
 
 -- Built rather than written, so the backticks cannot be lost in an edit.
 local OPEN = string.char(96) .. "$OPEN" .. string.char(96)
@@ -256,6 +257,9 @@ function ValidateFeature:_payload(ctx, opname)
   -- Nor is `$body`, the raw request body.
   out["$body"] = nil
 
+  if body then
+    return transform_request.canonical_request(ctx.point, out)
+  end
   return out
 end
 

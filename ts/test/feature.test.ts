@@ -1898,6 +1898,56 @@ describe('feature:validate', () => {
     strictEqual(f.active, false)
   })
 
+  // A point whose request transform sends `id` and `size` under the API's
+  // own names, so a body field may come under either spelling.
+  const SPELT = { transform: { req: { Id: B + 'reqdata.id' + B, Size: B + 'reqdata.size' + B } } }
+
+  test('a required field given under its original name satisfies the check', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
+    strictEqual((await h.op({ op: 'create', data: { Id: 'w1' }, point: SPELT })).ok, true)
+    strictEqual((await h.op({ op: 'create', data: { Size: 2 }, point: SPELT })).ok, false,
+      'and one given under neither name is still missing')
+  })
+
+  test('a field given under its original name is type-checked', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
+    const res = await h.op({ op: 'create', data: { Id: 'w1', Size: 'two' }, point: SPELT })
+    strictEqual(res.ok, false)
+    strictEqual(res.error.code, 'validate_failed')
+    ok(/size/.test(res.error.message), res.error.message)
+  })
+
+  test('the canonical spelling wins when both are given', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
+    strictEqual((await h.op({ op: 'create', data: { id: 'w1', Id: 7 }, point: SPELT })).ok, true)
+    strictEqual((await h.op({ op: 'create', data: { id: 7, Id: 'w1' }, point: SPELT })).ok, false)
+  })
+
+  test('strict accepts an original spelling and still refuses an unknown key', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: { strict: true } }] }))
+    strictEqual((await h.op({ op: 'create', data: { Id: 'w1', Size: 2 }, point: SPELT })).ok, true)
+    const res = await h.op({ op: 'create', data: { Id: 'w1', notInTheSpec: 1 }, point: SPELT })
+    strictEqual(res.ok, false)
+    strictEqual(res.error.code, 'validate_failed')
+  })
+
+  test('the check reads a copy: the caller\'s data is unchanged', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
+    const data = { Id: 'w1', Size: 2 }
+    const reqdata = { Size: 3 }
+    strictEqual((await h.op({ op: 'create', data, reqdata, point: SPELT })).ok, true)
+    deepStrictEqual(data, { Id: 'w1', Size: 2 })
+    deepStrictEqual(reqdata, { Size: 3 })
+  })
+
+  test('a transform of another shape is not read for spellings', async () => {
+    const h = withSpec(makeClient({ features: [{ name: 'validate', options: {} }] }))
+    for (const req of [() => ({}), { Id: B + 'reqdata.id' + B, Meta: { Size: B + 'reqdata.size' + B } }]) {
+      const res = await h.op({ op: 'create', data: { Id: 'w1' }, point: { transform: { req } } })
+      strictEqual(res.ok, false, 'id stays missing')
+    }
+  })
+
   // `OPTSTR` documents the optional-string encoding the generator emits;
   // referenced here so the shape is stated once and stays visible.
   test('the optional-string encoding admits absent, empty and set', () => {

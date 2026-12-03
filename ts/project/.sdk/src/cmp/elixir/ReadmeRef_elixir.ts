@@ -100,6 +100,8 @@ sdk = ${Name}.test()
       Content(`#### \`${Name}.${elixirAccessor(ent, entityCollection(model))}(client, entopts \\\\ nil)\`
 
 Create a \`${Name}.Entity.${ent.Name}\` handle.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

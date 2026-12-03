@@ -13,7 +13,7 @@ import * as struct from '@voxgig/struct'
 import { SdkGen, configDefinition, bodyNote, opRawBody } from '../dist/sdkgen'
 
 import { STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot } from './generateharness'
-import { loadBase, loadFeature, sandboxLoad } from './featureharness'
+import { loadBase, loadFeature, sandboxLoad, transformRequest } from './featureharness'
 import { MEDIA_MODEL } from './mediaprobes'
 
 
@@ -599,6 +599,7 @@ describe('media: $body is not a record field', () => {
       '../../types': {},
       '../../ProjectNameSDK': {},
       '../../Schema': { ENTITYSPEC: { cat: { op: { create: { name: '`$STRING`' } } } } },
+      '../../utility/TransformRequestUtility': transformRequest,
     })
     const validate = new ValidateFeature()
     validate.init({ client: {} }, { active: true, strict: true })

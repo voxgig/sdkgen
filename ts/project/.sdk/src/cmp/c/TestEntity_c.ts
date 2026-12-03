@@ -11,6 +11,7 @@ import {
   entitySlots,
   opReachable,
   invalidRequest,
+  routeParams,
 } from '@voxgig/sdkgen'
 
 
@@ -82,6 +83,7 @@ int main(void) {
     }
 
     Content(failureTests(ident, evar, entity, hasList))
+    Content(routeTest(Name, ident, evar, entity))
 
     Content(`
   TEST_SUMMARY("${evar}_entity");
@@ -159,6 +161,30 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
   }
 
   return out
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(Name: string, ident: string, evar: string, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  return `
+  {
+    ${Name}SDK* rsdk = test_sdk(NULL, NULL);
+    Entity* onent = ${ident}_${evar}(rsdk, ${given});
+    PNError* oerr = NULL;
+    CHECK(onent == onent->vt->create(onent, voxgig_new_map(), NULL, &oerr) && NULL == oerr,
+      "create takes its route parameters from the entity");
+    Entity* indata = ${ident}_${evar}(rsdk, NULL);
+    PNError* derr = NULL;
+    CHECK(indata == indata->vt->create(indata, ${given}, NULL, &derr) && NULL == derr,
+      "create takes its route parameters from the data");
+  }
+`
 }
 
 

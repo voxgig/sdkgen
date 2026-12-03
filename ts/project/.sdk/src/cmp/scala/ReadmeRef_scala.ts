@@ -121,7 +121,8 @@ val client = ${SDK}.testSDK(null, null)
       Content(`#### \`${scalaVarName(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
-\`null\` for no initial options.
+\`null\` for none. Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

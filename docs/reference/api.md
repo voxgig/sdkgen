@@ -452,6 +452,10 @@ The typed-model subsystem (full picture:
   call must name one with `$action`. **`opNeedsHandle(op) → boolean`** —
   whether every route a plain call of the op can select answers bytes, which
   are read through the entity's binary handle.
+  **`routeParams(op) → { name, type, value }[]`** — the path parameters of the
+  op's first route without an action, when its path is all a call needs to
+  reach it, and none otherwise, each with a test value a URL shows; a
+  generated test names them on the entity and in the data.
 
 ---
 

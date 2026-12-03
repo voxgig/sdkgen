@@ -125,7 +125,7 @@ Create a new \`${ent.Name}\` entity instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`data\` | \`object\` | Initial entity data. |
+| \`data\` | \`object\` | Entity option \`active\`; any other member starts the entity's match, such as a parent path parameter. |
 
 **Returns:** \`${entityClassName(ent, entityCollection(model))}\` instance.
 
