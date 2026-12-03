@@ -15,6 +15,7 @@ type FeatureDoc = {
   titleCell: string
   transport: string
   wraps: boolean
+  signs: boolean
   on: boolean
   // Active hooks, which a wrapping feature such as cost may also declare.
   hooks: string[]
@@ -55,6 +56,7 @@ function featureDocs(model: any, target?: any): FeatureDoc[] {
         titleCell: fact(f, 'title').cell,
         transport: f.transport || 'none',
         wraps: isWrapping(f),
+        signs: 'sign' === f.transport,
         on: true === fact(f, 'on'),
         hooks: Object.keys(f.hook || {}).filter((h: string) => true === f.hook[h]?.active).sort(),
         options,

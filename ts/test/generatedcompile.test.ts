@@ -14,6 +14,7 @@ import { memfs } from 'memfs'
 
 import { SdkGen } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
+import { shippedProvides } from '../dist/helpers/applicability'
 
 
 const PKG = Path.resolve(__dirname, '..')
@@ -34,6 +35,9 @@ import {
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import {
+  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
+} from './hmacvectors'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
@@ -3479,7 +3483,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
 ]
 
 
@@ -3523,6 +3527,20 @@ function inertLine(name: string): RegExp {
 // Sections of the fixture whose feature the lane does NOT generate, to pin
 // the inert line. Every other section must run.
 const CORPUS_INERT = ['audit']
+
+// The signer applies only to a target providing `sign`: there the API signs
+// with the vendor's scheme, and elsewhere the hmac section is inert.
+function signs(target: string): boolean {
+  return shippedProvides(target).includes('sign')
+}
+
+function corpusModel(target: string): string {
+  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' : '')
+}
+
+function corpusInert(target: string): string[] {
+  return signs(target) ? CORPUS_INERT : [...CORPUS_INERT, 'hmac']
+}
 
 // A case that composes a feature the SDK lacks is skipped, by name, while the
 // rest of its section runs.
@@ -5412,14 +5430,15 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
   // one of these frameworks. Each runner prints how many cases it ran,
   // in the same wording, precisely so this can read it - once per
   // section, so a section that silently skips still fails.
-  for (const name of CORPUS_INERT) {
+  const inert = corpusInert(lane.target)
+  for (const name of inert) {
     ok(inertLine(name).test(ran.out),
       'the ' + lane.target + ' corpus runner did not say that ' +
       'feature.' + name + ' is inert:\n' + tail(ran.out))
   }
 
   for (const name of Object.keys(CORPUS_FIXTURE.feature)) {
-    if (CORPUS_INERT.includes(name)) continue
+    if (inert.includes(name)) continue
     const counted = ran.out.match(ranLine(name))
     ok(null != counted,
       'the ' + lane.target + ' corpus runner did not report running ' +
@@ -5433,7 +5452,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
 
   // Every case runs but the one composing a feature no lane generates.
   for (const [name, section] of Object.entries(CORPUS_FIXTURE.feature)) {
-    if (CORPUS_INERT.includes(name)) continue
+    if (inert.includes(name)) continue
     const cases = section.basic.set
     const counted = ran.out.match(ranLine(name))!
     t.diagnostic(lane.target + ': ' + counted[0])
@@ -5471,7 +5490,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, CORPUS_MODEL, CORPUS_FEATURES)
+          lane.target, sdkroot, corpusModel(lane.target), CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -5485,7 +5504,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       const lane = CORPUS_LANES.find((l) => 'ts' === l.target)!
       const away = Path.join(tmp, 'away')
       const sdkroot = Path.join(away, 'ts')
-      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, CORPUS_MODEL)
+      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, corpusModel('ts'))
 
       writeCorpus(Path.join(away, 'project'))
       return runCorpus(t, lane, sdkroot, files)
@@ -5509,6 +5528,56 @@ describe('the feature corpus runs from a generated SDK', () => {
   })
 
 
+})
+
+
+// The shipped hmac suite, in an SDK whose API signs as the vendor's example
+// does and which carries every feature the suite composes. Node's runner
+// passes a skipped test, so every test must run.
+const HMAC_SUITE_FEATURES = [
+  'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
+]
+
+const HMAC_SUITE_TESTS = 11
+
+const HMAC_SUITE_LANES = [
+  { target: 'ts', suite: Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js') },
+  { target: 'js', suite: Path.join('test', 'feature', 'hmac', 'Hmac.test.js') },
+]
+
+describe('the shipped hmac suite runs against a generated SDK', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmac-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_SUITE_LANES) {
+    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      await generateTo(lane.target, sdkroot,
+        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
+      linkDeps(sdkroot)
+      if ('ts' === lane.target) {
+        if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')
+        for (const tree of ['src', 'test']) {
+          const built = tsc(sdkroot, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + tail(built.out))
+        }
+      }
+      const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.suite],
+        sdkroot, nestedTestEnv())
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
+      ok(new RegExp('^# pass ' + HMAC_SUITE_TESTS + '$', 'm').test(ran.out) &&
+        /^# skipped 0$/m.test(ran.out),
+      lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
+        tail(ran.out))
+    })
+  }
 })
 
 
@@ -5538,6 +5607,18 @@ describe('py: the default transport through a CONNECT proxy', () => {
       'py: the CONNECT proxy test did not run:\n' + tail(res.out))
   })
 })
+
+
+// A client with the vendor example's credentials; and one at its host, signing
+// at its time with its nonce.
+const HMAC_KEYED = {
+  apikey: PAYCONEX_GET.apikey, secret: PAYCONEX_GET.secret, auth: { scheme: '#HMAC' },
+}
+
+const HMAC_VENDOR = {
+  ...HMAC_KEYED, base: PAYCONEX_GET.base, prefix: '', suffix: '',
+  system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
+}
 
 
 // A corpus in the shape create-sdkgen compiles: one section per shipped
@@ -6180,6 +6261,78 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             feature: [{ name: 'rbac', active: true, rules: { '#OP1': 'never' }, permissions: [] }],
             op: [{ op: '#OP1', args: { $action: 'zz' }, err: 'rbac_denied' }],
             out: { denied: 1 },
+          },
+        ],
+      },
+    },
+    // `#HMAC` is the scheme that signs, and a case carrying `format` runs only
+    // where that scheme signs with exactly it.
+    hmac: {
+      basic: {
+        set: [
+          {
+            name: 'nothing is signed where the client chose no scheme',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: null },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a test client without its credentials is sent unsigned',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: { scheme: '#HMAC' } },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a GET is signed as the vendor example is',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'GET', path: PAYCONEX_GET.path } }],
+            sent: [{ path: PAYCONEX_GET.path, headers: { authorization: PAYCONEX_GET.header } }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a POST is signed over the hash of the body as sent',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'POST', path: PAYCONEX_GET.path, body: PAYCONEX_POST.body } }],
+            sent: [{
+              path: PAYCONEX_GET.path, body: PAYCONEX_POST.body,
+              headers: { authorization: PAYCONEX_POST.header },
+            }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'each attempt is signed inside the retry that wraps it',
+            feature: [{ name: 'hmac', active: true }, { name: 'retry', active: true, minDelay: 1, maxDelay: 1 }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'activated after retry, the signer still signs each attempt',
+            feature: [{ name: 'retry', active: true, minDelay: 1, maxDelay: 1 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'a response the cache serves is never signed',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a live client of a signing scheme is refused without the feature',
+            feature: [{ name: 'hmac', active: false }],
+            options: { ...HMAC_KEYED, test: { active: false } },
+            refused: 'signs every request',
           },
         ],
       },
@@ -7344,7 +7497,10 @@ main: kit: flow: BasicScanFlow: {
 
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
-const CLEAN_MODELS: { name: string, server: string, extra: string, features?: string[] }[] = [
+const CLEAN_MODELS: {
+  name: string, server: string, extra: string, features?: string[],
+  only?: (target: string) => boolean,
+}[] = [
   {
     name: 'header',
     server: 'no server variable',
@@ -7377,6 +7533,14 @@ main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }
 `,
     features: ['test'],
+  },
+  // A primary scheme that signs places no credential in the request.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme',
+    extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
   },
 ]
 
@@ -7756,7 +7920,7 @@ describe('the canary sweep runs from a generated SDK', () => {
   })
 
   for (const lane of CLEAN_LANES) {
-    for (const auth of CLEAN_MODELS) {
+    for (const auth of CLEAN_MODELS.filter((m) => null == m.only || m.only(lane.target))) {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {

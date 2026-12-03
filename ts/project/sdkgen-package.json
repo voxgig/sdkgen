@@ -36,6 +36,7 @@
       "clienttrack",
       "cost",
       "debug",
+      "hmac",
       "idempotency",
       "log",
       "metrics",

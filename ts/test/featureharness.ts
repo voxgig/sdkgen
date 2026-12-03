@@ -214,6 +214,7 @@ function makeClient(spec: {
     fetcher: server,
     clean: cleanmod.clean,
     cleanAdd: cleanmod.cleanAdd,
+    cleanSecret: cleanmod.cleanSecret,
     param: (ctx: any, name: string) => {
       const p = (ctx.spec && ctx.spec.params) || {}
       const q = (ctx.spec && ctx.spec.query) || {}

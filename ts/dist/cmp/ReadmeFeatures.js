@@ -81,6 +81,12 @@ activated earlier.
 
 `);
         }
+        if (f.signs) {
+            (0, jostraca_1.Content)(`\`${f.name}\` signs each attempt next to the base transport, inside every
+wrapping feature, wherever you activate it.
+
+`);
+        }
     }
 });
 exports.ReadmeFeatures = ReadmeFeatures;

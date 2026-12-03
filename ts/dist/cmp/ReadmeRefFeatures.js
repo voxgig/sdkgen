@@ -84,6 +84,12 @@ its default unless you name it.
   activated before them.
 `);
         }
+        if (f.signs) {
+            (0, jostraca_1.Content)(`- Signs each attempt next to the base transport, inside every wrapping feature,
+  wherever it sits in the activation order: a retry is signed afresh, and a
+  response served without reaching the transport is never signed.
+`);
+        }
         if ('none' === f.transport) {
             (0, jostraca_1.Content)(`- Attaches to pipeline hooks, not the transport, so activation order does
   not change what it observes.

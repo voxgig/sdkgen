@@ -83,6 +83,7 @@ describe('construction facts: each server is named once', () => {
       'production_server', 'sandbox_test_environment', '2', 'production_server_3', 'production_server_2'])
     deepStrictEqual(fact(model.main[KIT], 'servers')[2], {
       name: '2', url: 'https://{zone}.edge.example.test', description: '', variables: { zone: 'z1' },
+      scheme: '',
     })
   })
 
