@@ -121,6 +121,10 @@ dependencies = {
         featureModules +=
           `    ["feature.station.voxgig_station"] = "feature/station/voxgig_station.lua",\n`
       }
+      if ('hmac' === f.name) {
+        featureModules +=
+          `    ["feature.hmac.crypto"] = "feature/hmac/crypto.lua",\n`
+      }
       if ('secrets' === f.name) {
         const mods = [...SECRETS_CORE_MODULES]
         each(f.plugin, (plugin: any) => {
