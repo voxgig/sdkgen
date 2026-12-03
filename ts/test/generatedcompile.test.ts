@@ -5665,6 +5665,25 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
         ? null : Number(m[1] ?? m[2])
     },
   },
+  {
+    target: 'zig',
+    runner: 'test/feature/hmac/hmac_test.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-hmac', '--summary', 'all'] }
+        : null
+    },
+    // Either spelling of zig's tally, with nothing skipped, failed or crashed.
+    passed: (out) => {
+      const m = out.match(/(\d+)\/(\d+) tests passed((?: \([^)]*\))?(?:; \d+ skipped)?)/)
+      return null == m || m[1] !== m[2] || /skipped|failed|crashed|timed out/.test(m[3]) ||
+        /^ {2}SKIP hmac: /m.test(out) ? null : Number(m[1])
+    },
+  },
 ]
 
 describe('the shipped hmac suite runs in each port', () => {
