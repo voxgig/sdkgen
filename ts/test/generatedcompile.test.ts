@@ -5629,6 +5629,17 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     passed: (out) => /^\s*SKIP \w+: /m.test(out) ? null
       : counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
   },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'HmacTestMain'] }
+    },
+    passed: (out) => counted(out, /^hmac: passed (\d+) of \1, skipped 0, failed 0$/m),
+  },
 ]
 
 describe('the shipped hmac suite runs in each port', () => {
