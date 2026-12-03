@@ -859,6 +859,21 @@ class FeatureCorpusTest extends TestCase
                 }
             }
 
+            // A section whose every case composes a feature this SDK does not
+            // generate is inert, as one naming such a feature is.
+            $absent = [];
+            foreach (0 === $ran ? $cases : [] as $c) {
+                $absent[] = self::missingFeature($c, $have);
+            }
+            if ([] !== $absent && !in_array(null, $absent, true)) {
+                $absent = array_unique($absent);
+                sort($absent);
+                fwrite(STDERR, sprintf(
+                    "feature.%s: inert (every case needs a feature this SDK does not generate: %s)\n",
+                    $name, implode(', ', $absent)));
+                continue;
+            }
+
             // Say how many ran. A partial run is legitimate (an SDK with one
             // operation skips the cases needing two) but it should be visible
             // rather than inferred from a green tick.

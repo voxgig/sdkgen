@@ -12,10 +12,11 @@ import {
   opReachable,
   invalidRequest,
   routeParams,
+  routeDirectPath,
 } from '@voxgig/sdkgen'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent, cString, cVarName } from './utility_c'
 
 
 // Generated entity instance test: constructs the SDK in test mode, obtains
@@ -84,6 +85,7 @@ int main(void) {
 
     Content(failureTests(ident, evar, entity, hasList))
     Content(routeTest(Name, ident, evar, entity))
+    Content(directRouteTest(Name, model, entity))
 
     Content(`
   TEST_SUMMARY("${evar}_entity");
@@ -189,6 +191,30 @@ function routeTest(Name: string, ident: string, evar: string, entity: ModelEntit
     PNError* perr = NULL;
     CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), NULL, &perr) && NULL == perr,
       "create takes its route parameters from the params option");
+  }
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(Name: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  const shown = params.map((p) => ' && NULL != strstr(url, ' + cString(String(p.value)) + ')').join('')
+  return `
+  {
+    ${Name}SDK* xsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    PNError* xerr = NULL;
+    voxgig_value* fetchdef = sdk_prepare(xsdk, cmap(2, "path", v_str(${cString(path)}),
+      "method", v_str("GET")), &xerr);
+    const char* url = NULL == xerr ? get_str(fetchdef, "url") : NULL;
+    CHECK(NULL != url${shown}, "direct takes its route parameters from the params option");
   }
 `
 }

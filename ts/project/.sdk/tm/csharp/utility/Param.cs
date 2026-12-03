@@ -104,6 +104,78 @@ public static partial class SdkUtility
         return val;
     }
 
+    // A model-names table beside the config it came from.
+    private sealed record ModelNameMemo(
+        Dictionary<string, object?> Config, Dictionary<string, List<string>> Names);
+
+    private static volatile ModelNameMemo? modelNamesLast;
+
+    // The model's names for each name the API gives a path parameter, sorted,
+    // from every point the config declares. Derived once per config.
+    private static Dictionary<string, List<string>> ModelNames(Dictionary<string, object?>? config)
+    {
+        var last = modelNamesLast;
+        if (config != null && last != null && ReferenceEquals(last.Config, config))
+        {
+            return last.Names;
+        }
+
+        var found = new Dictionary<string, SortedSet<string>>();
+        var entities = StructUtils.GetProp(config, "entity") as Dictionary<string, object?>;
+        foreach (var entity in entities?.Values ?? Enumerable.Empty<object?>())
+        {
+            var ops = StructUtils.GetProp(entity, "op") as Dictionary<string, object?>;
+            foreach (var op in ops?.Values ?? Enumerable.Empty<object?>())
+            {
+                var points = StructUtils.GetProp(op, "points") as List<object?>;
+                foreach (var point in points ?? Enumerable.Empty<object?>())
+                {
+                    var pl = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
+                    foreach (var pd in pl ?? Enumerable.Empty<object?>())
+                    {
+                        if (StructUtils.GetProp(pd, "name") is string name && name != "" &&
+                            StructUtils.GetProp(pd, "orig") is string orig && orig != "")
+                        {
+                            if (!found.TryGetValue(orig, out var named))
+                            {
+                                named = new SortedSet<string>(StringComparer.Ordinal);
+                                found[orig] = named;
+                            }
+                            named.Add(name);
+                        }
+                    }
+                }
+            }
+        }
+
+        var names = found.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+        if (config != null)
+        {
+            modelNamesLast = new ModelNameMemo(config, names);
+        }
+        return names;
+    }
+
+    // The client's params option for a placeholder of a direct call's path,
+    // which has no point to name its parameter: under the first model name the
+    // API's name stands for, in sorted order, that the option holds, else the
+    // API's.
+    private static object? DirectDefault(Context ctx, string name)
+    {
+        if (ModelNames(ctx.Config).TryGetValue(name, out var models))
+        {
+            foreach (var model in models)
+            {
+                var val = ParamDefault(ctx, model);
+                if (val != null)
+                {
+                    return val;
+                }
+            }
+        }
+        return ParamDefault(ctx, name);
+    }
+
     // A direct call's path parameters: the call's own, and the client's params
     // option for each other placeholder its path names.
     internal static Dictionary<string, object?> DirectParams(
@@ -118,7 +190,7 @@ public static partial class SdkUtility
             var name = found.Value[1..^1];
             if (!result.TryGetValue(name, out var have) || have == null)
             {
-                var val = ParamDefault(ctx, name);
+                var val = DirectDefault(ctx, name);
                 if (val != null)
                 {
                     result[name] = val;

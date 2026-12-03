@@ -3,6 +3,7 @@
 #include "sdk.h"
 
 #include <stdio.h>   // snprintf
+#include <stdlib.h>  // qsort
 #include <string.h>
 
 static const char* param_alias(voxgig_value* point, const char* key);
@@ -86,6 +87,75 @@ voxgig_value* param_default(Context* ctx, const char* name, const char* orig) {
   return val;
 }
 
+// A model-names table beside the config it came from, which it holds.
+static voxgig_value* model_names_config = NULL;
+static voxgig_value* model_names_table = NULL;
+
+static int model_name_cmp(const void* a, const void* b) {
+  return strcmp(voxgig_as_string(*(voxgig_value* const*)a), voxgig_as_string(*(voxgig_value* const*)b));
+}
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+static voxgig_value* model_names(voxgig_value* config) {
+  if (NULL != config && config == model_names_config) return model_names_table;
+
+  voxgig_value* table = voxgig_new_map();
+  voxgig_value* entities = getp(config, "entity");
+  voxgig_map* em = voxgig_is_map(entities) ? voxgig_as_map(entities) : NULL;
+  for (size_t e = 0; NULL != em && e < em->len; e++) {
+    voxgig_value* ops = getp(em->entries[e].value, "op");
+    voxgig_map* om = voxgig_is_map(ops) ? voxgig_as_map(ops) : NULL;
+    for (size_t o = 0; NULL != om && o < om->len; o++) {
+      voxgig_value* points = getp(om->entries[o].value, "points");
+      voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+      for (size_t p = 0; NULL != pl && p < pl->len; p++) {
+        voxgig_value* args = getpath2(pl->items[p], "args", "params");
+        voxgig_list* al = voxgig_is_list(args) ? voxgig_as_list(args) : NULL;
+        for (size_t a = 0; NULL != al && a < al->len; a++) {
+          const char* name = get_str(al->items[a], "name");
+          const char* orig = get_str(al->items[a], "orig");
+          if (NULL == name || '\0' == name[0] || NULL == orig || '\0' == orig[0]) continue;
+          voxgig_value* named = getp(table, orig);
+          if (!voxgig_is_list(named)) {
+            named = voxgig_new_list();
+            setp(table, orig, named);
+          }
+          voxgig_list* nl = voxgig_as_list(named);
+          bool have = false;
+          for (size_t i = 0; i < nl->len && !have; i++) have = v_str_eq(nl->items[i], name);
+          if (!have) voxgig_list_push(nl, v_str(name));
+        }
+      }
+    }
+  }
+
+  voxgig_map* tm = voxgig_as_map(table);
+  for (size_t i = 0; i < tm->len; i++) {
+    voxgig_list* nl = voxgig_as_list(tm->entries[i].value);
+    qsort(nl->items, nl->len, sizeof(voxgig_value*), model_name_cmp);
+  }
+
+  if (NULL != model_names_config) voxgig_release(model_names_config);
+  if (NULL != model_names_table) voxgig_release(model_names_table);
+  model_names_config = NULL == config ? NULL : voxgig_retain(config);
+  model_names_table = table;
+  return table;
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+static voxgig_value* direct_default(Context* ctx, const char* name) {
+  voxgig_value* named = getp(model_names(ctx->config), name);
+  voxgig_list* nl = voxgig_is_list(named) ? voxgig_as_list(named) : NULL;
+  for (size_t i = 0; NULL != nl && i < nl->len; i++) {
+    voxgig_value* val = param_default(ctx, voxgig_as_string(nl->items[i]), NULL);
+    if (!v_is_noval(val) && !v_is_null(val)) return val;
+  }
+  return param_default(ctx, name, NULL);
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params) {
@@ -105,7 +175,7 @@ voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params
       snprintf(name, sizeof(name), "%.*s", (int)n, at + 1);
       voxgig_value* have = getp(out, name);
       if (v_is_noval(have) || v_is_null(have)) {
-        voxgig_value* val = param_default(ctx, name, NULL);
+        voxgig_value* val = direct_default(ctx, name);
         if (!v_is_noval(val) && !v_is_null(val)) setp(out, name, val);
       }
       at += n + 2;

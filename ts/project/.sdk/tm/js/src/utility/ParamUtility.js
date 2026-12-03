@@ -86,6 +86,58 @@ function paramDefault(ctx, name, orig) {
 }
 
 
+const MODEL_NAMES = new WeakMap()
+
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+function modelNames(ctx) {
+  const config = ctx.config
+  const known = null == config ? undefined : MODEL_NAMES.get(config)
+  if (null != known) {
+    return known
+  }
+
+  const found = new Map()
+  for (const entity of Object.values((config && config.entity) || {})) {
+    for (const op of Object.values((entity && entity.op) || {})) {
+      for (const point of Array.isArray(op && op.points) ? op.points : []) {
+        const params = point && point.args && point.args.params
+        for (const pd of Array.isArray(params) ? params : []) {
+          if (null != pd && 'string' === typeof pd.name && '' !== pd.name &&
+            'string' === typeof pd.orig && '' !== pd.orig) {
+            found.set(pd.orig, (found.get(pd.orig) || new Set()).add(pd.name))
+          }
+        }
+      }
+    }
+  }
+
+  const names = new Map()
+  for (const [orig, named] of found) {
+    names.set(orig, [...named].sort())
+  }
+  if (null != config) {
+    MODEL_NAMES.set(config, names)
+  }
+  return names
+}
+
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+function directDefault(ctx, name) {
+  for (const model of modelNames(ctx).get(name) || []) {
+    const val = paramDefault(ctx, model)
+    if (null != val) {
+      return val
+    }
+  }
+  return paramDefault(ctx, name)
+}
+
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 function directParams(ctx, path, params) {
@@ -94,7 +146,7 @@ function directParams(ctx, path, params) {
 
   for (const [, name] of String(path || '').matchAll(/\{([^{}\/]+)\}/g)) {
     if (null == struct.getprop(out, name)) {
-      const val = paramDefault(ctx, name)
+      const val = directDefault(ctx, name)
       if (null != val) {
         struct.setprop(out, name, val)
       }

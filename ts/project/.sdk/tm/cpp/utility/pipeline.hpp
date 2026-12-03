@@ -908,6 +908,60 @@ inline Value paramValue(CtxPtr ctx, const Value& point, const std::string& key) 
   return val;
 }
 
+using ModelNameTable = std::map<std::string, std::vector<std::string>>;
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config, which the
+// memo holds.
+inline std::shared_ptr<const ModelNameTable> modelNames(const Value& config) {
+  static std::mutex lock;
+  static Value memoConfig = Value::undef();
+  static std::shared_ptr<const ModelNameTable> memo;
+  std::lock_guard<std::mutex> guard(lock);
+  if (config.is_map() && memoConfig.is_map() && memoConfig.as_map() == config.as_map()) return memo;
+
+  auto found = std::make_shared<ModelNameTable>();
+  Value entities = getp(config, "entity");
+  if (entities.is_map()) for (const auto& ent : *entities.as_map()) {
+    Value ops = getp(ent.second, "op");
+    if (ops.is_map()) for (const auto& op : *ops.as_map()) {
+      Value points = getp(op.second, "points");
+      if (points.is_list()) for (const auto& point : *points.as_list()) {
+        Value pl = getp(getp(point, "args"), "params");
+        if (pl.is_list()) for (const auto& pd : *pl.as_list()) {
+          Value name = getp(pd, "name");
+          Value orig = getp(pd, "orig");
+          if (name.is_string() && !name.as_string().empty() &&
+              orig.is_string() && !orig.as_string().empty()) {
+            (*found)[orig.as_string()].push_back(name.as_string());
+          }
+        }
+      }
+    }
+  }
+  for (auto& entry : *found) {
+    std::sort(entry.second.begin(), entry.second.end());
+    entry.second.erase(std::unique(entry.second.begin(), entry.second.end()), entry.second.end());
+  }
+
+  memoConfig = config;
+  memo = found;
+  return memo;
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+inline Value directDefault(CtxPtr ctx, const std::string& name) {
+  auto names = modelNames(ctx->config);
+  auto found = names->find(name);
+  if (names->end() != found) for (const auto& model : found->second) {
+    Value val = paramDefault(ctx, model);
+    if (!is_nullish(val)) return val;
+  }
+  return paramDefault(ctx, name);
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 inline Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
@@ -921,7 +975,7 @@ inline Value directParams(CtxPtr ctx, const std::string& path, const Value& para
     if (std::string::npos == end || '}' != path[end] || at + 1 == end) continue;
     std::string name = path.substr(at + 1, end - at - 1);
     if (is_nullish(getp(out, name))) {
-      Value val = paramDefault(ctx, name);
+      Value val = directDefault(ctx, name);
       if (!is_nullish(val)) map_put(out, name, val);
     }
     at = end;

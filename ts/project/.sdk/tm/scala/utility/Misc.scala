@@ -600,6 +600,56 @@ object Param {
     v
   }
 
+  // A model-names table beside the config it came from.
+  private final class ModelNames(val config: JMap[String, Object], val names: Map[String, List[String]])
+
+  @volatile private var modelNamesLast: ModelNames = null
+
+  private def values(v: Object): Seq[AnyRef] = v match {
+    case m: JMap[_, _] => m.values.toArray.toSeq
+    case _ => Seq.empty
+  }
+
+  private def items(v: Object): Seq[AnyRef] = v match {
+    case l: JList[_] => l.toArray.toSeq
+    case _ => Seq.empty
+  }
+
+  // The model's names for each name the API gives a path parameter, sorted,
+  // from every point the config declares. Derived once per config.
+  private def modelNames(config: JMap[String, Object]): Map[String, List[String]] = {
+    val last = modelNamesLast
+    if (config != null && last != null && (last.config eq config)) return last.names
+
+    val found = scala.collection.mutable.Map[String, scala.collection.mutable.TreeSet[String]]()
+    for {
+      entity <- values(Struct.getprop(config, "entity", null))
+      op <- values(Struct.getprop(entity, "op", null))
+      point <- items(Struct.getprop(op, "points", null))
+      pd <- items(Struct.getpath(point, java.util.List.of("args", "params")))
+    } {
+      (Struct.getprop(pd, "name", null), Struct.getprop(pd, "orig", null)) match {
+        case (name: String, orig: String) if name.nonEmpty && orig.nonEmpty =>
+          found.getOrElseUpdate(orig, scala.collection.mutable.TreeSet[String]()) += name
+        case _ =>
+      }
+    }
+
+    val names = found.map { case (orig, named) => orig -> named.toList }.toMap
+    if (config != null) modelNamesLast = new ModelNames(config, names)
+    names
+  }
+
+  // The client's params option for a placeholder of a direct call's path,
+  // which has no point to name its parameter: under the first model name the
+  // API's name stands for, in sorted order, that the option holds, else the
+  // API's.
+  private def directDefault(ctx: Context, name: String): Object =
+    modelNames(ctx.config).getOrElse(name, Nil).iterator
+      .map(model => paramDefault(ctx, model))
+      .find(_ != null)
+      .getOrElse(paramDefault(ctx, name))
+
   private val Placeholder = "\\{([^{}/]+)\\}".r
 
   // A direct call's path parameters: the call's own, and the client's params
@@ -611,7 +661,7 @@ object Param {
     for (found <- Placeholder.findAllMatchIn(if (path == null) "" else path)) {
       val name = found.group(1)
       if (out.get(name) == null) {
-        val v = paramDefault(ctx, name)
+        val v = directDefault(ctx, name)
         if (v != null) out.put(name, v)
       }
     }

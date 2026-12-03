@@ -1127,6 +1127,41 @@
         (when pd (reset! v (param-default ctx key (vs/getprop pd "orig"))))))
     @v))
 
+;; A model-names table beside the config it came from.
+(defonce ^:private model-names-memo (atom nil))
+
+;; The model's names for each name the API gives a path parameter, sorted,
+;; from every point the config declares. Derived once per config.
+(defn- model-names [config]
+  (let [[known names] @model-names-memo]
+    (if (and (some? config) (identical? known config))
+      names
+      (let [vals-of (fn [v] (if (vs/ismap v) (vec (.values ^java.util.Map v)) []))
+            items-of (fn [v] (if (vs/islist v) (vec v) []))
+            found (reduce
+                   (fn [acc pd]
+                     (let [n (vs/getprop pd "name") o (vs/getprop pd "orig")]
+                       (if (and (string? n) (seq n) (string? o) (seq o))
+                         (update acc o (fnil conj (sorted-set)) n)
+                         acc)))
+                   {}
+                   (for [entity (vals-of (vs/getprop config "entity"))
+                         op (vals-of (vs/getprop entity "op"))
+                         point (items-of (vs/getprop op "points"))
+                         pd (items-of (vs/getprop (vs/getprop point "args") "params"))]
+                     pd))
+            table (into {} (map (fn [[o named]] [o (vec named)])) found)]
+        (when (some? config) (reset! model-names-memo [config table]))
+        table))))
+
+;; The client's params option for a placeholder of a direct call's path, which
+;; has no point to name its parameter: under the first model name the API's
+;; name stands for, in sorted order, that the option holds, else the API's.
+(defn- direct-default [ctx name]
+  (let [found (some (fn [model] (let [v (param-default ctx model)] (when (some? v) [v])))
+                    (get (model-names (oget ctx :config)) name))]
+    (if found (first found) (param-default ctx name))))
+
 ;; A direct call's path parameters: the call's own, and the client's params
 ;; option for each other placeholder its path names.
 (defn direct-params [ctx path params]
@@ -1134,7 +1169,7 @@
     (when (vs/ismap params) (.putAll ^java.util.Map out ^java.util.Map params))
     (doseq [[_ name] (re-seq #"\{([^{}/]+)\}" (if (string? path) path ""))]
       (when (nil? (vs/getprop out name))
-        (let [v (param-default ctx name)]
+        (let [v (direct-default ctx name)]
           (when (some? v) (.put ^java.util.Map out name v)))))
     out))
 

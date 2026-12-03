@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -26,7 +26,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { kotlinVarName } from './utility_kotlin'
+import { kotlinVarName, kotlinString } from './utility_kotlin'
 
 
 // Convert snake_case to camelCase for Kotlin variable names.
@@ -311,6 +311,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
 
     Content(failureTests(SDK, entity, accessor))
     Content(routeTest(SDK, entity, accessor))
+    Content(directRouteTest(SDK, model, entity))
 
     // Setup function (companion object).
     Content(`  companion object {
@@ -910,6 +911,30 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     assertTrue(inData === inData.create(${given}, null))
     val byOption = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to ${given})).${accessor}(null)
     assertTrue(byOption === byOption.create(linkedMapOf<String, Any?>(), null))
+  }
+
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = 'linkedMapOf<String, Any?>(' + routeParams((entity.op as any)?.create)
+    .map((p) => kotlinString(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
+  return `  @Test
+  fun directRoute() {
+    val given = ${given}
+    val fetchdef = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to given))
+      .prepare(linkedMapOf<String, Any?>("path" to ${kotlinString(path)}, "method" to "GET"))
+    val url = fetchdef["url"].toString()
+    for (v in given.values) {
+      assertTrue(url.contains(v.toString()), url)
+    }
   }
 
 `

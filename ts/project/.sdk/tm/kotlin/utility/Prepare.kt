@@ -120,6 +120,55 @@ fun paramDefault(ctx: Context, name: String, orig: String? = null): Any? {
   return v
 }
 
+// A model-names table beside the config it came from.
+private class ModelNames(val config: Map<String, Any?>, val names: Map<String, List<String>>)
+
+@Volatile
+private var modelNamesLast: ModelNames? = null
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+private fun modelNames(config: Map<String, Any?>?): Map<String, List<String>> {
+  val last = modelNamesLast
+  if (config != null && last != null && last.config === config) {
+    return last.names
+  }
+
+  val found = mutableMapOf<String, java.util.TreeSet<String>>()
+  for (entity in (Struct.getprop(config, "entity", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
+    for (op in (Struct.getprop(entity, "op", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
+      for (point in Struct.getprop(op, "points", null) as? List<*> ?: emptyList<Any?>()) {
+        for (pd in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: emptyList<Any?>()) {
+          val name = Struct.getprop(pd, "name", null) as? String
+          val orig = Struct.getprop(pd, "orig", null) as? String
+          if (!name.isNullOrEmpty() && !orig.isNullOrEmpty()) {
+            found.getOrPut(orig) { java.util.TreeSet() }.add(name)
+          }
+        }
+      }
+    }
+  }
+
+  val names = found.mapValues { it.value.toList() }
+  if (config != null) {
+    modelNamesLast = ModelNames(config, names)
+  }
+  return names
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+private fun directDefault(ctx: Context, name: String): Any? {
+  for (model in modelNames(ctx.config)[name] ?: emptyList()) {
+    val v = paramDefault(ctx, model)
+    if (v != null) {
+      return v
+    }
+  }
+  return paramDefault(ctx, name)
+}
+
 private val PLACEHOLDER = Regex("\\{([^{}/]+)\\}")
 
 // A direct call's path parameters: the call's own, and the client's params
@@ -133,7 +182,7 @@ fun directParams(ctx: Context, path: String, params: Map<String, Any?>?): Mutabl
   for (found in PLACEHOLDER.findAll(path)) {
     val name = found.groupValues[1]
     if (out[name] == null) {
-      val v = paramDefault(ctx, name)
+      val v = directDefault(ctx, name)
       if (v != null) {
         out[name] = v
       }

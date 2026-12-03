@@ -619,6 +619,15 @@ class FeatureCorpusTest < Minitest::Test
         end
       end
 
+      # A section whose every case composes a feature this SDK does not
+      # generate is inert, as one naming such a feature is.
+      absent = ran.zero? ? cases.map { |c| missing_feature(c, have) } : []
+      if !absent.empty? && absent.none?(&:nil?)
+        puts "feature.#{name}: inert (every case needs a feature this SDK does not generate: " \
+             "#{absent.uniq.sort.join(', ')})"
+        next
+      end
+
       # Say how many ran. A partial run is legitimate (an SDK with one
       # operation skips the cases needing two) but it should be visible
       # rather than inferred from a green tick.
