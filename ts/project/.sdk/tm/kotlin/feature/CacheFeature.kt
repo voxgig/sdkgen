@@ -37,6 +37,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
     var statusText: String = ""
     var data: Any? = null
     var headers: MutableMap<String, Any?> = linkedMapOf()
+    var text: String? = null
   }
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -196,6 +197,7 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
       if (jf is Supplier<*>) {
         snap.data = (jf as Supplier<Any?>).get()
       }
+      snap.text = rm["body"] as? String
       val headers = rm["headers"]
       if (headers is MutableMap<*, *>) {
         for (h in (headers as MutableMap<String, Any?>).entries) {
@@ -208,14 +210,15 @@ class CacheFeature : BaseFeature("cache", "0.0.1", true) {
   }
 
   // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer.
+  // re-readable for every consumer. Its body is the text the transport read,
+  // or bytes when it read none, so a replay offers no text the original did not.
   private fun replay(snap: CacheSnapshot): MutableMap<String, Any?> {
     val data = snap.data
     val headers = LinkedHashMap(snap.headers)
     val out = linkedMapOf<String, Any?>()
     out["status"] = snap.status
     out["statusText"] = snap.statusText
-    out["body"] = "not-used"
+    out["body"] = snap.text ?: "not-used".toByteArray()
     out["json"] = Supplier<Any?> { data }
     out["headers"] = headers
     return out

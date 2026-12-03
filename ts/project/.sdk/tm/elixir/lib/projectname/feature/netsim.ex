@@ -185,7 +185,7 @@ defmodule ProjectName.Feature.Netsim do
         "status", status,
         "statusText", "OK",
         "json", fn -> data end,
-        "body", "not-used"
+        "body", ["not-used"]
       ])
 
     if S.ismap(extra) do

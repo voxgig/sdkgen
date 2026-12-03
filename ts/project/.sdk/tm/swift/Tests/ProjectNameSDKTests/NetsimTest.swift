@@ -47,4 +47,17 @@ final class NetsimTest: XCTestCase {
     let client = ProjectNameSDK.testSDK(nil, nil)
     XCTAssertEqual(client.mode, "test")
   }
+
+  func testMockOffersNoText() {
+    let args = VMap()
+    args.entries["path"] = .string("/ping")
+    let plain = ProjectNameSDK.testSDK(nil, nil).direct(args)
+    XCTAssertNil(plain.entries["text"], "a test-mode result has no text")
+
+    let net = VMap()
+    net.entries["failTimes"] = .int(1)
+    net.entries["failStatus"] = .int(503)
+    let failed = directPing(net)
+    XCTAssertNil(failed.entries["text"], "a test-mode result has no text")
+  }
 }

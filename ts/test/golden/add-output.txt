@@ -152,7 +152,7 @@ src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
 src/cmp/clojure/ReadmeHowto_clojure.ts 3f492ea514b7
 src/cmp/clojure/ReadmeInstall_clojure.ts da6a5d9e6b11
 src/cmp/clojure/ReadmeIntro_clojure.ts ee0a40226981
-src/cmp/clojure/ReadmeModel_clojure.ts 28450e5c29b0
+src/cmp/clojure/ReadmeModel_clojure.ts c5d1d0dc3944
 src/cmp/clojure/ReadmeQuick_clojure.ts cd228ed0f605
 src/cmp/clojure/ReadmeRef_clojure.ts 4ca6ab709521
 src/cmp/clojure/ReadmeTopHowto_clojure.ts 5978a817417f
@@ -238,15 +238,15 @@ tm/clojure/src/sdk/client.clj cab9600b7dc2
 tm/clojure/src/sdk/codec/form.clj 174beede2b52
 tm/clojure/src/sdk/codec/handle.clj 7255831c6257
 tm/clojure/src/sdk/codec/multipart.clj ab08d5bdac04
-tm/clojure/src/sdk/codec/raw.clj e1d8703355f9
+tm/clojure/src/sdk/codec/raw.clj 691c1e6b664b
 tm/clojure/src/sdk/core.clj c2a35e65362a
-tm/clojure/src/sdk/features.clj 76b28cea8cd9
+tm/clojure/src/sdk/features.clj 787de5e92216
 tm/clojure/src/voxgig/struct.clj e027209b035e
-tm/clojure/test/sdk/test/codec_test.clj b80495099dc2
+tm/clojure/test/sdk/test/codec_test.clj 1191aea5281c
 tm/clojure/test/sdk/test/concurrency.clj a9bfd623695b
 tm/clojure/test/sdk/test/feature.clj 383a52be1c67
 tm/clojure/test/sdk/test/feature/secrets.clj 15ce645cb59c
-tm/clojure/test/sdk/test/netsim.clj 2e797c353a8b
+tm/clojure/test/sdk/test/netsim.clj feb86bb1d1ad
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
 tm/clojure/test/sdk/test/pipeline.clj 92bdbb6506fa
@@ -365,7 +365,7 @@ src/cmp/csharp/ReadmeExplanation_csharp.ts abb62895ddb9
 src/cmp/csharp/ReadmeHowto_csharp.ts eef0ae78a6ce
 src/cmp/csharp/ReadmeInstall_csharp.ts a1a5bb46916b
 src/cmp/csharp/ReadmeIntro_csharp.ts dbd688d23107
-src/cmp/csharp/ReadmeModel_csharp.ts f891f98a1345
+src/cmp/csharp/ReadmeModel_csharp.ts b064e68e344a
 src/cmp/csharp/ReadmeQuick_csharp.ts 914c3d0660d9
 src/cmp/csharp/ReadmeRef_csharp.ts 22c640721600
 src/cmp/csharp/ReadmeTopHowto_csharp.ts 5b2ea74b7e34
@@ -403,17 +403,17 @@ tm/csharp/core/Types.cs d3790b5cfad6
 tm/csharp/core/Utility.cs fbcbdeb429c1
 tm/csharp/feature/BaseFeature.cs 2f5da25c6dea
 tm/csharp/feature/FeatureOptions.cs 3fa678843bfa
-tm/csharp/feature/TestFeature.cs 32fa6fd31fb5
+tm/csharp/feature/TestFeature.cs c81ad6dd51fc
 tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
 tm/csharp/test/AuthCredential.cs d4b40f654eda
-tm/csharp/test/CodecTest.cs 1bca7d98c8fe
+tm/csharp/test/CodecTest.cs 2fa97bf91b57
 tm/csharp/test/ConcurrencyTest.cs a2210d8f24f0
 tm/csharp/test/CustomUtilityTest.cs a909ed678d84
 tm/csharp/test/ExistsTest.cs 3d458c790b7c
 tm/csharp/test/FeatureHarness.cs e4d866786fc6
-tm/csharp/test/NetsimTest.cs 3c36d55e1540
+tm/csharp/test/NetsimTest.cs 20e493241623
 tm/csharp/test/OmniResolver.cs 12edf791ee98
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 73364839c80d
@@ -459,7 +459,7 @@ tm/csharp/utility/TransformResponse.cs 01583a33873e
 tm/csharp/utility/codec/FormCodec.cs a5d90b5d5acf
 tm/csharp/utility/codec/HandleCodec.cs 042dfa4da8b9
 tm/csharp/utility/codec/MultipartCodec.cs 871feea57a37
-tm/csharp/utility/codec/RawCodec.cs e2fbe2b6e295
+tm/csharp/utility/codec/RawCodec.cs 7e0e3b971cf1
 tm/csharp/utility/struct/Struct.cs 56be62640358
 
 ## target elixir
@@ -484,7 +484,7 @@ src/cmp/elixir/ReadmeExplanation_elixir.ts a3eeaa51248b
 src/cmp/elixir/ReadmeHowto_elixir.ts 232570bc845a
 src/cmp/elixir/ReadmeInstall_elixir.ts f898187539d6
 src/cmp/elixir/ReadmeIntro_elixir.ts d2acb1ba07aa
-src/cmp/elixir/ReadmeModel_elixir.ts ce9af2751b1e
+src/cmp/elixir/ReadmeModel_elixir.ts d905a40a9fa2
 src/cmp/elixir/ReadmeQuick_elixir.ts ed47d8e7a5e0
 src/cmp/elixir/ReadmeRef_elixir.ts 92b1b341f31e
 src/cmp/elixir/ReadmeTopHowto_elixir.ts 3d9711f9c7f6
@@ -512,13 +512,13 @@ tm/elixir/lib/projectname/binary.ex cc22bbbffe98
 tm/elixir/lib/projectname/codec/form.ex 4c62a7569700
 tm/elixir/lib/projectname/codec/handle.ex 1677098bba36
 tm/elixir/lib/projectname/codec/multipart.ex 9d9a9070d8aa
-tm/elixir/lib/projectname/codec/raw.ex f1a386781561
+tm/elixir/lib/projectname/codec/raw.ex 98ae05b2ca34
 tm/elixir/lib/projectname/context.ex 7aea4ed05dd0
 tm/elixir/lib/projectname/core.ex b7cf0744f790
 tm/elixir/lib/projectname/entity_base.ex 12faedaa0010
 tm/elixir/lib/projectname/error.ex aff8c9663bb6
 tm/elixir/lib/projectname/feature.ex 866a7573449c
-tm/elixir/lib/projectname/feature/test.ex 70d11f510f77
+tm/elixir/lib/projectname/feature/test.ex 9496dad016ab
 tm/elixir/lib/projectname/helpers.ex 6db3a3933bc8
 tm/elixir/lib/projectname/json.ex d69502568def
 tm/elixir/lib/projectname/utility.ex a04ef162a4c9
@@ -526,10 +526,10 @@ tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
-tm/elixir/test/codec_test.exs 936998ce6164
+tm/elixir/test/codec_test.exs e3aacf78a991
 tm/elixir/test/concurrency_test.exs bbac080182cb
 tm/elixir/test/feature_test.exs 150354813348
-tm/elixir/test/netsim_test.exs d9459f10a6c7
+tm/elixir/test/netsim_test.exs 4cc60e0d1ef2
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/pipeline_test.exs 9167fc75c491
 tm/elixir/test/primary_utility_test.exs 20bb6bfb4bef
@@ -709,7 +709,7 @@ src/cmp/java/ReadmeExplanation_java.ts 99418c944105
 src/cmp/java/ReadmeHowto_java.ts 45dc74ce062b
 src/cmp/java/ReadmeInstall_java.ts 32d67da3dcad
 src/cmp/java/ReadmeIntro_java.ts cea3b801e5ee
-src/cmp/java/ReadmeModel_java.ts 7a2e200b0543
+src/cmp/java/ReadmeModel_java.ts 2602b13d9a10
 src/cmp/java/ReadmeQuick_java.ts eef9e4eff79f
 src/cmp/java/ReadmeRef_java.ts 31a6d8046f66
 src/cmp/java/ReadmeTopHowto_java.ts 142d0a671495
@@ -752,17 +752,17 @@ tm/java/core/Spec.java 047caf212074
 tm/java/core/Utility.java 357363e13b02
 tm/java/feature/BaseFeature.java de43ff62c7d8
 tm/java/feature/FeatureOptions.java 2a82d956ec09
-tm/java/feature/TestFeature.java b62778540a5f
+tm/java/feature/TestFeature.java ac0a9a2c0972
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
-tm/java/test/CodecTest.java 129d80ac647a
+tm/java/test/CodecTest.java 50205bdf73ee
 tm/java/test/ConcurrencyTest.java a8f187138c32
 tm/java/test/CustomUtilityTest.java 92703abdc486
 tm/java/test/ExistsTest.java 6b1f749bac90
 tm/java/test/FeatureCorpusTest.java 11c5b28a5d43
 tm/java/test/FeatureHarness.java 302dd323bf81
-tm/java/test/NetsimTest.java 9969f77c3cb3
+tm/java/test/NetsimTest.java 5338ed89dc20
 tm/java/test/OmniResolver.java 54333ccce204
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java bfadde730f8d
@@ -810,7 +810,7 @@ tm/java/utility/TransformResponse.java 57d3cd8e82e1
 tm/java/utility/codec/FormCodec.java 550f5be49595
 tm/java/utility/codec/HandleCodec.java f3600a722294
 tm/java/utility/codec/MultipartCodec.java 32e4ae0a212d
-tm/java/utility/codec/RawCodec.java cd9b6cf71c4b
+tm/java/utility/codec/RawCodec.java bff41dbda8ab
 tm/java/utility/struct/Struct.java 058dd0582702
 
 ## target js
@@ -967,7 +967,7 @@ src/cmp/kotlin/ReadmeExplanation_kotlin.ts b5145b187904
 src/cmp/kotlin/ReadmeHowto_kotlin.ts 212edb9333fc
 src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f
 src/cmp/kotlin/ReadmeIntro_kotlin.ts 841279e630ae
-src/cmp/kotlin/ReadmeModel_kotlin.ts 8d4064569023
+src/cmp/kotlin/ReadmeModel_kotlin.ts ed258bfde4df
 src/cmp/kotlin/ReadmeQuick_kotlin.ts 6feeceede770
 src/cmp/kotlin/ReadmeRef_kotlin.ts 1993fe0a8630
 src/cmp/kotlin/ReadmeTopHowto_kotlin.ts 91c23098ff10
@@ -1007,17 +1007,17 @@ tm/kotlin/core/Spec.kt ccff6a998f67
 tm/kotlin/core/Utility.kt d8f301a4b607
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
 tm/kotlin/feature/FeatureOptions.kt 5395c5f02a7c
-tm/kotlin/feature/TestFeature.kt 0a22212e7ff3
+tm/kotlin/feature/TestFeature.kt c08990a63fca
 tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
 tm/kotlin/test/AuthCredential.kt c7af13238c4f
-tm/kotlin/test/CodecTest.kt 419c4138c4ef
+tm/kotlin/test/CodecTest.kt ebacc4a79b3c
 tm/kotlin/test/ConcurrencyTest.kt dfb2ba7e1a11
 tm/kotlin/test/CustomUtilityTest.kt 38682251b430
 tm/kotlin/test/ExistsTest.kt 8305e0fa71e5
 tm/kotlin/test/FeatureHarness.kt 88ce29888dba
-tm/kotlin/test/NetsimTest.kt 870005516436
+tm/kotlin/test/NetsimTest.kt 47295b1b8788
 tm/kotlin/test/OmniResolver.kt 177193e3e49a
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt 99c2b8ff4014
@@ -1029,7 +1029,7 @@ tm/kotlin/test/sdk-test-control.json bb1582608f2f
 tm/kotlin/test/vendor/omni/Json.kt 80ea6ebf8174
 tm/kotlin/test/vendor/omni/Runner.kt 56c97e2d023c
 tm/kotlin/test/vendor/omni/Util.kt 638637ba55cd
-tm/kotlin/utility/CoreUtil.kt 9577eb882b16
+tm/kotlin/utility/CoreUtil.kt 406068511075
 tm/kotlin/utility/FeatureUtil.kt 0afe6596ecdb
 tm/kotlin/utility/Fetcher.kt 786e405ace9f
 tm/kotlin/utility/Graphql.kt a11645f053e2
@@ -1046,7 +1046,7 @@ tm/kotlin/utility/Sources.kt ba0b878183b4
 tm/kotlin/utility/codec/FormCodec.kt 3240dacad97a
 tm/kotlin/utility/codec/HandleCodec.kt 2941438b0b80
 tm/kotlin/utility/codec/MultipartCodec.kt f0596d6a554a
-tm/kotlin/utility/codec/RawCodec.kt b623b37b8cc1
+tm/kotlin/utility/codec/RawCodec.kt 26caf49a3662
 tm/kotlin/utility/struct/Struct.kt 401fd8df9591
 
 ## target lua
@@ -1861,7 +1861,7 @@ src/cmp/scala/ReadmeExplanation_scala.ts 30341f1a0f9f
 src/cmp/scala/ReadmeHowto_scala.ts 625dae7a837e
 src/cmp/scala/ReadmeInstall_scala.ts 38f2b5e44f44
 src/cmp/scala/ReadmeIntro_scala.ts 865653864754
-src/cmp/scala/ReadmeModel_scala.ts 2d69ca7cf4d5
+src/cmp/scala/ReadmeModel_scala.ts df2fb49dd0cc
 src/cmp/scala/ReadmeQuick_scala.ts 08c84ef921e0
 src/cmp/scala/ReadmeRef_scala.ts 9e13c18c39e7
 src/cmp/scala/ReadmeTopHowto_scala.ts 2b1f648a4e90
@@ -1900,7 +1900,7 @@ tm/scala/core/Types.scala 6e388472916e
 tm/scala/core/Utility.scala d2a90a6c3b80
 tm/scala/feature/AuditFeature.scala c6e764ff32b8
 tm/scala/feature/BaseFeature.scala 0c6439fca620
-tm/scala/feature/CacheFeature.scala cdc8effe0062
+tm/scala/feature/CacheFeature.scala 67691b3beb04
 tm/scala/feature/ClienttrackFeature.scala a25ea3610993
 tm/scala/feature/CostFeature.scala 07edb21c43ac
 tm/scala/feature/DebugFeature.scala 6110bc335041
@@ -1908,7 +1908,7 @@ tm/scala/feature/FeatureOptions.scala 4a4e2944996f
 tm/scala/feature/IdempotencyFeature.scala 02a3f77337cd
 tm/scala/feature/LogFeature.scala 1e62678fa436
 tm/scala/feature/MetricsFeature.scala e1956de15e02
-tm/scala/feature/NetsimFeature.scala 0ed222c99d1c
+tm/scala/feature/NetsimFeature.scala a610d186b13d
 tm/scala/feature/PagingFeature.scala efa940498e77
 tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
@@ -1917,7 +1917,7 @@ tm/scala/feature/RetryFeature.scala ce6034d1f9ad
 tm/scala/feature/SecretsFeature.scala 5251397fe018
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
-tm/scala/feature/TestFeature.scala 14fa5ea5415c
+tm/scala/feature/TestFeature.scala 16f1a6ddb6b2
 tm/scala/feature/TimeoutFeature.scala 61e74ae13414
 tm/scala/feature/ValidateFeature.scala 4ef01bf58cf5
 tm/scala/feature/secrets/plugin/Capability.scala e0a5c3685775
@@ -1954,12 +1954,12 @@ tm/scala/feature/secrets/sekreto/plugins/Minivault.scala 6dd0874f01bf
 tm/scala/feature/secrets/sekreto/plugins/Onepassword.scala 726c6b4761ad
 tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala ae60d264161f
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 3d9e86257c88
-tm/scala/sdktest/CodecTest.scala e074dcfec02b
+tm/scala/sdktest/CodecTest.scala f2f0b2769557
 tm/scala/sdktest/ConcurrencyTest.scala f27840bb67d8
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
 tm/scala/sdktest/PrimaryCorpus.scala 600df20c6880
-tm/scala/sdktest/SdkTestMain.scala 901be8010795
+tm/scala/sdktest/SdkTestMain.scala f1b8d5d2a32c
 tm/scala/sdktest/SdkTestSupport.scala 9a0a70dcb153
 tm/scala/sdktest/ServerVariableTest.scala 0c041b23fd44
 tm/scala/sdktest/StructCorpus.scala c6453791202c
@@ -1998,7 +1998,7 @@ tm/scala/utility/Json.java d39717264d80
 tm/scala/utility/Make.scala d8541e7e6a9c
 tm/scala/utility/MakeSpec.scala 737384033249
 tm/scala/utility/Media.scala f6250c85ba2f
-tm/scala/utility/Misc.scala 20b1a8a62567
+tm/scala/utility/Misc.scala 2d9851c4c87e
 tm/scala/utility/Prepare.scala fc197b6f447e
 tm/scala/utility/Register.scala cffd56fe8bb2
 tm/scala/utility/Results.scala 0b36e35d8ecb
@@ -2007,7 +2007,7 @@ tm/scala/utility/Transform.scala 0ccb3018997b
 tm/scala/utility/codec/FormCodec.scala 62333722d393
 tm/scala/utility/codec/HandleCodec.scala b76274eaf9bb
 tm/scala/utility/codec/MultipartCodec.scala 991575282c4f
-tm/scala/utility/codec/RawCodec.scala fdd4ad613464
+tm/scala/utility/codec/RawCodec.scala 0fe97a421d1d
 tm/scala/utility/struct/Struct.java 3122740dbfca
 tm/scala/utility/struct/voxgig_struct.scala 892a44ca533c
 
@@ -2035,7 +2035,7 @@ src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
 src/cmp/swift/ReadmeHowto_swift.ts 944e3179a4b6
 src/cmp/swift/ReadmeInstall_swift.ts 223bf968b092
 src/cmp/swift/ReadmeIntro_swift.ts 628ba2c46e9b
-src/cmp/swift/ReadmeModel_swift.ts 6914233a9d32
+src/cmp/swift/ReadmeModel_swift.ts 60c2d41fffb6
 src/cmp/swift/ReadmeQuick_swift.ts c78bcc84b953
 src/cmp/swift/ReadmeRef_swift.ts f4bc52083a9c
 src/cmp/swift/ReadmeTopHowto_swift.ts da54166effb5
@@ -2087,7 +2087,7 @@ tm/swift/Sources/ProjectNameSDK/core/Types.swift b9ccbf883682
 tm/swift/Sources/ProjectNameSDK/core/Utility.swift 7ac67e0b8ed6
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
-tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 65bab4659fe9
+tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 93ff7359f823
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 0dc95192647e
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 6f25724e89c0
@@ -2103,12 +2103,12 @@ tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift da9746d551ce
 tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift bbd253ff00a7
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift 71a6b77d2102
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift 3465acb0c924
-tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift 691dd6e65221
-tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift df22770bc14e
+tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift d69b0562d289
+tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 3340f114a00b
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift d19f4343e78e
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift d761ef0813c8
 tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift b003ca8c07eb
-tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift e290a72e79ed
+tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift cbff4371e7c8
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 8b302da8ad35
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 8c71b23490e1
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift af75df6af713
