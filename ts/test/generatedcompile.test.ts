@@ -9664,11 +9664,12 @@ const HANKO_AUTH = `main: kit: info: security: { scheme: 'CookieAuth', type: 'ap
 main: kit: config: auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' }`
 
 // As apidef writes a definition's oauth2 client-credentials flow whose token
-// URL is on another host.
+// URL is on another host, and as a project's own model switches it on.
 const DECLARED_TOKEN_URL = 'https://auth.example.com/oauth/token'
 const DECLARED_EXCHANGE = `main: kit: info: security: { scheme: 'oauth', type: 'oauth2', in: 'header',
-  name: 'Authorization', prefix: 'Bearer', exchange: { active: true, grant: 'client_credentials',
-  method: 'POST', response: 'access_token', scope: 'read write', url: '${DECLARED_TOKEN_URL}' } }`
+  name: 'Authorization', prefix: 'Bearer', exchange: { grant: 'client_credentials',
+  method: 'POST', response: 'access_token', scope: 'read write', url: '${DECLARED_TOKEN_URL}' } }
+main: kit: feature: secrets: config: options: exchange: active: true`
 
 // The secrets suites whose redirect case runs in a lane of their own.
 const HANKO_LANES: SecretsLane[] = [
@@ -9877,7 +9878,8 @@ describe('the secrets suite runs from a generated SDK', () => {
 
   // The route a definition's client-credentials flow takes: apidef writes it as
   // `info.security.exchange`, the feature asks for it by `spec: authexchange`,
-  // and the generated config carries it, so a caller passes no exchange at all.
+  // and the generated config carries it with the activation the project's model
+  // gives, so a caller passes no exchange at all.
   test('ts: a client-credentials flow the definition declares reaches the token request',
     async (t) => {
       if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')

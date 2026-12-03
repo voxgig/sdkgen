@@ -102,6 +102,15 @@ describe('utility', () => {
         },
       )
     })
+
+    test('leaves out an activation the spec records', () => {
+      deepStrictEqual(
+        resolveAuthExchange({ main: { kit: { info: { security: {
+          exchange: { active: true, grant: 'client_credentials', url: 'https://a.example/t' },
+        } } } } }),
+        { grant: 'client_credentials', url: 'https://a.example/t' },
+      )
+    })
   })
 
 
@@ -162,7 +171,7 @@ describe('utility', () => {
       strictEqual(def.feature.secrets.options.exchange.active, false)
     })
 
-    test('a declared client-credentials flow overlays its url, grant, scope and activation', () => {
+    test('a declared client-credentials flow overlays its url, grant and scope, never activation', () => {
       const model: any = modelWith({ spec: { authexchange: 'exchange' } })
       model.main.kit.info.security.exchange = {
         active: true, grant: 'client_credentials', method: 'POST', response: 'access_token',
@@ -172,8 +181,17 @@ describe('utility', () => {
       strictEqual(ex.url, 'https://auth.example.com/oauth/token')
       strictEqual(ex.grant, 'client_credentials')
       strictEqual(ex.scope, 'read write')
-      strictEqual(ex.active, true)
+      strictEqual(ex.active, false)
       strictEqual(ex.path, 'oauth/token')
+    })
+
+    test('a project that switches the exchange on keeps it on under the spec\'s facts', () => {
+      const model: any = modelWith({ spec: { authexchange: 'exchange' } })
+      model.main.kit.feature.secrets.config.options.exchange.active = true
+      model.main.kit.info.security.exchange = { active: false, grant: 'client_credentials' }
+      const ex = configDefinition(model).def.feature.secrets.options.exchange
+      strictEqual(ex.active, true)
+      strictEqual(ex.grant, 'client_credentials')
     })
 
     test('a feature that does not declare the fact is untouched', () => {

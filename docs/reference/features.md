@@ -1575,16 +1575,18 @@ reaches `options()`, an error, or a log line.
 
 **From the definition.** An API definition whose `oauth2` security scheme
 declares a client-credentials flow sets the exchange up in the generated
-config: the
-exchange starts active, with `grant: 'client_credentials'`, the flow's
-scopes in `scope`, and its token URL in `path` when that URL lies under the
-server URL and in `url` when it does not. A caller then supplies the client
-id and secret alone. A definition that declares no flow, but whose token
+config: `grant: 'client_credentials'`, the flow's scopes in `scope`, and its
+token URL in `path` when that URL lies under the server URL and in `url`
+when it does not. A definition that declares no flow, but whose token
 operation apidef recognises by its shape, sets `path`, `method` and
 `response` the same way, with `request` when apidef recognises the
-credential field, and leaves the exchange off. An `exchange`
-passed in code replaces the configured one whole, so a caller who passes
-one names every field it needs, the endpoint among them.
+credential field. Either way the exchange stays off: the project switches
+it on with `exchange.active: true` under
+`main: kit: feature: secrets: config: options:` in its own model, so a
+regeneration never starts an exchange the project did not choose. A caller
+then supplies the client id and secret alone. An `exchange` passed in code
+replaces the configured one whole, so a caller who passes one names every
+field it needs, the endpoint among them.
 
 **Auth off.** The feature places a credential only where `prepareAuth`
 places one: the generated config declares auth, and the caller has not

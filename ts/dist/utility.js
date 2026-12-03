@@ -124,7 +124,8 @@ function resolveAuthExchange(model) {
     if (null == exchange || 'object' !== typeof exchange) {
         return null;
     }
-    return exchange;
+    // Whether the exchange runs is the project's call, so a regeneration never starts one.
+    return Object.fromEntries(Object.entries(exchange).filter(([key]) => 'active' !== key));
 }
 // Only a failure to RESOLVE counts as absent. A module that resolves and then
 // throws, from a syntax error, a bug or a missing nested dependency, must
