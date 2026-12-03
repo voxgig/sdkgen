@@ -177,7 +177,8 @@ class ProjectNameSDK implements \JsonSerializable
                 "Method \"" . $method_val . "\" not allowed by SDK option allow.method value: \"" .
                 (is_string($allow_method) ? $allow_method : "") . "\""));
         }
-        $params = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")) ?? [];
+        $params = ProjectNameParam::directParams($ctx, $path,
+            ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")));
         $query = ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "query")) ?? [];
         $headers = ($utility->prepare_headers)($ctx);
 

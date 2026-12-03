@@ -219,10 +219,7 @@ pub const ProjectNameSDK = struct {
                 .{ method, shown }) catch "");
         }
 
-        const params: Value = switch (h.to_map(h.getp(fetchargs, "params"))) {
-            .object => h.to_map(h.getp(fetchargs, "params")),
-            else => h.omap(),
-        };
+        const params: Value = utility_mod.direct_params(ctx, path, h.to_map(h.getp(fetchargs, "params")));
         const query: Value = switch (h.to_map(h.getp(fetchargs, "query"))) {
             .object => h.to_map(h.getp(fetchargs, "query")),
             else => h.omap(),

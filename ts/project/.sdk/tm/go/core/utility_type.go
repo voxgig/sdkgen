@@ -35,6 +35,8 @@ type Utility struct {
 	ResultHeaders     func(ctx *Context) *Result
 	TransformRequest  func(ctx *Context) any
 	TransformResponse func(ctx *Context) any
+	// The client's Prepare reaches it here: this package cannot import utility.
+	DirectParams func(ctx *Context, path string, params map[string]any) map[string]any
 	// The body codecs this SDK was generated with, from the generated codec index.
 	Codec             Codec
 	MultipartBoundary func(ctx *Context) string

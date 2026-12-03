@@ -30,6 +30,7 @@ func registerAll(u *core.Utility) {
 	u.MakeSpec = makeSpecUtil
 	u.MakeUrl = makeUrlUtil
 	u.Param = paramUtil
+	u.DirectParams = directParamsUtil
 	u.PrepareAuth = prepareAuthUtil
 	u.PrepareBody = prepareBodyUtil
 	u.PrepareHeaders = prepareHeadersUtil

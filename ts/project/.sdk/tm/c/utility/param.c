@@ -41,7 +41,7 @@ static const char* param_alias(voxgig_value* point, const char* key) {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key) {
   const char* akey = param_alias(point, key);
 
@@ -56,7 +56,66 @@ voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key) {
     if (v_is_noval(val)) val = getp(ctx->data, akey);
   }
 
+  if (v_is_noval(val)) {
+    voxgig_value* pl = getpath2(point, "args", "params");
+    if (voxgig_is_list(pl)) {
+      voxgig_list* l = voxgig_as_list(pl);
+      for (size_t i = 0; i < l->len; i++) {
+        if (v_str_eq(getp(l->items[i], "name"), key)) {
+          val = param_default(ctx, key, get_str(l->items[i], "orig"));
+          break;
+        }
+      }
+    }
+  }
+
   return val;
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+voxgig_value* param_default(Context* ctx, const char* name, const char* orig) {
+  voxgig_value* params = getp(ctx->options, "params");
+
+  voxgig_value* val = getp(params, name);
+
+  if (v_is_noval(val) && NULL != orig && '\0' != orig[0]) {
+    val = getp(params, orig);
+  }
+
+  return val;
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params) {
+  voxgig_value* out = voxgig_new_map();
+  if (voxgig_is_map(params)) {
+    voxgig_map* pm = voxgig_as_map(params);
+    for (size_t i = 0; i < pm->len; i++) {
+      setp(out, pm->entries[i].key, pm->entries[i].value);
+    }
+  }
+
+  const char* at = NULL == path ? "" : path;
+  while (*at) {
+    size_t n = '{' == *at ? strcspn(at + 1, "{}/") : 0;
+    if (0 < n && '}' == at[1 + n]) {
+      char name[256];
+      snprintf(name, sizeof(name), "%.*s", (int)n, at + 1);
+      voxgig_value* have = getp(out, name);
+      if (v_is_noval(have) || v_is_null(have)) {
+        voxgig_value* val = param_default(ctx, name, NULL);
+        if (!v_is_noval(val) && !v_is_null(val)) setp(out, name, val);
+      }
+      at += n + 2;
+    }
+    else {
+      at++;
+    }
+  }
+
+  return out;
 }
 
 // The arguments a point declares in one location, query or header, each as

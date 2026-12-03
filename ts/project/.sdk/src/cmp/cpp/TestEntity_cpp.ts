@@ -384,7 +384,8 @@ static void ${evar}_entity_validate() {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(ProjectName: string, entity: ModelEntity, evar: string,
   method: string): { code: string, tests: string[] } {
   const params = routeParams((entity.op as any)?.create)
@@ -403,6 +404,10 @@ static void ${evar}_entity_create_route() {
   auto indata = rsdk->${method}();
   ASSERT_TRUE(indata.get() == indata->create(${given}, Value::undef()).get(),
       "create takes its route parameters from the data");
+  auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
+  auto byopt = dsdk->${method}();
+  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), Value::undef()).get(),
+      "create takes its route parameters from the params option");
 }
 `,
   }

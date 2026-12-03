@@ -149,8 +149,8 @@ abstract class SdkClient(options0: JMap[String, Object]) {
           (allowMethod match { case s: String => s; case _ => "" }) + "\"")
     }
 
-    var params = Helpers.toMapAny(Struct.getprop(fetchargs, "params"))
-    if (params == null) params = new LinkedHashMap[String, Object]()
+    val params = SCALAPACKAGE.utility.Param.directParams(ctx, path,
+      Helpers.toMapAny(Struct.getprop(fetchargs, "params")))
     var query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"))
     if (query == null) query = new LinkedHashMap[String, Object]()
 

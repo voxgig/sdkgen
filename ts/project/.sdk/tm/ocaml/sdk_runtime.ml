@@ -899,8 +899,16 @@ let param_alias (point : value) (key : string) : string =
   | Map _ as alias -> (match getp alias key with Str s -> s | _ -> "")
   | _ -> ""
 
+(* The client's params option for a parameter, under the model's name for it,
+   else the API's. *)
+let param_default (ctx : ctx) (name : string) (orig : string) : value =
+  let params = getp ctx.c_options "params" in
+  match getp params name with
+  | Noval when orig <> "" -> getp params orig
+  | v -> v
+
 (* The value the call or its entity gives a point's parameter, under its name
-   or the point's alias for it. *)
+   or the point's alias for it, else the client's default for a declared one. *)
 let param_value (ctx : ctx) (point : value) (key : string) : value =
   let akey = param_alias point key in
   let v = ref (getp ctx.c_reqmatch key) in
@@ -911,6 +919,14 @@ let param_value (ctx : ctx) (point : value) (key : string) : value =
   if is_noval !v && akey <> "" then begin
     v := getp ctx.c_reqdata akey;
     if is_noval !v then v := getp ctx.c_data akey
+  end;
+  if is_noval !v then begin
+    match getp (getp point "args") "params" with
+    | List r ->
+      (match List.find_opt (fun pd -> match getp pd "name" with Str n -> n = key | _ -> false) !r with
+       | Some pd -> v := param_default ctx key (match getp pd "orig" with Str o -> o | _ -> "")
+       | None -> ())
+    | _ -> ()
   end;
   !v
 
@@ -998,11 +1014,15 @@ let prepare_query_util (ctx : ctx) : value =
       if not (is_noval v) && k <> "$action" && not (contains_param k) then
         setp out (wire_name k) v)
     (keysof reqmatch);
-  (* A create or update passes its query arguments in its data. *)
-  List.iter (fun (name, orig, v) ->
-      match v with
-      | Noval | Null -> ()
-      | v -> if not (contains_param name) then setp out orig v)
+  (* A create or update passes its query arguments in its data, and the
+   * client's params option gives one the call does not. *)
+  List.iter (fun (name, orig, given) ->
+      if not (contains_param name) then begin
+        let v = match given, getp out orig with
+          | (Noval | Null), (Noval | Null) -> param_default ctx name orig
+          | _ -> given in
+        match v with Noval | Null -> () | v -> setp out orig v
+      end)
     (call_args ctx "query");
   out
 
@@ -1484,6 +1504,25 @@ let placeholders (s : string) : string list =
       else scan (i + 1) acc
   in
   scan 0 []
+
+(* A direct call's path parameters: the call's own, and the client's params
+   option for each other placeholder its path names. It follows placeholders,
+   which it reads, rather than param_default. *)
+let direct_params (ctx : ctx) (path : string) (params : value) : value =
+  let out = empty_map () in
+  (match params with
+   | Map _ -> List.iter (fun k -> setp out k (getp params k)) (keysof params)
+   | _ -> ());
+  List.iter (fun ph ->
+      let name = String.sub ph 1 (String.length ph - 2) in
+      match getp out name with
+      | Noval | Null ->
+        (match param_default ctx name "" with
+         | Noval | Null -> ()
+         | v -> setp out name v)
+      | _ -> ())
+    (placeholders path);
+  out
 
 (* The path parameters of a point that neither the call nor the entity gives
    a value for, looked up as param_util looks them up. *)

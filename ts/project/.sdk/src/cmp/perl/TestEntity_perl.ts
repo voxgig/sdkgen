@@ -841,7 +841,8 @@ SKIP: {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(N: string, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -852,9 +853,12 @@ function routeTest(N: string, entity: ModelEntity): string {
   return `
 {
   my $client = ${N}SDK->test(undef, undef);
-  for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}]) {
+  my $dflt = ${N}SDK->test(undef, { 'params' => ${given} });
+  for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}],
+    [$dflt->${entity.Name}(undef), {}]) {
     my ($ent, $data) = @$call;
-    is($ent->create($data, undef), $ent, '${entity.name}: create takes its route parameters from the entity or the data');
+    is($ent->create($data, undef), $ent,
+      '${entity.name}: create takes its route parameters from the entity, the data or the params option');
   }
 }
 `

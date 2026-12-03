@@ -1,6 +1,7 @@
 # ProjectName SDK utility: param
 
 from __future__ import annotations
+import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 
@@ -36,7 +37,7 @@ def _param_alias(point, key):
 
 
 # The value the call or its entity gives a point's parameter, under its name
-# or the point's alias for it.
+# or the point's alias for it, else the client's default for a declared one.
 def param_value(ctx, point, key):
     akey = _param_alias(point, key)
 
@@ -59,7 +60,41 @@ def param_value(ctx, point, key):
         if val is None:
             val = vs.getprop(ctx.data, akey)
 
+    if val is None:
+        pl = vs.getpath(point, "args.params") if point is not None else None
+        for pd in (pl if isinstance(pl, list) else []):
+            if key == vs.getprop(pd, "name"):
+                val = param_default(ctx, key, vs.getprop(pd, "orig"))
+                break
+
     return val
+
+
+# The client's params option for a parameter, under the model's name for it,
+# else the API's.
+def param_default(ctx, name, orig=None):
+    params = vs.getprop(ctx.options, "params")
+
+    val = vs.getprop(params, name)
+
+    if val is None and isinstance(orig, str) and orig != "":
+        val = vs.getprop(params, orig)
+
+    return val
+
+
+# A direct call's path parameters: the call's own, and the client's params
+# option for each other placeholder its path names.
+def direct_params(ctx, path, params):
+    out = dict(params or {})
+
+    for name in re.findall(r"\{([^{}/]+)\}", path if isinstance(path, str) else ""):
+        if out.get(name) is None:
+            val = param_default(ctx, name)
+            if val is not None:
+                out[name] = val
+
+    return out
 
 
 # The arguments a point declares in one location, query or header, each with

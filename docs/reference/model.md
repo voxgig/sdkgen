@@ -809,6 +809,7 @@ needs editing.
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
+| `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out. |
 | `allow.method`, `allow.op` | Comma-separated allow-lists. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
 | `entity` | Per-entity overrides. |
 | `extend` | Feature instances supplied at construction. |

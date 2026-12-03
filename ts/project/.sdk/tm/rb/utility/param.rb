@@ -29,7 +29,7 @@ module ProjectNameUtilities
   end
 
   # The value the call or its entity gives a point's parameter, under its name
-  # or the point's alias for it.
+  # or the point's alias for it, else the client's default for a declared one.
   def self.param_value(ctx, point, key)
     akey = param_alias(point, key)
 
@@ -44,7 +44,38 @@ module ProjectNameUtilities
       val = ProjectNameStruct.getprop(ctx.data, akey) if val.nil?
     end
 
+    if val.nil? && point
+      pl = ProjectNameStruct.getpath(point, "args.params")
+      pd = pl.is_a?(Array) ? pl.find { |p| key == ProjectNameStruct.getprop(p, "name") } : nil
+      val = param_default(ctx, key, ProjectNameStruct.getprop(pd, "orig")) if pd
+    end
+
     val
+  end
+
+  # The client's params option for a parameter, under the model's name for it,
+  # else the API's.
+  def self.param_default(ctx, name, orig = nil)
+    params = ProjectNameStruct.getprop(ctx.options, "params")
+
+    val = ProjectNameStruct.getprop(params, name)
+    val = ProjectNameStruct.getprop(params, orig) if val.nil? && orig.is_a?(String) && !orig.empty?
+
+    val
+  end
+
+  # A direct call's path parameters: the call's own, and the client's params
+  # option for each other placeholder its path names.
+  def self.direct_params(ctx, path, params)
+    out = (params || {}).dup
+
+    path.to_s.scan(/\{([^{}\/]+)\}/).each do |(name)|
+      next unless out[name].nil?
+      val = param_default(ctx, name)
+      out[name] = val unless val.nil?
+    end
+
+    out
   end
 
   # The arguments a point declares in one location, query or header, each

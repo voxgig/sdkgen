@@ -1077,8 +1077,17 @@
         ak (when am (vs/getprop am key))]
     (if (string? ak) ak "")))
 
+;; The client's params option for a parameter, under the model's name for it,
+;; else the API's.
+(defn param-default
+  ([ctx name] (param-default ctx name nil))
+  ([ctx name orig]
+   (let [params (vs/getprop (oget ctx :options) "params")
+         v (vs/getprop params name)]
+     (if (and (nil? v) (string? orig) (seq orig)) (vs/getprop params orig) v))))
+
 ;; The value the call or its entity gives a point's parameter, under its name
-;; or the point's alias for it.
+;; or the point's alias for it, else the client's default for a declared one.
 (defn param-value [ctx point key]
   (let [akey (param-alias point key)
         reqmatch (oget ctx :reqmatch)
@@ -1092,7 +1101,24 @@
     (when (and (nil? @v) (seq akey))
       (reset! v (vs/getprop reqdata akey))
       (when (nil? @v) (reset! v (vs/getprop data akey))))
+    (when (nil? @v)
+      (let [args (when point (vs/getprop point "args"))
+            pl (when (vs/ismap args) (vs/getprop args "params"))
+            pd (when (vs/islist pl)
+                 (some (fn [pd] (when (and (vs/ismap pd) (= key (vs/getprop pd "name"))) pd)) (vec pl)))]
+        (when pd (reset! v (param-default ctx key (vs/getprop pd "orig"))))))
     @v))
+
+;; A direct call's path parameters: the call's own, and the client's params
+;; option for each other placeholder its path names.
+(defn direct-params [ctx path params]
+  (let [out (vs/jm)]
+    (when (vs/ismap params) (.putAll ^java.util.Map out ^java.util.Map params))
+    (doseq [[_ name] (re-seq #"\{([^{}/]+)\}" (if (string? path) path ""))]
+      (when (nil? (vs/getprop out name))
+        (let [v (param-default ctx name)]
+          (when (some? v) (.put ^java.util.Map out name v)))))
+    out))
 
 (defn u-param [ctx paramdef]
   (let [point (oget ctx :point)
@@ -1179,10 +1205,12 @@
       (let [k (vs/getprop item 0) v (vs/getprop item 1)]
         (when (and (some? v) (string? k) (not= "$action" k) (not (contains? pset k)))
           (.put ^java.util.Map out (get wire k k) v))))
-    ;; A create or update passes its query arguments in its data.
-    (doseq [[name orig v] (call-args ctx "query")]
-      (when (and (some? v) (not (contains? pset name)))
-        (.put ^java.util.Map out orig v)))
+    ;; A create or update passes its query arguments in its data, and the
+    ;; client's params option gives one the call does not.
+    (doseq [[name orig given] (call-args ctx "query")]
+      (when-not (contains? pset name)
+        (let [v (if (and (nil? given) (nil? (vs/getprop out orig))) (param-default ctx name orig) given)]
+          (when (some? v) (.put ^java.util.Map out orig v)))))
     out))
 
 ;; The [original canonical] name pairs of a request transform that maps each

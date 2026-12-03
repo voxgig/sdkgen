@@ -164,7 +164,8 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(Name: string, ident: string, evar: string, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -183,6 +184,11 @@ function routeTest(Name: string, ident: string, evar: string, entity: ModelEntit
     PNError* derr = NULL;
     CHECK(indata == indata->vt->create(indata, ${given}, NULL, &derr) && NULL == derr,
       "create takes its route parameters from the data");
+    ${Name}SDK* dsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    Entity* byopt = ${ident}_${evar}(dsdk, NULL);
+    PNError* perr = NULL;
+    CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), NULL, &perr) && NULL == perr,
+      "create takes its route parameters from the params option");
   }
 `
 }

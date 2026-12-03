@@ -684,6 +684,8 @@ public:
   std::function<ResultPtr(CtxPtr)> resultHeaders;
   std::function<Value(CtxPtr)> transformRequest;
   std::function<Value(CtxPtr)> transformResponse;
+  // SdkClient::prepare reaches it here: it is defined after this header.
+  std::function<Value(CtxPtr, const std::string&, const Value&)> directParams;
   Value custom = vmap();
 
   // An encoded body: the content type and the bytes.
@@ -744,6 +746,7 @@ public:
     u->resultHeaders = resultHeaders;
     u->transformRequest = transformRequest;
     u->transformResponse = transformResponse;
+    u->directParams = directParams;
     u->codec = codec;
     u->multipartBoundary = multipartBoundary;
     // Shallow copy of custom: keep the (function) Values by reference.
@@ -1218,8 +1221,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
         (allowMethod.is_string() ? allowMethod.as_string() : std::string()) + "\"");
   }
 
-  Value params = Helpers::toMapAny(getp(fetchargs, "params"));
-  if (!params.is_map()) params = vmap();
+  Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
   Value query = Helpers::toMapAny(getp(fetchargs, "query"));
   if (!query.is_map()) query = vmap();
 
