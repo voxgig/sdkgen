@@ -25,9 +25,34 @@ class ProjectNameDone
         if (!$ctx->ctrl->explain) {
             return;
         }
+        $live = $ctx->ctrl->explain['fetchdef'] ?? null;
         $ctx->ctrl->explain = ($ctx->utility->clean)($ctx, $ctx->ctrl->explain);
+        if (is_array($live) && is_array($ctx->ctrl->explain['fetchdef'] ?? null)
+            && ProjectNameClean::active($ctx)) {
+            $ctx->ctrl->explain['fetchdef'] = self::sent_fetchdef($ctx->ctrl->explain['fetchdef'], $live);
+        }
         if (is_array($ctx->ctrl->explain['result'] ?? null)) {
             unset($ctx->ctrl->explain['result']['err']);
         }
+    }
+
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; explain.spec.body holds the payload. A
+    // record cleaned before has no body left, and keeps the size it was given.
+    private static function sent_fetchdef(array $cleaned, array $live): array
+    {
+        $fetchdef = [];
+        foreach (['url', 'method', 'headers'] as $key) {
+            if (array_key_exists($key, $cleaned)) {
+                $fetchdef[$key] = $cleaned[$key];
+            }
+        }
+        $body = $live['body'] ?? null;
+        if (is_string($body)) {
+            $fetchdef['bodySize'] = strlen($body);
+        } elseif (isset($live['bodySize'])) {
+            $fetchdef['bodySize'] = $live['bodySize'];
+        }
+        return $fetchdef;
     }
 }

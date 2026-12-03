@@ -242,6 +242,30 @@ describe('pipeline:makeRequest', () => {
     ok(null != ctx.ctrl.explain.fetchdef)
   })
 
+  test('the cleaned explain record keeps the body size, never a sensitive field', async () => {
+    const FIELD = 'CANARY-PW-j4k8m2n6p0'
+    let sent: any = null
+    const ctx = base({
+      ctrl: { explain: {} },
+      utility: utilWith(async (_ctx: any, _url: string, fetchdef: any) => {
+        sent = fetchdef.body
+        return resp(200, {})
+      }),
+      spec: { step: 's', method: 'POST', headers: {}, base: 'http://h', prefix: '', suffix: '',
+        parts: ['a'], body: { password: FIELD, title: 't' } },
+    })
+    await (stdutil as any).makeRequest(ctx)
+    ctx.ctrl.explain.spec = ctx.spec
+    ctx.result.ok = true
+    ;(stdutil as any).done(ctx)
+    const fetchdef = ctx.ctrl.explain.fetchdef
+    ok('string' === typeof sent && sent.includes(FIELD), 'the transport was not handed the field')
+    ok(!JSON.stringify(ctx.ctrl.explain).includes(FIELD), 'the explain record carries the field')
+    strictEqual(fetchdef.bodySize, sent.length)
+    ok(!('body' in fetchdef), 'the explain record keeps the body')
+    strictEqual(fetchdef.method, 'POST')
+  })
+
   test('a fetchdef error surfaces as a response error', async () => {
     const u = Object.assign(Object.create(stdutil), {
       makeFetchDef: () => err('fetchdef_boom', 'boom'),

@@ -581,6 +581,22 @@ let clean_exn (ctx : ctx) (e : exn) : exn =
       let cleaned = clean_string cfg text in
       if cleaned = text then e else Failure cleaned
 
+(* The body is serialised here, where clean cannot mask a field by its name,
+ * so only its size is kept; explain.spec.body holds the payload. A record
+ * cleaned before has no body left, and keeps the size it was given. *)
+let sent_fetchdef (cleaned : value) (live : value) : value =
+  let fetchdef = jo [] in
+  List.iter (fun key ->
+      match getp cleaned key with
+      | Noval -> ()
+      | v -> setp fetchdef key v)
+    ["url"; "method"; "headers"];
+  (match getp live "body", getp live "bodySize" with
+   | Str b, _ -> setp fetchdef "bodySize" (vint_of (String.length b))
+   | _, Noval -> ()
+   | _, size -> setp fetchdef "bodySize" size);
+  fetchdef
+
 (* The explain map is the CALLER's, so it is cleaned in place: what they hold
  * after the call is the cleaned record. An omap is a mutable record, so its
  * entries are replaced under the value the caller still references. Its
@@ -590,7 +606,11 @@ let clean_explain (ctx : ctx) : unit =
   match ctx.c_ctrl.ctrl_explain with
   | Map m as ex ->
     (match (cu ctx).u_clean ctx ex with
-     | Map cm when cm != m -> m.entries <- cm.entries
+     | Map cm as cleaned when cm != m ->
+       (match getp ex "fetchdef", getp cleaned "fetchdef" with
+        | (Map _ as live), (Map _ as copied) -> setp cleaned "fetchdef" (sent_fetchdef copied live)
+        | _ -> ());
+       m.entries <- cm.entries
      | _ -> ());
     (match getp ex "result" with Map _ as r -> ignore (delprop r (Str "err")) | _ -> ())
   | _ -> ()

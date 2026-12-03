@@ -364,6 +364,31 @@ class TestMakeRequest:
         ctx.utility.make_request(ctx)
         assert ctx.ctrl.explain.get("fetchdef") is not None
 
+    def test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field(self):
+        field = "CANARY-PW-j4k8m2n6p0"
+        sent = {}
+
+        def fetcher(_ctx, _url, fetchdef):
+            sent["body"] = fetchdef.get("body")
+            return ({"status": 200, "statusText": "OK"}, None)
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"explain": {}})
+        ctx.utility = self._util_with_fetcher(client, fetcher)
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        ctx.spec.body = {"password": field, "title": "t"}
+        ctx.utility.make_request(ctx)
+        ctx.ctrl.explain["spec"] = ctx.spec
+        ctx.result.ok = True
+        ctx.utility.done(ctx)
+        assert isinstance(sent["body"], str) and field in sent["body"]
+        assert field not in repr(ctx.ctrl.explain)
+        fetchdef = ctx.ctrl.explain["fetchdef"]
+        assert "body" not in fetchdef
+        assert fetchdef["bodySize"] == len(sent["body"])
+        assert fetchdef["method"] == "POST"
+
     def test_a_fetchdef_error_surfaces_as_a_response_error(self):
         client = _client()
         ctx = _ctx(client)

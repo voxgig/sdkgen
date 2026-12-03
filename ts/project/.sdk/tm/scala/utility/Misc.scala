@@ -483,9 +483,29 @@ object Clean {
     if (explain == null) return
     val cleaned = Helpers.toMapAny(clean(ctx, explain))
     if (cleaned != null && (cleaned ne explain)) {
+      val live = Helpers.toMapAny(explain.get("fetchdef"))
+      val copied = Helpers.toMapAny(cleaned.get("fetchdef"))
+      if (live != null && copied != null) cleaned.put("fetchdef", sentFetchdef(copied, live))
       explain.clear()
       explain.putAll(cleaned)
     }
+  }
+
+  // The body is serialised here, where clean cannot mask a field by its name,
+  // so only its size is kept; explain.spec.body holds the payload. A record
+  // cleaned before has no body left, and keeps the size it was given.
+  private def sentFetchdef(cleaned: JMap[String, Object], live: JMap[String, Object]): JMap[String, Object] = {
+    val fetchdef = new LinkedHashMap[String, Object]()
+    for (key <- Seq("url", "method", "headers")) {
+      if (cleaned.containsKey(key)) fetchdef.put(key, cleaned.get(key))
+    }
+    val size: Object = live.get("body") match {
+      case s: String => java.lang.Integer.valueOf(s.length)
+      case b: Array[Byte] => java.lang.Integer.valueOf(b.length)
+      case _ => live.get("bodySize")
+    }
+    if (size != null) fetchdef.put("bodySize", size)
+    fetchdef
   }
 
   // Whether a named value is a secret: by its name, or by a registered value

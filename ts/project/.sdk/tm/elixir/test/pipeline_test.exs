@@ -626,6 +626,34 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(S.getprop(S.getprop(ctx, "ctrl"), "explain"), "fetchdef") != nil
   end
 
+  test "done keeps the body size in the cleaned explain record, never a sensitive field" do
+    field = "CANARY-PW-j4k8m2n6p0"
+    seen = S.jm([])
+
+    c =
+      util_override(client(), "fetcher", fn _c, _u, f ->
+        S.setprop(seen, "body", S.getprop(f, "body"))
+        {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> nil end, "body", "b"]), nil}
+      end)
+
+    ctx = make_ctx(c)
+    explain = S.jm([])
+    S.setprop(S.getprop(ctx, "ctrl"), "explain", explain)
+    spec = spec_of(%{"method" => "POST", "base" => "http://h", "path" => "a", "body" => %{"password" => field, "title" => "t"}})
+    S.setprop(ctx, "spec", spec)
+    Utility.make_request(ctx)
+    S.setprop(explain, "spec", spec)
+    S.setprop(ctx, "result", Result.new(H.deep(%{"ok" => true})))
+    Utility.done(ctx)
+    sent = S.getprop(seen, "body")
+    assert is_binary(sent) and String.contains?(sent, field)
+    refute String.contains?(S.jsonify(explain), field)
+    fetchdef = S.getprop(explain, "fetchdef")
+    assert S.getprop(fetchdef, "bodySize") == byte_size(sent)
+    assert S.getprop(fetchdef, "body") == nil
+    assert S.getprop(fetchdef, "method") == "POST"
+  end
+
   test "make_request a fetchdef error surfaces as a response error" do
     c = util_override(client(), "make_fetch_def", fn _ctx -> {nil, ProjectName.Error.new("fetchdef_boom", "boom")} end)
     ctx = make_ctx(c)

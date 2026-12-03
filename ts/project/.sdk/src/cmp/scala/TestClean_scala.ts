@@ -775,7 +775,11 @@ object SdkCleanTestMain {
       rep.check(name + ".explained", explained != null, "the explain record is missing")
       if (explained != null) {
         rep.eq(name + ".explain-spec", desc, bodyOf(explained.get("spec")))
-        rep.eq(name + ".explain-fetch", desc, bodyOf(explained.get("fetchdef")))
+        // The explained fetch keeps the size of what was sent, never the body.
+        val fetched = Helpers.toMapAny(explained.get("fetchdef"))
+        rep.check(name + ".explain-fetch", fetched != null && !fetched.containsKey("body"),
+          "the explained fetch keeps the body: " + fetched)
+        if (fetched != null) rep.eq(name + ".explain-fetch-size", I(CONTENT_BYTES.length), fetched.get("bodySize"))
       }
     }
 

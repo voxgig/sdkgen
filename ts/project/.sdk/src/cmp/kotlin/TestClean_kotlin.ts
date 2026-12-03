@@ -836,7 +836,11 @@ class CleanTest {
       val explained = explains[carrier + "/ok/explain"]
       assertNotNull(explained, carrier + ": the explain record")
       assertEquals(desc, body(explained!!["spec"]), carrier + ": the explain record")
-      assertEquals(desc, body(explained["fetchdef"]), carrier + ": the explained fetch")
+      // The explained fetch keeps the size of what was sent, never the body.
+      val fetched = Helpers.toMapAny(explained["fetchdef"])
+      assertNotNull(fetched, carrier + ": the explained fetch")
+      assertTrue(!fetched!!.containsKey("body"), carrier + ": the explained fetch keeps the body")
+      assertEquals(contentBytes.size, fetched["bodySize"], carrier + ": the explained fetch")
     }
 
     // By type, wherever it sits and whatever the operation: a stream is

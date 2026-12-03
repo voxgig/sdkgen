@@ -135,6 +135,12 @@ class ProjectNameClean
         return $block;
     }
 
+    // Whether `call` cleans for this context: off, it returns what it is given.
+    public static function active(?ProjectNameContext $ctx): bool
+    {
+        return false !== self::config_of($ctx)->active;
+    }
+
     // Is this key name sensitive under the context's clean configuration?
     public static function key(?ProjectNameContext $ctx, mixed $key): bool
     {

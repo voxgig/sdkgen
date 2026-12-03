@@ -373,6 +373,58 @@ fn pipeline_make_request_records_fetchdef_to_ctrl_explain() {
 }
 
 #[test]
+fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
+    let field = "CANARY-PW-j4k8m2n6p0";
+    let (client, _) = pl_client(Value::Noval);
+    let sent = Rc::new(RefCell::new(Value::Noval));
+    let seen = sent.clone();
+    let utility = util_with(
+        &client,
+        Rc::new(move |_c, _u, f| {
+            *seen.borrow_mut() = getp(f, "body");
+            Ok(fh_response(200, Value::Noval, Value::Noval))
+        }),
+    );
+    let ctx = pl_ctx(
+        &client,
+        &utility,
+        Some(jo(vec![("explain", Value::empty_map())])),
+    );
+    let spec = req_spec();
+    spec.borrow_mut().method = "POST".to_string();
+    spec.borrow_mut().body = jo(vec![
+        ("password", Value::str(field)),
+        ("title", Value::str("t")),
+    ]);
+    *ctx.spec.borrow_mut() = Some(spec.clone());
+    utility.make_request(&ctx).expect("no error");
+    let ctrl = ctx.ctrl.borrow().clone();
+    let explain = ctrl.borrow().explain.clone();
+    setp(&explain, "spec", spec.borrow().to_value());
+    if let Some(res) = ctx.result.borrow().clone() {
+        res.borrow_mut().ok = true;
+    }
+    utility.done(&ctx).expect("no error");
+    let Value::Str(text) = sent.borrow().clone() else {
+        panic!("the transport was not handed a serialised body");
+    };
+    assert!(text.contains(field), "the transport was not handed the field");
+    let record = format!("{:?}", explain);
+    assert!(
+        !record.contains(field),
+        "the explain record carries the field: {}",
+        record
+    );
+    let fetchdef = getp(&explain, "fetchdef");
+    assert!(
+        getp(&fetchdef, "body").is_noval(),
+        "the explain record keeps the body"
+    );
+    assert_eq!(getp(&fetchdef, "bodySize"), Value::Num(text.len() as f64));
+    assert_eq!(getp(&fetchdef, "method"), Value::str("POST"));
+}
+
+#[test]
 fn pipeline_done_returns_resdata_on_success() {
     let (client, utility) = pl_client(Value::Noval);
     let ctx = pl_ctx(&client, &utility, None);

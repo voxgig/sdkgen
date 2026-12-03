@@ -510,6 +510,34 @@ class PipelineTest extends TestCase
         $this->assertNotNull($ctx->ctrl->explain['fetchdef'] ?? null);
     }
 
+    public function test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field(): void
+    {
+        $field = 'CANARY-PW-j4k8m2n6p0';
+        $sent = null;
+        $utility = self::utility();
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $fetchdef) use (&$sent): array {
+            $sent = $fetchdef['body'] ?? null;
+            return [PipelineTest::resp_public(200, []), null];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'POST', 'base' => 'http://h',
+                'parts' => ['a'], 'body' => ['password' => $field, 'title' => 't']]),
+        ]);
+        $ctx->ctrl->explain = ['on' => true];
+        ProjectNameMakeRequest::call($ctx);
+        $ctx->ctrl->explain['spec'] = $ctx->spec;
+        $ctx->result->ok = true;
+        ProjectNameDone::call($ctx);
+        $this->assertIsString($sent);
+        $this->assertStringContainsString($field, $sent);
+        $this->assertStringNotContainsString($field, json_encode($ctx->ctrl->explain, JSON_THROW_ON_ERROR));
+        $fetchdef = $ctx->ctrl->explain['fetchdef'];
+        $this->assertArrayNotHasKey('body', $fetchdef);
+        $this->assertSame(strlen($sent), $fetchdef['bodySize']);
+        $this->assertSame('POST', $fetchdef['method']);
+    }
+
     public function test_make_request_a_fetchdef_error_surfaces_as_a_response_error(): void
     {
         $utility = self::utility();
