@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -868,6 +868,26 @@ function routeTest(model: Model, entity: ModelEntity): string {
         for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given}),
                           (dflt.${entity.Name}(None), {})]:
             assert ent.create(data, None) is ent
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ': ' + pyLit(p.value)).join(', ') + '}'
+  return `
+    def test_should_take_direct_route_params(self):
+        given = ${given}
+        fetchdef = ${model.const.Name}SDK.test(None, {"params": given}).prepare(
+            {"path": ${JSON.stringify(path)}, "method": "GET"})
+        for val in given.values():
+            assert str(val) in fetchdef["url"], fetchdef["url"]
 `
 }
 

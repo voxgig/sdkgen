@@ -369,6 +369,30 @@
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
                       (t/is-eq (:code (core/oget response :err)) "fetchdef_boom" "code")))))
+      (chk "done-explain-keeps-the-body-size-never-a-sensitive-field"
+           (fn [] (let [field "CANARY-PW-j4k8m2n6p0"
+                        sent (atom nil)
+                        u (core/get-utility sdk)
+                        _ (core/oset! u :fetcher (fn [_c _u f]
+                                                   (reset! sent (vs/getprop f "body"))
+                                                   [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm)) "body" "b") nil]))
+                        ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)
+                        spec (spec-of "method" "POST" "base" "http://h" "path" "a" "body" (vs/jm "password" field "title" "t"))
+                        explain (vs/jm)]
+                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
+                    (core/oset! (core/oget ctx :ctrl) :explain explain)
+                    (core/oset! ctx :spec spec)
+                    ((core/uget ctx :make-request) ctx)
+                    (.put ^java.util.Map explain "spec" spec)
+                    (core/oset! ctx :result (core/make-result (vs/jm "ok" true)))
+                    ((core/uget ctx :done) ctx)
+                    (t/is-true (and (string? @sent) (clojure.string/includes? @sent field)) "the transport was handed the field")
+                    (t/is-true (not (clojure.string/includes? (pr-str explain) field)) "the explain record keeps no field")
+                    (let [fetchdef (mget explain "fetchdef")]
+                      (t/is-eq (mget fetchdef "bodySize") (count @sent) "the size of the body sent")
+                      (t/is-true (not (.containsKey ^java.util.Map fetchdef "body")) "no body in the fetch definition")
+                      (t/is-eq (mget fetchdef "method") "POST" "the method")))))
 
       ;; ---- make-fetch-def ----
       (chk "fetchdef-guards-missing-spec"

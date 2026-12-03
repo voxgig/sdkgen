@@ -104,6 +104,37 @@ function logLines(fs: any): any[] {
 }
 
 
+// `mem` as APFS and NTFS present it by default: a name reaches the entry that
+// matches it in any case, and a new file keeps the name it was created with.
+function caseInsensitive(mem: any): any {
+  const real = (path: any): any => {
+    if ('string' !== typeof path) {
+      return path
+    }
+    const full = Path.resolve(path)
+    const { root } = Path.parse(full)
+    let at = root
+    for (const name of full.slice(root.length).split(Path.sep).filter((part) => '' !== part)) {
+      let entries: string[] = []
+      try {
+        entries = mem.readdirSync(at)
+      }
+      catch (err: any) {
+        // Nothing to match against: the name is used as given.
+      }
+      at = Path.join(at, entries.find((entry) => entry.toLowerCase() === name.toLowerCase()) ?? name)
+    }
+    return at
+  }
+  const fs: any = {}
+  for (const name of ['existsSync', 'readFileSync', 'writeFileSync', 'appendFileSync', 'mkdirSync',
+    'readdirSync', 'statSync', 'lstatSync', 'unlinkSync', 'rmdirSync']) {
+    fs[name] = (path: any, ...rest: any[]) => mem[name](real(path), ...rest)
+  }
+  return fs
+}
+
+
 describe('the generated-file record', () => {
 
   test('the first run into a root records what it wrote and prunes nothing', () => {
@@ -275,18 +306,75 @@ describe('the generated-file record', () => {
       'a path the record spelled another way was pruned')
   })
 
-  test('a path that is no longer a plain file, or that a generated name meets in another case, is kept', () => {
+  test('a path that is no longer a plain file is kept', () => {
     const { fs } = memfs({})
-    run(fs, ['ts/Pet.ts', 'ts/d', 'ts/keep.ts'])
+    run(fs, ['ts/d', 'ts/keep.ts'])
     fs.unlinkSync(abs('ts/d'))
     write(fs, 'ts/d/inner.ts')
 
     const notes: string[] = []
-    deepStrictEqual(run(fs, ['ts/pet.ts', 'ts/keep.ts'], { notes }), [])
-    ok(fs.existsSync(abs('ts/Pet.ts')) && fs.existsSync(abs('ts/d/inner.ts')))
-    strictEqual(notes.filter((note) => note.startsWith('kept ')).length, 2, notes.join('\n'))
-    deepStrictEqual(logLines(fs)[1].files, { 'ts/Pet.ts': null, 'ts/d': null, 'ts/pet.ts': GEN })
+    deepStrictEqual(run(fs, ['ts/keep.ts'], { notes }), [])
+    ok(fs.existsSync(abs('ts/d/inner.ts')))
+    deepStrictEqual(notes, ['kept ts/d, no longer generated: it is not a plain file'])
+    deepStrictEqual(logLines(fs)[1].files, { 'ts/d': null })
   })
+
+  // memfs is case-sensitive, as Linux is: a renamed entity's class in another
+  // case is a second file, and the first is stale.
+  test('a file whose name meets a generated one only in case is another file, and goes', () => {
+    const { fs } = memfs({})
+    run(fs, ['ts/IFrameInstance.ts', 'ts/keep.ts'])
+
+    const notes: string[] = []
+    deepStrictEqual(run(fs, ['ts/IframeInstance.ts', 'ts/keep.ts'], { notes }), ['ts/IFrameInstance.ts'])
+    strictEqual(fs.existsSync(abs('ts/IFrameInstance.ts')), false, 'the stale file was kept')
+    strictEqual(String(fs.readFileSync(abs('ts/IframeInstance.ts'))), 'ts/IframeInstance.ts')
+    deepStrictEqual(notes.filter((note) => note.startsWith('kept ')), [])
+    deepStrictEqual(logLines(fs)[1].files, { 'ts/IFrameInstance.ts': null, 'ts/IframeInstance.ts': GEN })
+
+    const dry: string[] = []
+    const again = memfs({}).fs
+    run(again, ['ts/IFrameInstance.ts'])
+    deepStrictEqual(run(again, ['ts/IframeInstance.ts'], { dryrun: true, notes: dry }), ['ts/IFrameInstance.ts'])
+    ok(dry.includes('would remove ts/IFrameInstance.ts, no longer generated'), dry.join('\n'))
+  })
+
+  test('where both names reach one file, as on a case-insensitive file system, it is kept', () => {
+    const { fs: mem } = memfs({})
+    const fs = caseInsensitive(mem)
+    run(fs, ['ts/IFrameInstance.ts', 'ts/keep.ts'])
+
+    const notes: string[] = []
+    deepStrictEqual(run(fs, ['ts/IframeInstance.ts', 'ts/keep.ts'], { notes }), [])
+    deepStrictEqual(mem.readdirSync(abs('ts')).sort(), ['IFrameInstance.ts', 'keep.ts'],
+      'the file system did not keep the name it was created with')
+    strictEqual(String(fs.readFileSync(abs('ts/IframeInstance.ts'))), 'ts/IframeInstance.ts',
+      'the file this run generated was removed')
+    deepStrictEqual(notes, ['kept ts/IFrameInstance.ts, no longer generated: it is the file ' +
+      'generated as ts/IframeInstance.ts, reached under another name; where its name on disk ' +
+      'is still ts/IFrameInstance.ts, rename it to ts/IframeInstance.ts'])
+    deepStrictEqual(logLines(fs)[1].files, { 'ts/IFrameInstance.ts': null, 'ts/IframeInstance.ts': GEN })
+
+    const dry: string[] = []
+    const again = caseInsensitive(memfs({}).fs)
+    run(again, ['ts/IFrameInstance.ts'])
+    deepStrictEqual(run(again, ['ts/IframeInstance.ts'], { dryrun: true, notes: dry }), [])
+    ok(dry.some((note) => note.startsWith('kept ts/IFrameInstance.ts')), dry.join('\n'))
+  })
+
+  test('where the file system cannot identify a file, a name another meets in case is kept', () => {
+    const { fs: mem } = memfs({})
+    const fs = { ...mem, statSync: (path: any) => ({ ...mem.statSync(path), dev: 0, ino: 0 }) }
+    run(fs, ['ts/IFrameInstance.ts', 'ts/old.ts'])
+
+    const notes: string[] = []
+    deepStrictEqual(run(fs, ['ts/IframeInstance.ts'], { notes }), ['ts/old.ts'])
+    ok(mem.existsSync(abs('ts/IFrameInstance.ts')))
+    deepStrictEqual(notes.filter((note) => note.startsWith('kept ')), ['kept ts/IFrameInstance.ts, ' +
+      'no longer generated: it has the name of ts/IframeInstance.ts, generated this run, in another ' +
+      'case, and the file system cannot say whether the two are one file'])
+  })
+
 
   test('a file reached through a folder that is now a symbolic link is kept', () => {
     const { fs } = memfs({})
@@ -467,6 +555,25 @@ describe('generation prunes what the model no longer produces', () => {
       'a dropped entity left files behind')
     deepStrictEqual(after, before.filter((rel) => !/comet/i.test(rel)),
       'pruning removed or added something else')
+  })
+
+
+  // On a case-sensitive file system both class files exist side by side, and
+  // tsc refuses the pair: TS1261, then TS2724 wherever either is imported.
+  test('an entity renamed to a name that differs only in case leaves no file under the old one', async () => {
+    const { fs, vol } = memfs({})
+
+    const before = await generated(vol, fs, { extra: namedEntity('i_frame_instance') })
+    ok(before.includes('ts/src/entity/IFrameInstanceEntity.ts'), before.join(', '))
+
+    const after = await generated(vol, fs, { extra: namedEntity('iframe_instance') })
+    ok(after.includes('ts/src/entity/IframeInstanceEntity.ts'), after.join(', '))
+    deepStrictEqual(after.filter((rel) => /IFrameInstance|i_frame_instance/.test(rel)), [],
+      'the renamed entity left files behind')
+
+    const fresh = memfs({})
+    deepStrictEqual(after, await generated(fresh.vol, fresh.fs, { extra: namedEntity('iframe_instance') }),
+      'the renamed tree is not the tree a fresh generation writes')
   })
 
 

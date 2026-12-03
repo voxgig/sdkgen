@@ -20,8 +20,10 @@ npm run generate
 
 `package update` checks the copies before it fetches anything, then
 installs the latest release with a tilde range and brings the copies up to
-it. A copy the project changed takes the update by a three-way merge; one
-it cannot merge stops the update with nothing changed, as
+it. A library the project declares and holds below the release's floor,
+such as `aontu`, rises in the same install. A copy the project changed
+takes the update by a three-way merge; one it cannot merge stops the update
+with nothing changed, as
 [The copies in `.sdk` merge](../explanation/copies-merge.md) explains.
 `doctor` then reports anything left over, and exits non-zero while it does.
 
@@ -86,13 +88,141 @@ A project whose pin resolves to 4.41.0 or earlier, such as `~4.40.1`,
 installs with no lockfile a release whose command line fails on every verb
 with `One is not a function`, because it resolves a newer `shape` than it
 was written for. `package update` is one of those verbs, so it cannot move
-the pin. Move it by hand, with the tilde range `package update` writes:
+the pin. Move it by hand, with the tilde range `package update` writes and
+the floors the release sets for `aontu` and `jostraca`:
 
 ```bash
-npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest
+npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3' 'jostraca@>=0.43.0'
 ```
 
-Then take the safe path.
+Those are the floors of 4.58.0, and `npm view @voxgig/sdkgen
+peerDependencies` lists the current ones. Where the project's own range for
+either library stops below its floor, npm refuses an install that leaves it
+out, with `ERESOLVE`. Then take the safe path.
+
+## Upgrade to 4.58.0
+
+4.58.0 refuses a client made without the credential its API needs, lets a
+client choose a server by name and set path and query parameters once, and
+drops `pino` from the TS and JS SDKs. Move the packages the generator works
+with, regenerate, then change what calls the SDK.
+
+### Move apidef, the language pack and docgen with the generator
+
+`.sdk/package.json` pins `@voxgig/apidef` and `@voxgig/docgen` beside the
+generator, and `@voxgig/sdkgen-langpack` where the project has a `dart`,
+`haskell` or `lean` target. Each declares the others, or the libraries they
+share, as peers, so npm checks every move against what the project holds.
+Move them in this order:
+
+```bash
+npx voxgig-sdkgen package update @voxgig/sdkgen
+npx voxgig-sdkgen package update @voxgig/sdkgen-langpack   # only with a language pack target
+npm install --save-dev --save-prefix=~ @voxgig/apidef@latest @voxgig/docgen@latest
+npx voxgig-sdkgen doctor
+npm run generate
+```
+
+The generator's update raises `aontu` and `jostraca` where the project holds
+them below its floors, which the later installs then find met. The language
+pack's targets keep the copies of the pack release they came from until the
+pack moves. From 8.37.0, apidef also reads servers the guide declares, which
+[Choose a server by name](#choose-a-server-by-name) uses. When npm still
+stops with `ERESOLVE`, add the package its report names to the same
+install, at the range the report gives.
+
+### Clear leftover files
+
+An entity renamed in the guide, from `i_frame_instance` to
+`iframe_instance` for example, leaves files under its old name in two
+places. `generate` deletes a file it generated under an old name that
+differs from the new one only in case, such as `IFrameInstanceEntity.ts`
+beside `IframeInstanceEntity.ts`, which earlier releases kept and the TS
+build refused. On a case-insensitive file system, the default on macOS and
+Windows, the two names reach one file: `generate` keeps it and warns,
+naming the spelling to give it. Rename it with `git mv`, so the repository
+records the new spelling. `ts/test/generated.test.ts` pins both cases.
+
+The flow files apidef wrote under the old name stay in `.sdk/model/flow/`,
+included by nothing. `doctor` reports them as orphan model files, and
+[Leftover output and model files](#leftover-output-and-model-files) shows
+how to list and delete them.
+
+A project that added a Go, Lua, Perl, PHP, Python, or Ruby target before
+4.34.1 can also hold its `SdkError` fragment,
+`src/cmp/<t>/fragment/SdkError.fragment.<ext>`, which later releases do not
+read. `doctor` reports it as stale. `target add` removes one that the copy
+record shows unchanged since an add wrote it; delete any other by hand.
+
+### Refresh each TS and JS lockfile
+
+The TS and JS SDKs no longer declare `pino` or `pino-pretty` as peer
+dependencies. The `log` feature writes through the `logger` option, else
+through a built-in logger that writes one JSON line per record to standard
+output, so an application that read pino-pretty's lines reads JSON instead.
+One that wants pino passes it, as `logger: pino()`.
+
+Generation rewrites each SDK's `package.json`, but its lockfile still lists
+both packages. `npm ci` installs neither, and `npm install` writes the
+lockfile without them. Run it in each generated `ts/` and `js/` directory
+that keeps a lockfile, then commit the lockfile with the regenerated
+source:
+
+```bash
+(cd ../ts && npm install)
+(cd ../js && npm install)
+```
+
+### Pass the credential, or build without one
+
+A client of an API whose scheme takes a credential at construction (HTTP
+Basic, a bearer token or an API key) is refused when it is made without
+that credential, with the error code `auth_required`, where earlier
+releases made the client. The message names each missing option:
+`apikey`, and `secret` as well under HTTP Basic. Three clients still
+construct without it:
+
+- One built with `auth: null`, for an application that calls only
+  endpoints needing no credential. The message spells this in the SDK's
+  own language, and the Lua SDK takes `auth = false`.
+- One in test mode.
+- One with the `secrets` feature active, which supplies the credential
+  later.
+
+Look for each place the application makes a client, and each component or
+template the project keeps in `.sdk` that makes one, and pass the
+credential or say there is none. `ts/test/construction.test.ts` pins the
+refusal and the three exemptions.
+
+### Choose a server by name
+
+The `server` option also takes the name of a server the API declares, and
+the client then sends to that server's URL, with its own variables at
+their defaults. The map of server variables earlier releases took still
+works. A name the API does not declare is refused with `server_unknown`,
+listing the names, in test mode too, and a `base` option given beside a
+name wins. Each target's `REFERENCE.md` lists the names where the API
+declares more than one server.
+
+A server's name is the one the project gives it, else one made from its
+description, as the
+[model reference](../reference/model.md#mainkitinfo-from-apidef) describes.
+With apidef 8.37.0 or later, a server the definition leaves out can be
+declared by name in the guide, `.sdk/model/guide/guide.aontu`:
+
+```jsonic
+guide: server: cert: { url: 'https://api-cert.example.com' }
+```
+
+### Set path and query parameters once
+
+The `params` client option holds defaults for the path and query parameters
+an operation declares, keyed by the model's name for a parameter or the
+API's: `params: { account_id: '...' }`. A value the call gives, or one the
+entity holds, wins, and a default never enters a request body. An
+application that passes the same parameter on every call can set it once.
+[The client options](../reference/model.md#mainkitoptspec) give the full
+rule, and `ts/test/paramdefault.test.ts` pins it.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

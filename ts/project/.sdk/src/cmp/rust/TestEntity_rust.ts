@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -274,6 +274,7 @@ fn ${evar}_entity_stream() {
 
     Content(failureTests(rustcrate, entity, evar, method))
     Content(routeTest(entity, evar, method))
+    Content(directRouteTest(model, entity, evar))
 
     Content(`
 #[test]
@@ -1014,6 +1015,37 @@ fn ${evar}_entity_create_route() {
         (dflt.${method}(Value::Noval), jo(vec![]))] {
         let out = ent.create(data, Value::Noval).expect("create should reach its route");
         assert!(Rc::ptr_eq(&out, &ent));
+    }
+}
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity, evar: string): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = 'jo(vec![' + params.map((p) => '(' + JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
+    ')').join(', ') + '])'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+#[test]
+fn ${evar}_entity_direct_route() {
+    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    let fetchdef = dflt
+        .prepare(jo(vec![("path", Value::str(${JSON.stringify(path)})), ("method", Value::str("GET"))]))
+        .expect("prepare should fill its route");
+    let url = match getp(&fetchdef, "url") {
+        Value::Str(s) => s,
+        _ => String::new(),
+    };
+    for val in [${shown}] {
+        assert!(url.contains(val), "{} lacks {}", url, val);
     }
 }
 `

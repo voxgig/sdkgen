@@ -397,6 +397,31 @@ class PipelineTest < Minitest::Test
     refute_nil ctx.ctrl.explain["fetchdef"]
   end
 
+  def test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field
+    field = "CANARY-PW-j4k8m2n6p0"
+    sent = nil
+    u = util_with(->(_c, _u, fetchdef) {
+      sent = fetchdef["body"]
+      [{ "status" => 200, "statusText" => "OK", "headers" => {},
+         "json" => -> { nil }, "body" => "b" }, nil]
+    })
+    ctx = make_ctx(utility: u)
+    ctx.ctrl.explain = {}
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "method" => "POST",
+                       "body" => { "password" => field, "title" => "t" })
+    u.make_request.call(ctx)
+    ctx.ctrl.explain["spec"] = ctx.spec
+    ctx.result.ok = true
+    u.done.call(ctx)
+    assert_kind_of String, sent
+    assert_includes sent, field
+    refute_includes ctx.ctrl.explain.inspect, field
+    fetchdef = ctx.ctrl.explain["fetchdef"]
+    refute fetchdef.key?("body"), "the explain record keeps the body"
+    assert_equal sent.length, fetchdef["bodySize"]
+    assert_equal "POST", fetchdef["method"]
+  end
+
   def test_make_request_a_fetchdef_error_surfaces_as_a_response_error
     u = @client.get_utility
     u.make_fetch_def = ->(ctx) { [nil, ProjectNameError.new("boom", code: "fetchdef_boom")] }

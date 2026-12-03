@@ -403,6 +403,35 @@ public class PipelineTest {
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
   }
 
+  @Test
+  public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+    String field = "CANARY-PW-j4k8m2n6p0";
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Object[] sent = new Object[1];
+    utility.fetcher = (ctx, url, fetchdef) -> {
+      sent[0] = fetchdef.get("body");
+      return fhResponse(200, null, null);
+    };
+
+    Context ctx = plCtx(client, utility, fhMap("explain", new LinkedHashMap<>()));
+    ctx.spec = reqSpec();
+    ctx.spec.method = "POST";
+    ctx.spec.body = fhMap("password", field, "title", "t");
+    utility.makeRequest.apply(ctx);
+    ctx.ctrl.explain.put("spec", ctx.spec);
+    ctx.result.ok = true;
+    utility.done.apply(ctx);
+    assertTrue(sent[0] instanceof String && ((String) sent[0]).contains(field),
+        "the transport was not handed the field: " + sent[0]);
+    assertFalse(String.valueOf(ctx.ctrl.explain).contains(field),
+        "the explain record carries the field: " + ctx.ctrl.explain);
+    Map<?, ?> fetchdef = (Map<?, ?>) ctx.ctrl.explain.get("fetchdef");
+    assertFalse(fetchdef.containsKey("body"), "the explain record keeps the body");
+    assertEquals(((String) sent[0]).length(), fetchdef.get("bodySize"));
+    assertEquals("POST", fetchdef.get("method"));
+  }
+
   // --- done / makeError -------------------------------------------------------
 
   @Test

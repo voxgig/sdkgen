@@ -51,7 +51,7 @@ const FIXED: Row[] = [
   { target: 'php', error: 'php/utility/MakeError.php', done: 'php/utility/Done.php',
     log: 'php/feature/LogFeature.php', debug: 'php/feature/DebugFeature.php',
     secrets: 'php/feature/SecretsFeature.php', call: CLEAN_CALL },
-  { target: 'cpp', error: 'cpp/utility/pipeline.hpp', done: 'cpp/utility/pipeline.hpp',
+  { target: 'cpp', error: 'cpp/utility/make_error.cpp', done: 'cpp/utility/done.cpp',
     log: 'cpp/feature/log.hpp', debug: 'cpp/feature/debug.hpp',
     secrets: 'cpp/feature/secrets.hpp', call: CLEAN_CALL },
   { target: 'go', error: 'go/utility/make_error.go', done: 'go/utility/done.go',
@@ -181,6 +181,27 @@ describe('the debug trace is recorded and swept', () => {
       ok(0 <= at, row.target + ': the sweep never captures the debug feature\'s entries')
       ok(/\btrace\b/.test(lines.slice(at - 1, at + 3).join('\n')),
         row.target + ': the sweep runs the debug feature without its trace')
+    })
+  }
+})
+
+
+// The explain record holds the fetch definition the transport was handed,
+// whose body is serialised, so where it is cleaned only the body's size stays.
+describe('the explain record keeps the size of the request body', () => {
+
+  // Where it is cleaned, when that is not the done file.
+  const EXPLAIN: Record<string, string> = {
+    java: 'java/utility/Clean.java',
+    lua: 'lua/utility/clean_explain.lua',
+  }
+
+  for (const row of FIXED) {
+    test(row.target + ': the cleaned explain record sizes the body', () => {
+      const file = EXPLAIN[row.target] ?? row.done
+      const src = Fs.readFileSync(Path.join(TM, file), 'utf8')
+      ok(/explain/i.test(src) && /bodySize/.test(src), row.target + ': ' + file +
+        ' does not replace the fetch definition\'s body with its size')
     })
   }
 })

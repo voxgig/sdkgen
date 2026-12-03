@@ -74,7 +74,7 @@ describe('client options table', () => {
     deepStrictEqual(rows['probe.depth'], ['number', '`2`', 'How deep the probe goes.'])
     deepStrictEqual(rows['probe.label'], ['string', "`'x'`", ''])
     deepStrictEqual(rows['probe.mode'], ['string \\| map', 'none', ''])
-    for (const block of ['probe', 'auth', 'clean', 'allow', 'tls', 'system', 'test']) {
+    for (const block of ['probe', 'clean', 'allow', 'tls', 'system', 'test']) {
       ok(!names.includes(block), block + ' is a row, not a block of rows')
     }
     for (const leaf of ['auth.prefix', 'clean.mask', 'allow.op', 'tls.ca', 'system.fetch', 'test.active']) {
@@ -90,9 +90,23 @@ describe('client options table', () => {
 
     ok(!names.some((n: string) => n.includes('__')), 'an internal key is listed')
     deepStrictEqual(names.filter((n: string) => n.startsWith('auth')),
-      ['auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
-    ok(names.indexOf('apikey') < names.indexOf('auth.basic') &&
+      ['auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+    ok(names.indexOf('apikey') < names.indexOf('auth') &&
       names.indexOf('auth.prefix') < names.indexOf('base'), 'rows out of name order')
+  })
+
+
+  // `auth: null` is how a client is built without a credential, so the block
+  // the reader passes it as has a row of its own, ahead of its members.
+  test('a block optdoc describes is a row too, with its members\' defaults as its own', async () => {
+    const rows = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
+    deepStrictEqual(rows.auth.slice(0, 2), ['map', "`{basic: true, in: '', name: '', prefix: 'Basic'}`"])
+    ok(rows.auth[2].includes('Null sends no credential'), rows.auth[2])
+
+    const described = table(await render(makeModel(['ts'], undefined,
+      PROBE + "main: kit: optdoc: probe: desc: 'The probe.'")))
+    deepStrictEqual(described.probe, ['map', "`{depth: 2, label: 'x'}`", 'The probe.'])
+    ok(described['probe.depth'], 'a described block lost its members')
   })
 
   test('a default is the project configuration where it sets one, else the schema\'s', async () => {
@@ -136,13 +150,15 @@ describe('client options table', () => {
 
   test('a credential and its placement are listed only where the client takes one', async () => {
     const listed = async (extra: string) => Object.keys(table(await render(makeModel(['ts'], undefined, extra))))
-      .filter((n: string) => ['apikey', 'secret'].includes(n) || n.startsWith('auth.'))
+      .filter((n: string) => ['apikey', 'secret', 'auth'].includes(n) || n.startsWith('auth.'))
 
     deepStrictEqual(await listed(''), [])
-    deepStrictEqual(await listed(BEARER), ['apikey', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+    deepStrictEqual(await listed(BEARER),
+      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
     deepStrictEqual(await listed(BASIC_TEMPLATED),
-      ['apikey', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix', 'secret'])
-    deepStrictEqual(await listed(BASIC_QUERY), ['apikey', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
+      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix', 'secret'])
+    deepStrictEqual(await listed(BASIC_QUERY),
+      ['apikey', 'auth', 'auth.basic', 'auth.in', 'auth.name', 'auth.prefix'])
   })
 
   test('a target leaves out what it names, a block with all its members', async () => {

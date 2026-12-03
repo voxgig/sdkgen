@@ -12,8 +12,8 @@ import { cppVarName } from './utility_cpp'
 const ReadmeIntroBody = cmp(function ReadmeIntroBody(props: any) {
   const { target, ctx$: { model } } = props
 
-  Content(`The ${target.title} SDK for the ${model.Name} API — a header-only,
-entity-oriented client following idiomatic modern C++ (C++17) conventions.
+  Content(`The ${target.title} SDK for the ${model.Name} API — an entity-oriented
+client following idiomatic modern C++ (C++17) conventions.
 
 `)
 

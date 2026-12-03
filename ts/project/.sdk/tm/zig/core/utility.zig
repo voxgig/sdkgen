@@ -573,6 +573,21 @@ pub fn done_util(ctx: *Context) E!Value {
     return make_error_util(ctx);
 }
 
+// The body is serialised here, where clean cannot mask a field by its name,
+// so only its size is kept; explain.spec.body holds the payload. A record
+// cleaned before has no body left, and keeps the size it was given.
+fn sent_fetchdef(cleaned: Value, live: Value) Value {
+    const fetchdef = h.omap();
+    for ([_][]const u8{ "url", "method", "headers" }) |key| {
+        const val = h.getp(cleaned, key);
+        if (val != .null) h.setp(fetchdef, key, val);
+    }
+    const body = h.getp(live, "body");
+    const size = if (body == .string) h.vnum(@intCast(body.string.len)) else h.getp(live, "bodySize");
+    if (size != .null) h.setp(fetchdef, "bodySize", size);
+    return fetchdef;
+}
+
 // Clean the explain record in place. The caller holds this map, so the
 // masked entries replace its own; with clean off the cleaned record is that
 // map, already current.
@@ -582,6 +597,9 @@ pub fn clean_explain_util(ctx: *Context) void {
     const explain = c.explain;
     const cleaned = clean_util(ctx, explain);
     if (cleaned == .object and cleaned.object != explain.object) {
+        const live = h.getp(explain, "fetchdef");
+        const copied = h.getp(cleaned, "fetchdef");
+        if (live == .object and copied == .object) h.setp(cleaned, "fetchdef", sent_fetchdef(copied, live));
         explain.object.data.clearRetainingCapacity();
         var it = cleaned.object.iterator();
         while (it.next()) |kv| h.setp(explain, kv.key_ptr.*, kv.value_ptr.*);
@@ -1818,6 +1836,76 @@ pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
     return val;
 }
 
+// A model-names table beside the config it came from.
+var model_names_config: Value = .{ .null = {} };
+var model_names_table: Value = .{ .null = {} };
+
+fn model_name_less(_: void, a: Value, b: Value) bool {
+    return std.mem.lessThan(u8, a.string, b.string);
+}
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+fn model_names(config: Value) Value {
+    if (config == .object and model_names_config == .object and
+        model_names_config.object == config.object) return model_names_table;
+
+    const table = h.omap();
+    const entities = h.getp(config, "entity");
+    if (entities == .object) {
+        var eit = entities.object.iterator();
+        while (eit.next()) |ent| {
+            const ops = h.getp(ent.value_ptr.*, "op");
+            if (ops != .object) continue;
+            var oit = ops.object.iterator();
+            while (oit.next()) |op| {
+                const points = h.getp(op.value_ptr.*, "points");
+                if (points != .array) continue;
+                for (points.array.data.items) |point| {
+                    const pl: Value = h.getpath(&.{ "args", "params" }, point);
+                    if (pl != .array) continue;
+                    for (pl.array.data.items) |pd| {
+                        const name = h.get_str(pd, "name") orelse "";
+                        const orig = h.get_str(pd, "orig") orelse "";
+                        if (name.len == 0 or orig.len == 0) continue;
+                        var named = h.getp(table, orig);
+                        if (named != .array) {
+                            named = h.olist();
+                            h.setp(table, orig, named);
+                        }
+                        var have = false;
+                        for (named.array.data.items) |n| {
+                            if (std.mem.eql(u8, n.string, name)) have = true;
+                        }
+                        if (!have) named.array.append(h.vstr(name)) catch {};
+                    }
+                }
+            }
+        }
+    }
+
+    var tit = table.object.iterator();
+    while (tit.next()) |kv| std.mem.sort(Value, kv.value_ptr.array.data.items, {}, model_name_less);
+
+    model_names_config = config;
+    model_names_table = table;
+    return table;
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+fn direct_default(ctx: *Context, name: []const u8) Value {
+    const named = h.getp(model_names(ctx.config), name);
+    if (named == .array) {
+        for (named.array.data.items) |model| {
+            const val = param_default(ctx, model.string, "");
+            if (!h.is_noval(val)) return val;
+        }
+    }
+    return param_default(ctx, name, "");
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
@@ -1830,7 +1918,7 @@ pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
     for (placeholders(path)) |placeholder| {
         const name = placeholder[1 .. placeholder.len - 1];
         if (h.is_noval(h.getp(out, name))) {
-            const val = param_default(ctx, name, "");
+            const val = direct_default(ctx, name);
             if (!h.is_noval(val)) h.setp(out, name, val);
         }
     }

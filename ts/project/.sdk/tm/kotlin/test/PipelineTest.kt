@@ -349,6 +349,37 @@ class PipelineTest {
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
   }
 
+  @Test
+  fun done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+    val field = "CANARY-PW-j4k8m2n6p0"
+    var sent: Any? = null
+    val client = plClient(null)
+    val utility = client.getUtility()
+    utility.fetcher = { _, _, fd ->
+      sent = fd["body"]
+      fhResponse(200, null, null)
+    }
+
+    val ctx = plCtx(client, utility, fhMap("explain", linkedMapOf<String, Any?>()))
+    val spec = reqSpec()
+    spec.method = "POST"
+    spec.body = fhMap("password", field, "title", "t")
+    ctx.spec = spec
+    utility.makeRequest(ctx)
+    val explain = ctx.ctrl.explain!!
+    explain["spec"] = spec
+    ctx.result = Result(fhMap("ok", true))
+    utility.done(ctx)
+    val body = sent
+    assertTrue(body is String && body.contains(field), "expected the transport to be handed the field, got $body")
+    assertFalse(explain.toString().contains(field), "the explain record carries the field: $explain")
+    @Suppress("UNCHECKED_CAST")
+    val fetchdef = explain["fetchdef"] as MutableMap<String, Any?>
+    assertEquals((body as String).length, fetchdef["bodySize"], "expected the body's size")
+    assertFalse(fetchdef.containsKey("body"), "expected no body, got $fetchdef")
+    assertEquals("POST", fetchdef["method"])
+  }
+
   // --- done / makeError -------------------------------------------------------
 
   @Test

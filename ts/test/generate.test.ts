@@ -347,6 +347,11 @@ function structureTree(readme: string): { line: string, path: string }[] {
 }
 
 
+// The source a target's PrepareAuth defines prepareAuth in: a C or C++ header
+// beside it only declares it.
+const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.(?!h(pp)?$)[a-z]+$/i
+
+
 describe('generate', () => {
 
   let cwd = ''
@@ -2676,7 +2681,6 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   // toolchain is present; this holds the read itself in every target.
   test('every target reads the auth.name option at run time', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
-    const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.[a-z]+$/i
     const READS_NAME = /\.auth\.name\b|["']auth\.name["']|["']auth["']\s*,\s*["']name["']/
     const missing: string[] = []
 
@@ -2715,7 +2719,6 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       swift: /lowercased\(with/,
       perl: /\buse locale\b/,
     }
-    const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.[a-z]+$/i
     const targets = Object.keys(LOCALE_FOLD)
     const out = await generate(targets, undefined,
       "main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Declared' }")

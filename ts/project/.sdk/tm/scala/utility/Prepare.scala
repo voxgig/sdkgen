@@ -125,8 +125,8 @@ object PrepareQuery {
 
     // A create or update passes its query arguments in its data, and the
     // client's params option gives one the call does not.
-    for ((name, orig, given) <- Param.callArgs(ctx, "query") if !containsStr(params, name)) {
-      val v = if (given == null && out.get(orig) == null) Param.paramDefault(ctx, name, orig) else given
+    for ((name, orig, passed) <- Param.callArgs(ctx, "query") if !containsStr(params, name)) {
+      val v = if (passed == null && out.get(orig) == null) Param.paramDefault(ctx, name, orig) else passed
       if (v != null) out.put(orig, v)
     }
     out

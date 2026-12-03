@@ -663,6 +663,14 @@ class TestFeatureCorpus:
                 msg = str(err)
                 failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
 
+        # A section whose every case composes a feature this SDK does not
+        # generate is inert, as one naming such a feature is.
+        absent = [_missing_feature(c, have) for c in cases] if ran == 0 else []
+        if absent and all(f is not None for f in absent):
+            print("feature.{}: inert (every case needs a feature this SDK does not generate: {})".format(
+                name, ", ".join(sorted(set(absent)))))
+            pytest.skip("every {} case needs a feature this SDK was generated without".format(name))
+
         # Say how many ran. A partial run is legitimate (an SDK with one
         # operation skips the cases needing two) but it should be visible
         # rather than inferred from a green tick.

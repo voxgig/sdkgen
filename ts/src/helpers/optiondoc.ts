@@ -86,7 +86,8 @@ function valueAt(obj: any, path: string[]): any {
 
 
 // One row per option of the assembled spec, in name order. A block's members
-// are rows of their own, named by their dotted path.
+// are rows of their own, named by their dotted path, and the block is a row
+// before them where `optdoc` describes it.
 function optionDocRows(model: any): OptionDocRow[] {
   const kit = model?.main?.[KIT]
   if (!isMap(kit?.optspec)) {
@@ -97,23 +98,31 @@ function optionDocRows(model: any): OptionDocRow[] {
   const docs = isMap(kit.optdoc) ? kit.optdoc : {}
   const rows: OptionDocRow[] = []
 
+  // A block's value leaves out the members whose own default is not printed.
+  const shown = (value: any, name: string): any => !isMap(value) ? value :
+    Object.fromEntries(Object.entries(value)
+      .filter(([key]: [string, any]) => true !== docs[name + '.' + key]?.credential)
+      .map(([key, member]: [string, any]) => [key, shown(member, name + '.' + key)]))
+
   const walk = (spec: any, path: string[]) => {
     for (const key of Object.keys(spec).filter(isOptionKey).sort()) {
       const at = [...path, key]
-      if (isMap(spec[key]) && !isOpenMap(spec[key])) {
-        walk(spec[key], at)
-        continue
-      }
       const name = at.join('.')
-      const doc = isMap(docs[name]) ? docs[name] : {}
-      const credential = true === doc.credential
-      rows.push({
-        name,
-        type: optionType(spec[key]),
-        value: credential ? undefined : startValue(spec[key], valueAt(configured, at)),
-        desc: 'string' === typeof doc.desc ? doc.desc : '',
-        credential,
-      })
+      const block = isMap(spec[key]) && !isOpenMap(spec[key])
+      if (!block || isMap(docs[name])) {
+        const doc = isMap(docs[name]) ? docs[name] : {}
+        const credential = true === doc.credential
+        rows.push({
+          name,
+          type: optionType(spec[key]),
+          value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
+          desc: 'string' === typeof doc.desc ? doc.desc : '',
+          credential,
+        })
+      }
+      if (block) {
+        walk(spec[key], at)
+      }
     }
   }
   walk(assembledOptionSpec(model), [])

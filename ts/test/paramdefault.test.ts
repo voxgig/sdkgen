@@ -21,6 +21,32 @@ const TARGETS = ['ts', 'js']
 type Sent = { method: string, path: string, query: Record<string, string>, body: any }
 
 
+// An account loaded by its own `{accountId}`, which the model names `id`, while
+// the iframe's route names it `account_id`.
+const ACCOUNT_ENTITY = `
+main: kit: entity: account: {
+  alias: field: {}
+  name: "account"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "accountId", r: true, t: "\`$STRING\`" } ] }
+      m: "GET", o: "/accounts/{accountId}"
+      r: { param: { accountId: "id" } }
+      s: [{ lit: "accounts" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+      q: { exist: ["id"] } } ] }
+  }
+}
+
+main: kit: flow: BasicAccountFlow: { entity: "account", kind: "basic", name: "BasicAccountFlow", step: [] }
+`
+
+
 // The `params` client option gives a path or query parameter an operation
 // declares a value when nothing more specific does: the call, the entity's
 // match, the request data or the entity's data. It never adds a parameter the
@@ -51,7 +77,7 @@ describe('the params client option, a default for declared parameters', () => {
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-paramdefault-'))
     for (const target of TARGETS) {
-      const model = makeModel([target], undefined, nestedEntity(true), ['test'])
+      const model = makeModel([target], undefined, nestedEntity(true) + ACCOUNT_ENTITY, ['test'])
       const { fs, vol } = memfs({})
       const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
       const cwd = process.cwd()
@@ -184,6 +210,28 @@ describe('the params client option, a default for declared parameters', () => {
       strictEqual((await call(() => c.direct({
         path: 'accounts/{account_id}/payment-iframe', method: 'GET', params: { account_id: 'A1' },
       }))).path, '/accounts/A1/payment-iframe')
+    })
+
+    test(`${target}: direct() fills a placeholder the API names from the option, under the model's name`, async () => {
+      const path = 'accounts/{accountId}/payment-iframe'
+      deepStrictEqual(await call(() =>
+        client(target, { account_id: 'D1', id: 'i9' }).direct({ path: path + '/{iframeId}', method: 'GET' })),
+      { method: 'GET', path: BASE + '/i9', query: {}, body: undefined })
+      strictEqual((await call(() =>
+        client(target, { account_id: 'D1', accountId: 'D2' }).direct({ path, method: 'GET' }))).path, BASE)
+      strictEqual((await call(() =>
+        client(target, { accountId: 'D2' }).direct({ path, method: 'GET' }))).path, '/accounts/D2/payment-iframe')
+      strictEqual((await call(() => client(target, { account_id: 'D1' }).direct({
+        path, method: 'GET', params: { accountId: 'A1' },
+      }))).path, '/accounts/A1/payment-iframe')
+    })
+
+    test(`${target}: direct() takes the first model name the option holds, in sorted order`, async () => {
+      const path = 'accounts/{accountId}'
+      strictEqual((await call(() => client(target, { id: 'X1' }).direct({ path, method: 'GET' }))).path,
+        '/accounts/X1')
+      strictEqual((await call(() =>
+        client(target, { id: 'X1', account_id: 'D1' }).direct({ path, method: 'GET' }))).path, '/accounts/D1')
     })
 
     test(`${target}: without the option a missing parameter is still refused`, async () => {

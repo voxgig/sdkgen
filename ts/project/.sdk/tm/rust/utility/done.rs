@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, to_map};
+use crate::core::helpers::{getp, setp, to_map};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -28,9 +28,15 @@ pub fn clean_explain_util(ctx: &Rc<Context>) {
     let Value::Map(orig) = &explain else {
         return;
     };
-    if let Value::Map(cleaned) = crate::utility::clean::clean_util(ctx, &explain) {
-        if !Rc::ptr_eq(orig, &cleaned) {
-            let entries = cleaned.borrow().clone();
+    let cleaned = crate::utility::clean::clean_util(ctx, &explain);
+    if let Value::Map(copy) = &cleaned {
+        if !Rc::ptr_eq(orig, copy) {
+            let live = getp(&explain, "fetchdef");
+            let copied = getp(&cleaned, "fetchdef");
+            if let (Value::Map(_), Value::Map(_)) = (&live, &copied) {
+                setp(&cleaned, "fetchdef", sent_fetchdef(&copied, &live));
+            }
+            let entries = copy.borrow().clone();
             *orig.borrow_mut() = entries;
         }
     }
@@ -38,4 +44,27 @@ pub fn clean_explain_util(ctx: &Rc<Context>) {
     if let Value::Map(_) = getp(&explain, "result") {
         vs::del_prop(to_map(&getp(&explain, "result")), &Value::str("err"));
     }
+}
+
+/// The body is serialised here, where clean cannot mask a field by its name,
+/// so only its size is kept; explain.spec.body holds the payload. A record
+/// cleaned before has no body left, and keeps the size it was given.
+fn sent_fetchdef(cleaned: &Value, live: &Value) -> Value {
+    let fetchdef = Value::empty_map();
+    for key in ["url", "method", "headers"] {
+        let val = getp(cleaned, key);
+        if !val.is_noval() {
+            setp(&fetchdef, key, val);
+        }
+    }
+    // A list is a raw or encoded body's bytes.
+    let size = match getp(live, "body") {
+        Value::Str(s) => Value::Num(s.len() as f64),
+        Value::List(items) => Value::Num(items.borrow().len() as f64),
+        _ => getp(live, "bodySize"),
+    };
+    if !size.is_noval() {
+        setp(&fetchdef, "bodySize", size);
+    }
+    fetchdef
 }

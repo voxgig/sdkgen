@@ -626,6 +626,15 @@ describe('FeatureCorpus', () => {
         }
       }
 
+      // A section whose every case composes a feature this SDK does not
+      // generate is inert, as one naming such a feature is.
+      const absent = 0 === ran ? cases.map((c) => missingFeature(probe, c)) : []
+      if (0 < absent.length && absent.every((f) => null != f)) {
+        t.diagnostic(`feature.${name}: inert (every case needs a feature this SDK ` +
+          `does not generate: ${[...new Set(absent)].sort().join(', ')})`)
+        return t.skip(`every ${name} case needs a feature this SDK was generated without`)
+      }
+
       // Say how many ran. A partial run is legitimate (an SDK with one
       // operation skips the cases needing two) but it should be visible
       // rather than inferred from a green tick - and it is the one line

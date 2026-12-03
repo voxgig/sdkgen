@@ -1,5 +1,6 @@
 import Fs from 'node:fs';
 import type { JostracaResult } from 'jostraca';
+import type { NpmHost } from './helpers/npm';
 import { KIT, getModelPath } from '@voxgig/apidef';
 type FsUtil = typeof Fs;
 type NameCases = {
@@ -90,6 +91,7 @@ type ActionContext = {
     jostraca: any;
     flags?: Record<string, any>;
     fetchPackage?: (pkgname: string, actx: ActionContext) => Promise<void>;
+    npmHost?: NpmHost;
     copyGuarded?: boolean;
 };
 type ActionResult = {

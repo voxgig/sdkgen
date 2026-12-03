@@ -305,6 +305,40 @@ static void test_make_request_records_fetchdef_to_ctrl_explain(void) {
   CHECK(!v_is_noval(getp(ctx->ctrl->explain, "fetchdef")), "make_request: explain.fetchdef recorded");
 }
 
+static voxgig_value* FX_SENT = NULL;
+static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
+  (void)s; (void)c; (void)u; *e = NULL;
+  FX_SENT = voxgig_retain(getp(fd, "body"));
+  return fh_response(200, v_undef(), v_undef());
+}
+
+static void test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field(void) {
+  const char* field = "CANARY-PW-j4k8m2n6p0";
+  pl_client(v_undef());
+  util_with(fx_record);
+  Context* ctx = pl_ctx(cmap(1, "explain", v_map()));
+  ctx->spec = spec_new(cmap(6, "base", v_str("http://h"), "path", v_str("a"),
+                            "method", v_str("POST"), "headers", v_map(), "step", v_str("s"),
+                            "body", cmap(2, "password", v_str(field), "title", v_str("t"))));
+  PNError* err = NULL;
+  make_request_util(ctx, &err);
+  setp(ctx->ctrl->explain, "spec", spec_to_value(ctx->spec));
+  ctx->result->ok = true;
+  done_util(ctx, &err);
+  CHECK(voxgig_is_string(FX_SENT) && strstr(voxgig_as_string(FX_SENT), field),
+        "explain: the transport was handed the field");
+  char* text = voxgig_jsonify(ctx->ctrl->explain, NULL);
+  CHECK(text && strstr(text, "fetchdef") && !strstr(text, field),
+        "explain: a field under a sensitive name never leaves in the cleaned record");
+  free(text);
+  voxgig_value* fetchdef = getp(ctx->ctrl->explain, "fetchdef");
+  int64_t size = -1;
+  CHECK(get_i64(fetchdef, "bodySize", &size) && voxgig_is_string(FX_SENT) &&
+        size == (int64_t)voxgig_string_len(FX_SENT), "explain: the size of the body sent");
+  CHECK(v_is_noval(getp(fetchdef, "body")), "explain: no body in the cleaned fetch definition");
+  CHECK(v_eq(getp(fetchdef, "method"), v_str("POST")), "explain: the method kept");
+}
+
 // =============================================================================
 // done / make_error
 // =============================================================================
@@ -695,6 +729,7 @@ int main(void) {
   RUN(test_make_request_nil_transport_result_becomes_response_error);
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
+  RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);
   RUN(test_make_error_returns_resdata_when_throw_false);

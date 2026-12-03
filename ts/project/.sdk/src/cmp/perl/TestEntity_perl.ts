@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, validateSeeds, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -198,7 +198,7 @@ use constant LIVE_STRICT => ${strict ? 1 : 0};
   my $ent = $testsdk->${entity.Name}(undef);
   ok(defined $ent, '${entity.name}: create instance');
 }
-${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}${routeTest(N, entity)}
+${hasList ? failureTests(N, entity) + validateListTest(N, entity) : ''}${validateTest(N, entity)}${routeTest(N, entity)}${directRouteTest(model, entity)}
 BASIC_FLOW: {
   my $setup = ${entity.name}_basic_setup(undef);
   my $_live = $setup->{live} ? 1 : 0;
@@ -860,6 +860,28 @@ function routeTest(N: string, entity: ModelEntity): string {
     is($ent->create($data, undef), $ent,
       '${entity.name}: create takes its route parameters from the entity, the data or the params option');
   }
+}
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{ ' + routeParams((entity.op as any)?.create).map((p) => perlStringLiteral(p.name) + ' => ' +
+    ('string' === typeof p.value ? perlStringLiteral(p.value) : String(p.value))).join(', ') + ' }'
+  return `
+{
+  my $given = ${given};
+  my $url = (eval { ${model.const.Name}SDK->test(undef, { 'params' => $given })
+    ->prepare({ 'path' => ${perlStringLiteral(path)}, 'method' => 'GET' }) } || {})->{url} // '';
+  my @missing = grep { index($url, "$_") < 0 } values %$given;
+  ok(!@missing, '${entity.name}: direct() takes its route parameters from the params option')
+    or diag("$url $@");
 }
 `
 }

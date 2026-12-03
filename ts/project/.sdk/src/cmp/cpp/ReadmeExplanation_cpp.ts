@@ -27,16 +27,17 @@ ${target.name}/
 ├── core/                        -- Runtime type graph, config, generated client
 ├── entity/                      -- Per-entity client headers
 ├── feature/                     -- Feature implementations
-├── utility/                     -- Operation pipeline + vendored struct library
+├── utility/                     -- Operation pipeline, a source per utility, + vendored struct
 ├── test/                        -- Test suites
-├── Makefile                     -- Build & run the tests (C++17)
+├── Makefile                     -- Builds libsdk.a and runs the tests (C++17)
 └── VERSION                      -- SDK version
 \`\`\`
 
 Include the umbrella header \`core/sdk.hpp\` to pull in the whole SDK: the
 runtime types, the pipeline utilities, the vendored struct, the generated
 config, the per-entity clients and the generated \`${model.const.Name}SDK\`
-client class. Everything lives in the \`sdk\` namespace.
+client class, and link \`libsdk.a\`, which holds the pipeline utilities' code.
+Everything lives in the \`sdk\` namespace.
 
 `)
 

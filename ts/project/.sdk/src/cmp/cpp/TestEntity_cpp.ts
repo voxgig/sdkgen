@@ -1,4 +1,4 @@
-import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -208,6 +208,8 @@ static void ${evar}_entity_stream() {
     Content(failure.code)
     const route = routeTest(ProjectName, entity, evar, method)
     Content(route.code)
+    const direct = directRouteTest(ProjectName, model, entity, evar)
+    Content(direct.code)
 
     Content(`
 static void ${evar}_entity_basic() {
@@ -252,7 +254,7 @@ static void ${evar}_entity_basic() {
 
 int main() {
   T_RUN(${evar}_entity_instance);
-${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${[...failure.tests, ...route.tests].map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
+${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${[...failure.tests, ...route.tests, ...direct.tests].map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
   return sdktest::summary("${entity.name}_entity_test");
 }
 `)
@@ -411,6 +413,36 @@ static void ${evar}_entity_create_route() {
   auto byopt = dsdk->${method}();
   ASSERT_TRUE(byopt.get() == byopt->create(vmap(), Value::undef()).get(),
       "create takes its route parameters from the params option");
+}
+`,
+  }
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(ProjectName: string, model: Model, entity: ModelEntity,
+  evar: string): { code: string, tests: string[] } {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return { code: '', tests: [] }
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = 'vmap({' + params.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
+  const shown = params.map((p) => `std::string::npos != url.find(${JSON.stringify(String(p.value))})`).join(' && ')
+  return {
+    tests: [`${evar}_entity_direct_route`],
+    code: `
+static void ${evar}_entity_direct_route() {
+  auto xsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
+  std::string url;
+  try {
+    url = getp(xsdk->prepare(vmap({{"path", Value(${JSON.stringify(path)})}, {"method", Value("GET")}})), "url")
+      .as_string();
+  } catch (const std::exception& err) {
+    url = err.what();
+  }
+  ASSERT_TRUE(${shown}, "direct takes its route parameters from the params option");
 }
 `,
   }

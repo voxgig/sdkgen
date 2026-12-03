@@ -106,6 +106,67 @@ class ProjectNameParam
         return self::absent($val) ? null : $val;
     }
 
+    private static ?\WeakMap $modelNames = null;
+
+    // The model's names for each name the API gives a path parameter, sorted,
+    // from every point the config declares. Derived once per client.
+    private static function modelNames(ProjectNameContext $ctx): array
+    {
+        $client = $ctx->client;
+        if (is_object($client)) {
+            self::$modelNames ??= new \WeakMap();
+            if (isset(self::$modelNames[$client])) {
+                return self::$modelNames[$client];
+            }
+        }
+
+        $found = [];
+        $entities = \Voxgig\Struct\Struct::getprop($ctx->config, 'entity');
+        foreach (is_array($entities) ? $entities : [] as $entity) {
+            $ops = \Voxgig\Struct\Struct::getprop($entity, 'op');
+            foreach (is_array($ops) ? $ops : [] as $op) {
+                $points = \Voxgig\Struct\Struct::getprop($op, 'points');
+                foreach (is_array($points) ? $points : [] as $point) {
+                    $pl = \Voxgig\Struct\Struct::getpath($point, 'args.params');
+                    foreach (is_array($pl) ? $pl : [] as $pd) {
+                        $name = \Voxgig\Struct\Struct::getprop($pd, 'name');
+                        $orig = \Voxgig\Struct\Struct::getprop($pd, 'orig');
+                        if (is_string($name) && '' !== $name && is_string($orig) && '' !== $orig) {
+                            $found[$orig][$name] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        $names = [];
+        foreach ($found as $orig => $named) {
+            $list = array_map('strval', array_keys($named));
+            sort($list, SORT_STRING);
+            $names[$orig] = $list;
+        }
+
+        if (is_object($client)) {
+            self::$modelNames[$client] = $names;
+        }
+        return $names;
+    }
+
+    // The client's params option for a placeholder of a direct call's path,
+    // which has no point to name its parameter: under the first model name the
+    // API's name stands for, in sorted order, that the option holds, else the
+    // API's.
+    private static function directDefault(ProjectNameContext $ctx, string $name): mixed
+    {
+        foreach (self::modelNames($ctx)[$name] ?? [] as $model) {
+            $val = self::paramDefault($ctx, $model);
+            if (null !== $val) {
+                return $val;
+            }
+        }
+        return self::paramDefault($ctx, $name);
+    }
+
     // A direct call's path parameters: the call's own, and the client's params
     // option for each other placeholder its path names.
     public static function directParams(ProjectNameContext $ctx, string $path, ?array $params): array
@@ -115,7 +176,7 @@ class ProjectNameParam
         preg_match_all('/\{([^{}\/]+)\}/', $path, $found);
         foreach ($found[1] as $name) {
             if (self::absent($out[$name] ?? null)) {
-                $val = self::paramDefault($ctx, $name);
+                $val = self::directDefault($ctx, $name);
                 if (null !== $val) {
                     $out[$name] = $val;
                 }

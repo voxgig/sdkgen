@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -180,12 +181,12 @@ private:
     if (!done && 0 == p.attempts) return;
 
     Call call;
-    call.key = opFileKey(ctx);
+    call.key = util::opFileKey(ctx);
     if (ctx->op) {
       if (!ctx->op->entity.empty()) call.entity = ctx->op->entity;
       if (!ctx->op->name.empty()) call.op = ctx->op->name;
     }
-    call.action = opAction(ctx);
+    call.action = util::opAction(ctx);
     commit(ctx, p, call);
   }
 
@@ -337,7 +338,7 @@ private:
     Value rates = fopt::foptMap(options, "rates");
     if (is_nullish(rates)) return false;
 
-    for (const std::string& key : opKeys(ctx)) {
+    for (const std::string& key : util::opKeys(ctx)) {
       Value v = getp(rates, key);
       if (v.is_number()) {
         out = v.as_double();

@@ -1013,6 +1013,36 @@ object SdkTestMain {
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
   }
 
+  // ---- the explain record --------------------------------------------------
+
+  private def testExplainBodySize(): Unit = {
+    val field = "CANARY-PW-j4k8m2n6p0"
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    var sent: Object = null
+    utility.fetcher = (_, _, fd) => { sent = fd.get("body"); fhResponse(200, null, null) }
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    ctxmap.put("ctrl", om("explain" -> om()))
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    val spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    spec.body = om("password" -> field, "title" -> "t")
+    ctx.spec = spec
+    utility.makeRequest(ctx)
+    val explain = ctx.ctrl.explain
+    explain.put("spec", spec)
+    ctx.result = new Result(om("ok" -> java.lang.Boolean.TRUE))
+    utility.done(ctx)
+    val body = sent match { case s: String => s; case _ => "" }
+    check("explain.body.sent", body.contains(field), "expected the transport to be handed the field, got " + sent)
+    check("explain.body.record", !String.valueOf(explain).contains(field), "the explain record carries the field: " + explain)
+    val fetchdef = Helpers.toMapAny(explain.get("fetchdef"))
+    eq("explain.body.size", I(body.length), fetchdef.get("bodySize"))
+    check("explain.body.absent", !fetchdef.containsKey("body"), "expected no body, got " + fetchdef)
+    eq("explain.body.method", "POST", fetchdef.get("method"))
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1401,7 +1431,8 @@ object SdkTestMain {
       "redirectBody" -> testRedirectBody, "redirectMethods" -> testRedirectMethods,
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
-      "transformResponseNoValue" -> testTransformResponseNoValue)
+      "transformResponseNoValue" -> testTransformResponseNoValue,
+      "explainBodySize" -> testExplainBodySize)
 
     suites.foreach { case (name, fn) =>
       try fn()

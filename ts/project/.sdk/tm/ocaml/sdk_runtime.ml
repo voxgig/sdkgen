@@ -581,6 +581,22 @@ let clean_exn (ctx : ctx) (e : exn) : exn =
       let cleaned = clean_string cfg text in
       if cleaned = text then e else Failure cleaned
 
+(* The body is serialised here, where clean cannot mask a field by its name,
+ * so only its size is kept; explain.spec.body holds the payload. A record
+ * cleaned before has no body left, and keeps the size it was given. *)
+let sent_fetchdef (cleaned : value) (live : value) : value =
+  let fetchdef = jo [] in
+  List.iter (fun key ->
+      match getp cleaned key with
+      | Noval -> ()
+      | v -> setp fetchdef key v)
+    ["url"; "method"; "headers"];
+  (match getp live "body", getp live "bodySize" with
+   | Str b, _ -> setp fetchdef "bodySize" (vint_of (String.length b))
+   | _, Noval -> ()
+   | _, size -> setp fetchdef "bodySize" size);
+  fetchdef
+
 (* The explain map is the CALLER's, so it is cleaned in place: what they hold
  * after the call is the cleaned record. An omap is a mutable record, so its
  * entries are replaced under the value the caller still references. Its
@@ -590,7 +606,11 @@ let clean_explain (ctx : ctx) : unit =
   match ctx.c_ctrl.ctrl_explain with
   | Map m as ex ->
     (match (cu ctx).u_clean ctx ex with
-     | Map cm when cm != m -> m.entries <- cm.entries
+     | Map cm as cleaned when cm != m ->
+       (match getp ex "fetchdef", getp cleaned "fetchdef" with
+        | (Map _ as live), (Map _ as copied) -> setp cleaned "fetchdef" (sent_fetchdef copied live)
+        | _ -> ());
+       m.entries <- cm.entries
      | _ -> ());
     (match getp ex "result" with Map _ as r -> ignore (delprop r (Str "err")) | _ -> ())
   | _ -> ()
@@ -1505,6 +1525,47 @@ let placeholders (s : string) : string list =
   in
   scan 0 []
 
+(* A model-names table beside the config it came from. *)
+let model_names_memo : (omap * (string * string list) list) option ref = ref None
+
+(* The model's names for each name the API gives a path parameter, sorted,
+   from every point the config declares. Derived once per config. *)
+let model_names (config : value) : (string * string list) list =
+  match config, !model_names_memo with
+  | Map m, Some (known, names) when known == m -> names
+  | _ ->
+    let values v = match v with Map m -> List.map snd m.entries | _ -> [] in
+    let items v = match v with List r -> !r | _ -> [] in
+    let found = Hashtbl.create 16 in
+    List.iter (fun entity ->
+        List.iter (fun op ->
+            List.iter (fun point ->
+                List.iter (fun pd ->
+                    match getp pd "name", getp pd "orig" with
+                    | Str name, Str orig when name <> "" && orig <> "" ->
+                      Hashtbl.replace found orig
+                        (name :: Option.value (Hashtbl.find_opt found orig) ~default:[])
+                    | _ -> ())
+                  (items (getp (getp point "args") "params")))
+              (items (getp op "points")))
+          (values (getp entity "op")))
+      (values (getp config "entity"));
+    let names =
+      Hashtbl.fold (fun orig named acc -> (orig, List.sort_uniq compare named) :: acc) found [] in
+    (match config with Map m -> model_names_memo := Some (m, names) | _ -> ());
+    names
+
+(* The client's params option for a placeholder of a direct call's path, which
+   has no point to name its parameter: under the first model name the API's
+   name stands for, in sorted order, that the option holds, else the API's. *)
+let direct_default (ctx : ctx) (name : string) : value =
+  let models = Option.value (List.assoc_opt name (model_names ctx.c_config)) ~default:[] in
+  let held model =
+    match param_default ctx model "" with Noval | Null -> None | v -> Some v in
+  match List.find_map held models with
+  | Some v -> v
+  | None -> param_default ctx name ""
+
 (* A direct call's path parameters: the call's own, and the client's params
    option for each other placeholder its path names. It follows placeholders,
    which it reads, rather than param_default. *)
@@ -1517,7 +1578,7 @@ let direct_params (ctx : ctx) (path : string) (params : value) : value =
       let name = String.sub ph 1 (String.length ph - 2) in
       match getp out name with
       | Noval | Null ->
-        (match param_default ctx name "" with
+        (match direct_default ctx name with
          | Noval | Null -> ()
          | v -> setp out name v)
       | _ -> ())

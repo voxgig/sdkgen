@@ -1,0 +1,46 @@
+#include "make_fetch_def.hpp"
+
+#include <memory>
+
+#include "media.hpp"
+#include "../core/sdk.hpp"
+
+namespace sdk {
+namespace util {
+
+Value makeFetchDef(CtxPtr ctx) {
+  SpecPtr spec = ctx->spec;
+  if (!spec) {
+    throw ctx->makeError("fetchdef_no_spec", "Expected context spec property to be defined.");
+  }
+
+  if (!ctx->result) ctx->result = std::make_shared<Result>();
+
+  spec->step = "prepare";
+
+  std::string url = ctx->utility->makeUrl(ctx);
+  spec->url = url;
+
+  Value fetchdef = vmap();
+  map_put(fetchdef, "url", Value(url));
+  map_put(fetchdef, "method", Value(spec->method));
+  map_put(fetchdef, "headers", spec->headers);
+  if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
+
+  // A map or a list is JSON, and so is a scalar on a point that declares a
+  // JSON body. Anything else goes as given.
+  if (!is_nullish(spec->body)) {
+    const Value& body = spec->body;
+    bool scalar = body.is_string() || body.is_number() || body.is_bool();
+    if (body.is_map() || body.is_list() || (scalar && isJsonRequest(ctx->point))) {
+      map_put(fetchdef, "body", Value(Struct::jsonify(body)));
+    } else {
+      map_put(fetchdef, "body", body);
+    }
+  }
+
+  return fetchdef;
+}
+
+}  // namespace util
+}  // namespace sdk

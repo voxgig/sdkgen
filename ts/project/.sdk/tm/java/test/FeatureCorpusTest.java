@@ -1008,6 +1008,27 @@ public class FeatureCorpusTest {
         }
       }
 
+      // A section whose every case composes a feature this SDK does not
+      // generate is inert, as one naming such a feature is.
+      if (0 == ran) {
+        java.util.TreeSet<String> absent = new java.util.TreeSet<>();
+        boolean inert = !cases.isEmpty();
+        for (Object rawCase : cases) {
+          String missing = missingFeature(rawCase, have);
+          if (null == missing) {
+            inert = false;
+            break;
+          }
+          absent.add(missing);
+        }
+        if (inert) {
+          System.err.println(String.format(
+              "feature.%s: inert (every case needs a feature this SDK does not generate: %s)",
+              name, String.join(", ", absent)));
+          continue;
+        }
+      }
+
       // Say how many ran. A partial run is legitimate (an SDK with one
       // operation skips the cases needing two) but it should be visible
       // rather than inferred from a green tick.

@@ -688,6 +688,16 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     fail("$label: $@") unless $done;
   }
 
+  # A section whose every case composes a feature this SDK does not generate
+  # is inert, as one naming such a feature is.
+  my @absent = $ran ? () : map { missing_feature($_, \%have) } @$cases;
+  if (@absent && !grep { !defined } @absent) {
+    my %named = map { $_ => 1 } @absent;
+    diag(sprintf('feature.%s: inert (every case needs a feature this SDK does not generate: %s)',
+      $name, join(', ', sort keys %named)));
+    next;
+  }
+
   # Say how many ran. A partial run is legitimate (an SDK with one operation
   # skips the cases needing two) but it should be visible rather than
   # inferred from a green tick.

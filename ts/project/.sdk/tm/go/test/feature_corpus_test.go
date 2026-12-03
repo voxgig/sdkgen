@@ -851,6 +851,32 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	return ""
 }
 
+// fcAbsent names, sorted, the features the cases compose that this SDK does
+// not generate, when every case composes one; else nil.
+func fcAbsent(cases []any, have map[string]bool) []string {
+	seen := map[string]bool{}
+	for _, raw := range cases {
+		kase, _ := raw.(map[string]any)
+		if kase == nil {
+			return nil
+		}
+		missing := fcMissingFeature(kase, have)
+		if missing == "" {
+			return nil
+		}
+		seen[missing] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // fcLacking names the first token a case uses that this SDK cannot drive.
 func fcLacking(encoded string, have map[string]bool) string {
 	for _, tok := range []string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT"} {
@@ -1086,6 +1112,13 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 
 			if ran == 0 {
+				// A section whose every case composes a feature this SDK does
+				// not generate is inert, as one naming such a feature is.
+				if absent := fcAbsent(cases, have); absent != nil {
+					t.Logf("feature.%s: inert (every case needs a feature this SDK does not generate: %s)",
+						name, strings.Join(absent, ", "))
+					t.Skipf("every %s case needs a feature this SDK was generated without", name)
+				}
 				t.Fatalf("every feature.%s case was skipped", name)
 			}
 			// Say how many ran. A partial run is legitimate (an SDK with one

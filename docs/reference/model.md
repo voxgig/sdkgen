@@ -804,19 +804,19 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
-| `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out. |
+| `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
 | `allow.method`, `allow.op` | Comma-separated allow-lists. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
 | `entity` | Per-entity overrides. |
 | `extend` | Feature instances supplied at construction. |
 | `utility`, `system.fetch` | Platform seams. |
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
-| `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused, listing the names. |
+| `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
 | `maxBuffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
@@ -880,9 +880,12 @@ such as `__derived__`, is never a row.
 
 A map that declares each of its keys, such as `auth` or `clean`, is a block,
 and each of its members is a row of its own, named by its dotted path:
-`auth.prefix`. A map whose keys the caller chooses is one row of type `map`.
-Such a map declares `` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as
-`headers`, `server` and `feature` do.
+`auth.prefix`. A block with an `optdoc` entry, such as `auth`, is also a row
+ahead of its members, with their defaults as its own; its description is
+where to say what the block as a whole takes, such as `auth: null`. A map
+whose keys the caller chooses is one row of type `map`. Such a map declares
+`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
+`feature` do.
 
 A type is printed as `struct.validate` names it, as the feature reference
 prints one: a concrete default names its kind (`string`, `number`,
@@ -893,7 +896,8 @@ names are.
 A default is what the client starts from: the value the generated config's
 `options` holds, else the spec's own. A map's default is its entries from
 both, leaving out any entry that is itself empty, and `none` when no entry is
-left. A credential's cell reads `none` whatever the model holds.
+left. A credential's cell reads `none` whatever the model holds, and a
+block's default leaves out its credential members.
 
 `apikey` and the `auth` block are listed only where the client takes a
 credential, and `secret` only where it sends one, by rules in

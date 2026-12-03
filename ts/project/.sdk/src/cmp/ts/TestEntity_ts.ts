@@ -1,6 +1,6 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -772,6 +772,28 @@ function routeTest(model: Model, entity: ModelEntity): string {
       for (const val of Object.values(given)) {
         assert(String(explain.fetchdef?.url).includes(String(val)), String(explain.fetchdef?.url))
       }
+    }
+  })
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{ ' + routeParams((entity.op as any)?.create)
+    .map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  return `
+  test('direct-route', async () => {
+    const given = ${given}
+    const fetchdef: any = await ${model.Name}SDK.test(undefined, { params: given })
+      .prepare({ path: ${JSON.stringify(path)}, method: 'GET' })
+    for (const val of Object.values(given)) {
+      assert(String(fetchdef?.url).includes(String(val)), String(fetchdef?.url ?? fetchdef))
     }
   })
 `

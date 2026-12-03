@@ -350,6 +350,53 @@ func paramDefault(_ ctx: Context, _ name: String, _ orig: String? = nil) -> Valu
   return val
 }
 
+// A model-names table beside the config it came from.
+private let modelNamesLock = NSLock()
+private var modelNamesLast: (config: VMap, names: [String: [String]])?
+
+private func valuesOf(_ v: Value) -> [Value] { v.asMap.map { Array($0.entries.values) } ?? [] }
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+private func modelNames(_ config: VMap?) -> [String: [String]] {
+  modelNamesLock.lock()
+  defer { modelNamesLock.unlock() }
+  if let config = config, let last = modelNamesLast, last.config === config {
+    return last.names
+  }
+
+  var found: [String: Set<String>] = [:]
+  for entity in valuesOf(gp(config, "entity")) {
+    for op in valuesOf(gp(entity, "op")) {
+      for point in gp(op, "points").asList?.items ?? [] {
+        for pd in gpath(point, "args", "params").asList?.items ?? [] {
+          if let name = gp(pd, "name").asString, !name.isEmpty,
+            let orig = gp(pd, "orig").asString, !orig.isEmpty {
+            found[orig, default: []].insert(name)
+          }
+        }
+      }
+    }
+  }
+
+  let names = found.mapValues { $0.sorted() }
+  if let config = config {
+    modelNamesLast = (config, names)
+  }
+  return names
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+private func directDefault(_ ctx: Context, _ name: String) -> Value {
+  for model in modelNames(ctx.config)[name] ?? [] {
+    let val = paramDefault(ctx, model)
+    if !isNil(val) { return val }
+  }
+  return paramDefault(ctx, name)
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 func directParams(_ ctx: Context, _ path: String, _ params: VMap?) -> VMap {
@@ -358,7 +405,7 @@ func directParams(_ ctx: Context, _ path: String, _ params: VMap?) -> VMap {
   for placeholder in pathPlaceholders(path) {
     let name = String(placeholder.dropFirst().dropLast())
     if isNil(out.entries[name] ?? .noval) {
-      let val = paramDefault(ctx, name)
+      let val = directDefault(ctx, name)
       if !isNil(val) { out.entries[name] = val }
     }
   }

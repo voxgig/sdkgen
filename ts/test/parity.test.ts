@@ -453,12 +453,12 @@ function makeOptionsFile(lang: string): string | undefined {
       else if (/make_?options/i.test(e.name)) {
         found.push(p)
       }
-      // Not every target names the file for the function: cpp keeps
-      // make_options in utility/pipeline.hpp, scala in utility/Make.scala and
-      // elixir in lib/<name>/utility.ex. A name match alone silently reported
+      // Not every target names the file for the function: scala keeps
+      // make_options in utility/Make.scala and elixir in
+      // lib/<name>/utility.ex. A name match alone silently reported
       // "no make_options template" and skipped the clone check entirely, so
       // fall back to whichever file actually mentions cfgopts.
-      else if (/\.(hpp|scala|ex|zig|rs|ml|hs|clj)$/.test(e.name) &&
+      else if (/\.(scala|ex|zig|rs|ml|hs|clj)$/.test(e.name) &&
         /cfgopts/.test(readFileSync(p, 'utf8'))) {
         byContent.push(p)
       }
