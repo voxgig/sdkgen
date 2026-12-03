@@ -1,9 +1,11 @@
 package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -113,6 +115,58 @@ final class Param {
     return val;
   }
 
+  // A model-names table beside the config it came from.
+  private record ModelNames(Map<String, Object> config, Map<String, List<String>> names) {}
+
+  private static volatile ModelNames modelNamesLast;
+
+  // The model's names for each name the API gives a path parameter, sorted,
+  // from every point the config declares. Derived once per config.
+  @SuppressWarnings("unchecked")
+  static Map<String, List<String>> modelNames(Map<String, Object> config) {
+    ModelNames last = modelNamesLast;
+    if (config != null && last != null && last.config() == config) {
+      return last.names();
+    }
+
+    Map<String, TreeSet<String>> found = new HashMap<>();
+    Object entities = Struct.getprop(config, "entity", null);
+    for (Object entity : entities instanceof Map ? ((Map<String, Object>) entities).values() : List.of()) {
+      Object ops = Struct.getprop(entity, "op", null);
+      for (Object op : ops instanceof Map ? ((Map<String, Object>) ops).values() : List.of()) {
+        Object points = Struct.getprop(op, "points", null);
+        for (Object point : points instanceof List ? (List<Object>) points : List.of()) {
+          Object pl = Struct.getpath(point, List.of("args", "params"));
+          for (Object pd : pl instanceof List ? (List<Object>) pl : List.of()) {
+            if (Struct.getprop(pd, "name", null) instanceof String name && !name.isEmpty() &&
+                Struct.getprop(pd, "orig", null) instanceof String orig && !orig.isEmpty()) {
+              found.computeIfAbsent(orig, k -> new TreeSet<>()).add(name);
+            }
+          }
+        }
+      }
+    }
+
+    Map<String, List<String>> names = new HashMap<>();
+    found.forEach((orig, named) -> names.put(orig, List.copyOf(named)));
+    modelNamesLast = new ModelNames(config, Map.copyOf(names));
+    return names;
+  }
+
+  // The client's params option for a placeholder of a direct call's path,
+  // which has no point to name its parameter: under the first model name the
+  // API's name stands for, in sorted order, that the option holds, else the
+  // API's.
+  private static Object directDefault(Context ctx, String name) {
+    for (String model : modelNames(ctx.config).getOrDefault(name, List.of())) {
+      Object val = paramDefault(ctx, model, null);
+      if (val != null) {
+        return val;
+      }
+    }
+    return paramDefault(ctx, name, null);
+  }
+
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([^{}/]+)\\}");
 
   // A direct call's path parameters: the call's own, and the client's params
@@ -124,7 +178,7 @@ final class Param {
     while (found.find()) {
       String name = found.group(1);
       if (out.get(name) == null) {
-        Object val = paramDefault(ctx, name, null);
+        Object val = directDefault(ctx, name);
         if (val != null) {
           out.put(name, val);
         }

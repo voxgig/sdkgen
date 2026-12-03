@@ -1974,6 +1974,56 @@ defmodule ProjectName.Utility do
       else: val
   end
 
+  # A model-names table beside the config it came from.
+  @model_names_key {__MODULE__, :model_names}
+
+  # The model's names for each name the API gives a path parameter, sorted,
+  # from every point the config declares. Derived once per config.
+  defp model_names(config) do
+    case :persistent_term.get(@model_names_key, nil) do
+      {known, names} when known === config and config != nil ->
+        names
+
+      _ ->
+        values = fn node -> if S.ismap(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: [] end
+        elems = fn l -> if S.islist(l), do: Enum.map(0..(S.size(l) - 1)//1, &S.getelem(l, &1)), else: [] end
+
+        pairs =
+          for entity <- values.(S.getprop(config, "entity")),
+              op <- values.(S.getprop(entity, "op")),
+              point <- elems.(S.getprop(op, "points")),
+              pd <- elems.(S.getpath(point, "args.params")),
+              do: {S.getprop(pd, "name"), S.getprop(pd, "orig")}
+
+        names =
+          pairs
+          |> Enum.filter(fn {name, orig} ->
+            is_binary(name) and name != "" and is_binary(orig) and orig != ""
+          end)
+          |> Enum.group_by(fn {_, orig} -> orig end, fn {name, _} -> name end)
+          |> Map.new(fn {orig, named} -> {orig, named |> Enum.uniq() |> Enum.sort()} end)
+
+        if config != nil, do: :persistent_term.put(@model_names_key, {config, names})
+        names
+    end
+  end
+
+  # The client's params option for a placeholder of a direct call's path, which
+  # has no point to name its parameter: under the first model name the API's
+  # name stands for, in sorted order, that the option holds, else the API's.
+  defp direct_default(ctx, name) do
+    found =
+      Enum.find_value(Map.get(model_names(S.getprop(ctx, "config")), name, []), fn model ->
+        val = param_default(ctx, model)
+        if val != nil, do: {val}
+      end)
+
+    case found do
+      {val} -> val
+      nil -> param_default(ctx, name)
+    end
+  end
+
   # A direct call's path parameters: the call's own, and the client's params
   # option for each other placeholder its path names.
   def direct_params(ctx, path, params) do
@@ -1982,7 +2032,7 @@ defmodule ProjectName.Utility do
 
     Enum.each(Regex.scan(~r/\{([^{}\/]+)\}/, if(is_binary(path), do: path, else: "")), fn [_, name] ->
       if S.getprop(out, name) == nil do
-        val = param_default(ctx, name)
+        val = direct_default(ctx, name)
         if val != nil, do: S.setprop(out, name, val)
       end
     end)

@@ -83,6 +83,48 @@ def param_default(ctx, name, orig=None):
     return val
 
 
+# A model-names table beside the config it came from.
+_model_names_memo = (None, {})
+
+
+# The model's names for each name the API gives a path parameter, sorted, from
+# every point the config declares. Derived once per config.
+def _model_names(config):
+    global _model_names_memo
+    memo = _model_names_memo
+    if config is not None and memo[0] is config:
+        return memo[1]
+
+    found = {}
+    entities = vs.getprop(config, "entity")
+    for entity in (entities.values() if isinstance(entities, dict) else []):
+        ops = vs.getprop(entity, "op")
+        for op in (ops.values() if isinstance(ops, dict) else []):
+            points = vs.getprop(op, "points")
+            for point in (points if isinstance(points, list) else []):
+                pl = vs.getpath(point, "args.params")
+                for pd in (pl if isinstance(pl, list) else []):
+                    name = vs.getprop(pd, "name")
+                    orig = vs.getprop(pd, "orig")
+                    if isinstance(name, str) and name != "" and isinstance(orig, str) and orig != "":
+                        found.setdefault(orig, set()).add(name)
+
+    names = {orig: sorted(named) for orig, named in found.items()}
+    _model_names_memo = (config, names)
+    return names
+
+
+# The client's params option for a placeholder of a direct call's path, which
+# has no point to name its parameter: under the first model name the API's
+# name stands for, in sorted order, that the option holds, else the API's.
+def _direct_default(ctx, name):
+    for model in _model_names(ctx.config).get(name, []):
+        val = param_default(ctx, model)
+        if val is not None:
+            return val
+    return param_default(ctx, name)
+
+
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
 def direct_params(ctx, path, params):
@@ -90,7 +132,7 @@ def direct_params(ctx, path, params):
 
     for name in re.findall(r"\{([^{}/]+)\}", path if isinstance(path, str) else ""):
         if out.get(name) is None:
-            val = param_default(ctx, name)
+            val = _direct_default(ctx, name)
             if val is not None:
                 out[name] = val
 

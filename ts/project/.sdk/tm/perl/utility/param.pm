@@ -90,6 +90,51 @@ sub param_default {
   return $val;
 }
 
+# A model-names table beside the config it came from.
+my $model_names_memo;
+
+# The model's names for each name the API gives a path parameter, sorted, from
+# every point the config declares. Derived once per config.
+sub model_names {
+  my ($config) = @_;
+  return $model_names_memo->[1]
+    if defined $config && $model_names_memo && $model_names_memo->[0] == $config;
+
+  my %found;
+  my $entities = ProjectNameHelpers::gp($config, 'entity');
+  for my $entity (Voxgig::Struct::ismap($entities) ? values %$entities : ()) {
+    my $ops = ProjectNameHelpers::gp($entity, 'op');
+    for my $op (Voxgig::Struct::ismap($ops) ? values %$ops : ()) {
+      my $points = ProjectNameHelpers::gp($op, 'points');
+      for my $point (Voxgig::Struct::islist($points) ? @$points : ()) {
+        my $pl = ProjectNameHelpers::gpath($point, 'args.params');
+        for my $pd (Voxgig::Struct::islist($pl) ? @$pl : ()) {
+          my $name = ProjectNameHelpers::gp($pd, 'name');
+          my $orig = ProjectNameHelpers::gp($pd, 'orig');
+          $found{$orig}{$name} = 1 if defined $name && !ref $name && '' ne $name &&
+            defined $orig && !ref $orig && '' ne $orig;
+        }
+      }
+    }
+  }
+
+  my %names = map { $_ => [sort keys %{ $found{$_} }] } keys %found;
+  $model_names_memo = [$config, \%names];
+  return \%names;
+}
+
+# The client's params option for a placeholder of a direct call's path, which
+# has no point to name its parameter: under the first model name the API's
+# name stands for, in sorted order, that the option holds, else the API's.
+sub direct_default {
+  my ($ctx, $name) = @_;
+  for my $model (@{ model_names($ctx->{config})->{$name} || [] }) {
+    my $val = param_default($ctx, $model);
+    return $val if defined $val;
+  }
+  return param_default($ctx, $name);
+}
+
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
 sub direct_params {
@@ -98,7 +143,7 @@ sub direct_params {
 
   for my $name ((defined $path && !ref $path ? $path : '') =~ /\{([^{}\/]+)\}/g) {
     next if defined $out->{$name};
-    my $val = param_default($ctx, $name);
+    my $val = direct_default($ctx, $name);
     $out->{$name} = $val if defined $val;
   }
 

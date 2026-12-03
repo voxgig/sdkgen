@@ -1,9 +1,12 @@
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, setp, to_map};
 use crate::utility::make_url::placeholders;
 use crate::utility::voxgigstruct as vs;
+use crate::utility::voxgigstruct::value::VMap;
 use crate::utility::voxgigstruct::Value;
 
 pub fn param_util(ctx: &Rc<Context>, paramdef: &Value) -> Value {
@@ -107,6 +110,77 @@ pub fn param_default(ctx: &Rc<Context>, name: &str, orig: &str) -> Value {
     val
 }
 
+type ModelNames = Rc<HashMap<String, Vec<String>>>;
+
+thread_local! {
+    // A model-names table beside the config it came from.
+    static MODEL_NAMES: RefCell<Option<(VMap, ModelNames)>> = const { RefCell::new(None) };
+}
+
+fn map_values(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Map(m) => m.borrow().values().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn list_items(v: &Value) -> Vec<Value> {
+    match v {
+        Value::List(l) => l.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+fn model_names(config: &Value) -> ModelNames {
+    if let Value::Map(cm) = config {
+        let known = MODEL_NAMES.with(|memo| match &*memo.borrow() {
+            Some((c, names)) if Rc::ptr_eq(c, cm) => Some(names.clone()),
+            _ => None,
+        });
+        if let Some(names) = known {
+            return names;
+        }
+    }
+
+    let mut found: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for entity in map_values(&getp(config, "entity")) {
+        for op in map_values(&getp(&entity, "op")) {
+            for point in list_items(&getp(&op, "points")) {
+                for pd in list_items(&getp(&getp(&point, "args"), "params")) {
+                    if let (Some(name), Some(orig)) = (get_str(&pd, "name"), get_str(&pd, "orig")) {
+                        if !name.is_empty() && !orig.is_empty() {
+                            found.entry(orig).or_default().insert(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let names: ModelNames =
+        Rc::new(found.into_iter().map(|(orig, named)| (orig, named.into_iter().collect())).collect());
+    if let Value::Map(cm) = config {
+        MODEL_NAMES.with(|memo| *memo.borrow_mut() = Some((cm.clone(), names.clone())));
+    }
+    names
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+fn direct_default(ctx: &Rc<Context>, name: &str) -> Value {
+    let config = ctx.config.borrow().clone();
+    for model in model_names(&config).get(name).into_iter().flatten() {
+        let val = param_default(ctx, model, "");
+        if !val.is_noval() && !val.is_null() {
+            return val;
+        }
+    }
+    param_default(ctx, name, "")
+}
+
 // A direct call's path parameters: the call's own, and the client's params
 // option for each other placeholder its path names.
 pub fn direct_params(ctx: &Rc<Context>, path: &str, params: &Value) -> Value {
@@ -121,7 +195,7 @@ pub fn direct_params(ctx: &Rc<Context>, path: &str, params: &Value) -> Value {
         let name = &placeholder[1..placeholder.len() - 1];
         let have = getp(&out, name);
         if have.is_noval() || have.is_null() {
-            let val = param_default(ctx, name, "");
+            let val = direct_default(ctx, name);
             if !val.is_noval() && !val.is_null() {
                 setp(&out, name, val);
             }
