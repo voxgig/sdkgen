@@ -461,6 +461,15 @@ class CleanTest extends TestCase
         return array_merge($opts, ['test' => ['active' => true]]);
     }
 
+    // A signing scheme places no credential in the request: its signature is
+    // written on the transport's own copy, which no diagnostic reads.
+    private static function signs(): bool
+    {
+        $options = self::construct(['apikey' => self::CANARY['apikey'],
+            'secret' => self::CANARY['secret']])->options_map();
+        return 'hmac' === \\Voxgig\\Struct\\Struct::getpath($options, '__derived__.scheme.kind');
+    }
+
     // A client the sweep cannot build leaves nothing swept: a harness error,
     // not a leak.
     private static function construct(array $opts): ${Name}SDK
@@ -933,7 +942,7 @@ class CleanTest extends TestCase
         $this->assertInstanceOf(${Name}Error::class, $notfound, 'the 404 scenario must throw');
         $this->assertSame(404, $notfound->status);
         $spec = $notfound->spec;
-        if (!self::AUTH['suppressed']) {
+        if (!self::AUTH['suppressed'] && !self::signs()) {
             if ('query' === self::AUTH['where']) {
                 $this->assertSame(self::MASK,
                     self::header(self::header($spec, 'query'), self::AUTH['name']));
@@ -1011,7 +1020,7 @@ class CleanTest extends TestCase
         }
         $this->assertGreaterThan(0, $leaked, 'with clean off, nothing showed the canary: the sweep is blind');
 
-        if (!self::AUTH['suppressed']) {
+        if (!self::AUTH['suppressed'] && !self::signs()) {
             $text = (string)json_encode($err instanceof ${Name}Error ? $err->spec : null);
             $this->assertTrue(
                 str_contains($text, self::CANARY['apikey'])

@@ -5641,6 +5641,17 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       return null == line ? null
         : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
     },
+  },  {
+    target: 'php',
+    needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
+    tally: (out) => {
+      const ok = /^OK \((\d+) tests?, /m.exec(out)
+      const some = /^Tests: (\d+), Assertions: \d+(?:, [^\n]*?)?(?:, Skipped: (\d+))?\.$/m.exec(out)
+      return null != ok ? { passed: Number(ok[1]), skipped: 0 }
+        : null == some ? null
+        : { passed: Number(some[1]) - Number(some[2] || 0), skipped: Number(some[2] || 0) }
+    },
   },
 ]
 
