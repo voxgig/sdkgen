@@ -118,7 +118,96 @@ std::string resolveServerBase(const std::string& base, const Value& server,
   return out;
 }
 
+std::string text(const Value& val, const std::string& key) {
+  Value found = val.is_map() ? getp(val, key) : Value::undef();
+  return found.is_string() ? found.as_string() : "";
+}
+
+std::vector<Value> listOf(const Value& val) {
+  return val.is_list() ? *val.as_list() : std::vector<Value>{};
+}
+
+std::string place(const Value& auth) {
+  std::string in = text(auth, "in");
+  return in.empty() ? "header" : in;
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+Value authScheme(const Value& config, const Value& given, bool suppressed,
+                 const std::string& sdkname, const Value& cleancfg, CtxPtr ctx) {
+  std::vector<Value> schemes = listOf(getp(config, "schemes"));
+  if (suppressed || schemes.empty()) return Value::undef();
+
+  std::vector<Value> servers = listOf(getp(config, "servers"));
+  Value server = Value::undef();
+  Value named = mapget(given, "server");
+  if (named.is_string()) {
+    for (const Value& s : servers) {
+      if (!server.is_map() && text(s, "name") == named.as_string()) server = s;
+    }
+  } else if (text(given, "base").empty() && !servers.empty()) {
+    server = servers[0];
+  }
+  std::string name = text(mapget(given, "auth"), "scheme");
+  if (name.empty() && server.is_map()) name = text(server, "scheme");
+  if (name.empty()) return schemes[0];
+
+  // A declared name, else a kind exactly one scheme has.
+  Value found = Value::undef();
+  std::vector<Value> kinded;
+  for (const Value& s : schemes) {
+    if (!found.is_map() && text(s, "name") == name) found = s;
+    if (text(s, "kind") == name) kinded.push_back(s);
+  }
+  if (!found.is_map() && 1 == kinded.size()) found = kinded[0];
+  if (!found.is_map()) {
+    std::string names;
+    for (const Value& s : 1 < kinded.size() ? kinded : schemes) {
+      if (!text(s, "name").empty()) names += (names.empty() ? "" : ", ") + text(s, "name");
+    }
+    if (1 < kinded.size()) {
+      throw std::make_shared<SdkError>("scheme_ambiguous", cleanString(cleancfg,
+          sdkname + ": the API declares " + std::to_string(kinded.size()) + " '" + name +
+          "' schemes: name one of " + names), ctx.get());
+    }
+    throw std::make_shared<SdkError>("scheme_unknown", cleanString(cleancfg,
+        sdkname + ": no auth scheme is named '" + name + "': the API declares " +
+        (names.empty() ? "none" : names)), ctx.get());
+  }
+
+  // prepareAuth places a credential where the primary scheme does, and nowhere else.
+  std::string own = place(getp(found, "auth"));
+  std::string primary = place(Struct::getpath(config, {"options", "auth"}));
+  if ("hmac" != text(found, "kind") && own != primary) {
+    throw std::make_shared<SdkError>("scheme_placement", cleanString(cleancfg,
+        sdkname + ": the auth scheme '" + name + "' sends its credential in the " + own +
+        ", and this client places one in the " + primary), ctx.get());
+  }
+  return found;
+}
+
 }  // namespace
+
+// The digests the signer carries: the vendored crypto has SHA-256 alone.
+static const std::vector<std::string> SIGN_DIGESTS = {"sha256"};
+
+std::string uncarriedDigest(const Value& scheme) {
+  for (const Value& d : {Struct::getpath(scheme, {"hmac", "digest"}),
+                         Struct::getpath(scheme, {"hmac", "body", "digest"})}) {
+    if (d.is_string() &&
+        std::find(SIGN_DIGESTS.begin(), SIGN_DIGESTS.end(), d.as_string()) == SIGN_DIGESTS.end()) {
+      return d.as_string();
+    }
+  }
+  return "";
+}
+
+std::string digestRefusal(const std::string& sdkname, const std::string& scheme,
+                          const std::string& digest) {
+  return sdkname + ": the auth scheme '" + scheme + "' signs with " + digest +
+    ", which this SDK's language does not carry yet: choose another scheme with auth.scheme";
+}
 
 Value makeOptions(CtxPtr ctx) {
   Value options = ctx->options;
@@ -235,6 +324,17 @@ Value makeOptions(CtxPtr ctx) {
   // into the options, never into the spec.
   const Value& optspec = sharedOptspec();
 
+  Value nameV = Struct::getpath(config, {"main", "name"});
+  std::string sdkname = nameV.is_string() && !nameV.as_string().empty()
+    ? nameV.as_string() : "SDK";
+
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  Value scheme = authScheme(config, options, authSuppressed, sdkname, derivedClean, ctx);
+  if (scheme.is_map() && getp(scheme, "auth").is_map()) {
+    cfgopts = Struct::clone(cfgopts);
+    map_put(cfgopts, "auth", Struct::clone(getp(scheme, "auth")));
+  }
+
   // Preserve system.fetch before merge/validate (a function Value may be
   // dropped by validate).
   Value sysFetch = Struct::getpath(opts, {"system", "fetch"});
@@ -279,10 +379,6 @@ Value makeOptions(CtxPtr ctx) {
 
   bool testmode = is_true(Struct::getpath(opts, {"test", "active"}))
     || is_true(Struct::getpath(opts, {"feature", "test", "active"}));
-  Value nameV = Struct::getpath(config, {"main", "name"});
-  std::string sdkname = nameV.is_string() && !nameV.as_string().empty()
-    ? nameV.as_string() : "SDK";
-
   // A server named by the caller gives the base URL, unless the caller gave
   // one, and its own variables' defaults.
   Value server = Helpers::toMapAny(getp(opts, "server"));
@@ -347,11 +443,12 @@ Value makeOptions(CtxPtr ctx) {
     }
   }
 
-  // Refused without the credential the API's scheme needs, unless auth is off,
+  // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
   std::string missing;
   int count = 0;
-  Value credential = getp(config, "credential");
+  Value credential = scheme.is_map() && getp(scheme, "credential").is_list()
+    ? getp(scheme, "credential") : getp(config, "credential");
   if (credential.is_list()) {
     for (const Value& n : *credential.as_list()) {
       if (!n.is_string()) continue;
@@ -368,6 +465,25 @@ Value makeOptions(CtxPtr ctx) {
         sdkname + ": the API requires a credential: set the " + missing + " option" +
         (1 < count ? "s" : "") + ", or, for a client that calls only endpoints needing no "
         "credential, pass {\"auth\", Value(nullptr)}"), ctx.get());
+  }
+
+  if (scheme.is_map()) {
+    std::string name = text(scheme, "name");
+    if (getp(opts, "auth").is_map()) map_put(getp(opts, "auth"), "scheme", Value(name));
+    if ("hmac" == text(scheme, "kind") && !testmode) {
+      if (!is_true(Struct::getpath(opts, {"feature", "hmac", "active"}))) {
+        bool inside = Struct::getpath(config, {"feature", "hmac"}).is_map();
+        throw std::make_shared<SdkError>("hmac_inactive", cleanString(derivedClean,
+            sdkname + ": the auth scheme '" + name + "' signs every request, and the hmac "
+            "feature that signs " + (inside ? "is not active: set feature.hmac.active, or"
+            : "is not in this SDK:") + " choose another scheme with auth.scheme"), ctx.get());
+      }
+      std::string digest = uncarriedDigest(scheme);
+      if (!digest.empty()) {
+        throw std::make_shared<SdkError>("hmac_digest",
+            cleanString(derivedClean, digestRefusal(sdkname, name, digest)), ctx.get());
+      }
+    }
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -404,6 +520,8 @@ Value makeOptions(CtxPtr ctx) {
 
   Value derived = vmap();
   map_put(derived, "featureorder", orderList);
+  map_put(derived, "testmode", Value(testmode));
+  if (scheme.is_map()) map_put(derived, "scheme", Struct::clone(scheme));
   map_put(opts, "__derived__", derived);
 
   // Beside the options, not in them: optionsMap hands them to callers.
