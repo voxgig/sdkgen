@@ -2080,7 +2080,7 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
     raise (Sdk_error_exc (ctx_make_error ctx "spec_method_allow"
       ("Method \"" ^ method_ ^ "\" not allowed by SDK option allow.method value: \"" ^
        (match allow_method with Str s -> s | _ -> "") ^ "\"")));
-  let params = match to_map (getp fetchargs "params") with Map _ as m -> m | _ -> empty_map () in
+  let params = direct_params ctx path (to_map (getp fetchargs "params")) in
   let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
   let base = match getp options "base" with Str s -> s | _ -> "" in

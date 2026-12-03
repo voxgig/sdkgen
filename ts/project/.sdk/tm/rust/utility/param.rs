@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{get_str, getp, to_map};
+use crate::core::helpers::{get_str, getp, setp, to_map};
+use crate::utility::make_url::placeholders;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -47,7 +48,7 @@ fn param_alias(point: &Value, key: &str) -> String {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 pub fn param_value(ctx: &Rc<Context>, point: &Value, key: &str) -> Value {
     let akey = param_alias(point, key);
     let mtch = ctx.mtch.borrow().clone();
@@ -80,7 +81,54 @@ pub fn param_value(ctx: &Rc<Context>, point: &Value, key: &str) -> Value {
         }
     }
 
+    if val.is_noval() {
+        if let Value::List(pl) = getp(&getp(point, "args"), "params") {
+            let found = pl.borrow().iter().find(|pd| get_str(pd, "name").as_deref() == Some(key)).cloned();
+            if let Some(pd) = found {
+                val = param_default(ctx, key, &get_str(&pd, "orig").unwrap_or_default());
+            }
+        }
+    }
+
     val
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+pub fn param_default(ctx: &Rc<Context>, name: &str, orig: &str) -> Value {
+    let params = getp(&ctx.options.borrow().clone(), "params");
+
+    let mut val = getp(&params, name);
+
+    if val.is_noval() && !orig.is_empty() {
+        val = getp(&params, orig);
+    }
+
+    val
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+pub fn direct_params(ctx: &Rc<Context>, path: &str, params: &Value) -> Value {
+    let out = Value::empty_map();
+    if let Value::Map(pm) = params {
+        for (key, val) in pm.borrow().iter() {
+            setp(&out, key, val.clone());
+        }
+    }
+
+    for placeholder in placeholders(path) {
+        let name = &placeholder[1..placeholder.len() - 1];
+        let have = getp(&out, name);
+        if have.is_noval() || have.is_null() {
+            let val = param_default(ctx, name, "");
+            if !val.is_noval() && !val.is_null() {
+                setp(&out, name, val);
+            }
+        }
+    }
+
+    out
 }
 
 

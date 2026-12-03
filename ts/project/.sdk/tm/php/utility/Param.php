@@ -48,7 +48,8 @@ class ProjectNameParam
     }
 
     // The value the call or its entity gives a point's parameter, under its
-    // name or the point's alias for it.
+    // name or the point's alias for it, else the client's default for a
+    // declared one.
     public static function value(ProjectNameContext $ctx, mixed $point, string $key): mixed
     {
         $akey = self::alias($point, $key);
@@ -76,7 +77,52 @@ class ProjectNameParam
             }
         }
 
+        if (self::absent($val) && $point) {
+            $pl = \Voxgig\Struct\Struct::getpath($point, 'args.params');
+            foreach (is_array($pl) ? $pl : [] as $pd) {
+                if ($key === \Voxgig\Struct\Struct::getprop($pd, 'name')) {
+                    $orig = \Voxgig\Struct\Struct::getprop($pd, 'orig');
+                    $val = self::paramDefault($ctx, $key, is_string($orig) ? $orig : null);
+                    break;
+                }
+            }
+        }
+
         return self::absent($val) ? null : $val;
+    }
+
+    // The client's params option for a parameter, under the model's name for
+    // it, else the API's.
+    public static function paramDefault(ProjectNameContext $ctx, string $name, ?string $orig = null): mixed
+    {
+        $params = \Voxgig\Struct\Struct::getprop($ctx->options, 'params');
+
+        $val = \Voxgig\Struct\Struct::getprop($params, $name);
+
+        if (self::absent($val) && null !== $orig && '' !== $orig) {
+            $val = \Voxgig\Struct\Struct::getprop($params, $orig);
+        }
+
+        return self::absent($val) ? null : $val;
+    }
+
+    // A direct call's path parameters: the call's own, and the client's params
+    // option for each other placeholder its path names.
+    public static function directParams(ProjectNameContext $ctx, string $path, ?array $params): array
+    {
+        $out = $params ?? [];
+
+        preg_match_all('/\{([^{}\/]+)\}/', $path, $found);
+        foreach ($found[1] as $name) {
+            if (self::absent($out[$name] ?? null)) {
+                $val = self::paramDefault($ctx, $name);
+                if (null !== $val) {
+                    $out[$name] = $val;
+                }
+            }
+        }
+
+        return $out;
     }
 
     // The arguments a point declares in one location, query or header, each

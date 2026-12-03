@@ -38,7 +38,7 @@ end
 
 
 -- The value the call or its entity gives a point's parameter, under its name
--- or the point's alias for it.
+-- or the point's alias for it, else the client's default for a declared one.
 function helpers.param_value(ctx, point, key)
   local akey = helpers.param_alias(point, key)
 
@@ -67,7 +67,55 @@ function helpers.param_value(ctx, point, key)
     end
   end
 
+  if val == nil and point ~= nil then
+    local pl = vs.getpath(point, "args.params")
+    if type(pl) == "table" then
+      for _, pd in ipairs(pl) do
+        if vs.getprop(pd, "name") == key then
+          val = helpers.param_default(ctx, key, vs.getprop(pd, "orig"))
+          break
+        end
+      end
+    end
+  end
+
   return val
+end
+
+
+-- The client's params option for a parameter, under the model's name for it,
+-- else the API's.
+function helpers.param_default(ctx, name, orig)
+  local params = vs.getprop(ctx.options, "params")
+
+  local val = vs.getprop(params, name)
+
+  if val == nil and type(orig) == "string" and orig ~= "" then
+    val = vs.getprop(params, orig)
+  end
+
+  return val
+end
+
+
+-- A direct call's path parameters: the call's own, and the client's params
+-- option for each other placeholder its path names.
+function helpers.direct_params(ctx, path, params)
+  local out = {}
+  for key, val in pairs(params or {}) do
+    out[key] = val
+  end
+
+  for name in string.gmatch(type(path) == "string" and path or "", "{([^{}/]+)}") do
+    if out[name] == nil then
+      local val = helpers.param_default(ctx, name)
+      if val ~= nil then
+        out[name] = val
+      end
+    end
+  end
+
+  return out
 end
 
 

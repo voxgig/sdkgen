@@ -544,7 +544,8 @@ object Param {
   }
 
   // The value the call or its entity gives a point's parameter, under its
-  // name or the point's alias for it.
+  // name or the point's alias for it, else the client's default for a
+  // declared one.
   def value(ctx: Context, point: Object, key: String): Object = {
     val akey = alias(point, key)
 
@@ -557,7 +558,44 @@ object Param {
       v = Struct.getprop(ctx.reqdata, akey, null)
       if (v == null) v = Struct.getprop(ctx.data, akey, null)
     }
+    if (v == null && point != null) {
+      Struct.getpath(point, java.util.List.of("args", "params")) match {
+        case l: JList[_] =>
+          l.toArray.find(pd => key == Struct.getprop(pd, "name", null)).foreach { pd =>
+            v = paramDefault(ctx, key, Struct.getprop(pd, "orig", null) match { case s: String => s; case _ => null })
+          }
+        case _ =>
+      }
+    }
     v
+  }
+
+  // The client's params option for a parameter, under the model's name for
+  // it, else the API's.
+  def paramDefault(ctx: Context, name: String, orig: String = null): Object = {
+    val params = Struct.getprop(ctx.options, "params", null)
+
+    var v = Struct.getprop(params, name, null)
+    if (v == null && orig != null && orig.nonEmpty) v = Struct.getprop(params, orig, null)
+    v
+  }
+
+  private val Placeholder = "\\{([^{}/]+)\\}".r
+
+  // A direct call's path parameters: the call's own, and the client's params
+  // option for each other placeholder its path names.
+  def directParams(ctx: Context, path: String, params: JMap[String, Object]): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    if (params != null) out.putAll(params)
+
+    for (found <- Placeholder.findAllMatchIn(if (path == null) "" else path)) {
+      val name = found.group(1)
+      if (out.get(name) == null) {
+        val v = paramDefault(ctx, name)
+        if (v != null) out.put(name, v)
+      }
+    }
+    out
   }
 
   // The arguments a point declares in one location, query or header, each as

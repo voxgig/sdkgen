@@ -80,9 +80,16 @@ class ProjectNamePrepareQuery
                 }
             }
         }
-        // A create or update passes its query arguments in its data.
+        // A create or update passes its query arguments in its data, and the
+        // client's params option gives one the call does not.
         foreach (ProjectNameParam::callArgs($ctx, 'query') as [$name, $orig, $val]) {
-            if (null !== $val && !in_array($name, $params, true)) {
+            if (in_array($name, $params, true)) {
+                continue;
+            }
+            if (null === $val && null === ($out[$orig] ?? null)) {
+                $val = ProjectNameParam::paramDefault($ctx, $name, $orig);
+            }
+            if (null !== $val) {
                 $out[$orig] = $val;
             }
         }

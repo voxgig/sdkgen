@@ -846,8 +846,19 @@ inline std::string paramAlias(const Value& point, const std::string& key) {
   return ak.is_string() ? ak.as_string() : "";
 }
 
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+inline Value paramDefault(CtxPtr ctx, const std::string& name, const std::string& orig = "") {
+  Value params = getp(ctx->options, "params", Value(nullptr));
+
+  Value val = getp(params, name, Value(nullptr));
+  if (val.is_null() && !orig.empty()) val = getp(params, orig, Value(nullptr));
+
+  return val;
+}
+
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 inline Value paramValue(CtxPtr ctx, const Value& point, const std::string& key) {
   std::string akey = paramAlias(point, key);
 
@@ -861,7 +872,43 @@ inline Value paramValue(CtxPtr ctx, const Value& point, const std::string& key) 
     if (val.is_null()) val = getp(ctx->data, akey, Value(nullptr));
   }
 
+  if (val.is_null()) {
+    Value pl = point.is_map() ? getp(getp(point, "args"), "params") : Value::undef();
+    if (pl.is_list()) {
+      for (const auto& pd : *pl.as_list()) {
+        Value name = getp(pd, "name");
+        if (name.is_string() && name.as_string() == key) {
+          Value orig = getp(pd, "orig");
+          val = paramDefault(ctx, key, orig.is_string() ? orig.as_string() : std::string());
+          break;
+        }
+      }
+    }
+  }
+
   return val;
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+inline Value directParams(CtxPtr ctx, const std::string& path, const Value& params) {
+  Value out = vmap();
+  if (params.is_map()) {
+    for (const auto& kv : *params.as_map()) map_put(out, kv.first, kv.second);
+  }
+
+  for (size_t at = path.find('{'); std::string::npos != at; at = path.find('{', at + 1)) {
+    size_t end = path.find_first_of("{}/", at + 1);
+    if (std::string::npos == end || '}' != path[end] || at + 1 == end) continue;
+    std::string name = path.substr(at + 1, end - at - 1);
+    if (is_nullish(getp(out, name))) {
+      Value val = paramDefault(ctx, name);
+      if (!is_nullish(val)) map_put(out, name, val);
+    }
+    at = end;
+  }
+
+  return out;
 }
 
 // The path parameters of a point that neither the call nor the entity gives a
@@ -2066,12 +2113,13 @@ inline Value prepareQuery(CtxPtr ctx) {
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   for (const auto& arg : callArgs(ctx, "query")) {
-    if (!is_nullish(arg.val) && !contains_str(params, arg.name) &&
-        !named(aparams, arg.name) && !elsewhere(arg.name)) {
-      map_put(out, arg.wire, arg.val);
-    }
+    if (contains_str(params, arg.name) || named(aparams, arg.name) || elsewhere(arg.name)) continue;
+    Value val = arg.val;
+    if (is_nullish(val) && is_nullish(getp(out, arg.wire))) val = paramDefault(ctx, arg.name, arg.wire);
+    if (!is_nullish(val)) map_put(out, arg.wire, val);
   }
   return out;
 }
@@ -2631,6 +2679,7 @@ inline void register_all(Utility& u) {
   u.resultHeaders = util::resultHeaders;
   u.transformRequest = util::transformRequest;
   u.transformResponse = util::transformResponse;
+  u.directParams = util::directParams;
   util::registerCodecs(u);
 }
 

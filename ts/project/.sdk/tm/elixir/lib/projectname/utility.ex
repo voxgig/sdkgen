@@ -1852,7 +1852,7 @@ defmodule ProjectName.Utility do
   end
 
   # The value the call or its entity gives a point's parameter, under its name
-  # or the point's alias for it.
+  # or the point's alias for it, else the client's default for a declared one.
   defp param_value(ctx, point, key) do
     akey = param_alias(point, key)
     reqmatch = S.getprop(ctx, "reqmatch")
@@ -1865,12 +1865,53 @@ defmodule ProjectName.Utility do
     val = if val == nil, do: S.getprop(reqdata, key), else: val
     val = if val == nil, do: S.getprop(data, key), else: val
 
-    if val == nil and akey != "" do
-      v2 = S.getprop(reqdata, akey)
-      if v2 == nil, do: S.getprop(data, akey), else: v2
+    val =
+      if val == nil and akey != "" do
+        v2 = S.getprop(reqdata, akey)
+        if v2 == nil, do: S.getprop(data, akey), else: v2
+      else
+        val
+      end
+
+    pl = if val == nil and point != nil, do: S.getpath(point, "args.params"), else: nil
+
+    if S.islist(pl) and S.size(pl) > 0 do
+      pd = Enum.find_value(0..(S.size(pl) - 1), fn i ->
+        pd = S.getelem(pl, i)
+        if S.getprop(pd, "name") == key, do: pd
+      end)
+
+      if pd != nil, do: param_default(ctx, key, S.getprop(pd, "orig")), else: nil
     else
       val
     end
+  end
+
+  # The client's params option for a parameter, under the model's name for it,
+  # else the API's.
+  def param_default(ctx, name, orig \\ nil) do
+    params = S.getprop(S.getprop(ctx, "options"), "params")
+    val = S.getprop(params, name)
+
+    if val == nil and is_binary(orig) and orig != "",
+      do: S.getprop(params, orig),
+      else: val
+  end
+
+  # A direct call's path parameters: the call's own, and the client's params
+  # option for each other placeholder its path names.
+  def direct_params(ctx, path, params) do
+    out = S.jm([])
+    Enum.each(H.entries(params), fn {key, val} -> S.setprop(out, key, val) end)
+
+    Enum.each(Regex.scan(~r/\{([^{}\/]+)\}/, if(is_binary(path), do: path, else: "")), fn [_, name] ->
+      if S.getprop(out, name) == nil do
+        val = param_default(ctx, name)
+        if val != nil, do: S.setprop(out, name, val)
+      end
+    end)
+
+    out
   end
 
   # The arguments a point declares in one location, query or header, each as
@@ -2406,9 +2447,17 @@ defmodule ProjectName.Utility do
       end
     end)
 
-    # A create or update passes its query arguments in its data.
+    # A create or update passes its query arguments in its data, and the
+    # client's params option gives one the call does not.
     Enum.each(call_args(ctx, "query"), fn {name, orig, val} ->
-      if val != nil and not Enum.member?(param_strs, name), do: S.setprop(out, orig, val)
+      if not Enum.member?(param_strs, name) do
+        val =
+          if val == nil and S.getprop(out, orig) == nil,
+            do: param_default(ctx, name, orig),
+            else: val
+
+        if val != nil, do: S.setprop(out, orig, val)
+      end
     end)
 
     out

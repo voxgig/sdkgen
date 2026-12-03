@@ -1659,7 +1659,7 @@ fn param_alias(point: Value, key: []const u8) []const u8 {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 pub fn param_value(ctx: *Context, point: Value, key: []const u8) Value {
     const akey = param_alias(point, key);
 
@@ -1674,7 +1674,51 @@ pub fn param_value(ctx: *Context, point: Value, key: []const u8) Value {
         if (h.is_noval(val)) val = h.getp(ctx.data, akey);
     }
 
+    if (h.is_noval(val)) {
+        const pl: Value = h.getpath(&.{ "args", "params" }, point);
+        if (pl == .array) {
+            for (pl.array.data.items) |pd| {
+                const name = h.getp(pd, "name");
+                if (name == .string and std.mem.eql(u8, name.string, key)) {
+                    val = param_default(ctx, key, h.get_str(pd, "orig") orelse "");
+                    break;
+                }
+            }
+        }
+    }
+
     return val;
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
+    const params = h.getp(ctx.options, "params");
+
+    var val = h.getp(params, name);
+    if (h.is_noval(val) and orig.len != 0) val = h.getp(params, orig);
+
+    return val;
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
+    const out = h.omap();
+    if (params == .object) {
+        var it = params.object.iterator();
+        while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+
+    for (placeholders(path)) |placeholder| {
+        const name = placeholder[1 .. placeholder.len - 1];
+        if (h.is_noval(h.getp(out, name))) {
+            const val = param_default(ctx, name, "");
+            if (!h.is_noval(val)) h.setp(out, name, val);
+        }
+    }
+
+    return out;
 }
 
 pub fn prepare_method_util(ctx: *Context) []const u8 {
@@ -2136,9 +2180,10 @@ pub fn prepare_query_util(ctx: *Context) Value {
         }
     }
 
-    // A create or update passes its query arguments in its data.
+    // A create or update passes its query arguments in its data, and the
+    // client's params option gives one the call does not.
     for (call_args(ctx, "query")) |arg| {
-        var contained = h.is_noval(arg.val) or names_key(aparams, arg.name) or
+        var contained = names_key(aparams, arg.name) or
             ((names_key(aheader, arg.name) or names_key(acookie, arg.name) or listed(fields, arg.name)) and
                 !names_key(aquery, arg.name));
         if (params == .array) {
@@ -2146,7 +2191,10 @@ pub fn prepare_query_util(ctx: *Context) Value {
                 if (v == .string and std.mem.eql(u8, v.string, arg.name)) contained = true;
             }
         }
-        if (!contained) h.setp(out, arg.wire, arg.val);
+        if (contained) continue;
+        var val = arg.val;
+        if (h.is_noval(val) and h.is_noval(h.getp(out, arg.wire))) val = param_default(ctx, arg.name, arg.wire);
+        if (!h.is_noval(val)) h.setp(out, arg.wire, val);
     }
     return out;
 }

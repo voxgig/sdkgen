@@ -40,7 +40,7 @@ func paramAlias(point map[string]any, key string) string {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 func paramValue(ctx *core.Context, point map[string]any, key string) any {
 	akey := paramAlias(point, key)
 
@@ -69,7 +69,53 @@ func paramValue(ctx *core.Context, point map[string]any, key string) any {
 		}
 	}
 
+	if val == nil {
+		if pl, ok := vs.GetPath(point, []any{"args", "params"}).([]any); ok {
+			for _, pd := range pl {
+				if name, _ := vs.GetProp(pd, "name").(string); name == key {
+					orig, _ := vs.GetProp(pd, "orig").(string)
+					val = paramDefault(ctx, key, orig)
+					break
+				}
+			}
+		}
+	}
+
 	return val
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+func paramDefault(ctx *core.Context, name string, orig string) any {
+	params := vs.GetProp(ctx.Options, "params")
+
+	val := vs.GetProp(params, name)
+
+	if val == nil && orig != "" {
+		val = vs.GetProp(params, orig)
+	}
+
+	return val
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+func directParamsUtil(ctx *core.Context, path string, params map[string]any) map[string]any {
+	out := map[string]any{}
+	for key, val := range params {
+		out[key] = val
+	}
+
+	for _, placeholder := range placeholderRe.FindAllString(path, -1) {
+		name := placeholder[1 : len(placeholder)-1]
+		if out[name] == nil {
+			if val := paramDefault(ctx, name, ""); val != nil {
+				out[name] = val
+			}
+		}
+	}
+
+	return out
 }
 
 // One argument a point declares, with the name it travels under and the

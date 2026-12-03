@@ -104,12 +104,22 @@ public static partial class SdkUtility
             }
         }
 
-        // A create or update passes its query arguments in its data.
+        // A create or update passes its query arguments in its data, and the
+        // client's params option gives one the call does not.
         foreach (var arg in CallArgs(ctx, "query"))
         {
-            if (arg.Val != null && !ContainsStr(paramnames, arg.Name))
+            if (ContainsStr(paramnames, arg.Name))
             {
-                query[arg.Wire] = arg.Val;
+                continue;
+            }
+            var val = arg.Val;
+            if (val == null && (!query.TryGetValue(arg.Wire, out var have) || have == null))
+            {
+                val = ParamDefault(ctx, arg.Name, arg.Wire);
+            }
+            if (val != null)
+            {
+                query[arg.Wire] = val;
             }
         }
 

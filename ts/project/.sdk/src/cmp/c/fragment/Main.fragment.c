@@ -125,8 +125,7 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
     return NULL;
   }
 
-  voxgig_value* params = to_map(getp(fetchargs, "params"));
-  if (!voxgig_is_map(params)) params = voxgig_new_map();
+  voxgig_value* params = direct_params(ctx, path, to_map(getp(fetchargs, "params")));
   voxgig_value* query = to_map(getp(fetchargs, "query"));
   if (!voxgig_is_map(query)) query = voxgig_new_map();
 
