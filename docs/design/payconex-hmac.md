@@ -1,0 +1,159 @@
+# Design note: HMAC request signing (#567)
+
+Status: **ruled** (2026-12-03). The maintainer ruled on the four questions in
+section 5 before any target was written, as WP4 of
+`docs/design/payconex-review-plan.md` (D18) requires. Nothing here is
+implemented yet.
+
+## 1. What has to be signed
+
+PayConex v4 publishes two schemes: Basic, accepted only in its
+certification environment, and HMAC, the scheme production requires. So
+an SDK for it cannot reach production at all until it can sign.
+
+Its HMAC, as published (developers.bluefin.com, PayConex v4, API
+authentication):
+
+- **Header.** `Authorization: Hmac id="<key id>", nonce="<nonce>",
+  timestamp="<unix seconds>", response="<signature>"`.
+- **String to sign.** `METHOD + " " + PATH + "\n" + nonce + "\n" +
+  timestamp + "\n" + "\n" + hex(sha256(body))`. `PATH` is the request
+  URI without scheme, host or port. An empty body hashes the empty string.
+  The body hash covers the exact bytes sent.
+- **Digest.** HMAC-SHA256 with the API secret, read as UTF-8 text, and
+  the result in lowercase hex.
+- **Freshness.** A timestamp older than fifteen minutes is refused, and a
+  nonce may be used once. A 64-character nonce is recommended.
+
+The published worked example was checked with Node's `crypto`: the
+string above gives exactly the published signature,
+`9c478d98a8...9f9460a`. It becomes the corpus test vector.
+
+What the page leaves open, and the scheme must therefore make
+configurable rather than assume: whether a query string is part of
+`PATH`, and how a non-empty POST body is serialised before hashing.
+
+## 2. Constraints from the repository
+
+- **ADR-001, the model is the only input.** PayConex's OpenAPI document
+  declares only `basicAuth`, and apidef reads no vendor extensions. The
+  HMAC scheme is a fact about the API that the specification does not
+  state, so it has to be written down somewhere in the model.
+- **ADR-002, an SDK carries only what it uses.** Signing code and its
+  digest primitives should not ship in an SDK whose API does not sign.
+- **Per attempt, not per call.** A nonce is single-use and the timestamp
+  must be fresh, so every transport attempt is signed afresh. A `retry`
+  that resends a request signed once would be refused on its second try.
+- **Last, on the wire's bytes.** The signature covers headers other
+  features add and the body as serialised, so signing must happen after
+  every other feature has shaped the request: innermost, next to the
+  base transport.
+- **Digest primitives exist in every target.** The standard library has
+  HMAC-SHA256 in go, py, php, rb, perl, java, kotlin, scala, clojure,
+  csharp, elixir, zig, and in ts and js through WebCrypto. rust, c, cpp,
+  swift, ocaml and lua have none, but sekreto's vendored crypto modules
+  carry a self-contained HMAC-SHA256 in each (`aws/crypto.rs`,
+  `sha256.c`, `Crypto.hpp`, `Crypto.swift`, `crypto.ml`, `crypto.lua`),
+  taken at the shared vendor tag. A second route in
+  `ts/vendor/routes.json` can place the same upstream file beside the
+  signer, so no target needs a new dependency or hand-written crypto.
+
+## 3. Proposal
+
+### 3.1 An `hmac` feature, not a core auth scheme
+
+A bundled feature, `hmac`, off unless the project turns it on, with
+`transport: 'sign'`: a new transport role meaning "wrap the base
+transport, inside every `wrap` feature". Each target's feature install
+places a `sign` feature innermost whatever its position in the feature
+list. Each attempt that reaches the base transport is signed with a
+fresh nonce and timestamp; a cached response is never signed, because it
+never reaches the transport.
+
+- Trimmed with the feature set when inactive, so no SDK that does not
+  sign ships the signer or the second copy of the crypto module.
+- Credentials are the existing pair: `apikey` is the key id and `secret`
+  the signing secret, so `clean` already registers both, and #565's
+  refusal at construction covers it as a static scheme.
+- The `Authorization` header and the `signature` key are already in
+  `clean.keys`; the nonce, timestamp and body hash are not secret and
+  stay readable in diagnostics.
+
+### 3.2 The scheme is described in the model
+
+```
+hmac: {
+  header: 'authorization'
+  value:  'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+  sign:   '{method} {path}\n{nonce}\n{timestamp}\n\n{bodyhash}'
+  digest: 'sha256'          # sha256 | sha512
+  key:    'utf8'            # utf8 | hex | base64: how the secret is read
+  output: 'hex'             # hex | base64 | base64url
+  body:   { digest: 'sha256', output: 'hex' }
+  nonce:  { bytes: 32, output: 'hex' }
+  time:   'unix'            # unix | unixms | iso
+  path:   'path'            # path | path+query
+}
+```
+
+The tokens are a closed set: `method`, `path`, `query`, `host`,
+`contenttype`, `nonce`, `timestamp`, `bodyhash`, `id`, `signature`. The
+generator compiles both templates into lists of literal and token parts,
+once, as a fact, so no target parses a template at run time. PayConex's
+values are the defaults.
+
+### 3.3 Scheme choice per client
+
+An API that declares Basic and HMAC (PayConex) needs both: Basic in
+certification, HMAC in production. The client option `auth.scheme`
+(`'basic'` or `'hmac'`) chooses, defaulting to the model's choice. With
+#566, a named server can carry its own default scheme, so
+`server: 'cert'` signs with Basic and `server: 'prod'` with HMAC unless
+the caller says otherwise.
+
+### 3.4 A seam that pins a signature
+
+The corpus must assert an exact header, so time and nonce need fixing.
+rust, c, cpp, zig and ocaml carry options in a closed value union and
+cannot take a function, so the seam is plain data: `system.now` (unix
+seconds) and `system.nonce` (a string), honoured only in test mode. The
+dynamic targets may also take functions there.
+
+### 3.5 Bodies the signer refuses
+
+A body that is a stream or a multipart form cannot be hashed without
+buffering it, and buffering defeats streaming. The signer fails the call
+with an error naming the body kind, rather than send an unsigned or
+wrongly signed request. JSON, form-urlencoded, text and byte bodies are
+hashed as sent.
+
+## 4. Tests
+
+- The published PayConex example as a corpus case: fixed `system.now`
+  and `system.nonce`, a `GET` of the published path, and the exact header
+  expected.
+- A POST case with a JSON body, its hash computed independently.
+- A retry case: two attempts carry different nonces, each correctly
+  signed.
+- Order: with `idempotency` and `retry` active, the header the signer
+  saw includes the idempotency key.
+- Redaction: a canary secret never appears in any surface; the clean
+  sweep's negative control still finds it.
+- Unit vectors for HMAC-SHA256 in every target against RFC 4231 test
+  case 2, so a wrong primitive fails before a wrong template does.
+
+## 5. Rulings
+
+Asked and answered on 2026-12-03.
+
+| | Question | Ruling |
+| --- | --- | --- |
+| H1 | Feature or core auth scheme | A feature, `hmac`, with a `sign` transport role that always sits innermost, next to the base transport (3.1). |
+| H2 | Where the scheme is declared | **The project's apidef guide.** The guide declares the scheme and apidef records it in the model, in both apidef ports, as ADR-001 describes for a fact the specification leaves out. 3.2's block is therefore the shape apidef writes into the model, not a block a project writes into its sdkgen model. |
+| H3 | Choosing between Basic and HMAC | `auth.scheme`, defaulting to the model's choice, with a per-server default through #566's named servers (3.3). |
+| H4 | The time and nonce seam | Plain-data `system.now` and `system.nonce`, honoured in test mode only (3.4). |
+
+H2 moves part of the work into apidef: a guide entry for a security scheme
+the specification does not declare, the model field it writes, and the same
+in apidef's Go port, released before sdkgen's half can be generated from a
+real definition. sdkgen's tests can build the model by hand meanwhile.
