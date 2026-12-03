@@ -243,7 +243,7 @@ describe('feature-language-parity', () => {
       'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala',
       'swift', 'ts', 'zig'],
 
-    hmac: ['go', 'js', 'ts'],
+    hmac: ['go', 'js', 'py', 'ts'],
   }
 
   function expectedTargets(name: string, all: string[]): string[] {

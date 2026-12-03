@@ -48,7 +48,8 @@ function formatPyValue(val: any, indent: number = 0): string {
     return 'None'
   }
   if (typeof val === 'string') {
-    return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`
   }
   if (typeof val === 'number') {
     return String(val)

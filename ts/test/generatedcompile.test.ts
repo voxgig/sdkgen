@@ -5614,6 +5614,20 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       skipped: (out.match(/^--- SKIP: /mg) || []).length,
     }),
   },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q'],
+        env: pythonEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) passed(?:, (\d+) skipped)? in /m.exec(out)
+      return null == line ? null : { passed: Number(line[1]), skipped: Number(line[2] || 0) }
+    },
+  },
 ]
 
 describe('the shipped hmac suite runs against a generated SDK', () => {
