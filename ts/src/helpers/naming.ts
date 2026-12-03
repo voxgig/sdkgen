@@ -90,7 +90,7 @@ const RB_SDK_CONSTANTS = new Set<string>([
   'VoxgigSekreto', 'VoxgigPlugin',
   'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
   'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
-  'SecretsFeatureTest',
+  'HmacFeatureTest', 'SecretsFeatureTest',
   'TestHookFeature', 'TestInitFeature',
 ])
 

@@ -5627,6 +5627,20 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
       const line = /^(\d+) passed(?:, (\d+) skipped)? in /m.exec(out)
       return null == line ? null : { passed: Number(line[1]), skipped: Number(line[2] || 0) }
     },
+  },  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: ['-Ilib', '-Itest',
+        Path.join('test', 'feature', 'hmac', 'hmac_feature_test.rb')], env: rubyEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, (\d+) skips$/m.exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
+    },
   },
 ]
 

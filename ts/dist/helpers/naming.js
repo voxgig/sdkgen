@@ -112,7 +112,7 @@ const RB_SDK_CONSTANTS = new Set([
     'VoxgigSekreto', 'VoxgigPlugin',
     'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
     'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
-    'SecretsFeatureTest',
+    'HmacFeatureTest', 'SecretsFeatureTest',
     'TestHookFeature', 'TestInitFeature',
 ]);
 // Does `Name` collide with a constant the generated Ruby SDK already declares?
