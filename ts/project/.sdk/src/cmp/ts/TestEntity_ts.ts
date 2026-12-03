@@ -1,6 +1,6 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, routeParams } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -141,6 +141,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
             Content(failureTests(model, entity))
           }
           Content(validateTest(model, entity))
+          Content(routeTest(model, entity))
         })
 
         const indent = 2
@@ -745,6 +746,31 @@ function validateTest(model: Model, entity: ModelEntity): string {
     const client = ${SDK}.test(undefined, { feature: { validate: { active: true } } })
     await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('ts', JSON.stringify(bad.args))} as any),
       (err: any) => 'validate_failed' === err.code)
+  })
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const args = '{ ' + params.map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  const SDK = model.Name + 'SDK'
+  const E = nom(entity, 'Name')
+  return `
+  test('create-route', async () => {
+    const client = ${SDK}.test()
+    const given: any = ${args}
+    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given]] as any[]) {
+      const explain: any = {}
+      await ent.create({ ...data }, { explain })
+      for (const val of Object.values(given)) {
+        assert(String(explain.fetchdef?.url).includes(String(val)), String(explain.fetchdef?.url))
+      }
+    }
   })
 `
 }

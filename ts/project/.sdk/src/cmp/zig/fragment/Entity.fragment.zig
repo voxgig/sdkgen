@@ -48,11 +48,18 @@ pub const EntyClass = struct {
     // Set when a remove marks this instance deleted.
     deleted: bool = false,
 
-    pub fn new(client: *sdk.ProjectNameSDK, entopts_in: Value) *EntyClass {
-        const entopts: Value = switch (entopts_in) {
-            .object => entopts_in,
-            else => h.omap(),
-        };
+    // `active` is the one entity option; any other member of the accessor's
+    // argument starts the match, so an argument holding `planet_id` names the parent.
+    pub fn new(client: *sdk.ProjectNameSDK, entarg: Value) *EntyClass {
+        const entopts = h.omap();
+        const start = h.omap();
+        if (entarg == .object) {
+            var it = entarg.object.iterator();
+            while (it.next()) |kv| {
+                const into = if (std.mem.eql(u8, kv.key_ptr.*, "active")) entopts else start;
+                h.setp(into, kv.key_ptr.*, h.clone(kv.value_ptr.*));
+            }
+        }
         const act = h.get_bool(entopts, "active");
         if (act == null) {
             h.setp(entopts, "active", h.vbool(true));
@@ -67,7 +74,7 @@ pub const EntyClass = struct {
             .utility = client.get_utility(),
             .entopts = entopts,
             .data = h.omap(),
-            .mtch = h.omap(),
+            .mtch = start,
             .entctx = null,
         };
 

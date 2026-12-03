@@ -133,8 +133,9 @@ let client = ${SDK}.testSDK(nil, nil)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(entopts)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial
-options.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

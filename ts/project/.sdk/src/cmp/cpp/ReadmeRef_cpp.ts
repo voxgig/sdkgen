@@ -135,6 +135,8 @@ auto client = ${model.const.Name}SDK::testSDK();
       Content(`#### \`${acc}(entopts = Value::undef()) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\`
 
 Create a new \`${entityClassName(ent, entityCollection(model))}\` instance bound to this client.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

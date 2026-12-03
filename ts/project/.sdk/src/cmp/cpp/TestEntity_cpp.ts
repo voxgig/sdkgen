@@ -1,4 +1,4 @@
-import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
+import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -203,6 +203,8 @@ static void ${evar}_entity_stream() {
     const hasList = opReachable((entity.op as any)?.list, [])
     const failure = failureTests(ProjectName, entity, evar, method, hasList)
     Content(failure.code)
+    const route = routeTest(ProjectName, entity, evar, method)
+    Content(route.code)
 
     Content(`
 static void ${evar}_entity_basic() {
@@ -247,7 +249,7 @@ static void ${evar}_entity_basic() {
 
 int main() {
   T_RUN(${evar}_entity_instance);
-${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${failure.tests.map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
+${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${[...failure.tests, ...route.tests].map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
   return sdktest::summary("${entity.name}_entity_test");
 }
 `)
@@ -379,6 +381,31 @@ static void ${evar}_entity_validate() {
   }
 
   return { code, tests }
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(ProjectName: string, entity: ModelEntity, evar: string,
+  method: string): { code: string, tests: string[] } {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return { code: '', tests: [] }
+  }
+  const given = 'vmap({' + params.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
+  return {
+    tests: [`${evar}_entity_create_route`],
+    code: `
+static void ${evar}_entity_create_route() {
+  auto rsdk = ${ProjectName}SDK::testSDK(Value::undef(), Value::undef());
+  auto onent = rsdk->${method}(${given});
+  ASSERT_TRUE(onent.get() == onent->create(vmap(), Value::undef()).get(),
+      "create takes its route parameters from the entity");
+  auto indata = rsdk->${method}();
+  ASSERT_TRUE(indata.get() == indata->create(${given}, Value::undef()).get(),
+      "create takes its route parameters from the data");
+}
+`,
+  }
 }
 
 

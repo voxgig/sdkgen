@@ -151,8 +151,9 @@ ${Name}SDK* client = test_sdk(NULL, NULL);
     publishedEntities.map((ent: any) => {
       Content(`#### \`Entity* ${ident}_${cVarName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for no initial
-options.
+Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

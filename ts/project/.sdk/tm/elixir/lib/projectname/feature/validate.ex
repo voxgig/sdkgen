@@ -199,7 +199,7 @@ defmodule ProjectName.Feature.Validate do
     # Nor is `$body`, the raw request body.
     S.delprop(out, "$body")
 
-    out
+    if body, do: ProjectName.Utility.canonical_request(S.getprop(ctx, "point"), out), else: out
   end
 
   defp entity_spec(f, ctx) do

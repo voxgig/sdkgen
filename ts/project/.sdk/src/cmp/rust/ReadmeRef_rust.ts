@@ -135,8 +135,9 @@ let client = test_sdk(Value::Noval, Value::Noval);
     publishedEntities.map((ent: any) => {
       Content(`#### \`${rustMethodName(ent.name)}(entopts: Value) -> Rc<${entityClassName(ent, entityCollection(model))}>\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`Value::Noval\` for no
-initial options.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`Value::Noval\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

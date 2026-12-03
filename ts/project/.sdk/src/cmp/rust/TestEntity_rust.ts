@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -270,6 +270,7 @@ fn ${evar}_entity_stream() {
     }
 
     Content(failureTests(rustcrate, entity, evar, method))
+    Content(routeTest(entity, evar, method))
 
     Content(`
 #[test]
@@ -988,6 +989,28 @@ fn ${evar}_entity_validate() {
   }
 
   return out
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(entity: ModelEntity, evar: string, method: string): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = 'jo(vec![' + params.map((p) => '(' + JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
+    ')').join(', ') + '])'
+  return `
+#[test]
+fn ${evar}_entity_create_route() {
+    let client = test_sdk(Value::Noval, Value::Noval);
+    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given})] {
+        let out = ent.create(data, Value::Noval).expect("create should reach its route");
+        assert!(Rc::ptr_eq(&out, &ent));
+    }
+}
+`
 }
 
 

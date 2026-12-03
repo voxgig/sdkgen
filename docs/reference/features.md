@@ -1449,25 +1449,27 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. Uses [pino](https://getpino.io) with pretty printing by default,
-and takes any pino-compatible logger instead.
+logger. The logger is the `logger` option if given, else a built-in logger
+that writes one JSON line per record to standard output, with the level
+numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
+method, which the feature calls with each cleaned record; to log through
+pino, pass `logger: pino()`.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `level` | `'info'` | Log level. |
-| `logger` | pino + pino-pretty | Supply your own logger instead. |
+| `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `logger` | the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
 
-**Notes.** This is the one feature with runtime dependencies: it declares
-`pino` and `pino-pretty` as peers for the `ts` and `js` targets, and
-`collectDeps` flows them into the generated `package.json`. It is verbose
-by design, so it is a development and diagnosis tool rather than a
+**Notes.** It needs no package: every target writes its log lines with its
+standard library alone, so an SDK installed alone can load, log, and pass
+its own tests. It is verbose by design, so it is a development and diagnosis tool rather than a
 production logger; for production, prefer [`telemetry`](#telemetry),
 [`metrics`](#metrics) or [`audit`](#audit), which emit structured records
 at a rate you control.
@@ -1757,6 +1759,18 @@ nested object schemas, and no enums, string formats or numeric bounds — so
 neither does this. It catches a number where a string belongs, a required
 field left out, and — with `strict` — a misspelled key. It is not a
 substitute for the server's own validation.
+
+A body field may be given under its canonical name or under the API's
+original name, and the check reads it the way the request body does. Where
+the point's request transform maps each body field to one field of the
+request data, a field given only under its original name is checked as its
+canonical field, and given both ways the canonical value is the one
+checked. So a required field given under its original name is present, its
+type is checked, and `strict` accepts the original spelling of a declared
+field while it still refuses a key that is neither spelling of one. The
+check reads a copy, so neither the caller's data nor the request it sends
+changes. A point whose transform has another shape is checked by the
+canonical names alone.
 
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a

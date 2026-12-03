@@ -117,10 +117,112 @@ fun transformRequest(ctx: Context): Any? {
   val reqform = Struct.getprop(transform, "req", null)
     ?: return stripAction(reqdata)
 
-  val data = linkedMapOf<String, Any?>()
-  data["reqdata"] = reqdata
+  val fields = bodyFields(reqform)
 
-  return stripAction(Struct.transform(data, reqform))
+  val data = linkedMapOf<String, Any?>()
+  data["reqdata"] = canonicalData(reqdata, fields)
+
+  return stripAction(passThrough(ctx, reqdata, Struct.transform(data, reqform), fields))
+}
+
+private val FIELD_REF = Regex("^`reqdata\\.([A-Za-z_][A-Za-z0-9_]*)`$")
+
+// The (original, canonical) name pairs of a request transform that maps each
+// top-level body field to one request data field; null for any other shape.
+private fun bodyFields(reqform: Any?): List<Pair<String, String>>? {
+  if (reqform !is Map<*, *> || reqform.isEmpty()) {
+    return null
+  }
+  return reqform.entries.map { (key, value) ->
+    val ref = (value as? String)?.let { FIELD_REF.matchEntire(it) } ?: return null
+    Pair(key.toString(), ref.groupValues[1])
+  }
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+private fun canonicalData(data: Any?, fields: List<Pair<String, String>>?): Any? {
+  if (fields == null || data !is Map<*, *>) {
+    return data
+  }
+  var out: MutableMap<String, Any?>? = null
+  for ((orig, canon) in fields) {
+    if (orig != canon && data[canon] == null && data[orig] != null) {
+      if (out == null) {
+        out = linkedMapOf()
+        for ((k, v) in data) out[k.toString()] = v
+      }
+      out[canon] = data[orig]
+    }
+  }
+  return out ?: data
+}
+
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+fun canonicalRequest(point: Any?, data: MutableMap<String, Any?>): MutableMap<String, Any?> {
+  val transform = if (point == null) null else Helpers.toMapAny(Struct.getprop(point, "transform"))
+  val fields = if (transform == null) null else bodyFields(Struct.getprop(transform, "req", null))
+  if (fields == null) {
+    return data
+  }
+  val out = linkedMapOf<String, Any?>()
+  for ((k, v) in canonicalData(data, fields) as Map<*, *>) out[k.toString()] = v
+  val canons = fields.map { it.second }.toSet()
+  for ((orig, _) in fields) {
+    if (orig !in canons) {
+      out.remove(orig)
+    }
+  }
+  return out
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+@Suppress("UNCHECKED_CAST")
+private fun passThrough(ctx: Context, data: Any?, body: Any?, fields: List<Pair<String, String>>?): Any? {
+  val kind = if (ctx.point == null) null else Struct.getpath(ctx.point, listOf("body", "kind"))
+  if (fields == null || data !is Map<*, *> || body !is MutableMap<*, *> || kind == "form" || kind == "multipart") {
+    return body
+  }
+  val known = pointNames(ctx.point)
+  for ((orig, canon) in fields) {
+    known.add(orig)
+    known.add(canon)
+  }
+  val out = body as MutableMap<String, Any?>
+  for ((k, v) in data) {
+    val key = k.toString()
+    if (!out.containsKey(key) && key !in known && !key.startsWith("$")) {
+      out[key] = v
+    }
+  }
+  return out
+}
+
+// Every name, in either spelling, of a point's arguments and its id alias.
+private fun pointNames(point: Any?): MutableSet<String> {
+  val names = mutableSetOf<String>()
+  if (point == null) {
+    return names
+  }
+  for (kind in listOf("params", "header", "cookie", "query")) {
+    val defs = Struct.getpath(point, listOf("args", kind))
+    if (defs is List<*>) {
+      for (ad in defs) {
+        for (key in listOf("name", "orig")) {
+          (Struct.getprop(ad, key, null) as? String)?.let { names.add(it) }
+        }
+      }
+    }
+  }
+  val alias = Struct.getprop(point, "alias", null)
+  if (alias is Map<*, *>) {
+    for ((k, v) in alias) {
+      names.add(k.toString())
+      (v as? String)?.let { names.add(it) }
+    }
+  }
+  return names
 }
 
 fun transformResponse(ctx: Context): Any? {

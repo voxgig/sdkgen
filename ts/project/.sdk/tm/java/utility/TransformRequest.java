@@ -1,15 +1,19 @@
 package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.utility.struct.Struct;
 
-final class TransformRequest {
+public final class TransformRequest {
 
   private TransformRequest() {}
 
@@ -31,10 +35,127 @@ final class TransformRequest {
       return stripAction(reqdata);
     }
 
-    Map<String, Object> data = new LinkedHashMap<>();
-    data.put("reqdata", reqdata);
+    List<String[]> fields = bodyFields(reqform);
 
-    return stripAction(Struct.transform(data, reqform));
+    Map<String, Object> data = new LinkedHashMap<>();
+    data.put("reqdata", canonical(reqdata, fields));
+
+    return stripAction(passThrough(ctx, reqdata, Struct.transform(data, reqform), fields));
+  }
+
+  private static final Pattern FIELD_REF = Pattern.compile("^`reqdata\\.([A-Za-z_][A-Za-z0-9_]*)`$");
+
+  // The {original, canonical} name pairs of a request transform that maps each
+  // top-level body field to one request data field; null for any other shape.
+  private static List<String[]> bodyFields(Object reqform) {
+    if (!(reqform instanceof Map) || ((Map<?, ?>) reqform).isEmpty()) {
+      return null;
+    }
+    List<String[]> fields = new ArrayList<>();
+    for (Map.Entry<?, ?> e : ((Map<?, ?>) reqform).entrySet()) {
+      Matcher m = e.getValue() instanceof String ? FIELD_REF.matcher((String) e.getValue()) : null;
+      if (m == null || !m.matches()) {
+        return null;
+      }
+      fields.add(new String[] { String.valueOf(e.getKey()), m.group(1) });
+    }
+    return fields;
+  }
+
+  // The request data with each field given only under its original name copied
+  // to its canonical name, which the transform reads.
+  private static Object canonical(Object data, List<String[]> fields) {
+    if (fields == null || !(data instanceof Map)) {
+      return data;
+    }
+    Map<?, ?> src = (Map<?, ?>) data;
+    Map<String, Object> out = null;
+    for (String[] f : fields) {
+      if (!f[0].equals(f[1]) && src.get(f[1]) == null && src.get(f[0]) != null) {
+        if (out == null) {
+          out = new LinkedHashMap<>();
+          for (Map.Entry<?, ?> e : src.entrySet()) {
+            out.put(String.valueOf(e.getKey()), e.getValue());
+          }
+        }
+        out.put(f[1], src.get(f[0]));
+      }
+    }
+    return out == null ? data : out;
+  }
+
+  // The request data read the way the transform reads it, as a copy holding
+  // each field of a flat transform under its canonical name only.
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> canonicalRequest(Object point, Map<String, Object> data) {
+    Map<String, Object> transform = Helpers.toMapAny(Struct.getprop(point, "transform"));
+    List<String[]> fields = transform == null ? null : bodyFields(Struct.getprop(transform, "req", null));
+    if (fields == null || data == null) {
+      return data;
+    }
+    Map<String, Object> out = new LinkedHashMap<>((Map<String, Object>) canonical(data, fields));
+    Set<String> canons = new HashSet<>();
+    for (String[] f : fields) {
+      canons.add(f[1]);
+    }
+    for (String[] f : fields) {
+      if (!canons.contains(f[0])) {
+        out.remove(f[0]);
+      }
+    }
+    return out;
+  }
+
+  // A field the point neither sends nor routes keeps the name the caller gave.
+  @SuppressWarnings("unchecked")
+  private static Object passThrough(Context ctx, Object data, Object body, List<String[]> fields) {
+    Object kind = ctx.point == null ? null : Struct.getpath(ctx.point, List.of("body", "kind"));
+    if (fields == null || !(data instanceof Map) || !(body instanceof Map) ||
+        "form".equals(kind) || "multipart".equals(kind)) {
+      return body;
+    }
+    Set<String> known = pointNames(ctx.point);
+    for (String[] f : fields) {
+      known.add(f[0]);
+      known.add(f[1]);
+    }
+    Map<String, Object> out = (Map<String, Object>) body;
+    for (Map.Entry<?, ?> e : ((Map<?, ?>) data).entrySet()) {
+      String key = String.valueOf(e.getKey());
+      if (!out.containsKey(key) && !known.contains(key) && !key.startsWith("$")) {
+        out.put(key, e.getValue());
+      }
+    }
+    return out;
+  }
+
+  // Every name, in either spelling, of a point's arguments and its id alias.
+  private static Set<String> pointNames(Object point) {
+    Set<String> names = new HashSet<>();
+    if (point == null) {
+      return names;
+    }
+    for (String kind : List.of("params", "header", "cookie", "query")) {
+      Object defs = Struct.getpath(point, List.of("args", kind));
+      if (defs instanceof List) {
+        for (Object ad : (List<?>) defs) {
+          for (String key : List.of("name", "orig")) {
+            if (Struct.getprop(ad, key, null) instanceof String n) {
+              names.add(n);
+            }
+          }
+        }
+      }
+    }
+    if (Struct.getprop(point, "alias", null) instanceof Map<?, ?> alias) {
+      for (Map.Entry<?, ?> e : alias.entrySet()) {
+        names.add(String.valueOf(e.getKey()));
+        if (e.getValue() instanceof String n) {
+          names.add(n);
+        }
+      }
+    }
+    return names;
   }
 
   // `$action` selects the point (see MakePoint); it is never an API field, so

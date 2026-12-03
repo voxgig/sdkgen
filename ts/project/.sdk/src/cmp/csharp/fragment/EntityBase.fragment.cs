@@ -36,10 +36,26 @@ public abstract class ProjectNameEntityBase : IEntity
     }
 
 
+    // `active` is the one entity option; any other member of the accessor's
+    // argument starts the match, so `client.Moon(new() { ["planet_id"] = ... })`
+    // names the parent.
     protected ProjectNameEntityBase(ProjectNameSDK client,
-        Dictionary<string, object?>? entopts, string name)
+        Dictionary<string, object?>? entarg, string name)
     {
-        entopts ??= new Dictionary<string, object?>();
+        var entopts = new Dictionary<string, object?>();
+        var start = new Dictionary<string, object?>();
+        foreach (var kv in entarg ?? new Dictionary<string, object?>())
+        {
+            if ("active" == kv.Key)
+            {
+                entopts[kv.Key] = kv.Value;
+            }
+            else
+            {
+                start[kv.Key] = kv.Value;
+            }
+        }
+        match = Helpers.ToMapAny(StructUtils.Clone(start)) ?? start;
         if (!entopts.ContainsKey("active"))
         {
             entopts["active"] = true;

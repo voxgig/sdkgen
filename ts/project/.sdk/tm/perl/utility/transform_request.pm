@@ -51,6 +51,88 @@ my $routed_arg_names = sub {
     ProjectNameUtilities::call_args($ctx, 'cookie'), ProjectNameUtilities::call_args($ctx, 'query');
 };
 
+# The [original, canonical] name pairs of a request transform that maps each
+# top-level body field to one request data field; undef for any other shape.
+my $body_fields = sub {
+  my ($reqform) = @_;
+  return undef unless 'HASH' eq ref $reqform && %$reqform;
+  my @fields;
+  for my $key (sort keys %$reqform) {
+    my $val = $reqform->{$key};
+    return undef unless defined $val && !ref $val && $val =~ /\A`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`\z/;
+    push @fields, [$key, $1];
+  }
+  return \@fields;
+};
+
+# The request data with each field given only under its original name copied
+# to its canonical name, which the transform reads.
+my $canonical = sub {
+  my ($data, $fields) = @_;
+  return $data unless $fields && 'HASH' eq ref $data;
+  my $out = $data;
+  for my $f (@$fields) {
+    my ($orig, $canon) = @$f;
+    next unless $orig ne $canon && !defined $data->{$canon} && defined $data->{$orig};
+    $out = { %$data } if $out == $data;
+    $out->{$canon} = $data->{$orig};
+  }
+  return $out;
+};
+
+# Every name, in either spelling, of a point's arguments and its id alias.
+my $point_names = sub {
+  my ($point) = @_;
+  my %names;
+  return \%names unless $point;
+  for my $kind (qw(params header cookie query)) {
+    my $defs = ProjectNameHelpers::gpath($point, "args.$kind");
+    next unless Voxgig::Struct::islist($defs);
+    for my $ad (@$defs) {
+      for my $key (qw(name orig)) {
+        my $n = ProjectNameHelpers::gp($ad, $key);
+        $names{$n} = 1 if defined $n && !ref $n;
+      }
+    }
+  }
+  my $alias = ProjectNameHelpers::gp($point, 'alias');
+  if ('HASH' eq ref $alias) {
+    for my $key (keys %$alias) {
+      $names{$key} = 1;
+      $names{$alias->{$key}} = 1 if defined $alias->{$key} && !ref $alias->{$key};
+    }
+  }
+  return \%names;
+};
+
+# A field the point neither sends nor routes keeps the name the caller gave.
+my $pass_through = sub {
+  my ($ctx, $data, $body, $fields) = @_;
+  my $kind = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, 'body.kind') : undef;
+  return $body unless $fields && 'HASH' eq ref $data && 'HASH' eq ref $body;
+  return $body if defined $kind && !ref $kind && ($kind eq 'form' || $kind eq 'multipart');
+  my $known = $point_names->($ctx->{point});
+  $known->{$_->[0]} = $known->{$_->[1]} = 1 for @$fields;
+  for my $key (keys %$data) {
+    next if exists $body->{$key} || $known->{$key} || '$' eq substr($key, 0, 1);
+    $body->{$key} = $data->{$key};
+  }
+  return $body;
+};
+
+# The request data read the way the transform reads it, as a copy holding each
+# field of a flat transform under its canonical name only.
+sub canonical_request {
+  my ($point, $data) = @_;
+  my $transform = $point ? ProjectNameHelpers::to_map(ProjectNameHelpers::gp($point, 'transform')) : undef;
+  my $fields = $transform ? $body_fields->(ProjectNameHelpers::gp($transform, 'req')) : undef;
+  return $data unless $fields && 'HASH' eq ref $data;
+  my %out = %{ $canonical->($data, $fields) };
+  my %canons = map { $_->[1] => 1 } @$fields;
+  delete $out{$_->[0]} for grep { !$canons{$_->[0]} } @$fields;
+  return \%out;
+}
+
 $REGISTRY{transform_request} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};
@@ -61,7 +143,9 @@ $REGISTRY{transform_request} = sub {
   return $strip_action->($data) unless $transform;
   my $reqform = ProjectNameHelpers::gp($transform, 'req');
   return $strip_action->($data) unless ProjectNameHelpers::rb_truthy($reqform);
-  return $strip_action->(Voxgig::Struct::transform({ 'reqdata' => $data }, $reqform));
+  my $fields = $body_fields->($reqform);
+  my $body = Voxgig::Struct::transform({ 'reqdata' => $canonical->($data, $fields) }, $reqform);
+  return $strip_action->($pass_through->($ctx, $data, $body, $fields));
 };
 
 1;

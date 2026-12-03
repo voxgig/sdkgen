@@ -140,7 +140,9 @@ Create a test client with mock features active. Both arguments may be \`nil\`.
     publishedEntities.map((ent: any) => {
       Content(`#### \`(api/${ent.name} client data)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial data.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../schema.php';
+require_once __DIR__ . '/../utility/TransformRequest.php';
 
 // Payload validation against the model's own field types. The php port of
 // tm/ts/src/feature/validate/ValidateFeature.ts.
@@ -218,7 +219,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         // Nor is `$body`, the raw request body.
         unset($out['$body']);
 
-        return $out;
+        return $body ? ProjectNameTransformRequest::canonical_request($ctx->point ?? null, $out) : $out;
     }
 
     private function _entity_spec(ProjectNameContext $ctx): mixed
