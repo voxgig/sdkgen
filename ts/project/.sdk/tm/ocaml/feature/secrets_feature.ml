@@ -577,6 +577,8 @@ let make ?(plugins : Defs.definition list = [])
       if f.f_active then begin
         let c = cc ctx in
         client := Some c;
+        (* The hmac feature signs with what this feature holds, without naming it. *)
+        setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
         let declared_auth = getpath_s ctx.c_config "options.auth" in
         declared := (match declared_auth with Map _ -> true | _ -> false);
         basic := (match getp declared_auth "basic" with Bool b -> b | _ -> false);
