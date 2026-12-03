@@ -236,6 +236,39 @@ for (const lang of ['ts', 'js'] as const) {
       throws(() => make({ server: 5 }), /server/)
     })
   })
+
+
+  describe(lang + ' makeOptions: the scheme the caller names', () => {
+    const makeOptions = shipped(lang)
+    const header = (prefix: string, name: string) => ({ prefix, in: 'header', name })
+    const config = {
+      ...CONFIG,
+      schemes: [
+        { name: 'basicAuth', kind: 'basic', credential: ['apikey', 'secret'],
+          auth: { ...header('Basic', 'Authorization'), basic: true } },
+        { name: 'keyA', kind: 'key', credential: ['apikey'], auth: header('Bearer', 'Authorization') },
+        { name: 'keyB', kind: 'key', credential: ['apikey'], auth: header('Token', 'X-Key') },
+      ],
+    }
+    const make = (scheme: string) =>
+      construct(makeOptions, { apikey: 'k1', secret: 's1', auth: { scheme } }, config)
+
+    test('a declared name chooses that scheme', () => {
+      strictEqual(make('keyB').auth.scheme, 'keyB')
+    })
+
+    test('a kind exactly one scheme has chooses that scheme', () => {
+      strictEqual(make('basic').auth.scheme, 'basicAuth')
+    })
+
+    test('a kind several schemes share is refused, naming them', () => {
+      refused(() => make('key'), 'scheme_ambiguous', "'key'", 'keyA, keyB')
+    })
+
+    test('a name the API does not declare is refused, listing the names', () => {
+      refused(() => make('hmac'), 'scheme_unknown', "'hmac'", 'basicAuth, keyA, keyB')
+    })
+  })
 }
 
 

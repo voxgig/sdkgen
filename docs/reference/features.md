@@ -1899,12 +1899,13 @@ With [`secrets`](#secrets) active, the credential it resolves is the key id;
 the key is still the `secret` option.
 
 **Choosing the scheme.** The `auth.scheme` client option names one of the
-API's schemes, as the API declares it. Without it, the scheme of the server
-the client chose decides, the first server's when the client gives neither a
-`server` nor a `base`, and else the API's primary scheme. A name the API
-does not declare is refused at construction, listing the names it does. A
-client whose scheme signs is refused at construction unless the feature is
-active, outside test mode.
+API's schemes, as the API declares it, or a kind that only one of them has:
+`basic`, `key` or `hmac`. Without it, the scheme of the server the client
+chose decides, the first server's when the client gives neither a `server`
+nor a `base`, and else the API's primary scheme. A name the API does not
+declare is refused at construction, listing the names it does, and so is a
+kind that several schemes share, naming them. A client whose scheme signs is
+refused at construction unless the feature is active, outside test mode.
 
 **Seam:** transport, in the `sign` role (see
 [The signer](#the-signer-transport-sign)). Each attempt that reaches the

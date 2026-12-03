@@ -431,7 +431,15 @@ Rules:
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error
-  naming that text, and no step runs. A section that runs but defers part
+  naming that text, and no step runs. A case's `options` are client options
+  set beside its features: a credential, a seam such as `system.now`, or
+  `test` itself. A step with `direct` sends that raw request through
+  `client.direct()` and fails unless it answers 2xx. An expected request may
+  name `headers`, matched in any case and `null` where one must be absent,
+  and its `body` as the text sent. `#HMAC` is the name of a declared scheme
+  that signs, or, with the case's `format`, of one that signs with exactly
+  that compiled format; a case using it skips, by name, on an SDK with none.
+  A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.
@@ -1246,7 +1254,10 @@ project's own model, whose `config.options` the constructor starts from):
   — see [how-to/simulate-network](./docs/how-to/simulate-network.md)).
 - **Enterprise:** `retry`, `timeout`, `ratelimit`, `cache`,
   `idempotency`, `paging`, `streaming`, `proxy`, `telemetry`, `metrics`,
-  `debug`, `audit`, `clienttrack`, `rbac`.
+  `debug`, `audit`, `clienttrack`, `rbac`, `cost`, `secrets` (resolves the
+  credential through a provider chain and exchanges tokens), `validate`
+  (checks a payload against the model's field types) and `hmac` (signs each
+  request with the scheme the API declares).
 - **Test support:** `netsim` (wraps any transport to inject network
   conditions; composes with `retry`/`timeout` etc.).
 
@@ -1260,7 +1271,9 @@ telemetry, debug, audit, clienttrack, paging, streaming). `cost` does BOTH
 — it wraps the transport to price each HTTP attempt and hooks
 PrePoint/PreDone to enforce a budget and attribute spend to one operation —
 so never infer a feature's transport role from an empty `hook` block; the
-role is DECLARED in the feature model. Behaviour is
+role is DECLARED in the feature model. `hmac` wraps the transport in the
+`sign` role, which always sits innermost, next to the base transport, so it
+signs each attempt as every other feature has shaped it. Behaviour is
 covered by `ts/test/feature.test.ts`, which drives the **real template
 source** through a simulated pipeline+network offline (see
 `ts/test/featureharness.ts`); `ts/test/featuremodel.test.ts` guards

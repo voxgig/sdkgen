@@ -200,8 +200,16 @@ function authScheme(ctx: Context, cleanctx: any, config: any, given: any, sdknam
     return schemes[0]
   }
 
-  const found = schemes.find((s: any) => name === s.name)
+  // A declared name, else a kind exactly one scheme has.
+  const kinded = schemes.filter((s: any) => name === s.kind)
+  const found = schemes.find((s: any) => name === s.name) ??
+    (1 === kinded.length ? kinded[0] : undefined)
   const names = schemes.map((s: any) => s.name).filter((n: string) => '' !== n)
+  if (null == found && 1 < kinded.length) {
+    throw clean(cleanctx, ctx.error('scheme_ambiguous', sdkname + ": the API declares " +
+      kinded.length + " '" + name + "' schemes: name one of " +
+      kinded.map((s: any) => s.name).join(', ')))
+  }
   if (null == found) {
     throw clean(cleanctx, ctx.error('scheme_unknown', sdkname + ": no auth scheme is named '" +
       name + "': the API declares " + (0 === names.length ? 'none' : names.join(', '))))

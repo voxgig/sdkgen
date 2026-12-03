@@ -382,7 +382,7 @@ main: kit: optdoc: {
   'auth.basic': desc: 'Whether the API key is sent as an HTTP Basic credential.'
   'auth.in': desc: 'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.'
   'auth.name': desc: 'The header, query parameter or cookie that carries the credential. Empty is the name the API declares.'
-  'auth.scheme': desc: 'The security scheme the client authenticates with, by the name the API declares. Empty is the scheme of the server the client uses, else the API\'s own.'
+  'auth.scheme': desc: 'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.'
 
   headers: desc: 'Headers sent with every request, keyed by header name.'
   params: desc: 'Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.'
