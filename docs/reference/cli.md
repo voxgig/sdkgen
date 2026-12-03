@@ -543,10 +543,11 @@ which is `package add`. It is the command `generate` suggests after a
 package was updated with `npm`.
 
 The fetch reads the latest release's version and peer dependencies with
-`npm view`, then installs that version. npm refuses a release whose peer
-range excludes a version the project already has (`ERESOLVE`), so each peer
-the project declares and holds below the release's range joins the same
-install as `<peer>@<range>`. That is how `aontu` and `jostraca` rise with
+`npm view`, then installs that version. Where no version meets both a peer
+range of the release and the project's own range for that package, npm
+refuses the install (`ERESOLVE`), so each peer the project declares and
+holds below the release's range joins the same install as
+`<peer>@<range>`. That is how `aontu` and `jostraca` rise with
 the generator's peer floors. npm saves each one with a tilde range under
 `devDependencies`. A dry run installs nothing, and names the install a real
 run would perform.

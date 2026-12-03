@@ -54,6 +54,18 @@ unreleased Voxgig tools together. Link to the actual package root (for example,
 resolves the linked code. Use existing validator local-path options where
 available.
 
+A linked checkout resolves its own imports from its own `node_modules`, so a
+symlinked `sdkgen/ts` brings that checkout's jostraca, aontu, apidef and
+struct into play beside the project's copies. TypeScript cannot name a type
+that comes from the second copy: in a dry run of a regeneration, `npm run
+generate` failed with 638 × TS2883 (`The inferred type of 'Root' cannot be
+named without a reference to 'Component' from
+'@voxgig/sdkgen/node_modules/jostraca'`) until those packages in the
+checkout's `node_modules` were themselves symlinks to the project's copies.
+Link every package the checkout lists under `peerDependencies` that way,
+inside its ignored `node_modules`, and run `npm ci` in the checkout to
+restore it afterwards.
+
 Do not create or copy `.zip`, `.tgz`, or `npm pack` snapshots into SDK projects
 or ad hoc `vendor/` folders just to use local changes. Keep temporary links in
 ignored dependency directories; keep machine-specific paths and temporary
