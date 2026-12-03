@@ -1029,8 +1029,8 @@ pub fn make_options_util(ctx: *Context) E!Value {
         else => {},
     }
 
-    // An active feature is one this SDK generates. The options are pure data,
-    // so no extend instance can carry another.
+    // An active feature is one this SDK generates, or one an extension
+    // carries (station's adopt path): new_with names those in shared.
     {
         var generated: std.ArrayList([]const u8) = .empty;
         const genv = h.getp(config, "feature");
@@ -1049,6 +1049,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
                 for (generated.items) |g| {
                     if (std.mem.eql(u8, g, kv.key_ptr.*)) known = true;
                 }
+                if (is_true(h.getp(h.getp(ctx.shared, "extend$"), kv.key_ptr.*))) known = true;
                 if (!known and (null == unknown or mo_str_less({}, kv.key_ptr.*, unknown.?))) {
                     unknown = kv.key_ptr.*;
                 }

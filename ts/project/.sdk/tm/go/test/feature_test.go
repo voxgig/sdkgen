@@ -120,7 +120,8 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 				"retry": map[string]any{"active": true, "retries": jsonNum["retries"]},
 			},
 		}
-		ctx.Config = map[string]any{"options": map[string]any{}}
+		ctx.Config = map[string]any{"options": map[string]any{},
+			"feature": map[string]any{"retry": map[string]any{}}}
 
 		opts, err := utility.MakeOptions(ctx)
 		if err != nil {

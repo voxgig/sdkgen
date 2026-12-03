@@ -395,6 +395,13 @@ describe('EntityTypes emitters — a field named with a keyword', () => {
     ok(line.includes('val type: String?'), line)
   })
 
+  test('java: a keyword takes a trailing underscore', async () => {
+    const line = await sunLine('java', 'java', /DemoTypes\.java$/, /public record Sun\(/)
+    ok(line.includes('String default_'), line)
+    ok(!/String default[,)]/.test(line), line)
+    ok(line.includes('String type'), line)
+  })
+
   test('cpp: a keyword takes a trailing underscore', async () => {
     const { files } = await render('cpp', { name: 'cpp', ext: 'hpp' }, keywordModel())
     const hpp = findFile(files, /demo_types\.hpp$/)

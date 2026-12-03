@@ -36,7 +36,7 @@ function recordingServer(reply?: (n: number, fetchdef: any) => any) {
 
 // Names a default `clean.keys` word is part of; clean masks a value by the
 // name of its field, and an operation or an actor is no field.
-const SENSITIVE_NAMES = ['api_key_scope', 'token', 'client_secret']
+const SENSITIVE_NAMES = ['api_key_scope', 'api_key', 'token', 'client_secret']
 
 
 describe('feature:netsim', () => {
