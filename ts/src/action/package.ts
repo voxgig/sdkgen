@@ -21,7 +21,7 @@ import {
 
 import type { Manifest, Finding } from '../helpers/manifest'
 
-import { satisfies } from '../helpers/semver'
+import { parseVersion, satisfies } from '../helpers/semver'
 import { SDKGEN_VERSION } from '../helpers/shipped'
 
 import { npmCommand } from '../helpers/npm'
@@ -733,32 +733,42 @@ async function fetchPackage(
     return
   }
 
+  const local = null != actx.fetchPackage ? undefined :
+    installed.find((i: Installed) => '' !== i.base && !isNodeModules(i.base))
+
   if (true === actx.opts?.dryrun) {
+    const would = null != actx.fetchPackage || null != local ? '' :
+      await dryrunInstall(pkgname, actx)
     actx.log.info({
       point: 'package-update-dryrun-fetch', package: pkgname,
-      note: pkgname + ': ** DRY RUN ** not fetching; the check and the ' +
-        're-add below run against the source already installed'
+      note: pkgname + ': ** DRY RUN ** not fetching' + would + '; the check and ' +
+        'the re-add below run against the source already installed'
     })
     return
   }
 
-  const fetch = actx.fetchPackage ?? npmFetch
-
-  if (null == actx.fetchPackage) {
-    const local = installed.find((i: Installed) =>
-      '' !== i.base && !isNodeModules(i.base))
-
-    if (null != local) {
-      throw new SdkGenError(
-        pkgname + ': installed from ' + local.base + ', which npm does not ' +
-        'manage, so fetching would update a different copy and change ' +
-        'nothing here.' +
-        '\n  Update that source yourself (git pull, rebuild, …) and re-run ' +
-        'with --no-fetch.')
-    }
+  if (null != local) {
+    throw new SdkGenError(
+      pkgname + ': installed from ' + local.base + ', which npm does not ' +
+      'manage, so fetching would update a different copy and change ' +
+      'nothing here.' +
+      '\n  Update that source yourself (git pull, rebuild, …) and re-run ' +
+      'with --no-fetch.')
   }
 
-  await fetch(pkgname, actx)
+  await (actx.fetchPackage ?? npmFetch)(pkgname, actx)
+}
+
+
+// What a real run would install, read without installing anything.
+async function dryrunInstall(pkgname: string, actx: ActionContext): Promise<string> {
+  try {
+    const plan = await npmPlan(pkgname, actx)
+    return '; a real run would run npm ' + npmFetchArgs(pkgname, plan.version, plan.raised).join(' ')
+  }
+  catch (err: any) {
+    return '; what a real run would install is unknown, as ' + (err.message || String(err))
+  }
 }
 
 
@@ -773,20 +783,34 @@ function isNodeModules(base: string): boolean {
 
 
 async function npmFetch(pkgname: string, actx: ActionContext) {
-  const { execFile } = require('node:child_process')
-  const { promisify } = require('node:util')
-
-  const run = promisify(execFile)
   const cwd = actx.folder ?? '.'
+
+  let plan: NpmPlan
+  try {
+    plan = await npmPlan(pkgname, actx)
+  }
+  catch (err: any) {
+    throw fetchFailed(pkgname, err)
+  }
+
+  for (const peer of plan.below) {
+    actx.log.info({
+      point: 'package-update-peer', package: pkgname, peer: peer.name,
+      had: peer.had, range: peer.range,
+      note: pkgname + '@' + plan.version + ' needs ' + peer.name + ' ' + peer.range +
+        ', and the project has ' + peer.had + ', so the same install raises it'
+    })
+  }
+
+  const args = npmFetchArgs(pkgname, plan.version, plan.raised)
 
   actx.log.info({
     point: 'package-update-fetch', package: pkgname, cwd,
-    note: pkgname + ': npm install ' + pkgname + '@latest'
+    note: pkgname + ': npm ' + args.join(' ')
   })
 
   try {
-    const npm = npmFetchCommand(pkgname)
-    const out = await run(npm.file, npm.args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+    const out = await runNpm(args, actx)
 
     actx.log.debug({
       point: 'package-update-fetched', package: pkgname,
@@ -794,25 +818,132 @@ async function npmFetch(pkgname: string, actx: ActionContext) {
     })
   }
   catch (err: any) {
-    throw new SdkGenError(
-      pkgname + ': fetch failed — ' + (err.message || String(err)) +
-      '\n  nothing has been overwritten. Fetch it yourself and re-run with ' +
-      '--no-fetch, or fix the install and try again.' +
-      (null == err.stderr ? '' : '\n\n' + err.stderr))
+    throw fetchFailed(pkgname, err)
   }
+}
+
+
+function fetchFailed(pkgname: string, err: any): SdkGenError {
+  return new SdkGenError(
+    pkgname + ': fetch failed — ' + (err.message || String(err)) +
+    '\n  nothing has been overwritten. Fetch it yourself and re-run with ' +
+    '--no-fetch, or fix the install and try again.' +
+    (null == err.stderr ? '' : '\n\n' + err.stderr))
+}
+
+
+async function runNpm(
+  args: string[], actx: ActionContext,
+): Promise<{ stdout: string, stderr: string }> {
+  const { execFile } = require('node:child_process')
+  const { promisify } = require('node:util')
+
+  const npm = npmCommand('npm', args, actx.npmHost)
+  return promisify(execFile)(npm.file, npm.args,
+    { cwd: actx.folder ?? '.', maxBuffer: 64 * 1024 * 1024 })
+}
+
+
+type Peer = { name: string, range: string, had: string }
+
+type NpmPlan = {
+  version: string
+  // The peers the project has below their range, as install specs.
+  raised: string[]
+  below: Peer[]
+}
+
+
+// npm refuses an install whose peer range excludes a version the project
+// already holds (ERESOLVE), so each such peer is raised in the same install.
+async function npmPlan(pkgname: string, actx: ActionContext): Promise<NpmPlan> {
+  const out = await runNpm(npmViewArgs(pkgname), actx)
+  const { version, peers } = viewed(pkgname, String(out.stdout))
+
+  const below = Object.keys(peers).sort().flatMap((name: string) => {
+    const had = heldVersion(actx, name)
+    return null != had && false === satisfies(had, peers[name]) ?
+      [{ name, range: peers[name], had }] : []
+  })
+
+  return { version, raised: below.map((peer: Peer) => peer.name + '@' + peer.range), below }
+}
+
+
+// `npm view` prints the bare value when only one of the fields asked for is set.
+function viewed(pkgname: string, stdout: string): { version: string, peers: Record<string, string> } {
+  let found: any
+  try {
+    found = JSON.parse(stdout)
+  }
+  catch (err: any) {
+    found = undefined
+  }
+
+  const version = 'string' === typeof found ? found : found?.version
+  if ('string' !== typeof version || '' === version) {
+    throw new Error('npm view ' + pkgname + '@latest named no version: ' + stdout.trim())
+  }
+
+  const peers = 'string' === typeof found ? {} : found.peerDependencies ?? {}
+  return {
+    version,
+    peers: Object.fromEntries(Object.entries(peers)
+      .filter(([, range]) => 'string' === typeof range)) as Record<string, string>,
+  }
+}
+
+
+// The version of a dependency the project declares, as npm will find it: the
+// installed copy, else the lockfile's, else the declared version when it is
+// exact. Undefined for anything else, which npm resolves afresh.
+function heldVersion(actx: ActionContext, name: string): string | undefined {
+  const fs = actx.fs()
+  const folder = actx.folder ?? '.'
+  const json = (rel: string): any => {
+    try {
+      return JSON.parse(String(fs.readFileSync(Path.join(folder, ...rel.split('/')), 'utf8')))
+    }
+    catch (err: any) {
+      return undefined
+    }
+  }
+
+  const pkg = json('package.json')
+  const declared = [pkg?.dependencies, pkg?.devDependencies, pkg?.optionalDependencies]
+    .map((deps: any) => deps?.[name]).find((spec: any) => 'string' === typeof spec)
+  if (null == declared) {
+    return undefined
+  }
+
+  const lock = json('package-lock.json')
+  return [
+    json('node_modules/' + name + '/package.json')?.version,
+    lock?.packages?.['node_modules/' + name]?.version,
+    lock?.dependencies?.[name]?.version,
+    declared,
+  ].find((version: any) => 'string' === typeof version && null != parseVersion(version))
+}
+
+
+function npmViewArgs(pkgname: string): string[] {
+  return ['view', pkgname + '@latest', 'version', 'peerDependencies', '--json']
 }
 
 
 // The saved range is a tilde, as the scaffold writes it: a caret would let
 // the next minor float in, and a scaffold contract can change in a minor.
 // An .npmrc `save-exact` outranks the prefix, so it is switched off here.
-function npmFetchArgs(pkgname: string): string[] {
-  return ['install', '--save-dev', '--save-exact=false', '--save-prefix=~', pkgname + '@latest']
+function npmFetchArgs(pkgname: string, version = 'latest', raised: string[] = []): string[] {
+  return ['install', '--save-dev', '--save-exact=false', '--save-prefix=~',
+    pkgname + '@' + version, ...raised]
 }
 
 
-function npmFetchCommand(pkgname: string, host?: NpmHost): NpmCommand {
-  return npmCommand('npm', npmFetchArgs(pkgname), host)
+function npmFetchCommand(
+  pkgname: string, host?: NpmHost, version?: string, raised?: string[],
+): NpmCommand {
+  return npmCommand('npm', npmFetchArgs(pkgname, version, raised), host)
 }
 
 
@@ -1003,6 +1134,9 @@ export {
   installedFrom,
   npmFetchArgs,
   npmFetchCommand,
+  npmViewArgs,
+  npmFetch,
+  fetchPackage,
   resolvePackage,
   selectItems,
   parseAliases,

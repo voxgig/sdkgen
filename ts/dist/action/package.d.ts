@@ -23,6 +23,9 @@ type Installed = {
 };
 declare function installedFrom(pkgname: string, actx: ActionContext): Installed[];
 declare function package_update(names: string[], actx: ActionContext): Promise<ActionResult>;
-declare function npmFetchArgs(pkgname: string): string[];
-declare function npmFetchCommand(pkgname: string, host?: NpmHost): NpmCommand;
-export { action_package, package_add, package_update, installedFrom, npmFetchArgs, npmFetchCommand, resolvePackage, selectItems, parseAliases, registerAdder, SDKGEN_VERSION, };
+declare function fetchPackage(pkgname: string, installed: Installed[], actx: ActionContext): Promise<void>;
+declare function npmFetch(pkgname: string, actx: ActionContext): Promise<void>;
+declare function npmViewArgs(pkgname: string): string[];
+declare function npmFetchArgs(pkgname: string, version?: string, raised?: string[]): string[];
+declare function npmFetchCommand(pkgname: string, host?: NpmHost, version?: string, raised?: string[]): NpmCommand;
+export { action_package, package_add, package_update, installedFrom, npmFetchArgs, npmFetchCommand, npmViewArgs, npmFetch, fetchPackage, resolvePackage, selectItems, parseAliases, registerAdder, SDKGEN_VERSION, };
