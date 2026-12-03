@@ -8150,8 +8150,8 @@ main: kit: flow: BasicNoteFlow: {
     const declared = [...Object.keys(model.main[KIT].optspec), 'feature']
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
-    deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature',
-      'extend', 'system', 'tls'])
+    deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params',
+      'feature', 'extend', 'system', 'tls'])
     for (const target of targets) {
       for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
         [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {
