@@ -360,7 +360,7 @@ main: kit: optspec: {
 
 # What each client option means, keyed by its dotted path in the optspec, for
 # the options table every SDK's REFERENCE.md carries. A credential's default
-# is not printed there.
+# is not printed there, and a block is a row of its own only when named here.
 main: kit: optdoc: &: {
   desc: *'' | string
   credential: *false | boolean
@@ -374,6 +374,7 @@ main: kit: optdoc: {
   prefix: desc: 'A path added before every request path.'
   suffix: desc: 'A path added after every request path.'
 
+  auth: desc: 'How the client sends its credential, set key by key in the `auth.*` rows. Null sends no credential, so a client that calls only endpoints needing none is created without one.'
   'auth.prefix': desc: 'The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.'
   'auth.basic': desc: 'Whether the API key is sent as an HTTP Basic credential.'
   'auth.in': desc: 'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.'

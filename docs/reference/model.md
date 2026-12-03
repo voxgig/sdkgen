@@ -880,9 +880,12 @@ such as `__derived__`, is never a row.
 
 A map that declares each of its keys, such as `auth` or `clean`, is a block,
 and each of its members is a row of its own, named by its dotted path:
-`auth.prefix`. A map whose keys the caller chooses is one row of type `map`.
-Such a map declares `` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as
-`headers`, `server` and `feature` do.
+`auth.prefix`. A block with an `optdoc` entry, such as `auth`, is also a row
+ahead of its members, with their defaults as its own; its description is
+where to say what the block as a whole takes, such as `auth: null`. A map
+whose keys the caller chooses is one row of type `map`. Such a map declares
+`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
+`feature` do.
 
 A type is printed as `struct.validate` names it, as the feature reference
 prints one: a concrete default names its kind (`string`, `number`,
@@ -893,7 +896,8 @@ names are.
 A default is what the client starts from: the value the generated config's
 `options` holds, else the spec's own. A map's default is its entries from
 both, leaving out any entry that is itself empty, and `none` when no entry is
-left. A credential's cell reads `none` whatever the model holds.
+left. A credential's cell reads `none` whatever the model holds, and a
+block's default leaves out its credential members.
 
 `apikey` and the `auth` block are listed only where the client takes a
 credential, and `secret` only where it sends one, by rules in
