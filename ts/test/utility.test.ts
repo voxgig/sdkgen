@@ -157,9 +157,23 @@ describe('utility', () => {
       strictEqual(ex.response, 'access_token')
     })
 
-    test('activation is NOT overlaid - it stays the project\'s call', () => {
+    test('an exchange the spec only implies leaves activation the project\'s call', () => {
       const { def } = configDefinition(modelWith({ spec: { authexchange: 'exchange' } }))
       strictEqual(def.feature.secrets.options.exchange.active, false)
+    })
+
+    test('a declared client-credentials flow overlays its url, grant, scope and activation', () => {
+      const model: any = modelWith({ spec: { authexchange: 'exchange' } })
+      model.main.kit.info.security.exchange = {
+        active: true, grant: 'client_credentials', method: 'POST', response: 'access_token',
+        scope: 'read write', url: 'https://auth.example.com/oauth/token',
+      }
+      const ex = configDefinition(model).def.feature.secrets.options.exchange
+      strictEqual(ex.url, 'https://auth.example.com/oauth/token')
+      strictEqual(ex.grant, 'client_credentials')
+      strictEqual(ex.scope, 'read write')
+      strictEqual(ex.active, true)
+      strictEqual(ex.path, 'oauth/token')
     })
 
     test('a feature that does not declare the fact is untouched', () => {

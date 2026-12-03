@@ -1072,6 +1072,68 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  @Test
+  public void exchange_aTokenPastItsExpiresInIsRenewedBeforeItIsSent() throws Exception {
+    Wire wire = new Wire();
+    wire.expires = 3600;
+    ProjectNameSDK client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    int renewed = wire.token().size() - before;
+    assertTrue(renewed > 0, "an expired token went out instead of a new one");
+    for (Call call : wire.token()) {
+      assertTrue(call.body.contains("REFRESH01"), "the renewal sends the refresh token: " + call.body);
+    }
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+  }
+
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  @Test
+  public void exchange_theUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    String url = "https://auth.example.com/auth/token";
+    Wire wire = new Wire();
+    ProjectNameSDK client = liveClient(wire, exchangeOpts("url", url, "path", "not/here"));
+    client.direct(map("path", "/thing"));
+
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    assertEquals(url, wire.token().get(0).url, "the purchase did not go to exchange.url");
+    assertEquals(1, wire.api().size(), "expected one API call");
+    assertTrue(wire.api().get(0).url.startsWith(BASE + "/"),
+        "the API left the base: " + wire.api().get(0).url);
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+
+    int refused = 0;
+    for (String bad : List.of("auth/token", "/auth/token", "ftp://auth.example.com/token",
+        "https://", "auth.example.com/token", "http://?x")) {
+      String message = "";
+      try {
+        liveClient(new Wire(), exchangeOpts("url", bad));
+      }
+      catch (RuntimeException err) {
+        message = String.valueOf(err.getMessage());
+      }
+      assertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
+          "exchange.url " + bad + " was not refused at construction: " + message);
+      refused++;
+    }
+    System.out.println("secrets: exchange.url bought " + wire.token().size()
+        + " token(s) at its endpoint, and construction refused " + refused + " url(s)");
+  }
+
   @Test
   public void exchange_reachesTheRawPathsAndOnePurchaseServesMany() {
     Wire wire = new Wire();
