@@ -8,7 +8,7 @@ open questions gate them.
 Method: a survey of how change reaches a generated SDK today, in sdkgen
 4.58.0, apidef 8.36.0 and aontu (released 0.76.3 and `main`), with a file
 reference on every claim about the code; a corpus of the 22 migrations
-these repositories have already put their users through (§2.3); 46
+these repositories have already put their users through (§2.3); 49
 checks in seven experiments with the aontu CLI, kept runnable in
 [`compatibility/experiments.sh`](compatibility/experiments.sh) (§5); a
 machine-checked statement of what compatibility can and cannot be, 37
@@ -551,7 +551,7 @@ priority.
 ## 5. What aontu can decide today
 
 Every verdict in this section is reproduced by
-[`compatibility/experiments.sh`](compatibility/experiments.sh): 46
+[`compatibility/experiments.sh`](compatibility/experiments.sh): 49
 checks, passing on the released aontu 0.76.3 that sdkgen installs and on
 aontu `main`.
 
@@ -678,7 +678,7 @@ by wire operation, with wire field names as keys:
 ```
 name: close({
   "GET /api/planet/{id}"?: close({ op: "load", entity: "planet",
-                                   field: close({ display_name: "name" }) })
+    field: close({ id?: "id", display_name?: "name", kind?: "kind" }) })
 })
 in: close({
   "GET /api/planet/{id}"?: close({ id: string })
@@ -695,11 +695,20 @@ out: open({
 | a public field renamed | **breaking**, wire field and both names | compatible | compatible |
 | optional argument and response field added | compatible | compatible | compatible |
 | a response field retyped | compatible | compatible | **breaking** |
+| an optional response field dropped | **breaking** | compatible | |
 | an operation removed | **breaking** | **breaking** | |
 
-The last cell is blank because the two builds differ on it (§5.8,
-limit 3). Each kind of change lands in one section, with a finding that
-says what it is. Names are separated from types, so a rename is never
+The `name` section carries an entry for every field that `out` lists,
+and each entry is optional, as each operation is. Optional does not say
+the field may be absent. It says a later ledger may add an entry: under
+`backward` a new required key is a break, so a ledger with required
+entries refuses the very growth that `out` accepts. The script shows
+that as a pitfall. A renamed or dropped entry is refused either way.
+
+The two blank cells are those the two builds answer differently (§5.8,
+limit 3); the `name` section catches both changes on either build. Each
+kind of change lands in one section, with a finding that says what it
+is. Names are separated from types, so a rename is never
 mistaken for a type change. This is a sketch that the experiments
 support, not a schema; the real projection also needs options, error
 codes and per-target facts.
@@ -770,14 +779,17 @@ feature before, after or in place of another.
 
 | Hook | A compat use |
 |---|---|
-| `PostConstruct` | map an old option key; restore the defaults of the project's compat level; register warnings |
+| `init` | read the compat records from generated config; wrap the transport where a wire behaviour must hold on every HTTP attempt |
+| `PostConstruct` | report only: a deprecated option the client was built with, a level near its floor. It cannot map an option key or move a default (§6.3, point 5) |
 | `PostConstructEntity` | attach old accessors where the language allows it at run time |
 | `SetData`, `GetData` | map entity data keys between an old spelling and the current one, both ways; this is also the S5 upcast for stored data |
 | `SetMatch`, `GetMatch` | the same for match keys |
-| `PrePoint` | map an old operation or parameter name forward before the endpoint is resolved |
-| `PreSpec`, `PreRequest` | restore an old wire behaviour: a header, an auth placement |
-| `PreResponse`, `PreResult` | map a result back to an old shape; read `Deprecation` and `Sunset` headers |
-| `PreDone` | emit a warning once per call site or per name |
+| `PrePoint` | map an old parameter name forward before the endpoint is resolved |
+| `PreSpec` | apply the maps keyed by the resolved wire operation to the arguments. No request exists yet: no URL, method or header |
+| `PreRequest` | restore an old wire behaviour on the built request: a header, an auth placement |
+| `PreResponse` | read `Deprecation` and `Sunset` headers from the transport's answer |
+| `PreResult` | map the parsed body, still in wire names, before the result is extracted from it |
+| `PreDone` | map the extracted result back to an old shape; emit a warning once per call site or per name |
 | `PreUnexpected` | map an error code back to its old value |
 
 ```mermaid
@@ -817,8 +829,23 @@ hand, for one kind of rename.
    and responses newest to oldest (Stripe, Cadwyn; §10). Every feature
    gets every hook in the same order, so several change modules stacked
    as separate features would run in the wrong order on the way back.
+   Only the transport seam nests, the feature initialised last being
+   outermost, and it sees HTTP attempts rather than operations
+   (`docs/reference/hooks.md`).
 4. **It cannot be aliased.** Targets can (`go~go2`); features cannot,
    so two generations of one feature cannot coexist.
+5. **It cannot adapt the client's options.** The constructor builds the
+   options first: `makeOptions` lays the generated defaults beneath the
+   caller's options and validates the result against the generated
+   `OPTSPEC`, which refuses a key it does not declare. Features are
+   added and initialised after that, and `PostConstruct` fires last
+   (`ts/project/.sdk/src/cmp/ts/fragment/Main.fragment.ts`; the 20
+   targets that construct a client share the order). An old option key
+   therefore fails construction before any feature exists. A default is
+   already in place when the first feature is initialised, and every
+   feature has read its own by the time `PostConstruct` fires. Option
+   aliases and level defaults belong to generation and to `makeOptions`
+   itself (§6.5).
 
 ### 6.4 The line: static by components, dynamic by a feature
 
@@ -828,17 +855,18 @@ proposal this investigation supports:
 - **Compat records** are facts in the model. They are the single
   source.
 - **Components** read them and emit the static surface: an alias, a
-  wrapper, a kept signature, a native deprecation marker.
+  wrapper, a kept signature, a native deprecation marker, and the
+  option schema and defaults that a client is built with.
 - **A `compat` feature** reads the same records from generated config
-  and does the dynamic work: key maps, shape maps, defaults, error
-  codes, warnings.
+  and does the dynamic work: key maps, shape maps, error codes,
+  warnings.
 - **Documentation components** read them a third time for the
   changelog and the migration notes. ADR-004 requires generated text to
   state only what the model declares, so the facts have to be there.
 
 `alias_preserves` matters for cost: an alias for an entity or operation
 needs **no** runtime logic. The dynamic half is needed only for keys,
-shapes, defaults and warnings.
+shapes, error codes and warnings.
 
 ### 6.5 A vocabulary of compat records (a sketch)
 
@@ -847,22 +875,27 @@ shapes, defaults and warnings.
 | `alias.entity` | a second accessor and type name, deprecated | none | yes | 5, 19, 20 |
 | `alias.op` | a second method calling the first | none | yes | |
 | `alias.param` | an optional old field where arguments are typed | key mapped forward at `PrePoint` | yes | 21, 22 |
-| `alias.field` | a deprecated accessor where data is typed | key mapped both ways at `SetData` and `GetData`, and at `PreResult` | yes, with a rule for both present | |
-| `alias.option` | none | key mapped at `PostConstruct` | yes | |
+| `alias.field` | a deprecated accessor where data is typed | key mapped both ways at `SetData` and `GetData`, and at `PreDone` on an extracted result | yes, with a rule for both present | |
+| `alias.option` | the old key kept, deprecated, where options are typed; a key map in generated config | none by a hook: `makeOptions` applies the map before it validates | yes | |
 | `alias.code` | a constant | code mapped back at `PreUnexpected` | only if one to one | 15 |
 | `signature` | the old signature kept as a wrapper | none | by case | 1 |
 | `shape` | the old type kept where typed | a pair of `struct` transforms, up on request and down on result | by test | 13 |
-| `default` | none | the old default while the level is below N | n/a | 2, 3, 4, 9–12 |
+| `default` | the level's value, resolved at generation into the generated config and `OPTSPEC` | none by a hook: the code that implements the behaviour reads the switch (§6.6) | n/a | 2, 3, 4, 9–12 |
 | `tombstone` | the name reserved | none | n/a | after a removal |
 
 Each record would also carry an id, the release it dates from, its
 source (A–F), the gate finding that produced it, and a deprecation
 block: message, replacement, since, until.
 
-Two comments. Row 15 shows where a record stops: `point_action_invalid`
-was folded into `point_no_match`, so the old code can be restored only
-if the runtime still distinguishes the case. That is
-`no_shim_of_lost_observation` in miniature. And `shape` is the one
+Three comments. `alias.option` and `default` are the two records the
+feature cannot serve, for the reason in §6.3, point 5: both are settled
+before a feature can act, the default at generation and the alias while
+the client's options are built. The alias costs a step in each target's
+`makeOptions`, which is runtime code, not feature code. Row 15 shows
+where a record stops: `point_action_invalid` was folded into
+`point_no_match`, so the old code can be restored only if the runtime
+still distinguishes the case. That is `no_shim_of_lost_observation` in
+miniature. And `shape` is the one
 record that is a program rather than a fact. Cambria's operator set
 (`rename`, `add`, `remove`, `hoist`, `plunge`, `wrap`, `head`, `in`,
 `map`, `convert`; §10) derives both directions from one description. A
@@ -886,6 +919,12 @@ generator keeps the old branch of each switch until the level falls
 below a declared floor, which is `COPY_FLOOR` generalised from the
 copies to the behaviour.
 
+The level is a model fact, so its switches are resolved when the SDK is
+generated. An option default lands in the generated config and option
+schema; a behaviour is a branch that reads the switch from that config.
+No hook is involved, and for an option default none could be (§6.3,
+point 5).
+
 This is the "minor is a break with a fallback, major is a break
 without" rule that OpenAPI Generator states for itself (§10), made into
 a mechanism. Its cost is real: every switch is a branch in up to 23
@@ -901,7 +940,7 @@ targets, so levels need an expiry policy as much as a retention one.
 | Seen by the gate | yes, records are model facts | only what it declares it restores | no, unless a per-target surface snapshot sees it |
 | Tested by | shared corpus rows per record kind, once | its own tests in each target | the project |
 | Main risk | vocabulary creep | ordering between modules | drift, reported by `doctor` as `edited` |
-| Use it for | renames, key maps, defaults, error codes | a protocol or behaviour change no record expresses | the last resort, and prototypes |
+| Use it for | renames, key maps, shape maps, error codes | a protocol or behaviour change no record expresses | the last resort, and prototypes |
 
 "Generated" in the middle column can honestly mean two things today. A
 change expressed as data is "generated" by the general feature reading
@@ -1426,8 +1465,8 @@ flowchart LR
   pin --> cr["compat records<br/>in the model"]
   lvl --> cr
   ack --> cr
-  cr --> st["components:<br/>aliases, markers"]
-  cr --> dy["compat feature:<br/>keys, shapes, defaults, warnings"]
+  cr --> st["components:<br/>aliases, markers,<br/>option schema, defaults"]
+  cr --> dy["compat feature:<br/>keys, shapes, codes, warnings"]
   cr --> doc["changelog and<br/>upgrade report"]
   st --> rec
   dy --> rec
@@ -1451,7 +1490,7 @@ flowchart LR
 | the record of what was generated | the stamp and ledger, §6.2–6.3 | the same artefact, with the shape of §5.7 and the names of §9.4 |
 | the gate | a bespoke differ, `apidef breaking`, §7, because aontu's was not started | aontu's gate now ships and gives right answers on a projection (§5); the bespoke differ becomes the oracle, or unnecessary |
 | the constraint projection | named as the missing piece, §10.1 | confirmed by experiment, with a layout that works |
-| the `compat` feature | robustness: open enums, unknown fields preserved, header consumers, §8 | the same feature, more plugins: key aliases, shape lenses, level defaults, deprecation policy |
+| the `compat` feature | robustness: open enums, unknown fields preserved, header consumers, §8 | the same feature, more plugins: key aliases, shape lenses, deprecation policy. Level defaults are resolved at generation (§6.5) |
 | deprecation | the header consumer and native marks, §8.5 | the same, as one of four parts (§7) |
 | notes for aontu | seven, §10.3 | several are answered by shipped code: repeatable `--against`, findings that carry both values, the deprecation waiver. The identity mark it asks for has since been retired by aontu; keying by wire operation gives the same benefit. Three new items in R11 |
 
@@ -1520,8 +1559,9 @@ implemented once per target and tested by shared corpus rows.
 **R6. A general `compat` feature, and compat-aware components.** The
 feature interprets records at the hooks of §6.2; its parts are plugins,
 so an SDK with no records carries none of it. The components emit
-aliases and native markers. Build both for `ts` first, since ADR-007
-makes it the archetype.
+aliases, native markers, and the option schema and defaults, which are
+settled before any feature exists (§6.3, point 5). Build both for `ts`
+first, since ADR-007 makes it the archetype.
 
 **R7. Put behaviour changes behind compat levels.** Named switches, a
 level as a preset, a project pin, a floor. The three fallbacks that
@@ -1758,7 +1798,7 @@ The Lean file needs the toolchain named in `lean-toolchain`
 (`leanprover/lean4:v4.24.1`) and nothing else. It prints the axioms of
 16 headline results. The script uses the aontu CLI under
 `ts/node_modules`, or the one named by `AONTU`, and exits non-zero if
-any of its 46 verdicts differs from this report. Its last section says
+any of its 49 verdicts differs from this report. Its last section says
 which of the two behaviours of §5.8 the CLI in use has.
 
 ## Appendix B. Deprecation markers by target

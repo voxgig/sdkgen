@@ -241,12 +241,19 @@ expect "a correction over the lock" "globe planet ring" "$(names corrected.aontu
 echo
 echo "6. A ledger laid out by ROLE and keyed by WIRE OPERATION"
 
-# ledger <file> [entity] [field-name] [list-args] [response-extra] [kind] [create]
+# ledger <file> [name=value ...]: the ledger of one generation. A variation
+# overrides one of the locals: entity, field, args, out, kind, kindname,
+# more (further name entries), create, mark (the mark on a name entry).
 ledger() {
-  local entity="${2-planet}" fname="${3-name}" args="${4-}" extra="${5-}"
-  local kind="${6-, kind?: string}" create="${7-}"
+  local file="$1"
+  shift
+  local entity=planet field=name args='' out='' kind=', kind?: string'
+  local mark='?' more='' create='' kindname='unset'
+  if [ $# -gt 0 ]; then local "$@"; fi
+  if [ "$kindname" = 'unset' ]; then kindname=", kind$mark: \"kind\""; fi
   local load='"GET /api/planet/{id}"' list='"GET /api/planet"' post='"POST /api/planet"'
-  local names="entity: \"$entity\", field: close({ display_name: \"$fname\" })"
+  local fields="id$mark: \"id\", display_name$mark: \"$field\" $kindname $more"
+  local names="entity: \"$entity\", field: close({ $fields })"
   {
     echo 'name: close({'
     echo "  $load?: close({ op: \"load\", $names })"
@@ -259,11 +266,11 @@ ledger() {
     if [ -n "$create" ]; then echo "  $post?: close({ display_name: string })"; fi
     echo '})'
     echo 'out: open({'
-    echo "  $load?: open({ id: string, display_name: string $kind $extra })"
-    echo "  $list?: open({ id: string, display_name: string $kind $extra })"
-    if [ -n "$create" ]; then echo "  $post?: open({ id: string, display_name: string $kind $extra })"; fi
+    echo "  $load?: open({ id: string, display_name: string $kind $out })"
+    echo "  $list?: open({ id: string, display_name: string $kind $out })"
+    if [ -n "$create" ]; then echo "  $post?: open({ id: string, display_name: string $kind $out })"; fi
     echo '})'
-  } > "$1"
+  } > "$file"
 }
 
 # gate3 <label> <file> <names> <requests> <responses>
@@ -274,11 +281,12 @@ gate3() {
 }
 
 ledger g0.aontu
-ledger ga.aontu planet name "" "" ", kind?: string" yes
-ledger gn.aontu world
-ledger gf.aontu planet title
-ledger gg.aontu planet name ", limit?: integer" ", mass?: number"
-ledger gt.aontu planet name "" "" ", kind?: number"
+ledger ga.aontu create=yes
+ledger gn.aontu entity=world
+ledger gf.aontu field=title
+ledger gg.aontu args=', limit?: integer' out=', mass?: number' more=', mass?: "mass"'
+ledger gt.aontu kind=', kind?: number'
+ledger gd.aontu kind= kindname=
 grep -v '"GET /api/planet"?:' g0.aontu > gr.aontu
 
 gate3 "an operation added" ga.aontu compatible compatible compatible
@@ -286,6 +294,10 @@ gate3 "the entity renamed" gn.aontu breaking compatible compatible
 gate3 "a public field renamed" gf.aontu breaking compatible compatible
 gate3 "an optional argument and response field added" gg.aontu compatible compatible compatible
 gate3 "a response field retyped" gt.aontu compatible compatible breaking
+check "an optional response field dropped: names" breaking \
+  --against g0.aontu --at name --mode backward gd.aontu
+check "an optional response field dropped: requests" compatible \
+  --against g0.aontu --at in --mode backward gd.aontu
 check "an operation removed: names" breaking \
   --against g0.aontu --at name --mode backward gr.aontu
 check "an operation removed: requests" breaking \
@@ -298,6 +310,12 @@ renamed="$($aontu breaking --against g0.aontu --at name --mode backward --format
 expect "  the field finding names the wire field and both public names" \
   'display_name "name"->"title"' "$renamed"
 
+# The name entries are optional, as the operations are, so that a new one is
+# growth. Written as required, the same field addition is refused.
+ledger h0.aontu mark=
+ledger hg.aontu mark= args=', limit?: integer' out=', mass?: number' more=', mass: "mass"'
+check "PITFALL: required name entries refuse the same growth" breaking \
+  --against h0.aontu --at name --mode backward hg.aontu
 
 echo
 echo "7. Which aontu is this? Two verdicts that 0.76.3 and later builds give differently"
