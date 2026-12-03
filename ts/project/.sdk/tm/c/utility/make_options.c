@@ -169,6 +169,50 @@ static bool mo_named_server(voxgig_value* options, voxgig_value* opts, voxgig_va
   return true;
 }
 
+/* An active feature is one this SDK generates. The options are pure data, so
+ * no extend instance can carry another. */
+static bool mo_require_known_features(voxgig_value* opts, voxgig_value* config,
+    voxgig_value* cleancfg, const char* sdkname, PNError** err) {
+  voxgig_value* fval = getp(opts, "feature");
+  if (!v_is_map(fval)) return true;
+  voxgig_value* gval = getp(config, "feature");
+  voxgig_map* gm = v_is_map(gval) ? voxgig_as_map(gval) : NULL;
+  voxgig_map* fm = voxgig_as_map(fval);
+
+  const char* unknown = NULL;
+  for (size_t i = 0; i < fm->len; i++) {
+    const char* fname = fm->entries[i].key;
+    if (!mo_true(getp(fm->entries[i].value, "active"))) continue;
+    if (NULL != gm && NULL != voxgig_map_get(gm, fname)) continue;
+    if (NULL == unknown || 0 > strcmp(fname, unknown)) unknown = fname;
+  }
+  if (NULL == unknown) return true;
+
+  size_t gn = NULL == gm ? 0 : gm->len;
+  const char** names = (const char**)malloc(sizeof(char*) * (gn + 1));
+  size_t nl = 5;
+  for (size_t i = 0; i < gn; i++) {
+    names[i] = gm->entries[i].key;
+    nl += strlen(names[i]) + 2;
+  }
+  qsort(names, gn, sizeof(char*), mo_cmp_cstr);
+  char* generated = (char*)malloc(nl);
+  strcpy(generated, 0 == gn ? "none" : "");
+  for (size_t i = 0; i < gn; i++) {
+    if (0 < i) strcat(generated, ", ");
+    strcat(generated, names[i]);
+  }
+  const char* fmt = "%s: no feature is named '%s': the SDK generates %s";
+  int mlen = snprintf(NULL, 0, fmt, sdkname, unknown, generated);
+  char* msg = (char*)malloc((size_t)mlen + 1);
+  snprintf(msg, (size_t)mlen + 1, fmt, sdkname, unknown, generated);
+  if (err) *err = mo_refuse(cleancfg, "feature_unknown", msg);
+  free(msg);
+  free(generated);
+  free(names);
+  return false;
+}
+
 /* Refused without the credential the API's scheme needs, unless auth is off,
  * the client is in test mode, or the secrets feature supplies it later. */
 static bool mo_require_credential(voxgig_value* opts, voxgig_value* config,
@@ -422,6 +466,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
 
   if (!mo_named_server(options, opts, config, cleancfg, sdkname, &server, err)) return NULL;
   if (!mo_resolve_base(opts, server, sdkname, testmode, err)) return NULL;
+  if (!mo_require_known_features(opts, config, cleancfg, sdkname, err)) return NULL;
   bool exempt = auth_suppressed || testmode
     || mo_true(getpath3(opts, "feature", "secrets", "active"));
   if (!mo_require_credential(opts, config, cleancfg, sdkname, exempt, err)) return NULL;

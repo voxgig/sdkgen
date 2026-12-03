@@ -70,13 +70,15 @@ class PipelineTest < Minitest::Test
   # (defaults test-first); make_options records the resolved order in
   # __derived__.featureorder.
 
+  # The config declares each feature named here: make_options refuses any other.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
       "utility" => @utility,
     }, nil)
     ctx.options = { "feature" => feature }
-    ctx.config = { "options" => {} }
+    ctx.config = { "options" => {},
+                   "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     opts = @utility.make_options.call(ctx)
     (opts["__derived__"]["featureorder"] || []).join(",")
   end

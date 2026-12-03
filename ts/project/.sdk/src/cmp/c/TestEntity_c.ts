@@ -61,16 +61,18 @@ int main(void) {
         cmap(2,
           "strm01", cmap(1, "id", v_str("strm01")),
           "strm02", cmap(1, "id", v_str("strm02")))));
-    voxgig_value* sdkopts = cmap(1, "feature",
-      cmap(1, "streaming", cmap(1, "active", v_bool(true))));
+    if (!v_is_noval(getp(getp(shared_config(), "feature"), "streaming"))) {
+      voxgig_value* sdkopts = cmap(1, "feature",
+        cmap(1, "streaming", cmap(1, "active", v_bool(true))));
 
-    ${Name}SDK* strsdk = test_sdk(seed, sdkopts);
-    Entity* se = ${ident}_${evar}(strsdk, NULL);
-    PNError* serr = NULL;
-    voxgig_value* items = ${evar}_stream(se, "list", NULL, NULL, &serr);
-    CHECK(serr == NULL, "stream: no error");
-    CHECK(v_is_list(items), "stream: returns a list");
-    CHECK_INT_EQ((int64_t)voxgig_as_list(items)->len, 2, "stream: yields both items");
+      ${Name}SDK* strsdk = test_sdk(seed, sdkopts);
+      Entity* se = ${ident}_${evar}(strsdk, NULL);
+      PNError* serr = NULL;
+      voxgig_value* items = ${evar}_stream(se, "list", NULL, NULL, &serr);
+      CHECK(serr == NULL, "stream: no error");
+      CHECK(v_is_list(items), "stream: returns a list");
+      CHECK_INT_EQ((int64_t)voxgig_as_list(items)->len, 2, "stream: yields both items");
+    }
 
     // Fallback: streaming inactive still yields both materialised items.
     ${Name}SDK* plainsdk = test_sdk(seed, NULL);

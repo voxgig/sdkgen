@@ -880,6 +880,42 @@ final class FeatureMetricsTest: XCTestCase {
   }
 }
 
+// --- sensitive names ---------------------------------------------------------
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+
+final class FeatureSensitiveNamesTest: XCTestCase {
+  func testMetricsSinkGetsTheCountersOfEachSuchOperation() {
+    if Fh.skipWithout("metrics") { return }
+    var seen: [VMap] = []
+    let sink: (VMap) -> Void = { seen.append($0) }
+    let f = MetricsFeature()
+    let h = Fh.make(nil, (f, vm(("sink", .nat(sink)))))
+    _ = h.op(FhOpSpec(entity: "api_key_scope", op: "list"))
+    _ = h.op(FhOpSpec(entity: "token", op: "load"))
+    XCTAssertEqual(seen.count, 2)
+    let ops = seen.last?.entries["ops"]?.asMap
+    XCTAssertEqual(ops?.entries["api_key_scope.list"]?.asMap?.entries["count"], .int(1))
+    XCTAssertEqual(ops?.entries["token.load"]?.asMap?.entries["count"], .int(1))
+    XCTAssertEqual(seen.last?.entries["total"]?.asMap?.entries["count"], .int(2))
+  }
+
+  func testCostSinkGetsEachSuchActorAndOperation() {
+    if Fh.skipWithout("cost") { return }
+    var sunk: [CostRecord] = []
+    let sink: (CostRecord) -> Void = { sunk.append($0) }
+    let f = CostFeature()
+    let h = Fh.make(nil, (f, vm(("unit", .int(1)), ("sink", .nat(sink)))))
+    _ = h.op(FhOpSpec(entity: "api_key_scope", op: "list", ctrl: vm(("actor", .string("token-bot")))))
+    XCTAssertEqual(sunk.first?.entity, "api_key_scope")
+    XCTAssertEqual(sunk.first?.actor, "token-bot")
+    XCTAssertEqual(f.ops["api_key_scope.list"]?.calls, 1)
+    XCTAssertEqual(f.ops["api_key_scope.list"]?.amount, 1)
+    XCTAssertEqual(f.actors["token-bot"]?.calls, 1)
+    XCTAssertEqual(f.actors["token-bot"]?.amount, 1)
+  }
+}
+
 // --- telemetry ---------------------------------------------------------------
 
 final class FeatureTelemetryTest: XCTestCase {

@@ -184,6 +184,12 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   }
 
   do {
+    try requireKnownFeatures(result, config, sdkname, ctx)
+  } catch {
+    fatalError(cleanUtil(cleanctx, .string(errMessage(error))).asString ?? errMessage(error))
+  }
+
+  do {
     let exempt = authSuppressed || testmode
       || gpath(result, "feature", "secrets", "active") == .bool(true)
     try requireCredential(result, config, sdkname, exempt, ctx)
@@ -270,6 +276,24 @@ func namedServer(_ options: VMap, _ config: VMap, _ sdkname: String, _ ctx: Cont
       + " declares " + (names.isEmpty ? "none" : names.joined(separator: ", ")), ctx)
   }
   return found
+}
+
+// An active feature is one this SDK generates, or one an extend instance
+// carries (station's adopt path): the constructor can add no other.
+func requireKnownFeatures(_ opts: VMap, _ config: VMap, _ sdkname: String,
+                          _ ctx: Context?) throws {
+  let generated = (gp(config, "feature").asMap?.entries.keys.map { $0 } ?? []).sorted()
+  var known = Set(generated)
+  for item in gp(opts, "extend").asList?.items ?? [] {
+    if let feat = item.asNative as? BaseFeature { known.insert(feat.getName()) }
+  }
+  let fmap = gp(opts, "feature").asMap?.entries ?? [:]
+  for fname in fmap.keys.sorted() where !known.contains(fname) {
+    if gp(fmap[fname] ?? .noval, "active") == .bool(true) {
+      throw ProjectNameError("feature_unknown", "\(sdkname): no feature is named '\(fname)': the"
+        + " SDK generates " + (generated.isEmpty ? "none" : generated.joined(separator: ", ")), ctx)
+    }
+  }
 }
 
 // Refused without the credential the API's scheme needs, unless exempt: auth

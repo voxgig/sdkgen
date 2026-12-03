@@ -211,6 +211,7 @@ use ${rustcrate}::utility::voxgigstruct as vs;
 use ${rustcrate}::{test_sdk, Entity, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Value};
 
 ${liveStrictNote(strict, '//')}
+#[allow(dead_code)]
 const LIVE_STRICT: bool = ${strict};
 
 #[test]
@@ -244,18 +245,20 @@ fn ${evar}_entity_stream() {
         )]),
     )]);
 
-    let sdkopts = jo(vec![(
-        "feature",
-        jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]),
-    )]);
+    if !getp(&getp(&${rustcrate}::make_config(), "feature"), "streaming").is_noval() {
+        let sdkopts = jo(vec![(
+            "feature",
+            jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]),
+        )]);
 
-    let testsdk = test_sdk(seed.clone(), sdkopts);
-    let ent = testsdk.${method}(Value::Noval);
-    let items: Vec<Value> = ent
-        .stream("list", Value::empty_map(), Value::empty_map())
-        .expect("stream failed")
-        .collect();
-    assert_eq!(items.len(), 2, "stream should yield both seeded items");
+        let testsdk = test_sdk(seed.clone(), sdkopts);
+        let ent = testsdk.${method}(Value::Noval);
+        let items: Vec<Value> = ent
+            .stream("list", Value::empty_map(), Value::empty_map())
+            .expect("stream failed")
+            .collect();
+        assert_eq!(items.len(), 2, "stream should yield both seeded items");
+    }
 
     // Fallback: streaming inactive still yields both materialised items.
     let plainsdk = test_sdk(seed, Value::Noval);

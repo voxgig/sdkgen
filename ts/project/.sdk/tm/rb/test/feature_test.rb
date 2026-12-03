@@ -800,6 +800,35 @@ class FeatureTest < Minitest::Test
   end
 
 
+  # === sensitive names ===
+  # clean masks a value by the name of its field, and an operation or an actor
+  # is no field: a name holding a sensitive word reaches the sink in full.
+
+  def test_sensitive_names_metrics_the_sink_gets_the_counters_of_each_such_operation
+    skip_unless_feature("metrics")
+    seen = []
+    h = harness([fspec("metrics", "sink" => ->(m) { seen << m })])
+    h.op(entity: "api_key_scope", opname: "list")
+    h.op(entity: "token")
+    assert_equal 2, seen.length
+    assert_equal 1, seen[1]["ops"]["api_key_scope.list"]["count"]
+    assert_equal 1, seen[1]["ops"]["token.load"]["count"]
+    assert_equal 2, seen[1]["total"]["count"]
+  end
+
+  def test_sensitive_names_cost_the_sink_gets_each_such_actor_and_operation
+    skip_unless_feature("cost")
+    sink = []
+    h = harness([fspec("cost", "unit" => 1, "sink" => ->(r) { sink << r })])
+    h.op(entity: "api_key_scope", opname: "list", ctrl: { "actor" => "token-bot" })
+    assert_equal "api_key_scope", sink[0]["entity"]
+    assert_equal "token-bot", sink[0]["actor"]
+    cost = h.track(:@_cost)
+    assert_equal({ "calls" => 1, "amount" => 1 }, cost["ops"]["api_key_scope.list"])
+    assert_equal({ "calls" => 1, "amount" => 1 }, cost["actors"]["token-bot"])
+  end
+
+
   # === telemetry ===
 
   def test_telemetry_opens_spans_and_propagates_trace_headers

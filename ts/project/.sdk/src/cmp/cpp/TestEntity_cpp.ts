@@ -184,13 +184,16 @@ static void ${evar}_entity_stream() {
   Value seed = vmap({{"entity", vmap({{"${entity.name}", vmap({
       {"strm01", vmap({{"id", Value("strm01")}})},
       {"strm02", vmap({{"id", Value("strm02")}})}})}})}});
-  Value sdkopts = vmap({{"feature",
-      vmap({{"streaming", vmap({{"active", Value(true)}})}})}});
+  Value fm = Helpers::toMapAny(getp(sharedConfig(), "feature"));
+  if (fm.is_map() && !getp(fm, "streaming").is_undef()) {
+    Value sdkopts = vmap({{"feature",
+        vmap({{"streaming", vmap({{"active", Value(true)}})}})}});
 
-  auto strsdk = ${ProjectName}SDK::testSDK(seed, sdkopts);
-  auto se = strsdk->${method}();
-  std::vector<Value> items = se->stream("list", Value::undef(), Value::undef());
-  ASSERT_EQ((int)items.size(), 2, "stream yields both seeded items");
+    auto strsdk = ${ProjectName}SDK::testSDK(seed, sdkopts);
+    auto se = strsdk->${method}();
+    std::vector<Value> items = se->stream("list", Value::undef(), Value::undef());
+    ASSERT_EQ((int)items.size(), 2, "stream yields both seeded items");
+  }
 
   auto plainsdk = ${ProjectName}SDK::testSDK(seed, Value::undef());
   auto pe = plainsdk->${method}();

@@ -1308,6 +1308,13 @@
                 (.put ^java.util.Map bucket (if ok "ok" "err") (inc (long (mget bucket (if ok "ok" "err")))))
                 (.put ^java.util.Map bucket "totalMs" (+ (long (mget bucket "totalMs")) (long dur)))
                 (when (> dur (mget bucket "maxMs")) (.put ^java.util.Map bucket "maxMs" dur)))
+        ;; Each bucket is cleaned on its own, so a sensitive word in an
+        ;; operation name cannot mask the counters filed under it.
+        counters (fn [ctx m]
+                   (let [ops (vs/jm)]
+                     (doseq [[k bucket] (seq (mget m "ops"))]
+                       (.put ^java.util.Map ops k (core/ucall ctx :clean bucket)))
+                     (vs/jm "total" (core/ucall ctx :clean (mget m "total")) "ops" ops)))
         record! (fn [ctx ok]
                   (when (contains? (:starts @fa) ctx)
                     (let [start (get (:starts @fa) ctx)
@@ -1322,7 +1329,7 @@
                           (bump! (mget m "total") ok dur)
                           (bump! opm ok dur)
                           (let [sink (opt fa "sink")]
-                            (when (fn? sink) (try (sink (core/ucall ctx :clean m)) (catch Throwable _ nil)))))))))]
+                            (when (fn? sink) (try (sink (counters ctx m)) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
@@ -1883,6 +1890,8 @@
                          err))))))))
     fa))
 
+;; Every feature is compiled in, since this target cannot be trimmed;
+;; make-options refuses to activate one the config does not carry.
 (defn make-feature [name]
   (case name
     "base" (base-feature)

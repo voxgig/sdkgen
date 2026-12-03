@@ -819,8 +819,7 @@ func fcRecord(client *sdk.ProjectNameSDK, name string) any {
 }
 
 // fcMissingFeature names the first feature a case composes that this SDK
-// does not generate, probed as a section's own feature is. Such a case is
-// skipped rather than failed.
+// does not generate. Such a case is skipped rather than failed.
 func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	var names []string
 	switch f := kase["feature"].(type) {
@@ -842,10 +841,7 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	for _, name := range names {
 		known, seen := have[name]
 		if !seen {
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			known = fcRecord(probe, name) != nil
+			known = fhHasFeature(name)
 			have[name] = known
 		}
 		if !known {
@@ -945,13 +941,8 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 
 			// Only run what this SDK actually has, the same rule the rest of
-			// the feature tests use. Probed by ACTIVATING it: the feature
-			// defaults to inactive, so an idle client never constructs it and
-			// its absence from Features says nothing about the SDK.
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			if fcRecord(probe, name) == nil {
+			// the feature tests use.
+			if !fhHasFeature(name) {
 				t.Logf("feature.%s: inert (this SDK does not generate the feature)", name)
 				t.Skipf("this SDK was generated without the %s feature", name)
 			}

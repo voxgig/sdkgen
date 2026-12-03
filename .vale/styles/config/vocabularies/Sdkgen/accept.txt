@@ -144,5 +144,6 @@ Packagist
 Xdebug
 accessor
 accessors
+backquoted
 codec
 codecs

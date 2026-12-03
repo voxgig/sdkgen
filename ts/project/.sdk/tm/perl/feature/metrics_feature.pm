@@ -106,9 +106,18 @@ sub _record {
 
   my $sink = $self->{options}{sink};
   if (ref $sink eq 'CODE') {
-    eval { $sink->($ctx->{utility}{clean}->($ctx, $m)) };
+    eval { $sink->($self->_counters($ctx, $m)) };
   }
   return;
+}
+
+# Each bucket is cleaned on its own, so a sensitive word in an operation name
+# cannot mask the counters filed under it.
+sub _counters {
+  my ($self, $ctx, $m) = @_;
+  my $clean = $ctx->{utility}{clean};
+  my %ops = map { $_ => $clean->($ctx, $m->{ops}{$_}) } keys %{ $m->{ops} };
+  return { 'total' => $clean->($ctx, $m->{total}), 'ops' => \%ops };
 }
 
 sub _bump {

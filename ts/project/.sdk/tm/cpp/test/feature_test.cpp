@@ -709,6 +709,41 @@ static void metrics_inactiveRecordsNothing() {
   ASSERT_EQ(f->total.count, 0, "expected no records");
 }
 
+// ============================ sensitive names ==========================
+// clean masks a value by the name of its field, and an operation or an actor
+// is no field: a name holding a sensitive word reaches the sink in full.
+
+static void sensitiveNames_metricsSinkGetsEachSuchOperation() {
+  if (!have({"metrics"})) return;
+  Value seen = vlist();
+  auto f = std::make_shared<MetricsFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"sink", collectFn(seen)}}))});
+  h->op(fhOp("list").setEntity("api_key_scope"));
+  h->op(fhOp("load").setEntity("token"));
+  ASSERT_EQ((int)seen.as_list()->size(), 2, "expected 2 sink calls");
+  Value last = (*seen.as_list())[1];
+  ASSERT_EQ_VAL(getp(getp(getp(last, "ops"), "api_key_scope.list"), "count"), Value(1),
+                "expected api_key_scope.list count 1");
+  ASSERT_EQ_VAL(getp(getp(getp(last, "ops"), "token.load"), "count"), Value(1),
+                "expected token.load count 1");
+  ASSERT_EQ_VAL(getp(getp(last, "total"), "count"), Value(2), "expected total count 2");
+}
+
+static void sensitiveNames_costSinkGetsEachSuchActorAndOperation() {
+  if (!have({"cost"})) return;
+  Value sunk = vlist();
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"unit", Value(1)}, {"sink", collectFn(sunk)}}))});
+  h->op(fhOp("list").setEntity("api_key_scope").setCtrl(fhMap({{"actor", Value("token-bot")}})));
+  ASSERT_EQ((int)sunk.as_list()->size(), 1, "expected 1 sunk record");
+  ASSERT_EQ_VAL(getp((*sunk.as_list())[0], "entity"), Value("api_key_scope"), "expected the entity");
+  ASSERT_EQ_VAL(getp((*sunk.as_list())[0], "actor"), Value("token-bot"), "expected the actor");
+  ASSERT_EQ(f->ops["api_key_scope.list"].calls, 1, "expected api_key_scope.list calls 1");
+  ASSERT_EQ(f->ops["api_key_scope.list"].amount, 1.0, "expected api_key_scope.list amount 1");
+  ASSERT_EQ(f->actors["token-bot"].calls, 1, "expected token-bot calls 1");
+  ASSERT_EQ(f->actors["token-bot"].amount, 1.0, "expected token-bot amount 1");
+}
+
 // ============================ telemetry ================================
 
 static void telemetry_opensSpansAndPropagatesHeaders() {
@@ -1526,6 +1561,8 @@ int main() {
   T_RUN(metrics_countsOkAndErrPerOp);
   T_RUN(metrics_injectedClock);
   T_RUN(metrics_inactiveRecordsNothing);
+  T_RUN(sensitiveNames_metricsSinkGetsEachSuchOperation);
+  T_RUN(sensitiveNames_costSinkGetsEachSuchActorAndOperation);
 
   T_RUN(telemetry_opensSpansAndPropagatesHeaders);
   T_RUN(telemetry_recordsFailedSpan);

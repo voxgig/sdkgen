@@ -4385,7 +4385,7 @@ int main() {
         : toolchain(configured)
       if (null == make || null == cxx) return null
 
-      const built = run(make, ['CXX=' + cxx, 'test/authnull_probe.out'], sdkroot)
+      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/authnull_probe.out'], sdkroot)
       if (!built.ok) return { ...built, phase: 'build' }
       return run(Path.join(sdkroot, 'test', 'authnull_probe.out'), [], sdkroot)
     },
@@ -5252,7 +5252,7 @@ describe('auth null coverage is honest', () => {
   }
 
 
-  // Whole-tree scan. cpp keeps this logic in utility/pipeline.hpp, so
+  // Whole-tree scan: a target can keep this logic in any file, so
   // anything narrower than "every file" reintroduces the
   // blind spot that made the first audit wrong.
   function carriesFix(target: string): boolean {
@@ -6493,7 +6493,7 @@ const AUTH_PROBE_LANES: {
     ready: () => null == toolchain('make') || null == cleanCxx() ? 'no C++ toolchain' : null,
     probe: (sdkroot, write) => {
       write('test/auth_probe.cpp', AUTH_PROBES.cpp)
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/auth_probe.out'], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/auth_probe.out'], sdkroot)
       if (!built.ok) return built
       return run(Path.join(sdkroot, 'test', 'auth_probe.out'), [], sdkroot)
     },
@@ -7062,7 +7062,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           const cxx = cxxCompiler()
           return null == make || null == cxx ? null : {
             bin: make,
-            args: ['CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out'],
+            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out'],
           }
         },
         ran: /primary_utility_test\.out/,
@@ -7732,13 +7732,14 @@ const CLEAN_LANES: CleanLane[] = [
     target: 'cpp',
     runner: 'test/clean_test.cpp',
     needs: 'make and a C++ compiler',
-    // Header-only: the sweep binary alone is built, by the SDK's own Makefile
-    // (the same rule `make test` uses), with the compiler that was probed.
+    // The sweep binary alone is built, with libsdk.a, by the SDK's own
+    // Makefile (the same rule `make test` uses), with the compiler that was
+    // probed.
     prepare: (sdkroot) => {
       const make = toolchain('make')
       const cxx = cleanCxx()
       if (null == make || null == cxx) return 'no make or C++ compiler'
-      const built = run(make, ['CXX=' + cxx, 'test/clean_test.out'], sdkroot)
+      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/clean_test.out'], sdkroot)
       return built.ok ? null : 'the generated sweep does not compile:\n' + tail(built.out)
     },
     command: () => {
@@ -8186,7 +8187,7 @@ const SERVER_LANES: ServerLane[] = [
     runner: 'test/server_variable_test.cpp',
     needs: 'make and a C++ compiler',
     prepare: (sdkroot) => {
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/server_variable_test.out'],
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/server_variable_test.out'],
         sdkroot)
       return built.ok ? null : 'the generated test does not build:\n' + tail(built.out)
     },
@@ -8354,7 +8355,7 @@ describe('a live suite builds its client from the environment', () => {
     const make = toolchain('make')
     const cxx = cleanCxx()
     if (null == make || null == cxx) return t.skip('needs make and a C++ compiler')
-    const built = run(make, ['CXX=' + cxx, 'test/planet_entity_test.out'], root, undefined, LONG)
+    const built = run(make, ['-j2', 'CXX=' + cxx, 'test/planet_entity_test.out'], root, undefined, LONG)
     ok(built.ok, 'cpp: the planet entity test does not build:\n' + tail(built.out))
     const bin = Path.join(root, 'test', 'planet_entity_test.out')
 
@@ -8456,8 +8457,12 @@ const CPP_TSAN_ROUNDS = '40'
 const CPP_CONCURRENCY_TIMEOUT_MS = 10 * 60 * 1000
 
 // Every thread that builds a std::regex fills libstdc++'s narrow cache with
-// the same bytes.
-const CPP_TSAN_SUPPRESSIONS = 'race:std::ctype<char>::narrow\n'
+// the same bytes. Where libsdk.a's objects carry their own copies of the regex
+// scanner, libtsan's symbolizer drops the inlined narrow frame, so the scanner
+// is named as well.
+const CPP_TSAN_SUPPRESSIONS =
+  'race:std::ctype<char>::narrow\n' +
+  'race:std::__detail::_Scanner<char>::\n'
 
 // A compiler or linker that has no ThreadSanitizer, or no runtime for it.
 const CPP_NO_TSAN =
@@ -8531,7 +8536,8 @@ function cppConcurrency(sdkroot: string, make: Command): SuiteRun {
       'cpp: the generated test does not build under ThreadSanitizer:\n' + tail(tsan.out))
   }
 
-  // make would take the sanitized binary as current: flags are no prerequisite.
+  // The SDK's Makefile rebuilds when the flags change; a make that kept no
+  // record of them would take the sanitized binary as current.
   Fs.rmSync(Path.join(sdkroot, bin), { force: true })
   const plain = run(make.bin, [...make.args, target], sdkroot, make.env, CPP_CONCURRENCY_TIMEOUT_MS)
   ok(plain.ok, 'cpp: the generated test does not build:\n' + tail(plain.out))
@@ -8660,7 +8666,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     command: () => {
       const make = toolchain('make')
       const cxx = cleanCxx()
-      return null == make || null == cxx ? null : { bin: make, args: ['CXX=' + cxx] }
+      return null == make || null == cxx ? null : { bin: make, args: ['-j2', 'CXX=' + cxx] }
     },
     exec: (sdkroot, make) => {
       ok(Fs.readFileSync(Path.join(sdkroot, 'test', 'concurrency_test.cpp'), 'utf8')
@@ -9232,7 +9238,7 @@ describe('the cpp secret registry lock takes its first lock alone', () => {
 
     Fs.writeFileSync(Path.join(sdkroot, 'test', 'registry_lock_probe.cpp'), REGISTRY_LOCK_PROBE)
     Fs.writeFileSync(Path.join(sdkroot, 'test', 'rwlock_control.cpp'), RWLOCK_CONTROL)
-    const built = run(make, ['CXX=' + cxx, 'test/registry_lock_probe.out', 'test/rwlock_control.out'],
+    const built = run(make, ['-j2', 'CXX=' + cxx, 'test/registry_lock_probe.out', 'test/rwlock_control.out'],
       sdkroot, undefined, CPP_CONCURRENCY_TIMEOUT_MS)
     ok(built.ok, 'cpp: the registry lock probe does not build:\n' + tail(built.out))
 
@@ -12754,7 +12760,7 @@ const PROBE_LANES: ProbeLane[] = [
     exec: (sdkroot, env, write, probe) => {
       write('test/' + probe.name + '_probe.cpp', probe.source.cpp)
       const out = 'test/' + probe.name + '_probe.out'
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), out], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), out], sdkroot)
       if (!built.ok) return built
       return run(Path.join(sdkroot, out), [], sdkroot, env)
     },
@@ -13987,7 +13993,7 @@ const CODEC_LANES: CodecLane[] = [
     runner: 'test/codec_test.cpp',
     needs: 'make and a C++17 compiler',
     prepare: (sdkroot) => {
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/codec_test.out'], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
     },
     command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
@@ -14094,7 +14100,7 @@ const PER_CALL_LANES: {
       const make = toolchain('make')
       const cxx = cleanCxx()
       if (null == make || null == cxx) return 'no make or C++ compiler'
-      const built = run(make, ['CXX=' + cxx, 'test/feature_test.out'], sdkroot)
+      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/feature_test.out'], sdkroot)
       return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
     },
     command: () => null == toolchain('make') || null == cleanCxx() ? null
@@ -14284,7 +14290,7 @@ const PAGING_STREAMING_LANES: {
     target: 'cpp',
     needs: 'make and a C++ compiler',
     prepare: (sdkroot) => {
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature_test.out'], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/feature_test.out'], sdkroot)
       return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
     },
     command: () => null == toolchain('make') || null == cleanCxx() ? null
@@ -14683,7 +14689,7 @@ const FULLSET_LANES: SuiteLane[] = [
       const sh = toolchain('sh')
       const cxx = cleanCxx()
       return null == make || null == sh || null == cxx ? null
-        : { bin: sh, args: ['-c', '"$0" CXX="$1" test/feature_test.out && ./test/feature_test.out',
+        : { bin: sh, args: ['-c', '"$0" -j2 CXX="$1" test/feature_test.out && ./test/feature_test.out',
           make, cxx] }
     },
   },
@@ -14933,7 +14939,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     needs: 'make and a C++ compiler',
     command: () => {
       const cxx = cxxCompiler()
-      return null == cxx ? null : makeTest(['CXX=' + cxx])
+      return null == cxx ? null : makeTest(['-j2', 'CXX=' + cxx])
     },
   },
   {

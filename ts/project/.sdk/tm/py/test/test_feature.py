@@ -573,6 +573,33 @@ class TestMetricsFeature:
         assert h.client._metrics["total"]["count"] == 0
 
 
+# --- sensitive names --------------------------------------------------------------
+# clean masks a value by the name of its field, and an operation or an actor is
+# no field: a name holding a sensitive word reaches the sink in full.
+class TestSensitiveNames:
+
+    @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
+    def test_metrics_the_sink_gets_the_counters_of_each_such_operation(self):
+        seen = []
+        h = make_client([{"name": "metrics", "options": {"sink": seen.append}}])
+        h.op(entity="api_key_scope", op="list")
+        h.op(entity="token", op="load")
+        assert len(seen) == 2
+        assert seen[1]["ops"]["api_key_scope.list"]["count"] == 1
+        assert seen[1]["ops"]["token.load"]["count"] == 1
+        assert seen[1]["total"]["count"] == 2
+
+    @pytest.mark.skipif(not has_feature("cost"), reason="cost not in this SDK")
+    def test_cost_the_sink_gets_each_such_actor_and_operation(self):
+        sink = []
+        h = make_client([{"name": "cost", "options": {"unit": 1, "sink": sink.append}}])
+        h.op(entity="api_key_scope", op="list", ctrl={"actor": "token-bot"})
+        assert sink[0]["entity"] == "api_key_scope"
+        assert sink[0]["actor"] == "token-bot"
+        assert h.client._cost["ops"]["api_key_scope.list"] == {"calls": 1, "amount": 1}
+        assert h.client._cost["actors"]["token-bot"] == {"calls": 1, "amount": 1}
+
+
 # --- telemetry --------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("telemetry"),
                     reason="telemetry not in this SDK")

@@ -504,6 +504,40 @@ let () =
         check_vnum "count" (getpath_s (track h "metrics") "total.count") 0.)
   end;
 
+  (* ---------------- sensitive names ---------------- *)
+  (* clean masks a value by the name of its field, and an operation or an
+     actor is no field: a name holding a sensitive word reaches the sink in
+     full. *)
+  if fh_present "metrics" then
+    test "sensitive-names.metrics_sink_gets_each_such_operation" (fun () ->
+        let seen = ref [] in
+        let sink = vfunc1 (fun v -> seen := !seen @ [v]; Noval) in
+        let h = make_client [("metrics", jo [("sink", sink)])] in
+        ignore (op h ~op:"list" ~entity:"api_key_scope" ());
+        ignore (op h ~op:"load" ~entity:"token" ());
+        check_int "sink calls" (List.length !seen) 2;
+        let last = List.nth !seen 1 in
+        let ops = getp last "ops" in
+        check_vnum "api_key_scope.list" (getp (getp ops "api_key_scope.list") "count") 1.;
+        check_vnum "token.load" (getp (getp ops "token.load") "count") 1.;
+        check_vnum "total" (getp (getp last "total") "count") 2.);
+  if fh_present "cost" then
+    test "sensitive-names.cost_sink_gets_each_such_actor_and_operation" (fun () ->
+        let sunk = ref [] in
+        let sink = vfunc1 (fun v -> sunk := !sunk @ [v]; Noval) in
+        let h = make_client [("cost", jo [("unit", Num 1.); ("sink", sink)])] in
+        ignore (op h ~op:"list" ~entity:"api_key_scope" ~ctrl:(jo [("actor", Str "token-bot")]) ());
+        check_int "sunk" (List.length !sunk) 1;
+        check_vstr "entity" (getp (List.nth !sunk 0) "entity") "api_key_scope";
+        check_vstr "actor" (getp (List.nth !sunk 0) "actor") "token-bot";
+        let c = track h "cost" in
+        let o = getp (getp c "ops") "api_key_scope.list" in
+        check_vnum "op calls" (getp o "calls") 1.;
+        check_vnum "op amount" (getp o "amount") 1.;
+        let a = getp (getp c "actors") "token-bot" in
+        check_vnum "actor calls" (getp a "calls") 1.;
+        check_vnum "actor amount" (getp a "amount") 1.);
+
   (* ---------------- telemetry ---------------- *)
   if fh_present "telemetry" then begin
     test "telemetry.opens_spans_propagates" (fun () ->

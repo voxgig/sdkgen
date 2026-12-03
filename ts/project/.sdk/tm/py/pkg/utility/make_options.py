@@ -72,6 +72,9 @@ def make_options_util(ctx):
     # construction. They are stripped here so they never enter the cloned
     # option map: vs.clone flattens arbitrary objects, and options_map()
     # re-clones self.options on every request.
+    extend = options.get("extend") if isinstance(options, dict) else None
+    extended = [f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+                for f in (extend if isinstance(extend, list) else [])]
     if isinstance(options, dict) and options.get("extend") is not None:
         options = {k: v for k, v in options.items() if k != "extend"}
 
@@ -228,6 +231,21 @@ def make_options_util(ctx):
             return val
 
         opts["base"] = _re.sub(r"\{([A-Za-z0-9_]+)\}", _sub, base)
+
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    cfgfeature = config.get("feature") if isinstance(config, dict) else None
+    generated = sorted(cfgfeature.keys()) if isinstance(cfgfeature, dict) else []
+    fmap = opts.get("feature") if isinstance(opts.get("feature"), dict) else {}
+    for fname in sorted(fmap.keys()):
+        fopts = fmap.get(fname)
+        if isinstance(fopts, dict) and fopts.get("active") is True \
+                and fname not in generated and fname not in extended:
+            err = ctx.make_error(
+                "feature_unknown", sdkname + ": no feature is named '" + fname +
+                "': the SDK generates " + (", ".join(generated) if generated else "none"))
+            clean_util(cleanctx, err)
+            raise err
 
     # Refused without the credential the API's scheme needs, unless auth is
     # off, the client is in test mode, or the secrets feature supplies it later.

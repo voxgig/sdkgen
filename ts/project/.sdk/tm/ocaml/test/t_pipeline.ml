@@ -52,12 +52,15 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into __derived__.featureorder:
    a map defaults test-first (so the test mock is the base transport), an
    explicit array preserves the developer order, and a map without test is
-   deterministic (names sorted). *)
+   deterministic (names sorted). The config declares each feature named here:
+   make_options refuses any other. *)
 let resolve_order (feature : value) : value =
   let cl = client () in
   let ctx = mk_ctx cl "load" in
   ctx.c_options <- jo [("feature", feature)];
-  ctx.c_config <- jo [("options", empty_map ())];
+  ctx.c_config <- jo [("options", empty_map ());
+                      ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
+                                      ("retry", empty_map ()); ("test", empty_map ())])];
   cl.cl_utility.u_make_options ctx
 
 let order_str (opts : value) : string =

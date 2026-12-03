@@ -12,8 +12,9 @@ const Gitignore = cmp(async function Gitignore(_props: any) {
 test/*.out
 *.o
 *.out
-# The gated secrets feature's vendored archive (tm/cpp/Makefile)
+# libsdk.a, and the flags its objects were built with (tm/cpp/Makefile)
 *.a
+build/
 
 # Struct-corpus run report (written by test/struct_corpus_test.cpp)
 corpus-scoreboard.json

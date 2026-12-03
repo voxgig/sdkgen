@@ -929,6 +929,44 @@ public class FeatureTest {
     assertEquals(0, f.total.count, "expected no records");
   }
 
+  // --- sensitive names ------------------------------------------------------------
+  // clean masks a value by the name of its field, and an operation or an actor is
+  // no field: a name holding a sensitive word reaches the sink in full.
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void sensitiveNames_metricsSinkGetsTheCountersOfEachSuchOperation() {
+    assumeFeatures("metrics");
+    List<Map<String, Object>> seen = new ArrayList<>();
+    MetricsFeature f = new MetricsFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap("sink", (Consumer<Map<String, Object>>) seen::add)));
+    h.op(fhOp("list").entity("api_key_scope"));
+    h.op(fhOp("load").entity("token"));
+    assertEquals(2, seen.size());
+    Map<String, Object> ops = (Map<String, Object>) seen.get(1).get("ops");
+    assertEquals(1, ((Map<String, Object>) ops.get("api_key_scope.list")).get("count"));
+    assertEquals(1, ((Map<String, Object>) ops.get("token.load")).get("count"));
+    assertEquals(2, ((Map<String, Object>) seen.get(1).get("total")).get("count"));
+  }
+
+  @Test
+  public void sensitiveNames_costSinkGetsEachSuchActorAndOperation() {
+    assumeFeatures("cost");
+    List<Map<String, Object>> sunk = new ArrayList<>();
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap(
+        "unit", 1,
+        "sink", (Consumer<Map<String, Object>>) sunk::add)));
+    h.op(fhOp("list").entity("api_key_scope").ctrl(fhMap("actor", "token-bot")));
+    assertEquals("api_key_scope", sunk.get(0).get("entity"));
+    assertEquals("token-bot", sunk.get(0).get("actor"));
+    assertEquals(1, f.ops.get("api_key_scope.list").calls);
+    assertEquals(1.0, f.ops.get("api_key_scope.list").amount);
+    assertEquals(1, f.actors.get("token-bot").calls);
+    assertEquals(1.0, f.actors.get("token-bot").amount);
+  }
+
+
   // --- telemetry ------------------------------------------------------------------
 
   @Test

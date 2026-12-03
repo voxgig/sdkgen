@@ -1,8 +1,8 @@
 # ProjectName SDK construction test
 #
-# make_options over a config that declares a credential and its servers: a
-# client without the credential is refused unless exempt, and a server is
-# chosen by name.
+# make_options over a config that declares a credential, its servers and its
+# features: a client without the credential is refused unless exempt, a server
+# is chosen by name, and only a generated feature can be switched on.
 
 import pytest
 
@@ -11,6 +11,7 @@ from projectname_sdk import ProjectNameSDK
 
 CONFIG = {
     "main": {"name": "Probe"},
+    "feature": {"secrets": {}, "test": {}},
     "options": {
         "base": "https://{region}.api.example.test",
         "server": {"region": "eu"},
@@ -72,3 +73,20 @@ def test_construction_names_a_server():
         assert base == construct(dict(options, auth=None))["base"], options
     refused({"auth": None, "server": "prod"}, "server_unknown", "'prod'", "production, sandbox")
     refused({"auth": None, "server": "prod", "test": {"active": True}}, "server_unknown")
+
+
+class _Carrier:
+    name = "nosuch"
+
+
+def test_construction_refuses_a_feature_the_sdk_does_not_generate():
+    on = {"active": True}
+    refused({"auth": None, "feature": {"nosuch": on}}, "feature_unknown",
+            "no feature is named 'nosuch'", "the SDK generates secrets, test")
+    refused({"auth": None, "feature": [dict(on, name="nosuch")]}, "feature_unknown", "'nosuch'")
+    refused({"feature": {"nosuch": on, "secrets": on}}, "feature_unknown", "'nosuch'")
+    refused({"auth": None, "clean": {"values": "nosuch"}, "feature": {"nosuch": on}},
+            "feature_unknown", "no feature is named '[redacted]'")
+    construct({"auth": None, "feature": {"nosuch": {"active": False}}})
+    construct({"auth": None, "feature": {"nosuch": {}}})
+    construct({"auth": None, "feature": {"nosuch": on}, "extend": [_Carrier()]})

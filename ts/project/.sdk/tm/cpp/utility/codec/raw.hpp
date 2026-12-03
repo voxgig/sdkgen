@@ -8,6 +8,7 @@
 #include <string>
 
 #include "../binary.hpp"
+#include "../media.hpp"
 
 namespace sdk {
 namespace util {
@@ -57,7 +58,7 @@ inline void readRaw(CtxPtr ctx) {
     return;
   }
 
-  result->body = vmap({ { rawBodyKey(), rawReadBounded(ctx, max, "response_too_large") } });
+  result->body = vmap({ { RAW_BODY, rawReadBounded(ctx, max, "response_too_large") } });
 }
 
 }  // namespace util

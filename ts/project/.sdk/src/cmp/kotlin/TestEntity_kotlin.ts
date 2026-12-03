@@ -280,7 +280,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
         "streaming" to linkedMapOf<String, Any?>("active" to true),
       ),
     )
-    val setup = ${accessor}BasicSetup(streamingActive)
+    val setup = ${accessor}BasicSetup(if (hasFeature("streaming")) streamingActive else null)
     Assumptions.assumeFalse(
       setup.live,
       "stream test streams the seeded fixture data (unit mode only)",

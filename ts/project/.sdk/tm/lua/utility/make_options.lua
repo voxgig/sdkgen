@@ -407,6 +407,37 @@ local function make_options_util(ctx)
     end)
   end
 
+  -- An active feature is one this SDK generates, or one an extend instance
+  -- carries (station's adopt path): the constructor can add no other.
+  local generated = {}
+  for fname in pairs(type(config["feature"]) == "table" and config["feature"] or {}) do
+    table.insert(generated, tostring(fname))
+  end
+  table.sort(generated)
+  local known = {}
+  for _, fname in ipairs(generated) do
+    known[fname] = true
+  end
+  for _, f in ipairs(extend or {}) do
+    if type(f) == "table" and type(f.get_name) == "function" then
+      known[f:get_name()] = true
+    end
+  end
+  local fmap = type(opts["feature"]) == "table" and opts["feature"] or {}
+  local fnames = {}
+  for fname in pairs(fmap) do
+    table.insert(fnames, tostring(fname))
+  end
+  table.sort(fnames)
+  for _, fname in ipairs(fnames) do
+    local fopts = fmap[fname]
+    if not known[fname] and type(fopts) == "table" and fopts["active"] == true then
+      error(cleanmod.clean(cleanctx, ctx:make_error("feature_unknown",
+        sdkname .. ": no feature is named '" .. fname .. "': the SDK generates " ..
+        (#generated == 0 and "none" or table.concat(generated, ", ")))), 0)
+    end
+  end
+
   -- Refused without the credential the API's scheme needs, unless auth is
   -- off, the client is in test mode, or the secrets feature supplies it later.
   local missing = {}

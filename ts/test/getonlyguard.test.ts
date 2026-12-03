@@ -38,7 +38,7 @@ const GUARDED: Record<string, { fetcher: string, test: string }> = {
   csharp: { fetcher: 'csharp/utility/Fetcher.cs', test: 'csharp/test/PrimaryUtilityTest.cs' },
   rust: { fetcher: 'rust/utility/fetcher.rs', test: 'rust/tests/primary_utility_test.rs' },
   c: { fetcher: 'c/utility/fetcher.c', test: 'c/tests/primary_utility_test.c' },
-  cpp: { fetcher: 'cpp/utility/pipeline.hpp', test: 'cpp/test/primary_utility_test.cpp' },
+  cpp: { fetcher: 'cpp/utility/fetcher.cpp', test: 'cpp/test/primary_utility_test.cpp' },
   swift: {
     fetcher: 'swift/Sources/ProjectNameSDK/utility/Fetcher.swift',
     test: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',

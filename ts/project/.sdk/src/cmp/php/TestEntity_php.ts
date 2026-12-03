@@ -254,11 +254,19 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
 
     const flowBody = (flow: any) => {
       const steps = flowSteps(flow) as any[]
-      Content(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), entidEnv, accessor,
-        strict) + '\n')
-
-      // Check if the flow has a create step
       const flowHasCreate = steps.some((s: any) => s.o === 'create')
+
+      // Never emit a REMOVE (or its removed-item verify LIST) without a
+      // preceding CREATE: a coherent CRUD flow only removes what it created,
+      // so a create-less remove would mutate pre-existing (live) data.
+      const emits = (step: any) => null != GENERATE_OP[step.o] && (flowHasCreate ||
+        ('remove' !== step.o &&
+          !('list' === step.o && (step.v || []).some((v: any) => 'ItemNotExists' === v.apply))))
+      const runs = steps.some(emits)
+
+      Content(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), entidEnv, accessor,
+        strict || !runs) + '\n')
+
       if (!flowHasCreate) {
         Content(`        // Bootstrap entity data from existing test data.
         $${entity.name}_ref01_data_raw = Vs::items(Helpers::to_map(
@@ -271,25 +279,17 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
 `)
       }
 
-      // Model-driven step iteration
       each(steps, (step: any, index: any) => {
-        // Never emit a REMOVE (or its removed-item verify LIST) without a
-        // preceding CREATE: a coherent CRUD flow only removes what it created,
-        // so a create-less remove would mutate pre-existing (live) data.
-        if (!flowHasCreate) {
-          if ('remove' === step.o) { return }
-          if ('list' === step.o &&
-            (step.v || []).some((v: any) => 'ItemNotExists' === v.apply)) { return }
-        }
-        const opgen: OpGen = GENERATE_OP[step.o]
-        if (opgen) {
+        if (emits(step)) {
           Content(LIVE_PACE)
-          opgen({ ...genCtx, flow }, step, index)
+          GENERATE_OP[step.o]({ ...genCtx, flow }, step, index)
           Content('\n')
         }
       })
 
-      Content(strict ? '' : `        } catch (\\Throwable $e) {
+      // PHPUnit reports a test that asserts nothing as risky, neither a pass nor a skip.
+      Content(!runs ? `        $this->markTestSkipped(${formatPhpValue(entity.name + ': the basic flow has no step to run')});
+` : strict ? '' : `        } catch (\\Throwable $e) {
             Runner::live_observe($e, $setup, self::LIVE_STRICT);
         }
 `)

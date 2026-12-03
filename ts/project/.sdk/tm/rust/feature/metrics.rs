@@ -77,14 +77,19 @@ impl MetricsFeature {
 
         let sink = getp(&self.options, "sink");
         if let Value::Func(_) = sink {
-            let ops = jo(vec![]);
-            for (k, b) in self.ops.iter() {
-                setp(&ops, k, b.record());
-            }
-            let counters = jo(vec![("total", self.total.record()), ("ops", ops)]);
             // A sink's panic never changes the operation's outcome.
-            call_sink(&sink, &ctx.util().clean(ctx, &counters));
+            call_sink(&sink, &self.counters(ctx));
         }
+    }
+
+    // Each bucket is cleaned on its own, so a sensitive word in an operation
+    // name cannot mask the counters filed under it.
+    fn counters(&self, ctx: &Rc<Context>) -> Value {
+        let ops = jo(vec![]);
+        for (k, b) in self.ops.iter() {
+            setp(&ops, k, ctx.util().clean(ctx, &b.record()));
+        }
+        jo(vec![("total", ctx.util().clean(ctx, &self.total.record())), ("ops", ops)])
     }
 }
 

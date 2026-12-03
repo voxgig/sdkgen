@@ -719,13 +719,15 @@ class TestFeatureOrder:
     # add-order) or a map (defaults test-first); make_options records the
     # resolved order in __derived__.featureorder.
 
+    # The config declares each feature named here: make_options refuses any other.
     def _resolve(self, feature):
         client = _client()
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
             "options": {"feature": feature},
-            "config": {"options": {}},
+            "config": {"options": {},
+                       "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
         opts = client._utility.make_options(ctx)
         return ",".join(opts["__derived__"]["featureorder"])

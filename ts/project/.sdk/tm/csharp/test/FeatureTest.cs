@@ -943,6 +943,61 @@ public class FeatureMetricsTest
     }
 }
 
+// --- sensitive names ------------------------------------------------------------
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+
+public class FeatureSensitiveNamesTest
+{
+    private static long Count(object? bucket) =>
+        Convert.ToInt64(((Dictionary<string, object?>)bucket!)["count"]);
+
+    [Fact]
+    public void MetricsSinkGetsTheCountersOfEachSuchOperation()
+    {
+        if (Fh.SkipWithout("metrics")) return;
+        var seen = new List<Dictionary<string, object?>>();
+        var f = new MetricsFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["sink"] = (Action<Dictionary<string, object?>>)(m => seen.Add(m)),
+        }));
+        h.Op(new FhOpSpec { Entity = "api_key_scope", Op = "list" });
+        h.Op(new FhOpSpec { Entity = "token", Op = "load" });
+        Assert.Equal(2, seen.Count);
+        var ops = (Dictionary<string, object?>)seen[1]["ops"]!;
+        Assert.Equal(1, Count(ops["api_key_scope.list"]));
+        Assert.Equal(1, Count(ops["token.load"]));
+        Assert.Equal(2, Count(seen[1]["total"]));
+    }
+
+    [Fact]
+    public void CostSinkGetsEachSuchActorAndOperation()
+    {
+        if (Fh.SkipWithout("cost")) return;
+        var sunk = new List<CostRecord>();
+        var f = new CostFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["unit"] = 1,
+            ["sink"] = (Action<CostRecord>)(r => sunk.Add(r)),
+        }));
+        h.Op(new FhOpSpec
+        {
+            Entity = "api_key_scope",
+            Op = "list",
+            Ctrl = new Dictionary<string, object?> { ["actor"] = "token-bot" },
+        });
+        Assert.Equal("api_key_scope", sunk[0].Entity);
+        Assert.Equal("token-bot", sunk[0].Actor);
+        Assert.Equal(1, f.Ops["api_key_scope.list"].Calls);
+        Assert.Equal(1.0, f.Ops["api_key_scope.list"].Amount);
+        Assert.Equal(1, f.Actors["token-bot"].Calls);
+        Assert.Equal(1.0, f.Actors["token-bot"].Amount);
+    }
+}
+
+
 // --- telemetry ------------------------------------------------------------------
 
 public class FeatureTelemetryTest

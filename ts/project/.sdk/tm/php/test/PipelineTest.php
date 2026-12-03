@@ -137,6 +137,7 @@ class PipelineTest extends TestCase
     // (defaults test-first); make_options records the resolved order in
     // __derived__.featureorder.
 
+    // The config declares each feature named here: make_options refuses any other.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -146,7 +147,8 @@ class PipelineTest extends TestCase
             'utility' => $utility,
         ], null);
         $ctx->options = ['feature' => $feature];
-        $ctx->config = ['options' => []];
+        $ctx->config = ['options' => [], 'feature' => [
+            'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         $opts = ($utility->make_options)($ctx);
         $order = $opts['__derived__']['featureorder'] ?? [];
         return implode(',', $order);

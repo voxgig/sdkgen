@@ -173,6 +173,17 @@ function makeOptions(ctx) {
       })
   }
 
+  // An active feature is one this SDK generates or an extend instance carries.
+  const generated = Object.keys(config.feature || {}).sort()
+  const extended = (Array.isArray(opts.extend) ? opts.extend : []).map((f) => f?.name)
+  const fmap = null != opts.feature && 'object' === typeof opts.feature ? opts.feature : {}
+  const unknown = Object.keys(fmap).sort().find((fname) =>
+    true === fmap[fname]?.active && !generated.includes(fname) && !extended.includes(fname))
+  if (null != unknown) {
+    throw clean(cleanctx, ctx.error('feature_unknown', sdkname + ": no feature is named '" +
+      unknown + "': the SDK generates " + (0 === generated.length ? 'none' : generated.join(', '))))
+  }
+
   // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
   const credential = Array.isArray(scheme?.credential) ? scheme.credential :

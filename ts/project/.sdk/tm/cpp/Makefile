@@ -1,12 +1,10 @@
 # ProjectName SDK (C++) — build & test.
 #
-# Header-only runtime (core/, utility/, feature/, entity/); each test/*.cpp is
-# an independent executable. `make test` compiles and runs them all, failing
-# if any test binary exits non-zero. Mirrors the struct/cpp and tm/rust build.
-#
-# The ONE exception to header-only is a gated feature's vendored payload
-# (below): a multi-translation-unit library, compiled into an archive the
-# test executables link - and only while that feature is wired in.
+# `make lib` compiles the pipeline utilities (utility/*.cpp, one source per
+# utility, declared by the headers beside them) and any gated feature payload
+# into libsdk.a. The rest of the runtime (core/, entity/, feature/) is inline
+# in its headers. Each test/*.cpp is an executable linking libsdk.a; `make
+# test` builds and runs them all, failing if any test binary exits non-zero.
 
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O0 -g -Wall -Wextra -Wno-unused-parameter -pthread
@@ -16,7 +14,7 @@ CXXFLAGS += -Wa,-mbig-obj
 endif
 endif
 
-# A test is one translation unit over the whole header-only runtime, and on
+# A test is one translation unit over the whole inline runtime, and on
 # Windows an object file holds too few sections for the largest of them
 # unless the assembler is asked for the big format.
 ifeq ($(OS),Windows_NT)
@@ -26,38 +24,39 @@ endif
 # ---- gated feature payloads (model/feature/<name>.aontu plugin groups) --------
 #
 # A gated feature's vendored payload sits two levels under feature/
-# (feature/<name>/<lib>/*.cpp), as .cpp/.hpp pairs that cannot ride inside
-# a test's single translation unit. What of it is built is decided by a
-# GENERATED make fragment, feature/<name>/kinds.mk, that the feature's
-# Config component emits beside its generated wiring file only when the
-# model activates the feature for this target. The fragment appends the
-# payload sources to FEATURE_SRCS, the feature's suite to FEATURE_TEST_SRCS,
-# and - only when a plugin group is active - the plugin layer and the
-# external libraries it brings to FEATURE_LIBS. Nothing here names a
-# feature: a tree whose model never activated one has no fragment, carries
-# its payload as inert source, and links libstdc++ alone, and a project's
-# `target add` trims it outright. `ldd` on any test binary shows which case
-# this tree is. Every quoted include inside a payload is either
-# same-directory or an explicit sibling path written at vendoring time
-# (ts/vendor/routes.json), so NO -I is needed and a payload's types.hpp or
-# value.hpp can never shadow core/types.hpp.
+# (feature/<name>/<lib>/*.cpp), as .cpp/.hpp pairs compiled into libsdk.a
+# beside the utilities. What of it is built is decided by a GENERATED make
+# fragment, feature/<name>/kinds.mk, that the feature's Config component
+# emits beside its generated wiring file only when the model activates the
+# feature for this target. The fragment appends the payload sources to
+# FEATURE_SRCS, the feature's suite to FEATURE_TEST_SRCS, and - only when a
+# plugin group is active - the plugin layer and the external libraries it
+# brings to FEATURE_LIBS. Nothing here names a feature: a tree whose model
+# never activated one has no fragment, carries its payload as inert source,
+# and links libstdc++ alone, and a project's `target add` trims it outright.
+# `ldd` on any test binary shows which case this tree is. Every quoted
+# include inside a payload is either same-directory or an explicit sibling
+# path written at vendoring time (ts/vendor/routes.json), so NO -I is needed
+# and a payload's types.hpp or value.hpp can never shadow core/types.hpp.
 FEATURE_SRCS :=
 FEATURE_TEST_SRCS :=
 FEATURE_LIBS :=
 -include $(wildcard feature/*/kinds.mk)
-FEATURE_OBJS := $(FEATURE_SRCS:.cpp=.o)
-FEATURE_ARCHIVE := $(if $(strip $(FEATURE_SRCS)),libsdkfeature.a,)
+
+LIB_SRCS := $(wildcard utility/*.cpp) $(FEATURE_SRCS)
+LIB_OBJS := $(LIB_SRCS:.cpp=.o)
+LDLIBS := $(FEATURE_LIBS)
 
 TEST_SRCS := $(wildcard test/*.cpp) $(FEATURE_TEST_SRCS)
 TEST_BINS := $(TEST_SRCS:.cpp=.out)
+TEST_OBJS := $(TEST_SRCS:.cpp=.o)
 
-# REBUILD WHEN A HEADER CHANGES. The runtime is header-only, so a test binary
-# depends on far more than its own .cpp — but the pattern rule below names
-# only that .cpp, so make happily reused a stale .out after every change to
-# core/, feature/, entity/ or utility/. A real fix to the mock transport read
-# as "still failing" through several rebuilds because the binary under test
-# predated it. Listing the headers is cheap and makes `make test` mean what it
-# says.
+# REBUILD WHEN A HEADER CHANGES. An object and a test binary depend on far
+# more than their own .cpp — but a pattern rule names only that .cpp, so make
+# happily reused a stale .out after every change to core/, feature/, entity/
+# or utility/. A real fix to the mock transport read as "still failing"
+# through several rebuilds because the binary under test predated it. Listing
+# the headers is cheap and makes `make test` mean what it says.
 # test/ is listed too: the corpus suites are driven by test/*.hpp (the omni
 # resolver and the retained runner support) and by the vendored omni headers
 # under test/vendor/omni/, none of which the pattern rule below names either.
@@ -67,9 +66,16 @@ SDK_HDRS := $(wildcard core/*.hpp entity/*.hpp feature/*.hpp \
                        utility/*.hpp utility/*/*.hpp *.hpp \
                        test/*.hpp test/vendor/omni/*.hpp)
 
-.PHONY: test build clean
+.PHONY: lib build test clean publish ldlibs FORCE
 
-build: $(TEST_BINS)
+lib: libsdk.a
+
+build: libsdk.a $(TEST_BINS)
+
+# What a program linking libsdk.a links beside it, as `make -s ldlibs`
+# prints it.
+ldlibs:
+	@echo $(LDLIBS)
 
 test: build
 	@fail=0; \
@@ -80,27 +86,40 @@ test: build
 	if [ $$fail -ne 0 ]; then echo "SOME TESTS FAILED"; exit 1; fi; \
 	echo "ALL TESTS PASSED"
 
-# The payload archive. `ar r` REPLACES a member by basename on an archive it
-# finds and KEEPS every other one, so a stale member from a removed source
-# would outlive it; one cold `ar rcs` keeps exactly the current members
-# (upstream sekreto's own Makefile deletes first for the same reason).
-%.o: %.cpp
+# The compiler and flags the objects were built with, rewritten only when
+# they change, so a build with other flags (a sanitizer, say) rebuilds them
+# rather than linking objects compiled for another.
+FLAGS_STAMP := build/cxxflags
+$(FLAGS_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(CXX) $(CXXFLAGS)" ]; then echo "$(CXX) $(CXXFLAGS)" > $@; fi
+
+FORCE:
+
+# A test's object is kept beside its binary, so a change to the library
+# relinks the tests rather than compiling them again.
+.SECONDARY: $(TEST_OBJS)
+
+%.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-libsdkfeature.a: $(FEATURE_OBJS)
+# `ar r` REPLACES a member by basename on an archive it finds and KEEPS every
+# other one, so a stale member from a removed source would outlive it; one
+# cold `ar rcs` keeps exactly the current members (upstream sekreto's own
+# Makefile deletes first for the same reason).
+libsdk.a: $(LIB_OBJS)
 	@rm -f $@
-	ar rcs $@ $(FEATURE_OBJS)
+	ar rcs $@ $(LIB_OBJS)
 
-# $(FEATURE_ARCHIVE) and $(FEATURE_LIBS) are empty unless a gated feature is
-# wired in, so this rule is byte-for-byte the header-only build otherwise.
-test/%.out: test/%.cpp $(SDK_HDRS) $(FEATURE_ARCHIVE)
-	$(CXX) $(CXXFLAGS) $< -o $@ $(FEATURE_ARCHIVE) $(FEATURE_LIBS)
+test/%.out: test/%.o libsdk.a
+	$(CXX) $(CXXFLAGS) $< -o $@ libsdk.a $(LDLIBS)
 
 clean:
-	rm -f test/*.out test/*/*/*.out $(FEATURE_OBJS) libsdkfeature.a
+	rm -f test/*.out test/*/*/*.out test/*.o test/*/*/*.o $(LIB_OBJS) libsdk.a
+	rm -rf build
 
-# --- Release: the git tag (header-only; no registry) -----------------------
+# --- Release: the git tag (no registry) ------------------------------------
 VERSION = $(shell cat VERSION 2>/dev/null || echo 0.0.1)
 TAG := RELEASETAG
 publish:
-	@echo "Header-only C++ SDK; $(if $(TAG),publishing is the git tag $(TAG),the model cuts no release tag)."
+	@echo "C++ SDK; no registry: $(if $(TAG),publishing is the git tag $(TAG),the model cuts no release tag)."
