@@ -72,10 +72,10 @@ targets `go-cli`, `go-mcp` and `py-data`, which wrap another target's SDK
 From packs: `dart`, `haskell` and `lean` in
 `@voxgig/sdkgen-langpack`, and the consumer target `seneca-provider`
 (wraps `ts`) in `@voxgig/sdkgen-infrapack`. Built-in features: `log`, `test`, plus the enterprise
-features `retry`, `timeout`, `ratelimit`, `cache`, `idempotency`,
+features `retry`, `timeout`, `ratelimit`, `cache`, `cost`, `idempotency`,
 `paging`, `streaming`, `proxy`, `telemetry`, `metrics`, `debug`, `audit`,
-`clienttrack`, `rbac`, and `netsim` (all inactive by default except
-`log`).
+`clienttrack`, `rbac`, `secrets`, `hmac`, `validate`, and `netsim`, all
+inactive by default.
 
 ## An sdkgen package
 

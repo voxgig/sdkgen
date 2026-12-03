@@ -804,9 +804,10 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
+| `auth.scheme` | The security scheme the client uses, by the name the API declares it under. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names. See [the `hmac` feature](features.md#hmac). |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out. |
@@ -814,6 +815,7 @@ needs editing.
 | `entity` | Per-entity overrides. |
 | `extend` | Feature instances supplied at construction. |
 | `utility`, `system.fetch` | Platform seams. |
+| `system.now`, `system.nonce` | The clock, in seconds since the epoch, and the nonce a signing scheme uses, as plain data. Read in test mode only, to pin a signature. |
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused, listing the names. |
@@ -897,9 +899,12 @@ left. A credential's cell reads `none` whatever the model holds.
 
 `apikey` and the `auth` block are listed only where the client takes a
 credential, and `secret` only where it sends one, by rules in
-`ts/model/fact.aontu` over the auth facts. The targets whose options are a
-closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave out `extend`
-and `utility`, since that union holds no feature instance or function.
+`ts/model/fact.aontu` over the auth facts. `auth.scheme` is listed only
+where the API declares more than one named scheme, and `system.now` and
+`system.nonce` only where one of its schemes signs. The targets whose
+options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
+out `extend` and `utility`, since that union holds no feature instance or
+function.
 `ts/test/generate.test.ts` checks the table in every SDK target's
 `REFERENCE.md`.
 
@@ -920,6 +925,14 @@ and digits as one `_`, trimmed of `_` at either end, else its position from
 `0`. A name an earlier server already holds takes the lowest suffix `_2`,
 `_3` and so on that no server holds. Each target's `REFERENCE.md` lists the
 names where the API declares more than one server.
+
+`info.security` is the API's primary security scheme, and its
+`alternatives` the schemes a client may use instead, each with the `scheme`
+name the API declares it under. A server's `scheme` names the one a client
+of that server uses unless its `auth.scheme` option names another, and a
+name the API does not declare fails generation. A scheme of type `hmac`
+carries an `hmac` block that the generator compiles into the config once;
+see [the `hmac` feature](features.md#hmac).
 
 ## `main.kit.config` (from apidef)
 

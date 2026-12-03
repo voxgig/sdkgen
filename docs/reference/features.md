@@ -6,11 +6,11 @@ tracing, an offline mock transport, and so on. Features are the answer to
 "the SDK needs to do X on every call" that does not involve forking
 generated code.
 
-Eighteen features ship with `@voxgig/sdkgen`. Every one of them is
+Twenty-one features ship with `@voxgig/sdkgen`. All but one are
 implemented for **every bundled language target**, so `retry` means the
-same thing in Go as it does in TypeScript. A consumer target such as
-`seneca-provider` is the exception: it delegates to the SDK it wraps
-rather than implementing features itself.
+same thing in Go as it does in TypeScript; [`hmac`](#hmac) reaches `ts` and
+`js` so far. A consumer target such as `seneca-provider` is the exception:
+it delegates to the SDK it wraps rather than implementing features itself.
 
 Everything below is generated into *your* repo, under your license. There
 is no runtime to install and no service to call.
@@ -47,13 +47,15 @@ is no runtime to install and no service to call.
 | [`clienttrack`](#clienttrack) | Stamps `User-Agent`, client-session and per-request ids | `PostConstruct`, `PreRequest` |
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
 | [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token or client credentials for short-lived access tokens | `PreSpec` + transport |
+| [`hmac`](#hmac) | Signs each attempt with the API's HMAC scheme, a fresh nonce and timestamp each time | transport (sign) |
 | [`validate`](#validate) | Checks payloads against the entity field types the model already carries | `PreSpec`, `PreDone` |
 
 Loosely, they group as **resilience** (`retry`, `timeout`, `ratelimit`,
 `cache`), **correctness under retry** (`idempotency`), **large result sets**
 (`paging`, `streaming`), **observability** (`telemetry`, `metrics`, `audit`,
-`debug`, `log`, `clienttrack`), **governance** (`rbac`, `proxy`, `cost`), and
-**testing** (`test`, `netsim`, `validate`), and **credentials** (`secrets`).
+`debug`, `log`, `clienttrack`), **governance** (`rbac`, `proxy`, `cost`),
+**testing** (`test`, `netsim`, `validate`), and **credentials** (`secrets`,
+`hmac`).
 
 ---
 
@@ -141,6 +143,10 @@ call ──▶ timeout ──▶ retry ──▶ ratelimit ──▶ proxy ─�
 Read that as: with the default order, one `timeout` deadline covers the
 *whole* retry sequence, not each attempt.
 
+A signer is the exception: [`hmac`](#hmac) sits between the wrappers and
+the transport whatever its position, so no order puts a wrapper inside it.
+See [The signer](#the-signer-transport-sign).
+
 To choose a different chain, pass `feature` as an **ordered array** instead
 of a map. Array position is init order, so a per-attempt timeout looks like
 this:
@@ -227,6 +233,16 @@ a budget and attribute the spend to one operation.
 `test` is the special case, `transport: 'base'`: it *replaces* the
 transport rather than wrapping one, so it belongs at the bottom of the
 chain.
+
+### The signer (`transport: 'sign'`)
+
+A feature in the `sign` role wraps the transport too, but its place does
+not follow the order: the constructor initialises it after the last `base`
+feature and before every `wrap` feature. It therefore signs each attempt
+as the transport sends it, and no wrapper changes a request after it is
+signed. A retry is signed afresh, and a response the cache serves, which
+never reaches the transport, is never signed. [`hmac`](#hmac) is the one
+feature in this role.
 
 ### Pipeline hooks (`transport: 'none'`)
 
@@ -459,6 +475,7 @@ of the way of your API's own surface.
 | `debug` | `client._debug` | `{ entries: [...] }` |
 | `clienttrack` | `client._clienttrack` | `{ session, requests, clientName, lastRequestId }` |
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
+| `hmac` | `client._hmac` | `{ signed, refused }` |
 
 `audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
@@ -476,6 +493,10 @@ rather than sleeping. The conventional names:
 | `sleep(ms)` | the wait | `retry`, `ratelimit`, `netsim`, `streaming` |
 | `idgen(kind)` / `keygen()` | id generation | `clienttrack`, `telemetry`, `idempotency` |
 | `setTimer` / `clearTimer` | timer scheduling | `timeout` |
+
+The `hmac` signer reads its clock and nonce from client options instead,
+as plain data: `system.now` in seconds since the epoch and `system.nonce`
+as a string, read in test mode only. See [`hmac`](#hmac).
 
 Combined with `netsim` for the failure side, a resilience test needs no
 network and no wall clock:
@@ -1836,6 +1857,95 @@ this feature reads is emitted everywhere — it is what each SDK validates its
 own options against — and each target now carries an implementation of the
 feature beside it.
 
+## `hmac`
+
+> Request signing: each attempt carries an HMAC of the request, keyed by
+> the client's secret
+
+Some APIs authenticate each request by a signature rather than by a
+credential sent as it is. The client hashes parts of the request, among
+them a nonce, a timestamp and a hash of the body, keyed by a shared secret,
+and sends the result in a header. The API recomputes it, and refuses a
+request whose signature does not match or whose nonce it has seen.
+
+**Where the scheme comes from.** The format is part of the API, not of
+the feature. The project's apidef guide declares the scheme, apidef
+records it in the model as `main.kit.info.security`, or among its
+`alternatives`, with an `hmac` block, and the generator compiles that block
+once into the generated config. The feature has no format of its own.
+
+| `hmac` key | Values | Meaning |
+| --- | --- | --- |
+| `header` | a header name | Where the signature is sent. |
+| `value` | a template | The header's value. It must name `{signature}`. |
+| `sign` | a template | The text that is signed. It must not name `{signature}`. |
+| `digest` | `sha256`, `sha512` | The hash the HMAC uses. |
+| `key` | `utf8`, `hex`, `base64` | How the `secret` option is read as the key. |
+| `output` | `hex`, `base64`, `base64url` | How the signature is written. |
+| `body` | `{ digest, output }` | The hash of the body, and how it is written. |
+| `nonce` | `{ bytes, output }` | How many random bytes a nonce has, and how they are written. |
+| `time` | `unix`, `unixms`, `iso` | How the timestamp is written. |
+| `path` | `path`, `path+query` | What `{path}` stands for. |
+
+A template's tokens are `{method}`, `{path}`, `{query}`, `{host}`,
+`{contenttype}`, `{nonce}`, `{timestamp}`, `{bodyhash}`, `{id}` and
+`{signature}`. Generation fails, naming the scheme, on a token outside that
+set, on braces that do not pair, and on a value the table does not list.
+
+**Credentials.** The `apikey` option is the key id, which `{id}` sends, and
+the `secret` option is the key. A client built outside test mode without
+both is refused at construction, as any client of a credential scheme is.
+With [`secrets`](#secrets) active, the credential it resolves is the key id;
+the key is still the `secret` option.
+
+**Choosing the scheme.** The `auth.scheme` client option names one of the
+API's schemes, as the API declares it. Without it, the scheme of the server
+the client chose decides, the first server's when the client gives neither a
+`server` nor a `base`, and else the API's primary scheme. A name the API
+does not declare is refused at construction, listing the names it does. A
+client whose scheme signs is refused at construction unless the feature is
+active, outside test mode.
+
+**Seam:** transport, in the `sign` role (see
+[The signer](#the-signer-transport-sign)). Each attempt that reaches the
+transport is signed with its own nonce and timestamp, onto a copy of the
+request that no diagnostic reads.
+
+**Bodies.** A JSON, form, text or byte body is hashed as the transport sends
+it, after the SDK has serialised it. A stream or a multipart body is
+refused with `hmac_body`, naming its kind, because hashing it would mean
+buffering it; the request is not sent.
+
+**Pinning a signature in a test.** In test mode the client options
+`system.now`, in seconds since the epoch, and `system.nonce`, a string,
+replace the clock and the nonce, so a test can assert an exact header. Outside test
+mode both are ignored. A test client without its credentials sends its
+requests unsigned.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `active` | `false` | Enable the feature. |
+
+| Error | When |
+| --- | --- |
+| `hmac_credential` | A live request has no key id or no key, as with `secrets` active and no `secret` option. |
+| `hmac_secret` | The `secret` option does not decode as the scheme's `key` says. |
+| `hmac_body` | The request's body is a stream or multipart. |
+
+Each is the operation's error, counted under `refused` in `client._hmac`.
+The signature's header is masked by name in everything the SDK emits, as a
+credential header is.
+
+**Redirects.** The default transport follows a redirect on the same origin
+with the headers of the request that drew it, so the second request carries
+a signature made for the first. An API that redirects a signed request
+refuses it.
+
+**Applicability:** `needs: { sign: true }`. The `ts` and `js` targets
+provide `sign` in this release, so the feature reaches those two. A client
+of a signing scheme in any other target sends its key id as a bearer
+credential.
+
 ## Combining features
 
 The features are designed to compose, and a few combinations are worth
@@ -1851,22 +1961,24 @@ naming.
 | Enterprise deployment | `proxy` + `clienttrack` + `rbac` | Egress through the corporate proxy, identifiable traffic, local policy. |
 | Know what it costs | `cost` + `audit` | Spend per operation and per actor, with an audit record beside it. |
 | Stop a runaway agent | `cost` + `retry` + `timeout` | A spend cutoff around bounded, bounded-wait attempts. |
+| Retry a signed write | `idempotency` + `retry` + `hmac` | One idempotency key across the attempts, and a fresh signature on each. |
 
 Two ordering rules cover most of it: `test` first, because it is the base
 transport, and the wrapping features in the order you want them to nest.
 
 ## Language parity
 
-Every bundled language target implements every feature. The behaviour,
-option names and recorded state are the same across languages; only
-syntax and idiom differ, including how an error reaches the caller (see
+Every bundled language target implements every feature but `hmac`, which
+`ts` and `js` carry so far. The behaviour, the option names, and the
+recorded state are the same across languages; only syntax and idiom differ,
+including how an error reaches the caller (see
 [Idiomatic error returns](./hooks.md#idiomatic-error-returns)).
 
 Each target also ships a cross-feature test suite exercising the features
 its project selected, so parity is enforced by tests rather than asserted
 in prose. `target add` copies source only for features the model selected,
 so a project that asked for `retry` alone does not carry the other
-seventeen. See
+twenty. See
 [Trimming the feature set](../how-to/add-a-feature.md#trimming-the-feature-set).
 
 ### How parity is proved
@@ -1884,9 +1996,10 @@ source, built through the generated config, installed by the generated
 constructor, and driven by a real entity operation. What is asserted is
 what ships.
 
-A case is entirely data — the ordered feature list, the options, the
-scripted transport responses, the operations to run, and the expected
-subset of `client._<name>`. The one thing each language writes for itself
+A case is entirely data. It names the ordered feature list, the options of
+each feature, the client's own options, the scripted transport responses,
+the operations to run, any raw request to send in place of one, what the
+transport must receive, and the expected subset of `client._<name>`. The one thing each language writes for itself
 is the few lines that turn scripted responses into a fetcher, and the
 function it passes where a case writes `#SINK` for a callback option, which
 keeps every value the feature hands it so the case can list them. Two
