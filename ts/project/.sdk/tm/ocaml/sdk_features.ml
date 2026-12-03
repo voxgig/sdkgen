@@ -2148,13 +2148,18 @@ let raw_request (client : sdk_client) (fetchargs : value) : value =
                               ("request: " ^ string_of_int status ^ ": " ^ vstring (getp fetched "statusText"))) in
                Some (unreadable_body ctx status headers (getp fetched "body") (getp fetchdef "headers") failed)
              end else None in
+           (* Bytes are not text: decoding them would invent characters. *)
+           let text =
+             if is_binary_response Noval (vstring (header_ci headers "content-type")) then []
+             else if no_body then [("text", Str "")]
+             else match getp fetched "body" with Str _ as t -> [("text", t)] | _ -> [] in
            (match body_err with
             | Some e ->
-              jo [("ok", Bool false); ("status", vint_of status); ("headers", headers);
-                  ("data", json_data); ("err", u.u_clean ctx (err_to_value e))]
+              jo ([("ok", Bool false); ("status", vint_of status); ("headers", headers);
+                   ("data", json_data)] @ text @ [("err", u.u_clean ctx (err_to_value e))])
             | None ->
-              jo [("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
-                  ("headers", headers); ("data", json_data)])
+              jo ([("ok", Bool (status >= 200 && status < 300)); ("status", vint_of status);
+                   ("headers", headers); ("data", json_data)] @ text))
          | _ -> jo [("ok", Bool false); ("err", err_to_value (ctx_make_error ctx "direct_invalid" "invalid response type"))]))
 
 (* Raw endpoint access is operator-controllable, like every entity op.

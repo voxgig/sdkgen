@@ -149,7 +149,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs) -> MutableMap\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`MutableMap<String, Any?>\` with \`ok\`, \`status\`, \`headers\`, and \`data\`
+\`MutableMap<String, Any?>\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\`
 (or \`err\` on failure). This escape hatch never raises — branch on
 \`result["ok"]\`.
 

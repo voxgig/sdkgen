@@ -34,15 +34,17 @@ const TestDirect = cmp(function TestDirect(props: any) {
   // direct(): live-mode client wired to a recording mock system.fetch. The
   // mock returns a 200 JSON response, so direct() reports ok=true.
   Content(`  (t/run-check rec "gen-direct-${ename}"
-    (fn [] (let [fetch (fn [_url _fetchdef]
+    (fn [] (let [body "{\\"id\\":\\"d1\\"}"
+                 fetch (fn [_url _fetchdef]
                          [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
-                                 "json" (fn [] (vs/jm "id" "d1"))) nil])
+                                 "json" (fn [] (vs/jm "id" "d1")) "body" body) nil])
                  client (api/make-sdk (vs/jm "base" "http://example.test"${apikeyOpt}
                                              "system" (vs/jm "fetch" fetch)))
                  result (api/direct client (vs/jm "path" "/api/${ename}" "method" "GET"))]
              (t/is-true (vs/ismap result) "direct returns a result map")
              (t/is-true (vs/getprop result "ok") "direct 200 => ok true")
-             (t/is-eq (vs/getprop result "status") 200 "direct surfaces the status"))))
+             (t/is-eq (vs/getprop result "status") 200 "direct surfaces the status")
+             (t/is-eq (vs/getprop result "text") body "direct keeps the body as text"))))
 `)
 })
 

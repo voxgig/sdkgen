@@ -202,6 +202,7 @@ struct ${entity.Name}DirectSetup {
     calls: Rc<RefCell<Vec<Value>>>,
     live: bool,
     idmap: Value,
+    body: String,
 }
 
 fn ${evar}_direct_setup(mockres: Value) -> ${entity.Name}DirectSetup {
@@ -241,24 +242,29 @@ ${exampleIds.map(([key, ex]) => `        if getp(&idmap, "${key}").is_noval() {
             calls,
             live: true,
             idmap,
+            body: String::new(),
         };
     }
+
+    let data = if mockres.is_noval() || mockres.is_null() {
+        jo(vec![("id", Value::str("direct01"))])
+    } else {
+        mockres
+    };
+    let body = vs::jsonify(&data, None);
+    let sent = body.clone();
 
     let c = calls.clone();
     let mock_fetch = Value::func(move |_inj, args, _r, _s| {
         let url = vs::get_elem(args, &Value::Num(0.0), Value::Noval);
         let init = vs::get_elem(args, &Value::Num(1.0), Value::Noval);
         c.borrow_mut().push(jo(vec![("url", url), ("init", init)]));
-        let data = if mockres.is_noval() || mockres.is_null() {
-            jo(vec![("id", Value::str("direct01"))])
-        } else {
-            mockres.clone()
-        };
         jo(vec![
             ("status", Value::Num(200.0)),
             ("statusText", Value::str("OK")),
             ("headers", Value::empty_map()),
-            ("json", json_thunk(data)),
+            ("json", json_thunk(data.clone())),
+            ("body", Value::str(sent.clone())),
         ])
     });
 
@@ -273,6 +279,7 @@ ${exampleIds.map(([key, ex]) => `        if getp(&idmap, "${key}").is_noval() {
         calls,
         live: false,
         idmap: Value::empty_map(),
+        body,
     }
 }
 `)
@@ -358,6 +365,7 @@ ${liveQueryBlock(listPoint)}`)
             "expected data to be an array"
         );
         assert_eq!(vs::size(&data), 2, "expected 2 items");
+        assert_eq!(getp(&result, "text"), Value::str(setup.body.clone()), "expected text to be the body sent");
 
         assert_eq!(setup.calls.borrow().len(), 1, "expected 1 call");
 `)
@@ -537,6 +545,7 @@ ${liveQueryBlock(loadPoint)}    if setup.live {
                 "expected data.id to be direct01"
             );
         }
+        assert_eq!(getp(&result, "text"), Value::str(setup.body.clone()), "expected text to be the body sent");
 
         assert_eq!(setup.calls.borrow().len(), 1, "expected 1 call");
         let call = setup.calls.borrow()[0].clone();

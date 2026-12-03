@@ -13,6 +13,33 @@ import { FEATURE_PLUGINS } from '../../Config'
 
 const REDIRECT_MAX = 5
 
+const GRANT_CLIENT = 'client_credentials'
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID = 'client.id'
+const CLIENT_SECRET = 'client.secret'
+
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+function expiry(expires: any): number | undefined {
+  const seconds = Number(expires)
+  return 0 < seconds ? Date.now() + Math.max(seconds - 60, 1) * 1000 : undefined
+}
+
+
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+function formPart(value: string): string {
+  let out = ''
+  for (const byte of new TextEncoder().encode(value)) {
+    const ch = String.fromCharCode(byte)
+    out += /[A-Za-z0-9*\-._]/.test(ch) ? ch : 0x20 === byte ? '+' :
+      '%' + byte.toString(16).toUpperCase().padStart(2, '0')
+  }
+  return out
+}
+
 
 // The next URL of a redirect that keeps its method, when that URL is on the
 // exchange's own origin. Any other redirect would drop the body or leave it.
@@ -54,8 +81,11 @@ class SecretsFeature extends BaseFeature {
 
   _exchange: any = null
   _refresh?: string
+  _clientid?: string
+  _clientsecret?: string
   _buying?: Promise<string>
   _cred?: string
+  _renewat?: number
 
 
   init(ctx: Context, fopts: FeatureOptions): void {
@@ -75,10 +105,12 @@ class SecretsFeature extends BaseFeature {
 
     const xopts = (fopts as any).exchange
     this._exchange = (null != xopts && true === xopts.active) ? {
+      grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
       method: 'string' === typeof xopts.method ? xopts.method : 'POST',
       request: 'string' === typeof xopts.request ? xopts.request : 'refresh_token',
       response: 'string' === typeof xopts.response ? xopts.response : 'access_token',
+      scope: 'string' === typeof xopts.scope ? xopts.scope : '',
       statuses: Array.isArray(xopts.statuses) ? xopts.statuses : [401],
       retries: 'number' === typeof xopts.retries ? xopts.retries : 1,
       redirect: 'same-origin' === xopts.redirect ? 'same-origin' : 'refuse',
@@ -86,17 +118,27 @@ class SecretsFeature extends BaseFeature {
 
     const providers: any[] = []
 
-    const explicit = null == this._exchange ?
-      options.apikey :
-      (null == xopts ? undefined : xopts.refresh)
+    const given: Record<string, string> = {}
+    const give = (name: string, value: any) => {
+      if ('string' === typeof value && '' !== value) {
+        this._register(value)
+        given[envkey(name)] = value
+      }
+    }
 
-    if ('string' === typeof explicit && '' !== explicit) {
-      this._register(explicit)
-      providers.push({
-        kind: 'memory',
-        name: 'options',
-        values: { [envkey(this._secretname)]: explicit },
-      })
+    if (null == this._exchange) {
+      give(this._secretname, options.apikey)
+    }
+    else if (GRANT_CLIENT === this._exchange.grant) {
+      give(CLIENT_ID, xopts.clientid)
+      give(CLIENT_SECRET, xopts.clientsecret)
+    }
+    else {
+      give(this._secretname, xopts.refresh)
+    }
+
+    if (0 < Object.keys(given).length) {
+      providers.push({ kind: 'memory', name: 'options', values: given })
     }
 
     for (const p of ((fopts as any).providers || [])) {
@@ -175,7 +217,8 @@ class SecretsFeature extends BaseFeature {
       this._resolving = inflight
     }
 
-    return this._resolving
+    const resolving = this._resolving as Promise<void>
+    return this._expired() ? resolving.then(() => this._renew()) : resolving
   }
 
 
@@ -185,6 +228,12 @@ class SecretsFeature extends BaseFeature {
   private async _resolveonce(): Promise<boolean> {
     if (null == this._sekreto || !this._authon()) {
       return false
+    }
+
+    if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
+      this._clientid = await this._secret(CLIENT_ID)
+      this._clientsecret = await this._secret(CLIENT_SECRET)
+      return this._hold()
     }
 
     const found = await this._sekreto.try(this._secretname)
@@ -202,6 +251,18 @@ class SecretsFeature extends BaseFeature {
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
+    return this._hold()
+  }
+
+
+  private async _secret(name: string): Promise<string | undefined> {
+    const found = await (this._sekreto as Sekreto).try(name)
+    this._register(found)
+    return undefined === found ? undefined : String(found)
+  }
+
+
+  private async _hold(): Promise<boolean> {
     if (null != this._cred && '' !== this._cred) {
       return true
     }
@@ -213,6 +274,25 @@ class SecretsFeature extends BaseFeature {
     this._cred = 'string' === typeof apikey && '' !== apikey ? apikey : await this._buy()
 
     return true
+  }
+
+
+  _expired(): boolean {
+    return null != this._renewat && Date.now() >= this._renewat
+  }
+
+
+  // A failed renewal leaves the token held for the API to judge, as a failed
+  // purchase on a refusal does.
+  private async _renew(): Promise<void> {
+    if (!this._expired()) {
+      return
+    }
+
+    try {
+      this._cred = await this._buy()
+    }
+    catch (_err) { }
   }
 
 
@@ -244,8 +324,22 @@ class SecretsFeature extends BaseFeature {
 
   private async _buyonce(): Promise<string> {
     const x = this._exchange
+    const client = GRANT_CLIENT === x.grant
 
-    if (null == this._refresh || "" === this._refresh) {
+    if (client) {
+      const held: [string | undefined, string, string][] = [
+        [this._clientid, CLIENT_ID, 'clientid'],
+        [this._clientsecret, CLIENT_SECRET, 'clientsecret'],
+      ]
+      for (const [value, name, option] of held) {
+        if (null == value || '' === value) {
+          throw new Error(
+            "secrets: no client credentials: the provider chain has no '" +
+            name + "', and feature.secrets.exchange." + option + " is unset")
+        }
+      }
+    }
+    else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" +
         this._secretname + "', and feature.secrets.exchange.refresh is unset")
@@ -264,8 +358,11 @@ class SecretsFeature extends BaseFeature {
 
     const fetchdef = {
       method: x.method,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ [x.request]: this._refresh }),
+      headers: client ? {
+        "content-type": "application/x-www-form-urlencoded",
+        authorization: "Basic " + this._clientpair(),
+      } : { "content-type": "application/json" },
+      body: client ? this._grantbody() : JSON.stringify({ [x.request]: this._refresh }),
       // Never followed by the client: a redirect would carry the refresh token on.
       redirect: 'manual',
       // Its own bound: the timeout feature's wrapper is above it.
@@ -311,7 +408,26 @@ class SecretsFeature extends BaseFeature {
 
     this._register(token)
 
+    if (client) {
+      this._renewat = expiry(body.expires_in)
+    }
+
     return token
+  }
+
+
+  // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  _clientpair(this: any): string {
+    const pair = Buffer.from(formPart(this._clientid) + ':' + formPart(this._clientsecret))
+      .toString("base64")
+    this._register(pair)
+    return pair
+  }
+
+
+  _grantbody(this: any): string {
+    const scope = this._exchange.scope
+    return 'grant_type=' + GRANT_CLIENT + ('' === scope ? '' : '&scope=' + formPart(scope))
   }
 
 

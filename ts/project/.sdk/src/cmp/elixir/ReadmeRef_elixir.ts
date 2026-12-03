@@ -118,7 +118,7 @@ Return the SDK utility node.
 #### \`direct(client, fetchargs) :: map()\`
 
 Make a direct HTTP request to any API endpoint. Returns a result node with
-\`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape
+\`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape
 hatch never raises — branch on \`Voxgig.Struct.getprop(result, "ok")\`.
 
 **fetchargs keys:**

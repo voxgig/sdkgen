@@ -1505,6 +1505,12 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     map_put(out, "status", Value(status));
     map_put(out, "headers", headers);
     map_put(out, "data", jsonData);
+    // Bytes are not text: decoding them would invent characters.
+    Value body = getp(fetched, "body");
+    if ((noBody || body.is_string()) &&
+        !isBinaryResponse(Value::undef(), headerValue(headers, "content-type"))) {
+      map_put(out, "text", noBody ? Value("") : body);
+    }
     if (bodyErr) map_put(out, "err", vmap({{"message", u->clean(ctx, Value(bodyErr->msg))}}));
     return out;
   }

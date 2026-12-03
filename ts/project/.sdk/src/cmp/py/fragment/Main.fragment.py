@@ -6,6 +6,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.result_body import unreadable_body
+from projectname_sdk.utility.media import header_value, is_binary_response
 from projectname_sdk.core.binary import BinarySource, binary
 
 # Load utility registration (populates Utility._registrar)
@@ -315,6 +316,11 @@ class ProjectNameSDK:
                 "headers": headers,
                 "data": json_data,
             }
+            # Bytes are not text: decoding them would invent characters.
+            text = "" if no_body else vs.getprop(fetched, "body")
+            if isinstance(text, str) and \
+                    not is_binary_response(None, header_value(headers, "content-type")):
+                out["text"] = text
             if body_err is not None:
                 out["err"] = utility.clean(ctx, body_err)
             return out

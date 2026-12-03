@@ -72,6 +72,8 @@ final class SecretsWire {
     let body: String
     let redirect: String
     var values: String = ""
+    var ctype: String = ""
+    var authz: String = ""
   }
 
   private let lock = NSLock()
@@ -85,6 +87,9 @@ final class SecretsWire {
   // A token endpoint that starts refusing after `tokenok` successful
   // purchases (0 refuses the first).
   var tokenok = Int.max
+
+  // The expires_in each token answer states, when set.
+  var expires: Int?
 
   private var issued = 0
   private var apicalls = 0
@@ -117,8 +122,11 @@ final class SecretsWire {
     }
     let body = gp(fetchdef, "body").asString ?? ""
     let redirect = gp(fetchdef, "redirect").asString ?? ""
+    let headers = gp(fetchdef, "headers")
     recorded.append(Call(url: url, auth: auth, hasAuth: hasAuth, body: body, redirect: redirect,
-                         values: values.joined(separator: "\n")))
+                         values: values.joined(separator: "\n"),
+                         ctype: gp(headers, "content-type").asString ?? "",
+                         authz: gp(headers, "authorization").asString ?? ""))
 
     if url.hasSuffix("/" + tokenpath) {
       if issued >= tokenok {
@@ -127,7 +135,11 @@ final class SecretsWire {
       }
       let token = tokens[min(issued, tokens.count - 1)]
       issued += 1
-      return SecretsWire.response(200, vm((respfield, .string(token))))
+      let answer = vm((respfield, .string(token)))
+      if let seconds = expires {
+        answer.entries["expires_in"] = .int(Int64(seconds))
+      }
+      return SecretsWire.response(200, answer)
     }
 
     let status = apistatus[min(apicalls, apistatus.count - 1)]
@@ -1345,6 +1357,149 @@ final class SecretsFeatureTest: XCTestCase {
   // Off by the config where it declares no auth, else by `auth: null`:
   // either way the feature places no credential, buys no token and retries
   // nothing.
+
+  // The client-credentials grant: a form body, the client's own Basic
+  // credentials, and the token renewed on a refusal or once its life is spent.
+  func testTheClientCredentialsGrant() {
+    let clientid = "CLIENT01"
+    // Each half is form-encoded before the pair is joined: the colon, the
+    // slash and the space must not reach the Basic value as they are.
+    let clientsecret = "S3CR:ET/01 x"
+    let clientpair = "CLIENT01:S3CR%3AET%2F01+x"
+    let grantform = "grant_type=client_credentials"
+    let probe = vm(("path", .string("/thing")))
+    var bought = 0
+
+    // A store of its own, so the options the caller set do not carry the pair.
+    let store: Value = .nat(SecretsProbeProvider("client:test") { name in
+      "client.id" == name ? clientid : "client.secret" == name ? clientsecret : nil
+    })
+
+    func grant(_ w: SecretsWire?, _ extra: [(String, Value)] = [], _ provider: Value? = nil,
+               _ base: String? = nil) -> ProjectNameSDK {
+      let x = [("grant", Value.string("client_credentials"))] + extra
+      let feature = chainOpts(provider ?? store, [exchangeOn(x)])
+      guard let w = w else {
+        let opts = VMap()
+        opts.entries["base"] = .string(base ?? SecretsFeatureTest.BASE)
+        opts.entries["feature"] = feature
+        return withSecrets { extend in
+          if extend {
+            opts.entries["extend"] = .list([.nat(SecretsFeature())])
+          }
+          return ProjectNameSDK(opts)
+        }
+      }
+      return secretsClient(w, [("feature", feature)])
+    }
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials.
+    func granted(_ w: SecretsWire, _ body: String, _ pair: String, _ what: String) {
+      for t in w.token() {
+        XCTAssertEqual("application/x-www-form-urlencoded", t.ctype, what + ": form-encoded")
+        XCTAssertEqual("Basic " + Data(pair.utf8).base64EncodedString(), t.authz,
+          what + ": the client's Basic credentials")
+        XCTAssertEqual(body, t.body, what + ": the form body")
+        XCTAssertEqual("manual", t.redirect, what + ": no redirect followed")
+      }
+      bought += w.token().count
+    }
+
+    var w = SecretsWire()
+    var res = grant(w, [("scope", .string("payments:read accounts"))]).direct(probe)
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    XCTAssertEqual(1, w.token().count)
+    granted(w, grantform + "&scope=payments%3Aread+accounts", clientpair, "with a scope")
+    credentialIs(w.api()[0].auth, "ACCESS01")
+
+    w = SecretsWire()
+    w.expires = 3600
+    var client = grant(w)
+    _ = client.direct(probe)
+    _ = client.direct(probe)
+    XCTAssertEqual(1, w.token().count, "a token still in its life is not rebought")
+    granted(w, grantform, clientpair, "without a scope")
+    credentialIs(w.api()[1].auth, "ACCESS01")
+
+    w = SecretsWire()
+    client = grant(w, [("clientid", .string("EXPLICITID01")), ("clientsecret", .string("EXPLICITSECRET01"))])
+    _ = client.direct(probe)
+    granted(w, grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    XCTAssertEqual("EXPLICITID01", try secretsOf(client)?.sekreto()?.getfrom("options", "client.id"))
+
+    w = SecretsWire()
+    w.apistatus = [401, 200]
+    res = grant(w).direct(probe)
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    XCTAssertEqual(2, w.token().count, "a refusal buys another token")
+    XCTAssertEqual(2, w.api().count, "the request is retried")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+    granted(w, grantform, clientpair, "on a refusal")
+    let refusal = w.token().count - 1
+
+    w = SecretsWire()
+    w.expires = 1
+    client = grant(w)
+    _ = client.direct(probe)
+    Thread.sleep(forTimeInterval: 1.1)
+    _ = client.direct(probe)
+    XCTAssertEqual(2, w.token().count, "an expired token is renewed before it is sent")
+    XCTAssertEqual(2, w.api().count, "the renewal waits for no refusal")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+    granted(w, grantform, clientpair, "on expiry")
+    let expiry = w.token().count - 1
+
+    w = SecretsWire()
+    res = grant(w, [], .nat(SecretsProbeProvider("empty:test") { _ in nil })).direct(probe)
+    XCTAssertEqual(.bool(false), res.entries["ok"])
+    XCTAssertTrue(messageOf(errOf(res)).contains("no client credentials: the provider chain has no " +
+      "'client.id', and feature.secrets.exchange.clientid is unset"), messageOf(errOf(res)))
+    XCTAssertEqual(0, w.calls().count)
+
+    // No system.fetch: a supplied one is the caller's, and is not guarded.
+    // Nothing listens on port 9, so a purchase the guard let through fails
+    // there.
+    let prior = ProcessInfo.processInfo.environment["VOXGIG_GETONLY_GUARD"]
+    setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1)
+    res = grant(nil, [], nil, "http://127.0.0.1:9/api").direct(probe)
+    if let prior = prior { setenv("VOXGIG_GETONLY_GUARD", prior, 1) } else { unsetenv("VOXGIG_GETONLY_GUARD") }
+    XCTAssertEqual(.bool(false), res.entries["ok"])
+    XCTAssertTrue(messageOf(errOf(res)).contains("[GET-ONLY GUARD] blocked POST /api/auth/token"),
+      messageOf(errOf(res)))
+    let getonly = 1
+
+    // Bought, refused, and the second purchase fails: the refusal is the
+    // answer. Then the first purchase fails.
+    w = SecretsWire()
+    w.apistatus = [401]
+    w.tokenok = 1
+    client = grant(w)
+    let failed = client.direct(probe)
+    XCTAssertEqual(2, w.token().count)
+    XCTAssertEqual(.bool(false), failed.entries["ok"])
+    let wb = SecretsWire()
+    wb.tokenok = 0
+    let broken = grant(wb).direct(probe)
+    XCTAssertTrue(messageOf(errOf(broken)).contains("token exchange failed: 500"), messageOf(errOf(broken)))
+
+    let basic = Data(clientpair.utf8).base64EncodedString()
+    let rootctx = client.getRootCtx()
+    let cleaned = rootctx.utility!.clean(rootctx,
+      .string("id " + clientid + ", secret " + clientsecret + ", basic " + basic))
+    let surfaces = [
+      stringify(.map(client.optionsMap())),
+      stringify(.map(failed)),
+      messageOf(errOf(failed)),
+      messageOf(errOf(broken)),
+      stringify(cleaned),
+    ]
+    let leaks = surfaces.filter { text in [clientid, clientsecret, basic].contains { text.contains($0) } }
+    XCTAssertEqual([], leaks, "a client credential was carried out")
+
+    print("secrets: client credentials grant bought \(bought) token(s), renewed \(refusal) on a refusal " +
+      "and \(expiry) on expiry, refused \(getonly) under GET-only, \(leaks.count) leak(s)")
+  }
 
   func testAuthOffPlacesNoCredentialAndBuysNoToken() {
     let declared = nil != gp(SdkConfig.sharedConfig(), "options").asMap?.entries["auth"]

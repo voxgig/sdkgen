@@ -1861,7 +1861,7 @@
 
 (def ^:private preview-length 160)
 
-(defn- header-value [headers name]
+(defn header-value [headers name]
   (or (some (fn [item]
               (when (= name (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))

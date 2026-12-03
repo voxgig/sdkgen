@@ -95,6 +95,13 @@ const NONJSON_EXPECT: Record<string, { code: string, parts: string[], absent: st
 }
 
 
+// What direct() keeps as its text (path `text`): none where the body is bytes.
+const NONJSON_TEXT: Record<string, string> = {
+  html: 'same', badjson: 'same', untyped: 'same', failed: 'same', json: 'same',
+  gzip: 'same', deflate: 'same', accept: 'same', binary: 'none',
+}
+
+
 // A probe prints `nonjson-<path>: <case>: <code> | <message>` for each case,
 // where the path is `probe` for an entity list and `direct` for direct().
 function nonjsonOutcomes(out: string, path: string): Record<string, { code: string, message: string }> {
@@ -139,6 +146,15 @@ function nonjsonFailures(out: string, target: string, seam: boolean,
       }
       for (const part of want.absent) {
         if (got.message.includes(part)) fails.push(name + ': message holds ' + JSON.stringify(part))
+      }
+    }
+  }
+  if (paths.includes('direct')) {
+    const texts = nonjsonOutcomes(out, 'text')
+    for (const c of nonjsonCases(seam)) {
+      const got = texts[c.name]?.code ?? 'not printed'
+      if (NONJSON_TEXT[c.name] !== got) {
+        fails.push('text ' + c.name + ': ' + got + ', expected ' + NONJSON_TEXT[c.name])
       }
     }
   }
@@ -217,6 +233,7 @@ const report = (path, name, code, message) => console.log('nonjson-' + path + ':
     const res = await client.direct({ path: 'cat' })
     if (res.ok) report('direct', c.name, 'ok')
     else report('direct', c.name, String(res.err?.code), res.err?.message)
+    report('text', c.name, null == res.text ? 'none' : c.body === res.text ? 'same' : 'differs')
     const cached = new SDK({ base: base + '/c' + i, apikey: '${NONJSON_SECRET}',
       feature: { cache: { active: true } },
       ...(c.agent ? { headers: { 'user-agent': c.agent } } : {}) })
@@ -247,6 +264,7 @@ import (
 type nonjsonCase struct {
 	Name  string ` + '`json:"name"`' + String.raw`
 	Agent string ` + '`json:"agent"`' + String.raw`
+	Body  string ` + '`json:"body"`' + String.raw`
 }
 
 var nonjsonSpace = regexp.MustCompile(` + '`\\s+`' + String.raw`)
@@ -277,6 +295,7 @@ func TestNonjsonProbe(t *testing.T) {
 		} else {
 			fmt.Printf("nonjson-direct: %s: none | %v\n", c.Name, res["err"])
 		}
+		nonjsonText(c.Name, c.Body, res["text"])
 		copts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i), "apikey": "SECRET_TOKEN",
 			"feature": map[string]any{"cache": map[string]any{"active": true}}}
 		if c.Agent != "" {
@@ -288,6 +307,17 @@ func TestNonjsonProbe(t *testing.T) {
 			nonjsonReport(path, c.Name, err)
 		}
 	}
+}
+
+func nonjsonText(name, body string, text any) {
+	outcome := "none"
+	if s, ok := text.(string); ok {
+		outcome = "differs"
+		if s == body {
+			outcome = "same"
+		}
+	}
+	fmt.Printf("nonjson-text: %s: %s\n", name, outcome)
 }
 
 func nonjsonReport(path, name string, err error) {
@@ -350,6 +380,8 @@ for i, c in enumerate(cases):
     else:
         err = res.get('err')
         report('direct', c['name'], getattr(err, 'code', 'none'), err)
+    text = res.get('text')
+    report('text', c['name'], 'none' if text is None else 'same' if text == c['body'] else 'differs')
     copts = {'base': '%s/c%d' % (base, i), 'apikey': 'SECRET_TOKEN',
              'feature': {'cache': {'active': True}}}
     if c.get('agent'):
@@ -399,6 +431,8 @@ cases.each_with_index do |c, i|
     err = res['err']
     report('direct', c['name'], code_of(err), err.respond_to?(:message) ? err.message : err)
   end
+  text = res['text']
+  report('text', c['name'], text.nil? ? 'none' : (text == c['body'] ? 'same' : 'differs'))
   copts = { 'base' => "#{base}/c#{i}", 'apikey' => 'SECRET_TOKEN',
             'feature' => { 'cache' => { 'active' => true } } }
   copts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
@@ -453,6 +487,8 @@ foreach ($cases as $i => $c) {
         $err = $res['err'] ?? null;
         nonjson_report('direct', $c['name'], nonjson_code($err), nonjson_message($err));
     }
+    $text = $res['text'] ?? null;
+    nonjson_report('text', $c['name'], null === $text ? 'none' : ($text === $c['body'] ? 'same' : 'differs'));
     $copts = ['base' => $base . '/c' . $i, 'apikey' => 'SECRET_TOKEN',
         'feature' => ['cache' => ['active' => true]]];
     if (!empty($c['agent'])) {
@@ -516,6 +552,8 @@ for my $c (@$cases) {
     report('direct', $c->{name}, code_of($res->{err}),
       defined $res->{err} ? "$res->{err}" : '');
   }
+  my $text = $res->{text};
+  report('text', $c->{name}, !defined $text ? 'none' : $text eq $c->{body} ? 'same' : 'differs');
   my $copts = { base => "$base/c$i", apikey => 'SECRET_TOKEN',
     feature => { cache => { active => 1 } } };
   $copts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
@@ -593,6 +631,8 @@ for i, c in ipairs(cases) do
   else
     report("direct", c.name, code_of(dres.err), message_of(dres.err))
   end
+  local text = dres.text
+  report("text", c.name, text == nil and "none" or (text == c.body and "same" or "differs"))
   local copts = { base = base .. "/c" .. (i - 1), apikey = "SECRET_TOKEN",
     feature = { cache = { active = true } } }
   if c.agent ~= nil then copts.headers = { ["user-agent"] = c.agent } end
@@ -655,6 +695,8 @@ public class NonjsonProbe {
       Map<String, Object> res = client.direct(map("path", "cat"));
       if (Boolean.TRUE.equals(res.get("ok"))) report("direct", f[0], "ok", null);
       else report("direct", f[0], codeOf(res.get("err")), messageOf(res.get("err")));
+      Object text = res.get("text");
+      report("text", f[0], text == null ? "none" : text.equals(f[4]) ? "same" : "differs", null);
       Map<String, Object> copts = map("base", base + "/c" + i, "apikey", "SECRET_TOKEN",
           "feature", map("cache", map("active", true)));
       if (!f[3].isEmpty()) copts.put("headers", map("user-agent", f[3]));
@@ -714,6 +756,8 @@ class NonjsonProbe {
       val res = client.direct(linkedMapOf<String, Any?>("path" to "cat"))
       if (res["ok"] == true) report("direct", f[0], "ok", null)
       else report("direct", f[0], codeOf(res["err"]), messageOf(res["err"]))
+      val text = res["text"]
+      report("text", f[0], if (text == null) "none" else if (text == f[4]) "same" else "differs", null)
       val copts = linkedMapOf<String, Any?>("base" to base + "/c" + i, "apikey" to "SECRET_TOKEN",
         "feature" to linkedMapOf<String, Any?>("cache" to linkedMapOf<String, Any?>("active" to true)))
       if (f[3].isNotEmpty()) copts["headers"] = linkedMapOf<String, Any?>("user-agent" to f[3])
@@ -776,6 +820,8 @@ object NonjsonProbeMain {
       val res = client.direct(map("path" -> "cat"))
       if (java.lang.Boolean.TRUE == res.get("ok")) report("direct", f(0), "ok", null)
       else report("direct", f(0), codeOf(res.get("err")), messageOf(res.get("err")))
+      val text = res.get("text")
+      report("text", f(0), if (text == null) "none" else if (text == f(4)) "same" else "differs", null)
       val copts = map("base" -> (base + "/c" + i), "apikey" -> "SECRET_TOKEN",
         "feature" -> map("cache" -> map("active" -> java.lang.Boolean.TRUE)))
       if (f(3).nonEmpty) copts.put("headers", map("user-agent" -> f(3)))
@@ -833,6 +879,8 @@ public static class NonjsonProbe
             var res = client.Direct(new Dictionary<string, object?> { ["path"] = "cat" });
             if (res.TryGetValue("ok", out var ok) && ok is true) Report("direct", f[0], "ok", null);
             else Report("direct", f[0], CodeOf(res.GetValueOrDefault("err")), MessageOf(res.GetValueOrDefault("err")));
+            var text = res.GetValueOrDefault("text");
+            Report("text", f[0], text == null ? "none" : Equals(text, f[4]) ? "same" : "differs", null);
             var copts = new Dictionary<string, object?>
             {
                 ["base"] = nbase + "/c" + i, ["apikey"] = "SECRET_TOKEN",
@@ -891,14 +939,24 @@ fn nonjson_probe() {
             Ok(_) => report("probe", f[0], "ok", None),
             Err(e) => report("probe", f[0], &e.code, Some(e.msg.clone())),
         }
-        match client.direct(jo(vec![("path", Value::str("cat"))])) {
-            Ok(res) => match (getp(&res, "ok"), getp(&res, "err")) {
+        let direct = client.direct(jo(vec![("path", Value::str("cat"))]));
+        match &direct {
+            Ok(res) => match (getp(res, "ok"), getp(res, "err")) {
                 (Value::Bool(true), _) => report("direct", f[0], "ok", None),
                 (_, Value::Str(msg)) => report("direct", f[0], "error", Some(msg)),
                 _ => report("direct", f[0], "error", Some(String::from("no message"))),
             },
             Err(e) => report("direct", f[0], &e.code, Some(e.msg.clone())),
         }
+        let text = match &direct {
+            Ok(res) => match getp(res, "text") {
+                Value::Str(t) if t == f[4] => "same",
+                Value::Str(_) => "differs",
+                _ => "none",
+            },
+            Err(_) => "none",
+        };
+        report("text", f[0], text, None);
         let mut copts = vec![
             ("base", Value::str(format!("{}/c{}", base, i))),
             ("apikey", Value::str("SECRET_TOKEN")),
@@ -948,7 +1006,7 @@ defmodule Demo.NonjsonProbeTest do
     lines
     |> Enum.with_index()
     |> Enum.each(fn {line, i} ->
-      [name, _status, _type, agent | _] = String.split(line, "\t")
+      [name, _status, _type, agent, body | _] = String.split(line, "\t")
       opts = S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN"])
       if agent != "", do: S.setprop(opts, "headers", S.jm(["user-agent", agent]))
       client = Demo.new(opts)
@@ -968,6 +1026,15 @@ defmodule Demo.NonjsonProbeTest do
         err = S.getprop(res, "err")
         report("direct", name, code_of(err), message_of(err))
       end
+
+      text = S.getprop(res, "text")
+
+      report("text", name,
+        cond do
+          text == nil -> "none"
+          text == body -> "same"
+          true -> "differs"
+        end, nil)
 
       copts =
         S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN",
@@ -1020,7 +1087,7 @@ const CLOJURE_PROBE = String.raw`
       :else (str e))))
 
 (doseq [[i line] (map-indexed vector (cstr/split-lines (slurp (System/getenv "NONJSON_TSV"))))]
-  (let [[name _status _type agent] (cstr/split line #"\t" -1)
+  (let [[name _status _type agent body] (cstr/split line #"\t" -1)
         opts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN")
         _ (when (not= "" agent) (vs/setprop opts "headers" (vs/jm "user-agent" agent)))
         sdk (api/make-sdk opts)]
@@ -1028,11 +1095,13 @@ const CLOJURE_PROBE = String.raw`
       (e-cat/list (api/cat sdk nil) (vs/jm) (vs/jm))
       (report "probe" name "ok" nil)
       (catch Throwable e (report "probe" name (code-of e) (message-of e))))
-    (let [res (client/direct sdk (vs/jm "path" "cat"))]
+    (let [res (client/direct sdk (vs/jm "path" "cat"))
+          text (vs/getprop res "text")]
       (if (true? (vs/getprop res "ok"))
         (report "direct" name "ok" nil)
         (let [err (vs/getprop res "err")]
-          (report "direct" name (code-of err) (message-of err)))))
+          (report "direct" name (code-of err) (message-of err))))
+      (report "text" name (cond (nil? text) "none" (= text body) "same" :else "differs") nil))
     (let [copts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN"
                        "feature" (vs/jm "cache" (vs/jm "active" true)))
           _ (when (not= "" agent) (vs/setprop copts "headers" (vs/jm "user-agent" agent)))
@@ -1113,6 +1182,9 @@ int main(void) {
     if (derr) report("direct", name, derr->code, derr->msg);
     else if (get_bool(res, "ok", &ok) && ok) report("direct", name, "ok", NULL);
     else report("direct", name, "error", get_str(res, "err"));
+    const char* text = get_str(res, "text");
+    report("text", name, NULL == text ? "none" :
+      0 == strcmp(text, get_str(c, "body")) ? "same" : "differs", NULL);
     voxgig_value* copts = cmap(3, "base", v_str(url), "apikey", v_str("SECRET_TOKEN"),
       "feature", cmap(1, "cache", cmap(1, "active", v_bool(true))));
     if (getenv("NONJSON_SEAM")) setp(copts, "system", cmap(1, "fetch", vfn(stub, c)));
@@ -1204,6 +1276,9 @@ int main() {
       std::string m = as_str(getp(getp(res, "err"), "message"));
       report("direct", name, "error", &m);
     }
+    Value text = getp(res, "text");
+    report("text", name, !text.is_string() ? "none" :
+      text.as_string() == as_str(getp(c, "body")) ? "same" : "differs", nullptr);
     Value copts = vmap({
       {"base", Value(base + "/c" + std::to_string(i))},
       {"apikey", Value("SECRET_TOKEN")},
@@ -1302,6 +1377,9 @@ test "nonjson probe" {
         } else {
             report("direct", name, "error", h.scalar_str(h.getp(res, "err")));
         }
+        const textv = h.getp(res, "text");
+        const outcome: []const u8 = if (textv != .string) "none" else if (std.mem.eql(u8, textv.string, h.scalar_str(h.getp(c, "body")))) "same" else "differs";
+        report("text", name, outcome, null);
         const copts = h.jo(&.{
             .{ "base", h.vstr(base) },
             .{ "apikey", h.vstr("SECRET_TOKEN") },
@@ -1366,6 +1444,10 @@ let () =
          let err = getp res "err" in
          let field k = match getp err k with Str s -> s | _ -> "none" in
          report "direct" name (field "code") (Some (field "message")));
+      report "text" name (match getp res "text", getp c "body" with
+          | Str t, Str b when t = b -> "same"
+          | Str _, _ -> "differs"
+          | _ -> "none") None;
       let copts = jo [("base", Str ("http://nonjson.test/c" ^ string_of_int i));
                       ("apikey", Str "SECRET_TOKEN");
                       ("system", jo [("fetch", stub c)]);
@@ -1432,6 +1514,8 @@ final class NonjsonProbeTest: XCTestCase {
         let err = gp(res, "err").asNative
         report("direct", name, codeOf(err), messageOf(err))
       }
+      let dtext = gp(res, "text").asString
+      report("text", name, dtext == nil ? "none" : dtext == gp(c, "body").asString ? "same" : "differs", nil)
       let copts = VMap()
       copts.entries["base"] = .string(base + "/c\(i)")
       copts.entries["apikey"] = .string("SECRET_TOKEN")

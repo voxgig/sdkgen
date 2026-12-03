@@ -148,7 +148,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs = {}) -> Hash\`
 
 Make a direct HTTP request to any API endpoint. Returns a result hash
-(\`{ "ok" => ..., "status" => ..., "data" => ..., "err" => ... }\`); it
+(\`{ "ok" => ..., "status" => ..., "data" => ..., "text" => ..., "err" => ... }\`); it
 does not raise — inspect \`result["ok"]\`.
 
 **Parameters:**

@@ -152,7 +152,7 @@ Return a copy of the SDK utility object.
 #### \`Direct(fetchargs = null) -> Dictionary\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`Dictionary<string, object?>\` with \`ok\`, \`status\`, \`headers\`, and \`data\`
+\`Dictionary<string, object?>\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\`
 (or \`err\` on failure). This escape hatch never raises — branch on
 \`result["ok"]\`.
 

@@ -78,6 +78,8 @@ class SecretsTest {
     val body: String,
     val redirect: Any? = null,
     val values: String = "",
+    val ctype: String = "",
+    val authz: String = "",
   )
 
   class Wire {
@@ -92,6 +94,9 @@ class SecretsTest {
     // A token endpoint that starts refusing after `tokenok` successful
     // purchases (0 refuses the first).
     var tokenok: Int = Int.MAX_VALUE
+
+    // The expires_in each token answer states, when set.
+    var expires: Int? = null
 
     private var issued = 0
     private var apicalls = 0
@@ -121,8 +126,10 @@ class SecretsTest {
           }
         }
         val body = fetchdef["body"]
+        val named = headers as? Map<*, *>
         recorded.add(Call(url, auth, hasAuth, if (body is String) body else "", fetchdef["redirect"],
-          values.joinToString("\n")))
+          values.joinToString("\n"), named?.get("content-type") as? String ?: "",
+          named?.get("authorization") as? String ?: ""))
 
         if (url.endsWith("/$tokenpath")) {
           if (issued >= tokenok) {
@@ -131,7 +138,11 @@ class SecretsTest {
           }
           val token = tokens[minOf(issued, tokens.size - 1)]
           issued++
-          return response(200, linkedMapOf<String, Any?>(respfield to token))
+          val answer = linkedMapOf<String, Any?>(respfield to token)
+          if (null != expires) {
+            answer["expires_in"] = expires
+          }
+          return response(200, answer)
         }
 
         val status = apistatus[minOf(apicalls, apistatus.size - 1)]
@@ -180,6 +191,58 @@ class SecretsTest {
     val CREDFORM: Pair<String, Boolean> by lazy {
       val auth = ProjectNameSDK.testSDK(null, null).optionsMap()["auth"] as? Map<*, *>
       Pair(auth?.get("prefix") as? String ?: "", true == auth?.get("basic"))
+    }
+
+    const val CLIENTID = "CLIENT01"
+
+    // Each half is form-encoded before the pair is joined: the colon, the
+    // slash and the space must not reach the Basic value as they are.
+    const val CLIENTSECRET = "S3CR:ET/01 x"
+    const val CLIENTPAIR = "CLIENT01:S3CR%3AET%2F01+x"
+    const val GRANTFORM = "grant_type=client_credentials"
+
+    // A store of its own, so the options the caller set do not carry the pair.
+    fun clientStore(): Provider = TestProvider({ name ->
+      when (name) {
+        "client.id" -> CLIENTID
+        "client.secret" -> CLIENTSECRET
+        else -> null
+      }
+    }, "client:test")
+
+    fun grantOpts(xextra: Map<String, Any?>, store: Any?): MutableMap<String, Any?> {
+      val x = linkedMapOf<String, Any?>("active" to true, "grant" to "client_credentials")
+      x.putAll(xextra)
+      return linkedMapOf(
+        "secrets" to linkedMapOf<String, Any?>(
+          "active" to true,
+          "providers" to mutableListOf(store),
+          "exchange" to x,
+        ),
+      )
+    }
+
+    // A JVM cannot set its own environment, so the GET-only case runs this
+    // in a child JVM.
+    @JvmStatic
+    fun main(args: Array<String>) {
+      print(getOnlyGrantProbe())
+    }
+
+    // A grant client with no system.fetch, asked once: the refusal it gets.
+    fun getOnlyGrantProbe(): String {
+      val opts = linkedMapOf<String, Any?>(
+        "base" to "http://127.0.0.1:9/api",
+        "allow" to linkedMapOf<String, Any?>("op" to "direct,graphql"),
+        "feature" to grantOpts(linkedMapOf(), clientStore()),
+      )
+      var client = ProjectNameSDK(LinkedHashMap(opts))
+      if (client.features.none { it is SecretsFeature }) {
+        opts["extend"] = mutableListOf<Any?>(SecretsFeature())
+        client = ProjectNameSDK(opts)
+      }
+      val err = client.direct(linkedMapOf<String, Any?>("path" to "/thing"))["err"] as? Throwable
+      return err?.message ?: "sent"
     }
   }
 
@@ -1254,6 +1317,133 @@ class SecretsTest {
     assertEquals(0, w.token().size,
       "auth null suppressed the credential but the refresh token was still " +
         "POSTed to the exchange endpoint")
+  }
+
+  // The client-credentials grant: a form body, the client's own Basic
+  // credentials, and the token renewed on a refusal or once its life is spent.
+  @Test
+  fun theClientCredentialsGrant() {
+    val probe = map("path" to "/thing")
+    var bought = 0
+
+    fun grant(w: Wire, xextra: Map<String, Any?> = mapOf(), store: Any? = clientStore()) =
+      secretsClient(w, map("allow" to map("op" to "direct,graphql"), "feature" to grantOpts(xextra, store)))
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials.
+    fun granted(w: Wire, body: String, pair: String, what: String) {
+      for (t in w.token()) {
+        assertEquals("application/x-www-form-urlencoded", t.ctype, "$what: form-encoded")
+        assertEquals("Basic " + Base64.getEncoder().encodeToString(pair.toByteArray(Charsets.UTF_8)), t.authz,
+          "$what: the client's Basic credentials")
+        assertEquals(body, t.body, "$what: the form body")
+        assertEquals("manual", t.redirect, "$what: no redirect followed")
+      }
+      bought += w.token().size
+    }
+
+    var w = Wire()
+    var res = grant(w, mapOf("scope" to "payments:read accounts")).direct(probe)
+    assertEquals(true, res["ok"], messageOf(res["err"] as? Throwable))
+    assertEquals(1, w.token().size)
+    granted(w, "$GRANTFORM&scope=payments%3Aread+accounts", CLIENTPAIR, "with a scope")
+    credentialIs(w.api()[0].auth, "ACCESS01")
+
+    w = Wire()
+    w.expires = 3600
+    var client = grant(w)
+    client.direct(probe)
+    client.direct(probe)
+    assertEquals(1, w.token().size, "a token still in its life is not rebought")
+    granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
+    credentialIs(w.api()[1].auth, "ACCESS01")
+
+    w = Wire()
+    client = grant(w, mapOf("clientid" to "EXPLICITID01", "clientsecret" to "EXPLICITSECRET01"))
+    client.direct(probe)
+    granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    assertEquals("EXPLICITID01", secretsFeatureOf(client)!!.sekreto()!!.getfrom("options", "client.id"))
+
+    w = Wire()
+    w.apistatus = listOf(401, 200)
+    res = grant(w).direct(probe)
+    assertEquals(true, res["ok"], messageOf(res["err"] as? Throwable))
+    assertEquals(2, w.token().size, "a refusal buys another token")
+    assertEquals(2, w.api().size, "the request is retried")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+    granted(w, GRANTFORM, CLIENTPAIR, "on a refusal")
+    val refusal = w.token().size - 1
+
+    w = Wire()
+    w.expires = 1
+    client = grant(w)
+    client.direct(probe)
+    Thread.sleep(1100)
+    client.direct(probe)
+    assertEquals(2, w.token().size, "an expired token is renewed before it is sent")
+    assertEquals(2, w.api().size, "the renewal waits for no refusal")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+    granted(w, GRANTFORM, CLIENTPAIR, "on expiry")
+    val expiry = w.token().size - 1
+
+    w = Wire()
+    res = grant(w, mapOf(), TestProvider({ null }, "empty:test")).direct(probe)
+    assertEquals(false, res["ok"])
+    assertTrue(messageOf(res["err"] as? Throwable).contains("no client credentials: the provider chain has no " +
+      "'client.id', and feature.secrets.exchange.clientid is unset"), messageOf(res["err"] as? Throwable))
+    assertEquals(0, w.calls().size)
+
+    // No system.fetch: a supplied one is the caller's, and is not guarded.
+    // Nothing listens on port 9, so a purchase the guard let through fails
+    // there.
+    val out = if ("TRUE" == System.getenv("VOXGIG_GETONLY_GUARD")) {
+      getOnlyGrantProbe()
+    } else {
+      val pb = ProcessBuilder(
+        ProcessHandle.current().info().command().orElse("java"),
+        "-cp", System.getProperty("java.class.path"), SecretsTest::class.java.name,
+      )
+      pb.environment()["VOXGIG_GETONLY_GUARD"] = "TRUE"
+      pb.redirectError(ProcessBuilder.Redirect.INHERIT)
+      val proc = pb.start()
+      val text = proc.inputStream.readAllBytes().toString(Charsets.UTF_8)
+      assertEquals(0, proc.waitFor(), text)
+      text
+    }
+    assertTrue(out.contains("[GET-ONLY GUARD] blocked POST /api/auth/token"), out)
+    val getonly = 1
+
+    // Bought, refused, and the second purchase fails: the refusal is the
+    // answer. Then the first purchase fails.
+    w = Wire()
+    w.apistatus = listOf(401)
+    w.tokenok = 1
+    client = grant(w)
+    val failed = client.direct(probe)
+    assertEquals(2, w.token().size)
+    assertEquals(false, failed["ok"])
+    val wb = Wire()
+    wb.tokenok = 0
+    val broken = grant(wb).direct(probe)
+    assertTrue(messageOf(broken["err"] as? Throwable).contains("token exchange failed: 500"),
+      messageOf(broken["err"] as? Throwable))
+
+    val basic = Base64.getEncoder().encodeToString(CLIENTPAIR.toByteArray(Charsets.UTF_8))
+    val rootctx = client.getRootCtx()
+    val cleaned = rootctx.utility!!.clean.invoke(rootctx,
+      "id $CLIENTID, secret $CLIENTSECRET, basic $basic")
+    val surfaces = listOf(
+      client.optionsMap().toString(),
+      messageOf(failed["err"] as? Throwable),
+      messageOf(broken["err"] as? Throwable),
+      cleaned.toString(),
+    )
+    val leaks = surfaces.count { text -> listOf(CLIENTID, CLIENTSECRET, basic).any { text.contains(it) } }
+    assertEquals(0, leaks, "a client credential was carried out: $surfaces")
+
+    println("secrets: client credentials grant bought " + bought + " token(s), renewed " + refusal +
+      " on a refusal and " + expiry + " on expiry, refused " + getonly + " under GET-only, " +
+      leaks + " leak(s)")
   }
 
   @Test

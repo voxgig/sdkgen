@@ -157,7 +157,7 @@ Return a copy of the SDK utility object.
 
 #### \`direct($fetchargs) -> hashref\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`hashref\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never dies — branch on \`$result->{ok}\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`hashref\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never dies — branch on \`$result->{ok}\`.
 
 **Parameters:**
 

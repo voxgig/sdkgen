@@ -86,6 +86,33 @@ local NOTAPROVIDER = "sekreto: not a provider or a provider spec: "
 
 local REDIRECT_MAX = 5
 
+local GRANT_CLIENT = "client_credentials"
+
+-- An env store holds these as CLIENT_ID and CLIENT_SECRET.
+local CLIENT_ID = "client.id"
+local CLIENT_SECRET = "client.secret"
+
+
+-- Renewed a minute early, as sekreto renews its own tokens, and never within
+-- a second of the purchase. A response without expires_in sets no expiry.
+local function expiry(expires)
+  local seconds = tonumber(expires)
+  if seconds == nil or seconds <= 0 then
+    return nil
+  end
+  return os.time() + math.max(seconds - 60, 1)
+end
+
+
+-- The form codec ships only with a model whose points send a form body, and
+-- the grant is chosen at run time, so its serialisation is repeated here.
+local function form_part(value)
+  local out = string.gsub(value, "[^A-Za-z0-9%*%-%._ ]", function(c)
+    return string.format("%%%02X", string.byte(c))
+  end)
+  return (string.gsub(out, " ", "+"))
+end
+
 
 local function origin(u)
   local parsed = require("socket.url").parse(u) or {}
@@ -178,10 +205,14 @@ function SecretsFeature.new()
   self._cache = true
   self._sek = nil
 
-  -- Exchange state: nil config when off; the refresh credential the chain
-  -- resolved.
+  -- Exchange state: nil config when off; the refresh credential, or the
+  -- client's own id and secret, the chain resolved; and when the token
+  -- bought is to be renewed.
   self._exchange = nil
   self._refresh = nil
+  self._clientid = nil
+  self._clientsecret = nil
+  self._renewat = nil
 
   -- The RESOLVED credential (nil when none), the resolved flag the cache
   -- keeps, and the construction failure the transport gate refuses on.
@@ -240,10 +271,12 @@ function SecretsFeature:init(ctx, options)
       statuses = { 401 }
     end
     self._exchange = {
+      grant = xopts["grant"] == GRANT_CLIENT and GRANT_CLIENT or "refresh_token",
       path = optstr(xopts, "path", "auth/token"),
       method = optstr(xopts, "method", "POST"),
       request = optstr(xopts, "request", "refresh_token"),
       response = optstr(xopts, "response", "access_token"),
+      scope = optstr(xopts, "scope", ""),
       statuses = statuses,
       retries = optnum(xopts, "retries", 1),
       redirect = xopts["redirect"] == "same-origin" and "same-origin" or "refuse",
@@ -268,33 +301,41 @@ function SecretsFeature:init(ctx, options)
   --
   -- WHICH option that is depends on the exchange. Without one, the secret
   -- being resolved IS the credential the transport sends, so `apikey` is
-  -- it. With one, the secret is a REFRESH token and `apikey` means the
-  -- opposite thing - an access token the caller already holds - so the
-  -- explicit seat belongs to `exchange.refresh`, and apikey is left alone
-  -- to serve as the starting access token (see _resolve_once).
-  local explicit = nil
+  -- it. With one, the secret is a REFRESH token, or the client's own id and
+  -- secret, and `apikey` means the opposite thing - an access token the
+  -- caller already holds - so the explicit seats belong to the exchange's
+  -- options, and apikey is left alone to serve as the starting access
+  -- token (see _hold).
+  local seats = {}
   if self._exchange == nil then
-    explicit = self._liveopts["apikey"]
-  elseif xopts ~= nil then
-    explicit = xopts["refresh"]
+    seats = { { self._secretname, self._liveopts["apikey"] } }
+  elseif self._exchange.grant == GRANT_CLIENT then
+    seats = { { CLIENT_ID, xopts["clientid"] }, { CLIENT_SECRET, xopts["clientsecret"] } }
+  else
+    seats = { { self._secretname, xopts["refresh"] } }
   end
 
   local specs = {}
+  local seated = nil
 
-  if type(explicit) == "string" and explicit ~= "" then
-    self:_register(explicit)
-    local ok, key = pcall(sekreto.envkey, self._secretname, "")
-    if ok then
-      specs[#specs + 1] = {
-        kind = "memory",
-        name = "options",
-        values = { [key] = explicit },
-      }
-    else
-      -- An invalid secret `name` is a misconfiguration, and sekreto's own
-      -- message says which. Refused at the gate rather than skipped.
-      self._initerr = key
+  for _, seat in ipairs(seats) do
+    local explicit = seat[2]
+    if type(explicit) == "string" and explicit ~= "" then
+      self:_register(explicit)
+      local ok, key = pcall(sekreto.envkey, seat[1], "")
+      if ok then
+        seated = seated or {}
+        seated[key] = explicit
+      else
+        -- An invalid secret `name` is a misconfiguration, and sekreto's own
+        -- message says which. Refused at the gate rather than skipped.
+        self._initerr = self._initerr or key
+      end
     end
+  end
+
+  if seated ~= nil then
+    specs[#specs + 1] = { kind = "memory", name = "options", values = seated }
   end
 
   -- The chain, entry by entry. A table is handed to sekreto verbatim - a
@@ -417,6 +458,18 @@ function SecretsFeature:_resolve_once()
     return nil
   end
 
+  if self._exchange ~= nil and self._exchange.grant == GRANT_CLIENT then
+    for _, held in ipairs({ { "_clientid", CLIENT_ID }, { "_clientsecret", CLIENT_SECRET } }) do
+      local ok, found = pcall(self._sek.tryget, self._sek, held[2])
+      if not ok then
+        return found
+      end
+      self:_register(found)
+      self[held[1]] = found
+    end
+    return self:_hold()
+  end
+
   -- Miss-vs-error: `tryget` answers nil for "no store has it" and RAISES
   -- for "a store could not answer" - only the miss falls through.
   local ok, found = pcall(self._sek.tryget, self._sek, self._secretname)
@@ -442,6 +495,11 @@ function SecretsFeature:_resolve_once()
   -- say whether it does.
   self._refresh = found
 
+  return self:_hold()
+end
+
+
+function SecretsFeature:_hold()
   local apikey = self._cred
   if type(apikey) ~= "string" or apikey == "" then
     -- A starting access token supplied as the OPTION, read from the live
@@ -478,6 +536,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   if refused ~= nil then
     return nil, ctx:make_error("secrets_refused", sekreto.errmessage(refused))
   end
+  self:_renew()
 
   -- Inject the resolved credential into THIS request's header. The header
   -- was built by prepare_auth from the options apikey; the chain-resolved
@@ -494,6 +553,16 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   end
 
   return self:_with_refresh(ctx, fullurl, fetchdef, inner)
+end
+
+
+-- Replaces a token past the life its purchase stated. A failed purchase
+-- leaves the token held for the API to judge, as a failed purchase on a
+-- refusal does.
+function SecretsFeature:_renew()
+  if self._renewat ~= nil and os.time() >= self._renewat then
+    self:_buy()
+  end
 end
 
 
@@ -645,8 +714,20 @@ end
 
 function SecretsFeature:_buy_once()
   local x = self._exchange
+  local client = x.grant == GRANT_CLIENT
 
-  if type(self._refresh) ~= "string" or self._refresh == "" then
+  if client then
+    for _, held in ipairs({
+      { self._clientid, CLIENT_ID, "clientid" },
+      { self._clientsecret, CLIENT_SECRET, "clientsecret" },
+    }) do
+      if type(held[1]) ~= "string" or held[1] == "" then
+        return nil, sekreto.SekretoError(
+          "secrets: no client credentials: the provider chain has no '" ..
+          held[2] .. "', and feature.secrets.exchange." .. held[3] .. " is unset")
+      end
+    end
+  elseif type(self._refresh) ~= "string" or self._refresh == "" then
     return nil, sekreto.SekretoError(
       "secrets: no refresh token: the provider chain has no '" ..
       self._secretname .. "', and feature.secrets.exchange.refresh is unset")
@@ -676,8 +757,11 @@ function SecretsFeature:_buy_once()
   -- must arrive as that literal value, not as malformed JSON.
   local fetchdef = {
     method = x.method,
-    headers = { ["content-type"] = "application/json" },
-    body = json.encode({ [x.request] = self._refresh }),
+    headers = client and {
+      ["content-type"] = "application/x-www-form-urlencoded",
+      authorization = "Basic " .. self:_clientpair(),
+    } or { ["content-type"] = "application/json" },
+    body = client and self:_grantbody() or json.encode({ [x.request] = self._refresh }),
     -- Never followed by the client: a redirect would carry the refresh token on.
     redirect = "manual",
     -- Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -733,7 +817,25 @@ function SecretsFeature:_buy_once()
 
   self:_register(token)
 
+  if client then
+    self._renewat = expiry(body["expires_in"])
+  end
+
   return token, nil
+end
+
+
+-- RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+function SecretsFeature:_clientpair()
+  local pair = base64(form_part(self._clientid) .. ":" .. form_part(self._clientsecret))
+  self:_register(pair)
+  return pair
+end
+
+
+function SecretsFeature:_grantbody()
+  local scope = self._exchange.scope
+  return "grant_type=" .. GRANT_CLIENT .. (scope == "" and "" or "&scope=" .. form_part(scope))
 end
 
 
