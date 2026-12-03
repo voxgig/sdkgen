@@ -1,0 +1,29 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "../core/types.hpp"
+
+namespace sdk {
+namespace util {
+
+// The data key holding a raw request body. Like `$action`, it can never be a
+// declared argument name.
+constexpr const char* RAW_BODY = "$body";
+
+bool isJsonMedia(const Value& v);
+bool isTextMedia(const std::string& type);
+bool isBinaryResponse(const Value& point, const std::string& declared);
+bool isRawResponse(const Value& point);
+std::string headerValue(const Value& headers, const std::string& name);
+std::vector<std::string> declaredMedia(const Value& point);
+std::string chosenMedia(const Value& point, const std::string& accept);
+std::string acceptOf(const Value& point);
+bool isRawRequest(const Value& point);
+bool isJsonRequest(const Value& point);
+Value mediaHeaders(const Value& point, Value headers);
+Value rawBody(const Value& reqdata);
+
+}  // namespace util
+}  // namespace sdk
