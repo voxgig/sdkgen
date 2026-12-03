@@ -370,10 +370,12 @@ fn runCase(c: Case) !void {
             } else {
                 const text = std.fmt.allocPrint(A(), "caf\xc3\xa9 {s}", .{c.name}) catch "";
                 answer(media, text);
-                switch (e.op(e.ptr, "load", args(c.point), h.vnull(), .{})) {
+                const explain = h.omap();
+                switch (e.op(e.ptr, "load", args(c.point), h.jo(&.{.{ "explain", explain }}), .{})) {
                     .err => return error.OperationFailed,
                     .ok => |data| if (!eql(h.get_str(data, "$body") orelse "", text)) return error.TextDiffers,
                 }
+                if (!eql(h.get_str(h.getp(explain, "result"), "text") orelse "", text)) return error.ResultTextDiffers;
             }
         },
         .refusals => {

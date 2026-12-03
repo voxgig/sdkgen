@@ -323,8 +323,8 @@ static bool json(voxgig_value* res) {
   return true;
 }
 
-// snapshot captures the response as a re-readable map:
-// { status: num, statusText: str, data: <json>, headers: <lowercased map> }.
+// snapshot captures the response as a re-readable map: { status: num,
+// statusText: str, data: <json>, headers: <lowercased map>, text?: str }.
 static voxgig_value* snapshot(voxgig_value* res) {
   voxgig_value* headers = voxgig_new_map();
   voxgig_value* rh = getp(res, "headers");
@@ -341,15 +341,19 @@ static voxgig_value* snapshot(voxgig_value* res) {
   fres_status(res, &status); // unwrap_or(0)
   const char* stext = get_str(res, "statusText");
 
-  return cmap(4,
+  voxgig_value* snap = cmap(4,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
     "data", call_json(getp(res, "json")),
     "headers", headers);
+  voxgig_value* body = getp(res, "body");
+  if (voxgig_is_string(body)) setp(snap, "text", v_share(body));
+  return snap;
 }
 
 // replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer.
+// re-readable for every consumer. Its body is the text the transport read, or
+// chunks when it read none, so a replay offers no text the original did not.
 static voxgig_value* replay(voxgig_value* snap) {
   voxgig_value* headers = voxgig_new_map();
   voxgig_value* sh = getp(snap, "headers");
@@ -363,10 +367,11 @@ static voxgig_value* replay(voxgig_value* snap) {
   int64_t status = to_int(getp(snap, "status"));
   const char* stext = get_str(snap, "statusText");
 
+  voxgig_value* text = getp(snap, "text");
   return cmap(5,
     "status", v_num((double)status),
     "statusText", v_str(stext ? stext : ""),
-    "body", v_str("not-used"),
+    "body", voxgig_is_string(text) ? v_share(text) : clist(1, v_str("not-used")),
     "json", json_thunk(getp(snap, "data")),
     "headers", headers);
 }
