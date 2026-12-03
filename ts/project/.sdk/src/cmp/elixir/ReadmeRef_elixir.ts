@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -304,6 +304,9 @@ Return the entity name.
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

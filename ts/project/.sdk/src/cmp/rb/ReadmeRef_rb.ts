@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -380,6 +380,8 @@ Return the entity name.
 `)
     })
 
+
+    ReadmeRefOptions({ target })
 
     const activeFeatures = featureDocs(model, target)
     if (activeFeatures.length > 0) {

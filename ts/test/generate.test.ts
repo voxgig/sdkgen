@@ -12,7 +12,7 @@ import { memfs } from 'memfs'
 import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
-import { SdkGen, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions } from '../dist/sdkgen.js'
+import { SdkGen, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
 import { aliasCmpText } from '../dist/action/target.js'
 
 // Fixture, miniature Root and memfs layering — shared with
@@ -1951,12 +1951,14 @@ main: kit: feature: station: {
   })
 
   // PrepareAuth composes a Basic credential only with the key in the header.
+  // The redaction keys' default names `secret` as a field to mask, not a credential.
   test('every target\'s documents ask for a secret exactly where PrepareAuth reads one', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(targets, undefined, extra)
       for (const file of ['README.md', ...targets.flatMap((t) => [t + '/README.md', t + '/REFERENCE.md'])]) {
-        strictEqual(/secret/i.test(String(out[file])), wanted, file + ', ' +
+        const text = String(out[file]).replace(/^\| `clean\.keys` \|.*\n/m, '')
+        strictEqual(/secret/i.test(text), wanted, file + ', ' +
           (wanted ? 'Basic in the header' : 'Basic in the query'))
       }
     }
@@ -8165,6 +8167,36 @@ main: kit: flow: BasicNoteFlow: {
           file)
       }
     }
+  })
+
+  // Every SDK target's REFERENCE carries the one client options table, row for
+  // row; a closed value union leaves out the options it cannot hold.
+  test('every REFERENCE lists the client options with their defaults', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const closed = ['rust', 'c', 'cpp', 'zig', 'ocaml']
+    const out = await generate(targets, undefined, BASIC_TEMPLATED)
+    const model = makeModel(targets, undefined, BASIC_TEMPLATED)
+    const head = '| Option | Type | Default | Description |'
+
+    for (const target of targets) {
+      const file = target + '/REFERENCE.md'
+      const text = String(out[file])
+      const at = text.indexOf('\n## Client options\n')
+      ok(-1 < at, file + ': no Client options section')
+      const rows = text.slice(text.indexOf(head, at)).split('\n\n')[0].split('\n').slice(2)
+      const want = optionDocs(model, closed.includes(target) ? ['extend', 'utility'] : [])
+      deepStrictEqual(rows, want.map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' +
+        ('' === o.value ? 'none' : o.value) + ' | ' + o.desc + ' |'), file)
+      ok(at < text.indexOf('\n## Features\n'), file + ': the options table is not before Features')
+    }
+
+    // The defaults the project's configuration gives, over the schema's.
+    const dflt = Object.fromEntries(optionDocs(model).map((o: any) => [o.name, o.value || 'none']))
+    deepStrictEqual([dflt.base, dflt['auth.prefix'], dflt.server, dflt.headers,
+      dflt.apikey, dflt.secret, dflt['clean.mask']], [
+      "`'https://{tenant}.example.test/{region}'`", "`'Basic'`", "`{tenant: '', region: 'eu'}`",
+      "`{content-type: 'application/json'}`", 'none', 'none', "`'[redacted]'`",
+    ])
   })
 
   // BASIC_TEMPLATED's client needs its key, its secret and `tenant`, not `region`.
