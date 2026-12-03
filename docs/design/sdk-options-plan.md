@@ -1,8 +1,9 @@
 # Plan: a standard set of SDK options
 
-Status: **plan, draft for rulings** (2026-12-02). Nothing here is
-implemented. Checked against sdkgen `main` at 41467dcc (4.56.0) and apidef
-`main` at c9ff187 (8.36.0). Paths are relative to the sdkgen repository
+Status: **plan, draft for rulings** (2026-12-02, checked again on
+2026-12-03). Nothing here is implemented. Checked against sdkgen `main` at
+f9b9a422 (4.57.0) and apidef `main` at c9ff187 (8.36.0). Paths are relative
+to the sdkgen repository
 root unless another repository is named, and `tm/` and `src/cmp/` stand for
 `ts/project/.sdk/tm/` and `ts/project/.sdk/src/cmp/`.
 
@@ -140,7 +141,7 @@ is in no declaration.
 
 ### 3.3 The feature options
 
-Twenty features declare 104 options between them. All features are off
+Twenty features declare 108 options between them. All features are off
 until switched on, so a default SDK has no timeout and no retry.
 
 | Feature | Options |
@@ -159,7 +160,7 @@ until switched on, so a default SDK has no timeout and no retry.
 | ratelimit | `rate`, `burst`, `now`, `sleep` |
 | rbac | `permissions`, `rules`, `deny` |
 | retry | `retries`, `minDelay`, `maxDelay`, `factor`, `statuses`, `jitter`, `sleep` |
-| secrets | `providers`, `name`, `cache`, `exchange.{active,path,method,request,response,refresh,statuses,retries,redirect}` |
+| secrets | `providers`, `name`, `cache`, `exchange.{active,grant,path,method,request,response,refresh,clientid,clientsecret,scope,statuses,retries,redirect}` |
 | streaming | `chunkDelay`, `chunkSize`, `ops`, `sleep` |
 | telemetry | `exporter`, `headers`, `idgen`, `now` |
 | test | `entity`, `net` |
@@ -214,8 +215,14 @@ facts.
   a client token in two headers can only be given them through `headers`.
 - **F11.** An OAuth2 scheme is treated as a bearer token the caller
   already holds. Its flows, token URL and scopes do not reach the model.
-  The `secrets` feature's exchange sends one named field as JSON, which is
-  the refresh-token shape and not the client-credentials grant.
+  The `secrets` feature's exchange has two grants since 4.57.0: a refresh
+  token posted as one named JSON field, and the client-credentials grant,
+  with the client id and secret sent as HTTP Basic over a form body. The
+  grant is chosen by hand, and the endpoint comes from apidef's search for
+  a token operation or from the project. The client id and secret are
+  options of the feature (`exchange.clientid`, `exchange.clientsecret`) or
+  names in its provider chain (`client.id`, `client.secret`), and no
+  scheme of the model is tied to them.
 - **F12.** An operation's own security requirement feeds the choice of
   the primary scheme and the list of alternatives. Which operation asked
   for which is not kept: the client sends one credential to every
@@ -544,8 +551,11 @@ place, and a one-time mechanical edit buys it.
 - **D28.** The default binding keeps today's names where today has them.
   A scheme of kind `apikey`, `bearer` or `basic` that stands alone in its
   requirement binds `apikey`, and `secret` for the Basic password, as now.
-  The new kinds bind options of their own: `client.id`, `client.secret`
-  and `client.scope`; `refresh`; `tls.cert` and `tls.key`. A scheme sent
+  The new kinds have paths of their own: `client.id`, `client.secret`
+  and `client.scope`; `refresh`; `tls.cert` and `tls.key`. The first four
+  are records the `secrets` feature already declares (D33), and
+  `client.id` and `client.secret` are the names its provider chain already
+  asks for. A scheme sent
   together with another binds an option named after the scheme, reduced
   to a word as PayConex D13 names servers, and `<scheme>.<slot>` where
   its kind has two slots. An SDK of an API with one key is unchanged. An
@@ -568,8 +578,16 @@ place, and a one-time mechanical edit buys it.
   rebinds a slot, under `main.kit.config.auth`, where its other auth
   overrides already are.
 - **D33.** The `client` and `refresh` kinds are served by the `secrets`
-  feature's exchange, which gains the client-credentials grant beside the
-  shape it has. A model whose bound scheme needs the feature while the
+  feature's exchange, which has both grants since 4.57.0 (F11), so no
+  grant is written. Their slots bind the feature's own records:
+  `feature.secrets.exchange.clientid`, `.clientsecret`, `.scope` and
+  `.refresh`. The binding gives those records the paths of D28 and keeps
+  each feature path as `was`, and the feature's source needs no change for
+  the move (D16). A bound scheme also sets `exchange.grant` and, with D34, the
+  token endpoint and scopes, as defaults of the model. An SDK that uses
+  the exchange with no scheme bound keeps the feature paths it has. These
+  credentials are fixed at construction until the feature can read them
+  again (D20). A model whose bound scheme needs the feature while the
   feature is off is reported at generation.
 - **D34.** apidef publishes what the kinds need and does not yet: every
   requirement set in declared order, the flow, token URL and scopes of an
@@ -623,8 +641,8 @@ layout writes `path`.
 
 ## 8. The standard set
 
-Ids are also the default paths. "Kept" means the id and default path are
-today's key.
+Ids are also the default paths, except where a row gives an existing
+record a new path. "Kept" means the id and default path are today's key.
 
 ### 8.1 Credentials and scheme settings
 
@@ -633,8 +651,8 @@ today's key.
 | `apikey` | `` `$STRING` `` | `''` | Kept. The credential of a scheme that has one. |
 | `secret` | `` `$STRING` `` | `''` | Kept. The second static part of a scheme that has two. |
 | `<scheme>` | `` `$STRING` `` | `''` | New (D28). One per scheme of a set that sends several together. |
-| `client.id`, `client.secret`, `client.scope` | `` `$STRING` `` | `''` | New, with the `client` kind. |
-| `refresh` | `` `$STRING` `` | `''` | New. Today `feature.secrets.exchange.refresh`, which stays as `was`. |
+| `client.id`, `client.secret`, `client.scope` | `` `$STRING` `` | `''` | New paths, with the `client` kind (D33). The records are the `secrets` feature's `exchange.clientid`, `exchange.clientsecret` and `exchange.scope`, whose own paths stay as `was`. |
+| `refresh` | `` `$STRING` `` | `''` | New path, with the `refresh` kind (D33). The record is the feature's `exchange.refresh`, whose own path stays as `was`. |
 | `tls.cert`, `tls.key` | `` `$STRING` `` | `''` | New, with the `mtls` kind. |
 | `auth.active` | `` `$BOOLEAN` `` | `true` | New (D31). `auth: null` stays accepted. |
 | `auth.prefix`, `auth.name` | `` `$STRING` `` | from the definition | Kept. |
@@ -717,8 +735,9 @@ Each has a recommendation, given first.
   names for new projects only, chosen by a model key.
 - **Q5. Which credential kinds does the first credentials release
   carry?** Recommended: several schemes sent together, alternatives, and
-  the `client` kind. HMAC is already PayConex R4. Mutual TLS and a
-  requirement per operation (F12) can wait for a need.
+  the `client` kind, whose grant 4.57.0 already ships, so that what is
+  left is its binding (D33). HMAC is already PayConex R4. Mutual TLS and
+  a requirement per operation (F12) can wait for a need.
 - **Q6. Does a timeout or a retry count get a top-level option?**
   (a) Yes, `timeout` and `retries`, each setting its feature's option and
   switching the feature on. (b) No: the feature options are the only way.
@@ -796,9 +815,10 @@ fixed in the target's own pull request.
 
 The design note of D35; the apidef change of D34, released first; then
 kinds, slots, binding, requirement sets and the refusal, in every target's
-`PrepareAuth` and make-options. The `secrets` exchange gains the
-client-credentials grant. Each kind has a corpus case, with a scripted
-token endpoint for `client`.
+`PrepareAuth` and make-options. The `secrets` exchange keeps its source:
+its two grants are bound to the `refresh` and `client` kinds through its
+option records (D33). Each kind has a corpus case, with a scripted token
+endpoint for `client`.
 
 ### P6. The additions to the set
 
