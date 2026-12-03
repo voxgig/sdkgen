@@ -34,6 +34,11 @@ function recordingServer(reply?: (n: number, fetchdef: any) => any) {
 }
 
 
+// Names a default `clean.keys` word is part of; clean masks a value by the
+// name of its field, and an operation or an actor is no field.
+const SENSITIVE_NAMES = ['api_key_scope', 'token', 'client_secret']
+
+
 describe('feature:netsim', () => {
 
   test('injects fixed latency then delegates to the transport', async () => {
@@ -589,6 +594,24 @@ describe('feature:cache', () => {
 
 describe('feature:cost', () => {
 
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': an actor and an operation named with a sensitive word reach the sink', async () => {
+      const sink: any[] = []
+      const h = makeClient({ lang, features: [
+        { name: 'cost', options: { unit: 1, sink: (r: any) => sink.push(r) } },
+      ] })
+      for (const entity of SENSITIVE_NAMES) {
+        await h.op({ entity, op: 'list', ctrl: { actor: entity + '-bot' } })
+      }
+      deepStrictEqual(sink.map((r: any) => [r.entity, r.actor, r.amount]),
+        SENSITIVE_NAMES.map((e) => [e, e + '-bot', 1]))
+      for (const entity of SENSITIVE_NAMES) {
+        deepStrictEqual({ ...h.client._cost.ops[entity + '.list'] }, { calls: 1, amount: 1 })
+        deepStrictEqual({ ...h.client._cost.actors[entity + '-bot'] }, { calls: 1, amount: 1 })
+      }
+    })
+  }
+
   test('prices each call from the rate table and attributes it to the op', async () => {
     const h = makeClient({
       features: [{ name: 'cost', options: { rates: { 'widget.load': 0.25, '*': 0.01 } } }],
@@ -965,6 +988,25 @@ describe('feature:metrics', () => {
     seen[1].total.count = 99
     strictEqual(h.client._metrics.total.count, 2)
   })
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': the sink gets the counters of an operation named with a sensitive word', async () => {
+      const seen: any[] = []
+      const h = makeClient({ lang, features: [
+        { name: 'metrics', options: { sink: (m: any) => seen.push(m) } },
+      ] })
+      for (const entity of SENSITIVE_NAMES) {
+        await h.op({ entity, op: 'list' })
+      }
+      const last = seen[seen.length - 1]
+      deepStrictEqual(Object.keys(last.ops), SENSITIVE_NAMES.map((e) => e + '.list'))
+      for (const entity of SENSITIVE_NAMES) {
+        strictEqual(last.ops[entity + '.list'].count, 1, JSON.stringify(last))
+        strictEqual(last.ops[entity + '.list'].ok, 1, JSON.stringify(last))
+      }
+      strictEqual(last.total.count, SENSITIVE_NAMES.length)
+    })
+  }
 })
 
 

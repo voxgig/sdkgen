@@ -693,6 +693,32 @@ object SdkTestMain {
       h.op(fhOp("load")); eqI("metrics.inactive", 0, f.total.count) }
   }
 
+  // clean masks a value by the name of its field, and an operation or an actor
+  // is no field: a name holding a sensitive word reaches the sink in full.
+  private def testSensitiveNames(): Unit = {
+    { val seen = new ArrayList[JMap[String, Object]](); val f = new MetricsFeature()
+      val sink: Consumer[JMap[String, Object]] = (m) => seen.add(m)
+      val h = fhMake(null, fhF(f, om("sink" -> sink)))
+      h.op(fhOp("list").withEntity("api_key_scope")); h.op(fhOp("load").withEntity("token"))
+      eqI("sensitiveNames.metrics.calls", 2, seen.size())
+      val ops = seen.get(1).get("ops").asInstanceOf[JMap[String, Object]]
+      def count(m: Object): Object = if (m == null) null else m.asInstanceOf[JMap[String, Object]].get("count")
+      eq("sensitiveNames.metrics.apiKeyScope", I(1), count(ops.get("api_key_scope.list")))
+      eq("sensitiveNames.metrics.token", I(1), count(ops.get("token.load")))
+      eq("sensitiveNames.metrics.total", I(2), count(seen.get(1).get("total"))) }
+    { val sunk = new ArrayList[CostRecord](); val f = new CostFeature()
+      val sink: Consumer[CostRecord] = (r) => sunk.add(r)
+      val h = fhMake(null, fhF(f, om("unit" -> I(1), "sink" -> sink)))
+      h.op(fhOp("list").withEntity("api_key_scope").withCtrl(om("actor" -> "token-bot")))
+      eq("sensitiveNames.cost.entity", "api_key_scope", sunk.get(0).entity)
+      eq("sensitiveNames.cost.actor", "token-bot", sunk.get(0).actor)
+      val op = f.ops.get("api_key_scope.list")
+      check("sensitiveNames.cost.op", op != null && 1 == op.calls && 1.0 == op.amount, "ops " + f.ops.keySet())
+      val actor = f.actors.get("token-bot")
+      check("sensitiveNames.cost.actorBucket", actor != null && 1 == actor.calls && 1.0 == actor.amount,
+        "actors " + f.actors.keySet()) }
+  }
+
   private def testTelemetry(): Unit = {
     { val rec = new FhRecorder(); val exported = new ArrayList[JMap[String, Object]](); val f = new TelemetryFeature()
       val exp: Consumer[JMap[String, Object]] = (m) => exported.add(m)
@@ -1361,7 +1387,7 @@ object SdkTestMain {
       "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
-      "metrics" -> testMetrics, "telemetry" -> testTelemetry,
+      "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,
       "paging" -> testPaging, "streaming" -> testStreaming, "proxy" -> testProxy,

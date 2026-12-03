@@ -508,6 +508,33 @@ describe('feature', () => {
   })
 
 
+  // --- sensitive names ------------------------------------------------------
+  // clean masks a value by the name of its field, and an operation or an actor
+  // is no field: a name holding a sensitive word reaches the sink in full.
+  describe('sensitive-names', () => {
+    test('metrics: the sink gets the counters of each such operation', { skip: skipWithout('metrics') }, async () => {
+      const seen: any[] = []
+      const h = makeClient({ features: [{ name: 'metrics', options: { sink: (m: any) => seen.push(m) } }] })
+      await h.op({ entity: 'api_key_scope', op: 'list' })
+      await h.op({ entity: 'token', op: 'load' })
+      strictEqual(seen.length, 2)
+      strictEqual(seen[1].ops['api_key_scope.list'].count, 1)
+      strictEqual(seen[1].ops['token.load'].count, 1)
+      strictEqual(seen[1].total.count, 2)
+    })
+
+    test('cost: the sink gets each such actor and operation', { skip: skipWithout('cost') }, async () => {
+      const sink: any[] = []
+      const h = makeClient({ features: [{ name: 'cost', options: { unit: 1, sink: (r: any) => sink.push(r) } }] })
+      await h.op({ entity: 'api_key_scope', op: 'list', ctrl: { actor: 'token-bot' } })
+      strictEqual(sink[0].entity, 'api_key_scope')
+      strictEqual(sink[0].actor, 'token-bot')
+      deepStrictEqual({ ...h.client._cost.ops['api_key_scope.list'] }, { calls: 1, amount: 1 })
+      deepStrictEqual({ ...h.client._cost.actors['token-bot'] }, { calls: 1, amount: 1 })
+    })
+  })
+
+
   // --- action keys ----------------------------------------------------------
   // A custom action is `$action` in the request argument, and its keys name
   // it: `<entity>.<op>:<action>`, most specific first.

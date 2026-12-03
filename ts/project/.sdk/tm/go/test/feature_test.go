@@ -920,6 +920,53 @@ func TestFeatureMetrics(t *testing.T) {
 	})
 }
 
+// --- sensitive names ------------------------------------------------------------
+
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+func TestFeatureSensitiveNames(t *testing.T) {
+	t.Run("metrics-the-sink-gets-the-counters-of-each-such-operation", func(t *testing.T) {
+		fhSkipWithout(t, "metrics")
+		var seen []map[string]any
+		f := feat.NewMetricsFeature()
+		h := fhMake(nil, fhF(f, map[string]any{
+			"sink": (func(map[string]any))(func(m map[string]any) { seen = append(seen, m) }),
+		}))
+		h.op(fhOpSpec{entity: "api_key_scope", op: "list"})
+		h.op(fhOpSpec{entity: "token", op: "load"})
+		if len(seen) != 2 {
+			t.Fatalf("expected 2 sink calls, got %d", len(seen))
+		}
+		ops, _ := seen[1]["ops"].(map[string]any)
+		for _, name := range []string{"api_key_scope.list", "token.load"} {
+			bucket, _ := ops[name].(map[string]any)
+			if fmt.Sprint(bucket["count"]) != "1" {
+				t.Errorf("expected %s count 1, got %v", name, seen[1])
+			}
+		}
+	})
+
+	t.Run("cost-the-sink-gets-each-such-actor-and-operation", func(t *testing.T) {
+		fhSkipWithout(t, "cost")
+		var sunk []map[string]any
+		f := feat.NewCostFeature()
+		h := fhMake(nil, fhF(f, map[string]any{
+			"unit": 1,
+			"sink": (func(map[string]any))(func(r map[string]any) { sunk = append(sunk, r) }),
+		}))
+		h.op(fhOpSpec{entity: "api_key_scope", op: "list", ctrl: map[string]any{"actor": "token-bot"}})
+		if len(sunk) != 1 || sunk[0]["entity"] != "api_key_scope" || sunk[0]["actor"] != "token-bot" {
+			t.Fatalf("expected the record of api_key_scope by token-bot, got %v", sunk)
+		}
+		if b := f.Ops["api_key_scope.list"]; b == nil || b.Calls != 1 || b.Amount != 1 {
+			t.Errorf("expected api_key_scope.list 1/1, got %+v", b)
+		}
+		if b := f.Actors["token-bot"]; b == nil || b.Calls != 1 || b.Amount != 1 {
+			t.Errorf("expected token-bot 1/1, got %+v", b)
+		}
+	})
+}
+
 // --- telemetry ------------------------------------------------------------------
 
 func TestFeatureTelemetry(t *testing.T) {

@@ -744,6 +744,14 @@ let metrics_feature () : feature =
     bump_num b (if ok then "ok" else "err") 1.;
     bump_num b "totalMs" dur;
     if dur > (match getp b "maxMs" with Num n -> n | _ -> 0.) then setp b "maxMs" (Num dur) in
+  (* Each bucket is cleaned on its own, so a sensitive word in an operation
+     name cannot mask the counters filed under it. *)
+  let counters ctx m =
+    let clean = (cu ctx).u_clean ctx in
+    let ops = getp m "ops" in
+    let out = empty_map () in
+    List.iter (fun k -> setp out k (clean (getp ops k))) (keysof ops);
+    jo [("total", clean (getp m "total")); ("ops", out)] in
   let record ctx ok =
     match scratch_get ctx "metrics_start" with
     | Some (Num start) ->
@@ -756,7 +764,7 @@ let metrics_feature () : feature =
         | _ -> let b = jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)] in setp ops key b; b in
       bump (getp m "total") ok dur; bump opb ok dur;
       (match getp !options "sink" with
-       | Func _ as fn -> (try ignore (call_vfn fn ((cu ctx).u_clean ctx m)) with _ -> ())
+       | Func _ as fn -> (try ignore (call_vfn fn (counters ctx m)) with _ -> ())
        | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->

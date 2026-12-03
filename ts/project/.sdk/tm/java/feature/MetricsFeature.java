@@ -106,23 +106,34 @@ public class MetricsFeature extends BaseFeature {
     bump(op, ok, dur);
 
     if (this.options.get("sink") instanceof Consumer) {
-      Map<String, Object> ops = new LinkedHashMap<>();
-      for (Map.Entry<String, MetricsBucket> e : this.ops.entrySet()) {
-        ops.put(e.getKey(), e.getValue().record());
-      }
-      Map<String, Object> counters = new LinkedHashMap<>();
-      counters.put("total", this.total.record());
-      counters.put("ops", ops);
-      if (ctx.utility != null && ctx.utility.clean != null) {
-        Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, counters));
-        counters = cleaned == null ? counters : cleaned;
-      }
+      Map<String, Object> counters = counters(ctx);
       // A failing sink never changes the operation's outcome.
       try {
         ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(counters);
       } catch (RuntimeException e) {
       }
     }
+  }
+
+  // Each bucket is cleaned on its own, so a sensitive word in an operation
+  // name cannot mask the counters filed under it.
+  private Map<String, Object> counters(Context ctx) {
+    Map<String, Object> ops = new LinkedHashMap<>();
+    for (Map.Entry<String, MetricsBucket> e : this.ops.entrySet()) {
+      ops.put(e.getKey(), cleaned(ctx, e.getValue().record()));
+    }
+    Map<String, Object> counters = new LinkedHashMap<>();
+    counters.put("total", cleaned(ctx, this.total.record()));
+    counters.put("ops", ops);
+    return counters;
+  }
+
+  private static Map<String, Object> cleaned(Context ctx, Map<String, Object> bucket) {
+    if (ctx.utility == null || ctx.utility.clean == null) {
+      return bucket;
+    }
+    Map<String, Object> out = Helpers.toMapAny(ctx.utility.clean.apply(ctx, bucket));
+    return out == null ? bucket : out;
   }
 
   private void bump(MetricsBucket bucket, boolean ok, long dur) {
