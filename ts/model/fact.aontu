@@ -121,6 +121,7 @@ main: kit: fact: auth: {
 main: kit: fact: optdoc: {
   apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   secret: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
+  auth: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.basic': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.in': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.name': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)

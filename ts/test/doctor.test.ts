@@ -404,6 +404,81 @@ describe('doctor', () => {
   })
 
 
+  // Copied by every add of these targets up to 4.34.0, some before the copy
+  // record existed, and named by no component since.
+  const RETIRED_FRAGMENTS: [string, string][] = [
+    ['go', 'go'], ['lua', 'lua'], ['perl', 'pm'], ['php', 'php'], ['py', 'py'], ['rb', 'rb'],
+  ]
+
+
+  test('an SdkError fragment the scaffold stopped shipping is stale, not the project\'s own', async () => {
+    for (const [target, ext] of RETIRED_FRAGMENTS) {
+      const rel = 'src/cmp/' + target + '/fragment/SdkError.fragment.' + ext
+      strictEqual(Fs.existsSync(Path.join(SCAFFOLD, ...rel.split('/'))), false,
+        rel + ' ships again, so it is not retired')
+
+      const project = makeProject({ copies: 'overwrite' })
+      await target_add([targetRef(target)], project.actx)
+      project.actx.model.main[KIT].target[target] = { name: target, base: SCAFFOLD_BASE }
+      write(project, rel, '// an add from before the copy record wrote this\n')
+      write(project, 'src/cmp/' + target + '/fragment/Mine.fragment.' + ext, '// the project\'s\n')
+
+      const report = await check(project)
+      deepStrictEqual(report.stale, [rel], target)
+      deepStrictEqual(report.additive, ['src/cmp/' + target + '/fragment/Mine.fragment.' + ext], target)
+      strictEqual(report.ok, false, target)
+    }
+  })
+
+
+  test('a stale copy nothing records stays through an add, and the summary says to delete it', async () => {
+    const project = await addedProject()
+    const rel = 'src/cmp/go/fragment/SdkError.fragment.go'
+    write(project, rel, '// an add from before the copy record wrote this\n')
+
+    const before = await check(project)
+    strictEqual(before.summary, '.sdk has drifted from the scaffold: 1 stale. An add removes ' +
+      'a stale template, and a stale component the copy record shows unchanged since an add ' +
+      'wrote it; delete any other stale file by hand.')
+
+    await target_add([targetRef('go')], project.actx)
+    project.actx.model.main[KIT].target.go = { name: 'go', base: SCAFFOLD_BASE }
+
+    ok(project.fs.existsSync(Path.join(ROOT, rel)), 'nothing records it untouched, yet it went')
+    deepStrictEqual((await check(project)).stale, [rel])
+
+    project.fs.unlinkSync(Path.join(ROOT, rel))
+    strictEqual((await check(project)).ok, true)
+  })
+
+
+  test('the summary counts only the drift found, and names the step for each kind', async () => {
+    const project = await addedProject()
+    write(project, 'model/orphan.aontu', 'main: kit: name: "ignored"\n')
+
+    const orphan = (await check(project)).summary
+    strictEqual(orphan, '.sdk has drifted from the scaffold: 1 orphan model file. ' +
+      '`voxgig-sdkgen doctor prune --orphans` lists the orphan model files: restore the include ' +
+      'of one that holds configuration, and delete the rest with ' +
+      '`voxgig-sdkgen doctor prune --orphans --select <files>`.')
+
+    write(project, 'model/second.aontu', 'main: kit: name: "ignored"\n')
+    write(project, 'src/cmp/go/Main_go.ts', read(project, 'src/cmp/go/Main_go.ts') + '\n// forked\n')
+    project.actx.model.main[KIT].target.go.superseded = ['old.go']
+    write(project, '../go/old.go', '// superseded\n')
+
+    const mixed = (await check(project)).summary
+    ok(mixed.startsWith('.sdk has drifted from the scaffold: 1 forked, 1 superseded, ' +
+      '2 orphan model files. Run `voxgig-sdkgen target add <lang>` to resync'), mixed)
+    ok(mixed.includes('`voxgig-sdkgen doctor prune` deletes the superseded output.'), mixed)
+    ok(mixed.includes('`voxgig-sdkgen doctor prune --orphans`'), mixed)
+    ok(!/\b0 /.test(mixed), mixed)
+
+    strictEqual((await check(await addedProject())).summary,
+      '.sdk matches the scaffold (0 additive, 0 customized)')
+  })
+
+
   // A template no add wrote is the project's own, as a component is.
   test('a project-owned template is additive, not drift', async () => {
     const project = await addedProject()
