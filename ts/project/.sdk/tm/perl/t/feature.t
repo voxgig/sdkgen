@@ -238,6 +238,7 @@ sub recording_server {
         'headers' => $ctx->{spec}{headers},
         'body' => $ctx->{spec}{body},
       };
+      $ctx->{out}{fetchdef} = $fetchdef;
       my ($fetched, $fetch_err) = $self->{utility}{fetcher}->($ctx, $url, $fetchdef);
 
       $ctx->{response} = Voxgig::Struct::ismap($fetched)
@@ -900,6 +901,27 @@ if (has_feature('debug')) {
     my $entry = $h->track('_debug')->{entries}[0];
     is($entry->{headers}{'x-secret'}, '[redacted]', 'debug custom redact');
     is($entry->{headers}{'x-ok'}, 'show', 'debug leaves other headers');
+  }
+
+  {
+    my $off = harness([fspec('debug')]);
+    $off->op;
+    ok(!exists $off->track('_debug')->{entries}[0]{trace}, 'debug trace is off by default');
+
+    my $h = harness([fspec('debug', 'trace' => 1)]);
+    $h->op('opname' => 'create', 'reqdata' => { 'name' => 'w1' }, 'query' => { 'q' => 'x' },
+      'body' => { 'name' => 'w1' },
+      'headers' => { 'authorization' => 'Bearer secret', 'x-plain' => 'kept' });
+    my $trace = $h->track('_debug')->{entries}[0]{trace};
+    is($trace->{context}{op}, 'create', 'debug trace context op');
+    is_deeply($trace->{context}{reqdata}, ['name'], 'debug trace context reqdata keys');
+    is($trace->{spec}{method}, 'POST', 'debug trace spec method');
+    is_deeply($trace->{spec}{query}, { 'q' => 'x' }, 'debug trace spec query');
+    is_deeply($trace->{spec}{body}, { 'name' => 'w1' }, 'debug trace spec body');
+    is($trace->{spec}{headers}{authorization}, '[redacted]', 'debug trace spec headers redacted');
+    is($trace->{fetchdef}{method}, 'POST', 'debug trace fetchdef method');
+    like($trace->{fetchdef}{url}, qr/q=x/, 'debug trace fetchdef url');
+    is($trace->{fetchdef}{headers}{'x-plain'}, 'kept', 'debug trace fetchdef headers');
   }
 }
 else { note('feature "debug" not present in this SDK') }

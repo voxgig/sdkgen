@@ -208,6 +208,7 @@ internal class FhHarness
         {
             fetchdef["signal"] = signal;
         }
+        ctx.Out["fetchdef"] = fetchdef;
 
         object? response = null;
         Exception? fetchErr = null;

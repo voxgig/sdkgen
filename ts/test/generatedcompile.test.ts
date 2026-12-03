@@ -5764,6 +5764,21 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             sent: [{}],
             out: { entries: [{ headers: { accept: '#ACCEPT' } }] },
           },
+          {
+            name: 'a trace records the context, the spec and the fetch definition',
+            feature: [{ name: 'debug', active: true, trace: true }],
+            op: [{ op: '#OP1', headers: { 'x-corpus-trace': 'traced' } }],
+            out: {
+              entries: [{
+                op: '#OP1',
+                trace: {
+                  context: { reqmatch: [], reqdata: [] },
+                  spec: { headers: { 'x-corpus-trace': 'traced' } },
+                  fetchdef: { headers: { 'x-corpus-trace': 'traced' } },
+                },
+              }],
+            },
+          },
         ],
       },
     },

@@ -1026,6 +1026,98 @@ describe('feature:debug', () => {
 })
 
 
+// With `trace` on, an entry also holds what the call built: the context at
+// PrePoint, the spec at PreRequest, and at PreResponse the fetch definition
+// the transport was handed.
+describe('feature:debug-trace', () => {
+
+  test('is off by default, with the feature on', async () => {
+    const h = makeClient({ features: [{ name: 'debug' }] })
+    await h.op({ op: 'load' })
+    const entry = h.client._debug.entries[0]
+    strictEqual(entry.op, 'widget.load')
+    ok(!('trace' in entry), JSON.stringify(entry))
+  })
+
+  test('records the context, the spec and the fetch definition', async () => {
+    const h = makeClient({
+      features: [{ name: 'debug', options: { trace: true } }],
+      headers: { 'x-client': 'c1' },
+    })
+    await h.op({
+      op: 'create', path: '/account/A1/widget',
+      match: { account_id: 'A1' },
+      reqdata: { size: 2, name: 'w1' },
+      query: { verbose: 'yes' },
+      body: { name: 'w1', size: 2 },
+    })
+    const entry = h.client._debug.entries[0]
+    strictEqual(entry.method, 'POST')
+    deepStrictEqual(entry.trace.context, {
+      op: 'create', entity: 'widget',
+      match: ['account_id'], data: [], reqmatch: [], reqdata: ['name', 'size'],
+    })
+    deepStrictEqual(entry.trace.spec, {
+      method: 'POST', path: '/account/A1/widget', params: {},
+      query: { verbose: 'yes' }, headers: { 'x-client': 'c1' },
+      body: { name: 'w1', size: 2 },
+    })
+    deepStrictEqual(entry.trace.fetchdef, {
+      url: 'http://api.test/account/A1/widget?verbose=yes', method: 'POST',
+      headers: { 'x-client': 'c1' }, body: { name: 'w1', size: 2 },
+    })
+  })
+
+  test('each part is taken at its own step', async () => {
+    const h = makeClient({
+      features: [
+        { name: 'debug', options: { trace: true } },
+        { name: 'clienttrack', options: { clientName: 'Acme' } },
+      ],
+    })
+    await h.ready()
+    await h.op({ op: 'load' })
+    const trace = h.client._debug.entries[0].trace
+    strictEqual(trace.spec.headers['X-Request-Id'], undefined,
+      'the spec is taken before a later PreRequest hook adds to it')
+    strictEqual(typeof trace.fetchdef.headers['X-Request-Id'], 'string',
+      'the fetch definition is what the transport was handed')
+  })
+
+  test('a call refused before its request still leaves an entry, with its context', async () => {
+    const refuse = (trace: boolean) => makeClient({
+      features: [
+        { name: 'debug', options: { trace } },
+        { name: 'rbac', options: { deny: true, permissions: [] } },
+      ],
+    })
+
+    const off = refuse(false)
+    strictEqual((await off.op({ op: 'load', reqmatch: { id: 'w1' } })).ok, false)
+    deepStrictEqual(off.client._debug.entries, [], 'without trace an entry opens at PreRequest')
+
+    const on = refuse(true)
+    strictEqual((await on.op({ op: 'load', reqmatch: { id: 'w1' } })).ok, false)
+    const entry = on.client._debug.entries[0]
+    strictEqual(entry.ok, false)
+    strictEqual(entry.method, undefined)
+    deepStrictEqual(entry.trace.context.reqmatch, ['id'])
+    deepStrictEqual(Object.keys(entry.trace), ['context'])
+  })
+
+  test('the redact list masks the headers of the trace too', async () => {
+    const h = makeClient({
+      features: [{ name: 'debug', options: { trace: true, redact: ['x-trace'] } }],
+    })
+    await h.op({ op: 'load', headers: { 'x-trace': 'abc', 'x-plain': 'kept' } })
+    const trace = h.client._debug.entries[0].trace
+    strictEqual(trace.spec.headers['x-trace'], '[redacted]')
+    strictEqual(trace.fetchdef.headers['x-trace'], '[redacted]')
+    strictEqual(trace.fetchdef.headers['x-plain'], 'kept')
+  })
+})
+
+
 describe('feature:audit', () => {
 
   test('records one outcome per operation', async () => {
@@ -2011,6 +2103,39 @@ describe('feature:clean', () => {
     strictEqual(entry.headers.authorization, '[redacted]')
     strictEqual(entry.headers['x-trace'], '[redacted]')
     strictEqual(entry.headers['x-plain'], 'kept')
+  })
+
+  // A trace copies the spec and the fetch definition, which hold the
+  // credential wherever a call put it: a header, the query, the url, the body.
+  async function traced(clean?: any) {
+    const sinks: any[] = []
+    const h = makeClient({
+      options: { apikey: CANARY, ...(null == clean ? {} : { clean }) },
+      features: [{ name: 'debug', options: { trace: true, onEntry: (e: any) => sinks.push(e) } }],
+    })
+    await h.op({
+      op: 'create',
+      headers: { authorization: 'Bearer ' + CANARY, 'x-plain': CANARY },
+      query: { api_key: CANARY, q: CANARY },
+      reqdata: { note: CANARY },
+      body: { note: CANARY },
+    })
+    const entry = h.client._debug.entries[0]
+    ok(null != entry.trace.spec && null != entry.trace.fetchdef,
+      'the trace recorded nothing, so nothing was proved')
+    return { entry, sinks }
+  }
+
+  test('a trace entry never carries the credential', async () => {
+    const { entry, sinks } = await traced()
+    deepStrictEqual(leaks(entry), [], 'the buffered trace carried the credential')
+    deepStrictEqual(leaks(sinks), [], 'onEntry was handed the credential')
+  })
+
+  test('with clean off the trace carries the credential, so the check above is not vacuous', async () => {
+    const { entry } = await traced({ active: false })
+    ok(0 < leaks(entry.trace.spec).length, 'clean off should show the canary in the spec')
+    ok(0 < leaks(entry.trace.fetchdef).length, 'clean off should show the canary in the fetch definition')
   })
 
   test('with clean off the log line carries the credential, so the check above is not vacuous', async () => {

@@ -1,10 +1,7 @@
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces - method, URL, redacted headers, response status and
-// timing - on the feature's entries. Every entry passes through the SDK's
-// clean utility (clean.keys and every registered secret value); the
-// `redact` option ADDS header names on top of that. An optional `onEntry`
-// callback receives each finished entry (e.g. to stream to a console).
-// `max` caps the buffer (default 100).
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces on entries, cleaned whole, with header names in
+// `redact` masked on top. With `trace` on, each entry also holds the context,
+// the spec and the fetch definition, by step. `onEntry` receives each entry.
 
 import Foundation
 
@@ -30,24 +27,46 @@ public final class DebugFeature: BaseFeature {
     active = foptBool(options, "active", false)
   }
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  public override func prePoint(_ ctx: Context) {
+    if !active || !tracing() {
+      return
+    }
+    if case .map(let trace) = gp(openEntry(ctx), "trace") {
+      trace.entries["context"] = .map(contextSummary(ctx))
+    }
+  }
+
   public override func preRequest(_ ctx: Context) {
     if !active {
       return
     }
 
-    let entity = ctx.op?.entity ?? "_"
-    let opname = ctx.op?.name ?? "_"
-
-    let entry = VMap()
-    entry.entries["op"] = .string(entity + "." + opname)
-    entry.entries["correlationId"] = .string(ctx.id)
-    entry.entries["start"] = .int(foptNow(options)())
+    let entry = openEntry(ctx)
     if let spec = ctx.spec {
       entry.entries["method"] = .string(spec.method)
       entry.entries["url"] = .string(spec.url != "" ? spec.url : spec.path)
-      entry.entries["headers"] = .map(redact(ctx, spec.headers))
+      let headers = redact(ctx, spec.headers)
+      entry.entries["headers"] = .map(headers)
+
+      // Copied now: a later hook adds to the live spec.
+      if case .map(let trace) = gp(entry, "trace") {
+        let snap = VMap()
+        snap.entries["method"] = .string(spec.method)
+        if spec.url != "" {
+          snap.entries["url"] = .string(spec.url)
+        }
+        snap.entries["path"] = .string(spec.path)
+        snap.entries["params"] = .map(VMap(spec.params.entries))
+        snap.entries["query"] = .map(VMap(spec.query.entries))
+        snap.entries["headers"] = .map(headers)
+        if !spec.body.isNoval {
+          snap.entries["body"] = spec.body
+        }
+        trace.entries["spec"] = .map(snap)
+      }
     }
-    ctx.out[DebugFeature.entryKey] = entry
   }
 
   public override func preResponse(_ ctx: Context) {
@@ -65,6 +84,60 @@ public final class DebugFeature: BaseFeature {
         entry.entries["url"] = .string(spec.url)
       }
     }
+
+    if case .map(let trace) = gp(entry, "trace"), let fetchdef = ctx.out["fetchdef"] as? VMap {
+      let sent = VMap()
+      sent.entries["url"] = gp(fetchdef, "url")
+      sent.entries["method"] = gp(fetchdef, "method")
+      var headers: VMap? = nil
+      if case .map(let h) = gp(fetchdef, "headers") {
+        headers = h
+      }
+      sent.entries["headers"] = .map(redact(ctx, headers))
+      let body = gp(fetchdef, "body")
+      if !body.isNoval {
+        sent.entries["body"] = body
+      }
+      trace.entries["fetchdef"] = .map(sent)
+    }
+  }
+
+  private func tracing() -> Bool {
+    return foptBool(options, "trace", false)
+  }
+
+  private func openEntry(_ ctx: Context) -> VMap {
+    if let prior = ctx.out[DebugFeature.entryKey] as? VMap {
+      return prior
+    }
+
+    let entity = ctx.op?.entity ?? "_"
+    let opname = ctx.op?.name ?? "_"
+
+    let entry = VMap()
+    entry.entries["op"] = .string(entity + "." + opname)
+    entry.entries["correlationId"] = .string(ctx.id)
+    entry.entries["start"] = .int(foptNow(options)())
+    if tracing() {
+      entry.entries["trace"] = .map(VMap())
+    }
+    ctx.out[DebugFeature.entryKey] = entry
+    return entry
+  }
+
+  // Names, never values: bounded whatever the call carries.
+  private func contextSummary(_ ctx: Context) -> VMap {
+    let keys: (VMap) -> Value = { m in .list(VList(m.entries.keys.sorted().map { Value.string($0) })) }
+    let out = VMap()
+    if let op = ctx.op {
+      out.entries["op"] = .string(op.name)
+      out.entries["entity"] = .string(op.entity)
+    }
+    out.entries["match"] = keys(ctx.match)
+    out.entries["data"] = keys(ctx.data)
+    out.entries["reqmatch"] = keys(ctx.reqmatch)
+    out.entries["reqdata"] = keys(ctx.reqdata)
+    return out
   }
 
   public override func preDone(_ ctx: Context) {

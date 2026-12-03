@@ -5,13 +5,11 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces — method, URL, redacted headers, response status and
-// timing — on `client->_debug['entries']`. The SDK's own clean rules apply
-// to the whole entry, and header names in `redact` are masked on top of
-// them. An optional `onEntry` callback receives each finished entry (e.g.
-// to stream to a console). `max` caps the buffer (default 100). Mirrors
-// ts/src/feature/debug/DebugFeature.ts.
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces on `client->_debug['entries']`, cleaned whole, with
+// header names in `redact` masked on top. With `trace` on, each entry also
+// holds the context, the spec and the fetch definition, by step. `onEntry`
+// receives each finished entry. Mirrors ts/src/feature/debug/DebugFeature.ts.
 class ProjectNameDebugFeature extends ProjectNameBaseFeature
 {
     private mixed $client;
@@ -46,25 +44,41 @@ class ProjectNameDebugFeature extends ProjectNameBaseFeature
         }
     }
 
+    // A trace opens the entry with the call, so a call that stops before its
+    // request is recorded too.
+    public function PrePoint(ProjectNameContext $ctx): void
+    {
+        if (!$this->active || $this->entries === null || ($this->options['trace'] ?? null) !== true) {
+            return;
+        }
+        $entry = $this->_open($ctx);
+        $entry['trace']['context'] = $this->_context($ctx);
+        $this->entries[$ctx] = $entry;
+    }
+
     public function PreRequest(ProjectNameContext $ctx): void
     {
         if (!$this->active || $this->entries === null) {
             return;
         }
         $spec = $ctx->spec;
-        $entry = [
-            'op' => ($ctx->op->entity !== '' ? $ctx->op->entity : '_')
-                . '.' . ($ctx->op->name !== '' ? $ctx->op->name : '_'),
-            'correlationId' => $ctx->id,
-            'method' => $spec !== null ? $spec->method : null,
-            'url' => $spec !== null ? ($spec->url !== '' ? $spec->url : $spec->path) : null,
-            'headers' => $this->_redact($ctx, $spec !== null ? $spec->headers : null),
-            'start' => $this->_now(),
-            'status' => null,
-            'ok' => null,
-            'durationMs' => null,
-            'error' => null,
-        ];
+        $entry = $this->_open($ctx);
+        $entry['method'] = $spec !== null ? $spec->method : null;
+        $entry['url'] = $spec !== null ? ($spec->url !== '' ? $spec->url : $spec->path) : null;
+        $entry['headers'] = $this->_redact($ctx, $spec !== null ? $spec->headers : null);
+
+        // An array assigned is a copy, as a later hook adds to the live spec.
+        if (isset($entry['trace']) && $spec !== null) {
+            $entry['trace']['spec'] = [
+                'method' => $spec->method,
+                'url' => $spec->url !== '' ? $spec->url : null,
+                'path' => $spec->path,
+                'params' => $spec->params,
+                'query' => $spec->query,
+                'headers' => $entry['headers'],
+                'body' => $spec->body,
+            ];
+        }
         $this->entries[$ctx] = $entry;
     }
 
@@ -80,9 +94,20 @@ class ProjectNameDebugFeature extends ProjectNameBaseFeature
             if (($entry['url'] === null || $entry['url'] === '') && $ctx->spec !== null) {
                 $entry['url'] = $ctx->spec->url;
             }
-            // PHP arrays are value types: write the updated entry back.
-            $this->entries[$ctx] = $entry;
         }
+
+        $fetchdef = $ctx->out['fetchdef'] ?? null;
+        if (isset($entry['trace']) && is_array($fetchdef)) {
+            $entry['trace']['fetchdef'] = [
+                'url' => $fetchdef['url'] ?? null,
+                'method' => $fetchdef['method'] ?? null,
+                'headers' => $this->_redact($ctx, $fetchdef['headers'] ?? null),
+                'body' => $fetchdef['body'] ?? null,
+            ];
+        }
+
+        // PHP arrays are value types: write the updated entry back.
+        $this->entries[$ctx] = $entry;
     }
 
     public function PreDone(ProjectNameContext $ctx): void
@@ -105,6 +130,51 @@ class ProjectNameDebugFeature extends ProjectNameBaseFeature
             $this->entries[$ctx] = $entry;
         }
         $this->_finish($ctx, false);
+    }
+
+    private function _open(ProjectNameContext $ctx): array
+    {
+        if (isset($this->entries[$ctx])) {
+            return $this->entries[$ctx];
+        }
+        $entry = [
+            'op' => ($ctx->op->entity !== '' ? $ctx->op->entity : '_')
+                . '.' . ($ctx->op->name !== '' ? $ctx->op->name : '_'),
+            'correlationId' => $ctx->id,
+            'method' => null,
+            'url' => null,
+            'headers' => null,
+            'start' => $this->_now(),
+            'status' => null,
+            'ok' => null,
+            'durationMs' => null,
+            'error' => null,
+        ];
+        if (($this->options['trace'] ?? null) === true) {
+            $entry['trace'] = [];
+        }
+        return $entry;
+    }
+
+    // Names, never values: bounded whatever the call carries.
+    private function _context(ProjectNameContext $ctx): array
+    {
+        $keys = function (mixed $val): array {
+            if (!is_array($val)) {
+                return [];
+            }
+            $names = array_map('strval', array_keys($val));
+            sort($names, SORT_STRING);
+            return $names;
+        };
+        return [
+            'op' => $ctx->op->name,
+            'entity' => $ctx->op->entity,
+            'match' => $keys($ctx->match ?? null),
+            'data' => $keys($ctx->data ?? null),
+            'reqmatch' => $keys($ctx->reqmatch ?? null),
+            'reqdata' => $keys($ctx->reqdata ?? null),
+        ];
     }
 
     private function _finish(ProjectNameContext $ctx, bool $ok): void

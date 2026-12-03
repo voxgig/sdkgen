@@ -1487,6 +1487,45 @@ fn feature_debug_inactive_records_nothing() {
     assert_eq!(f.borrow().entries.len(), 0, "expected no entries");
 }
 
+#[test]
+fn feature_debug_trace_off_by_default_and_on_records_context_spec_fetchdef() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    let off = Rc::new(RefCell::new(DebugFeature::new()));
+    fh_make(None, vec![(fr(&off), Value::Noval)]).op(opspec("load"));
+    assert!(getp(&off.borrow().entries[0], "trace").is_noval(), "expected no trace by default");
+
+    let f = Rc::new(RefCell::new(DebugFeature::new()));
+    let h = fh_make(None, vec![(fr(&f), jo(vec![("trace", Value::Bool(true))]))]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        reqdata: jo(vec![("name", Value::str("w1"))]),
+        query: jo(vec![("q", Value::str("x"))]),
+        body: jo(vec![("name", Value::str("w1"))]),
+        headers: jo(vec![
+            ("authorization", Value::str("Bearer secret")),
+            ("x-plain", Value::str("kept")),
+        ]),
+        ..Default::default()
+    });
+    let fb = f.borrow();
+    let trace = getp(&fb.entries[0], "trace");
+    let context = getp(&trace, "context");
+    let spec = getp(&trace, "spec");
+    let fetchdef = getp(&trace, "fetchdef");
+    assert_eq!(getp(&context, "op"), Value::str("create"));
+    assert_eq!(getp(&context, "reqdata"), ja(vec![Value::str("name")]));
+    assert_eq!(getp(&spec, "method"), Value::str("POST"));
+    assert_eq!(getp(&getp(&spec, "query"), "q"), Value::str("x"));
+    assert_eq!(getp(&getp(&spec, "body"), "name"), Value::str("w1"));
+    assert_eq!(getp(&getp(&spec, "headers"), "authorization"), Value::str("[redacted]"));
+    assert_eq!(getp(&fetchdef, "method"), Value::str("POST"));
+    assert!(getp(&fetchdef, "url").as_str().unwrap_or_default().contains("q=x"),
+        "expected the fetch definition's url");
+    assert_eq!(getp(&getp(&fetchdef, "headers"), "x-plain"), Value::str("kept"));
+}
+
 // --- audit ----------------------------------------------------------------------
 
 #[test]

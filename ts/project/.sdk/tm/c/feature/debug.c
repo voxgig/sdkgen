@@ -1,9 +1,8 @@
-// Request/response capture for debugging (mirrors feature/debug.rs). Records a
-// bounded ring buffer of per-operation traces — method, URL, redacted headers,
-// response status and timing — on the feature's entries. Sensitive header
-// values (matching `redact`, default authorization/cookie/api-key style names)
-// are masked. An optional `onEntry` callback receives each finished entry.
-// `max` caps the buffer (default 100).
+// Request/response capture for debugging (mirrors feature/debug.rs): a bounded
+// ring buffer (`max`) of per-operation traces, cleaned whole, with header names
+// in `redact` masked on top. With `trace` on, each entry also holds the
+// context, the spec and the fetch definition, by step. `onEntry` receives each
+// finished entry.
 
 #include "sdk.h"
 
@@ -114,9 +113,14 @@ static void debug_finish(DebugFeature* df, Context* ctx, bool ok) {
   }
 }
 
-static void debug_pre_request(DebugFeature* df, Context* ctx) {
-  if (!df->active) {
-    return;
+static bool debug_tracing(DebugFeature* df) {
+  return fopt_bool(df->options, "trace", false);
+}
+
+static voxgig_value* debug_open(DebugFeature* df, Context* ctx) {
+  voxgig_value* prior = ctx_out_extra_get(ctx, DEBUG_ENTRY_KEY);
+  if (voxgig_is_map(prior)) {
+    return prior;
   }
 
   const char* entity = ctx->op->entity;
@@ -127,6 +131,79 @@ static void debug_pre_request(DebugFeature* df, Context* ctx) {
   setp(entry, "op", v_str(op));
   setp(entry, "correlationId", v_str(ctx->id));
   setp(entry, "start", v_num((double)fopt_now_call(df->options)));
+  if (debug_tracing(df)) {
+    setp(entry, "trace", v_map());
+  }
+  ctx_out_extra_set(ctx, DEBUG_ENTRY_KEY, entry);
+  return entry;
+}
+
+static int debug_name_cmp(const void* a, const void* b) {
+  return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+// Names, never values: bounded whatever the call carries.
+static voxgig_value* debug_keys(voxgig_value* val) {
+  voxgig_value* out = v_list();
+  if (!voxgig_is_map(val)) {
+    return out;
+  }
+  voxgig_map* m = voxgig_as_map(val);
+  if (0 == m->len) {
+    return out;
+  }
+  const char** names = (const char**)malloc(m->len * sizeof(char*));
+  for (size_t i = 0; i < m->len; i++) {
+    names[i] = m->entries[i].key;
+  }
+  qsort(names, m->len, sizeof(char*), debug_name_cmp);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_list_push(voxgig_as_list(out), v_str(names[i]));
+  }
+  free(names);
+  return out;
+}
+
+static voxgig_value* debug_context(Context* ctx) {
+  voxgig_value* out = v_map();
+  setp(out, "op", v_str(ctx->op->name ? ctx->op->name : ""));
+  setp(out, "entity", v_str(ctx->op->entity ? ctx->op->entity : ""));
+  setp(out, "match", debug_keys(ctx->mtch));
+  setp(out, "data", debug_keys(ctx->data));
+  setp(out, "reqmatch", debug_keys(ctx->reqmatch));
+  setp(out, "reqdata", debug_keys(ctx->reqdata));
+  return out;
+}
+
+static voxgig_value* debug_copy(voxgig_value* val) {
+  voxgig_value* out = v_map();
+  if (voxgig_is_map(val)) {
+    voxgig_map* m = voxgig_as_map(val);
+    for (size_t i = 0; i < m->len; i++) {
+      setp(out, m->entries[i].key, m->entries[i].value);
+    }
+  }
+  return out;
+}
+
+// A trace opens the entry with the call, so a call that stops before its
+// request is recorded too.
+static void debug_pre_point(DebugFeature* df, Context* ctx) {
+  if (!df->active || !debug_tracing(df)) {
+    return;
+  }
+  voxgig_value* trace = getp(debug_open(df, ctx), "trace");
+  if (voxgig_is_map(trace)) {
+    setp(trace, "context", debug_context(ctx));
+  }
+}
+
+static void debug_pre_request(DebugFeature* df, Context* ctx) {
+  if (!df->active) {
+    return;
+  }
+
+  voxgig_value* entry = debug_open(df, ctx);
   if (ctx->spec) {
     Spec* s = ctx->spec;
     setp(entry, "method", v_str(s->method ? s->method : ""));
@@ -135,9 +212,27 @@ static void debug_pre_request(DebugFeature* df, Context* ctx) {
     } else {
       setp(entry, "url", v_str(s->path ? s->path : ""));
     }
-    setp(entry, "headers", debug_redact(df, ctx, s->headers));
+    voxgig_value* headers = debug_redact(df, ctx, s->headers);
+    setp(entry, "headers", headers);
+
+    // Copied now: a later hook adds to the live spec.
+    voxgig_value* trace = getp(entry, "trace");
+    if (voxgig_is_map(trace)) {
+      voxgig_value* snap = v_map();
+      setp(snap, "method", v_str(s->method ? s->method : ""));
+      if (s->url && s->url[0] != '\0') {
+        setp(snap, "url", v_str(s->url));
+      }
+      setp(snap, "path", v_str(s->path ? s->path : ""));
+      setp(snap, "params", debug_copy(s->params));
+      setp(snap, "query", debug_copy(s->query));
+      setp(snap, "headers", headers);
+      if (s->body && !v_is_noval(s->body)) {
+        setp(snap, "body", s->body);
+      }
+      setp(trace, "spec", snap);
+    }
   }
-  ctx_out_extra_set(ctx, DEBUG_ENTRY_KEY, entry);
 }
 
 static void debug_pre_response(DebugFeature* df, Context* ctx) {
@@ -157,6 +252,20 @@ static void debug_pre_response(DebugFeature* df, Context* ctx) {
         setp(entry, "url", v_str(ctx->spec->url ? ctx->spec->url : ""));
       }
     }
+  }
+
+  voxgig_value* trace = getp(entry, "trace");
+  voxgig_value* fetchdef = ctx_out_extra_get(ctx, "fetchdef");
+  if (voxgig_is_map(trace) && voxgig_is_map(fetchdef)) {
+    voxgig_value* sent = v_map();
+    setp(sent, "url", getp(fetchdef, "url"));
+    setp(sent, "method", getp(fetchdef, "method"));
+    setp(sent, "headers", debug_redact(df, ctx, getp(fetchdef, "headers")));
+    voxgig_value* body = getp(fetchdef, "body");
+    if (!v_is_noval(body)) {
+      setp(sent, "body", body);
+    }
+    setp(trace, "fetchdef", sent);
   }
 }
 
@@ -187,7 +296,9 @@ static void debug_init(Feature* f, Context* ctx, voxgig_value* options) {
 
 static void debug_hook(Feature* f, const char* name, Context* ctx) {
   DebugFeature* df = (DebugFeature*)f;
-  if (strcmp(name, "PreRequest") == 0) {
+  if (strcmp(name, "PrePoint") == 0) {
+    debug_pre_point(df, ctx);
+  } else if (strcmp(name, "PreRequest") == 0) {
     debug_pre_request(df, ctx);
   } else if (strcmp(name, "PreResponse") == 0) {
     debug_pre_response(df, ctx);

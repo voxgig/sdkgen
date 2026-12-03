@@ -464,7 +464,10 @@ static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra
     const char* name = FEATURES[i];
     voxgig_value* fopts = cmap(1, "active", v_bool(true));
     if (0 == strcmp(name, "log")) setp(fopts, "logger", vfn(capture_fn, (void*)"log"));
-    else if (0 == strcmp(name, "debug")) setp(fopts, "onEntry", vfn(capture_fn, (void*)"debug"));
+    else if (0 == strcmp(name, "debug")) {
+      setp(fopts, "onEntry", vfn(capture_fn, (void*)"debug"));
+      setp(fopts, "trace", v_bool(true));
+    }
     else if (0 == strcmp(name, "audit")) setp(fopts, "sink", vfn(capture_fn, (void*)"audit"));
     else if (0 == strcmp(name, "telemetry")) setp(fopts, "exporter", vfn(capture_fn, (void*)"telemetry"));
     else if (0 == strcmp(name, "cost")) setp(fopts, "sink", vfn(capture_fn, (void*)"cost"));

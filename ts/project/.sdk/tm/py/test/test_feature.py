@@ -681,6 +681,26 @@ class TestDebugFeature:
         h.op(op="load")
         assert len(h.client._debug["entries"]) == 0
 
+    def test_trace_off_by_default_and_on_records_context_spec_fetchdef(self):
+        off = make_client([{"name": "debug"}])
+        off.op(op="load")
+        assert "trace" not in off.client._debug["entries"][0]
+
+        h = make_client([{"name": "debug", "options": {"trace": True}}])
+        h.op(op="create", reqdata={"name": "w1"}, query={"q": "x"},
+             body={"name": "w1"},
+             headers={"authorization": "Bearer secret", "x-plain": "kept"})
+        trace = h.client._debug["entries"][0]["trace"]
+        assert trace["context"]["op"] == "create"
+        assert trace["context"]["reqdata"] == ["name"]
+        assert trace["spec"]["method"] == "POST"
+        assert trace["spec"]["query"] == {"q": "x"}
+        assert trace["spec"]["body"] == {"name": "w1"}
+        assert trace["spec"]["headers"]["authorization"] == "[redacted]"
+        assert trace["fetchdef"]["method"] == "POST"
+        assert "q=x" in trace["fetchdef"]["url"]
+        assert trace["fetchdef"]["headers"]["x-plain"] == "kept"
+
 
 # --- audit ---------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("audit"), reason="audit not in this SDK")

@@ -150,6 +150,7 @@
                                 "headers" (core/oget spec :headers) "body" (core/oget spec :body))
                 _ (when-let [signal (core/oget (core/oget ctx :ctrl) :signal)]
                     (.put ^java.util.Map fetchdef "signal" signal))
+                _ (core/out-set! ctx "fetchdef" fetchdef)
                 [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
             (core/oset! ctx :response (when (vs/ismap fetched) (core/make-response fetched)))
             (core/feature-hook ctx "PreResponse")
@@ -692,6 +693,26 @@
                     (let [entry (vs/getelem (mget (h-track h "_debug") "entries") 0)]
                       (t/is-eq (mget (mget entry "headers") "x-secret") "[redacted]" "redacted")
                       (t/is-eq (mget (mget entry "headers") "x-ok") "show" "shown")))))
+    (check "debug-trace-context-spec-fetchdef" "debug"
+           (fn [] (let [off (make-harness [(fspec "debug")])]
+                    (h-op off)
+                    (t/is-eq (mget (vs/getelem (mget (h-track off "_debug") "entries") 0) "trace") nil
+                             "trace off by default"))
+             (let [h (make-harness [(fspec "debug" "trace" true)])]
+               (h-op h :opname "create" :reqdata (vs/jm "name" "w1") :query (vs/jm "q" "x")
+                     :body (vs/jm "name" "w1")
+                     :headers (vs/jm "authorization" "Bearer secret" "x-plain" "kept"))
+               (let [trace (mget (vs/getelem (mget (h-track h "_debug") "entries") 0) "trace")
+                     context (mget trace "context") spec (mget trace "spec") fetchdef (mget trace "fetchdef")]
+                 (t/is-eq (mget context "op") "create" "context op")
+                 (t/is-eq (vec (mget context "reqdata")) ["name"] "reqdata key names")
+                 (t/is-eq (mget spec "method") "POST" "spec method")
+                 (t/is-eq (mget (mget spec "query") "q") "x" "spec query")
+                 (t/is-eq (mget (mget spec "body") "name") "w1" "spec body")
+                 (t/is-eq (mget (mget spec "headers") "authorization") "[redacted]" "spec headers redacted")
+                 (t/is-eq (mget fetchdef "method") "POST" "fetchdef method")
+                 (t/is-eq (boolean (re-find #"q=x" (str (mget fetchdef "url")))) true "fetchdef url")
+                 (t/is-eq (mget (mget fetchdef "headers") "x-plain") "kept" "fetchdef headers")))))
 
     ;; ---- audit ----
     (check "audit-one-record-per-op" "audit"

@@ -18,10 +18,14 @@ main: kit: feature: debug: {
       # clean rules (clean.keys and every registered secret value), which
       # apply to the whole entry, url and error message included
       redact: ['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']
+      # each entry also holds what the call built: the context, the spec and
+      # the fetch definition, each as the step that built it left it
+      trace: false
     }
   }
 
   hook: {
+    PrePoint: active: true
     PreRequest: active: true
     PreResponse: active: true
     PreDone: active: true

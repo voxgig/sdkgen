@@ -1024,6 +1024,36 @@ class FeatureTest {
     assertEquals(0, f.entries.size, "expected no entries")
   }
 
+  @Test
+  fun debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+    assumeFeatures("debug")
+    val off = DebugFeature()
+    fhMake(null, fhF(off, null)).op(fhOp("load"))
+    assertEquals(false, off.entries[0].containsKey("trace"), "expected no trace by default")
+
+    val f = DebugFeature()
+    val h = fhMake(null, fhF(f, fhMap("trace", true)))
+    h.op(fhOp("create").reqdata(fhMap("name", "w1")).query(fhMap("q", "x"))
+      .body(fhMap("name", "w1"))
+      .headers(fhMap("authorization", "Bearer secret", "x-plain", "kept")))
+    val trace = f.entries[0]["trace"] as MutableMap<String, Any?>
+    val context = trace["context"] as MutableMap<String, Any?>
+    val spec = trace["spec"] as MutableMap<String, Any?>
+    val fetchdef = trace["fetchdef"] as MutableMap<String, Any?>
+    assertEquals("create", context["op"], "expected the context's operation")
+    assertEquals(listOf("name"), context["reqdata"], "expected the reqdata key names")
+    assertEquals("POST", spec["method"], "expected the spec's method")
+    assertEquals(fhMap("q", "x"), spec["query"], "expected the spec's query")
+    assertEquals(fhMap("name", "w1"), spec["body"], "expected the spec's body")
+    assertEquals("[redacted]", (spec["headers"] as MutableMap<String, Any?>)["authorization"],
+      "expected the spec's authorization redacted")
+    assertEquals("POST", fetchdef["method"], "expected the fetch definition's method")
+    assertEquals(true, fetchdef["url"].toString().contains("q=x"),
+      "expected the fetch definition's url")
+    assertEquals("kept", (fetchdef["headers"] as MutableMap<String, Any?>)["x-plain"],
+      "expected the fetch definition's headers")
+  }
+
   // --- audit ----------------------------------------------------------------------
 
   @Test

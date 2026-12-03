@@ -52,6 +52,70 @@ impl DebugFeature {
         ctx.util().clean(ctx, &out)
     }
 
+    fn tracing(&self) -> bool {
+        fopt_bool(&self.options, "trace", false)
+    }
+
+    fn open(&self, ctx: &Rc<Context>) -> Value {
+        let prior = ctx.out_val(DEBUG_ENTRY_KEY);
+        if let Value::Map(_) = prior {
+            return prior;
+        }
+
+        let (entity, opname) = {
+            let op = ctx.op.borrow();
+            (op.entity.clone(), op.name.clone())
+        };
+
+        let entry = Value::empty_map();
+        setp(&entry, "op", Value::str(format!("{}.{}", entity, opname)));
+        setp(&entry, "correlationId", Value::str(ctx.id.clone()));
+        setp(
+            &entry,
+            "start",
+            Value::Num(fopt_now(&self.options)() as f64),
+        );
+        if self.tracing() {
+            setp(&entry, "trace", Value::empty_map());
+        }
+        ctx.out_set(DEBUG_ENTRY_KEY, OutVal::Val(entry.clone()));
+        entry
+    }
+
+    // Names, never values: bounded whatever the call carries.
+    fn context(ctx: &Rc<Context>) -> Value {
+        fn keys(val: &Value) -> Value {
+            let mut names: Vec<String> = match val {
+                Value::Map(m) => m.borrow().iter().map(|(k, _)| k.clone()).collect(),
+                _ => Vec::new(),
+            };
+            names.sort();
+            Value::list(names.into_iter().map(Value::str).collect())
+        }
+
+        let out = Value::empty_map();
+        {
+            let op = ctx.op.borrow();
+            setp(&out, "op", Value::str(op.name.clone()));
+            setp(&out, "entity", Value::str(op.entity.clone()));
+        }
+        setp(&out, "match", keys(&ctx.mtch.borrow()));
+        setp(&out, "data", keys(&ctx.data.borrow()));
+        setp(&out, "reqmatch", keys(&ctx.reqmatch.borrow()));
+        setp(&out, "reqdata", keys(&ctx.reqdata.borrow()));
+        out
+    }
+
+    fn copy(val: &Value) -> Value {
+        let out = Value::empty_map();
+        if let Value::Map(m) = val {
+            for (k, v) in m.borrow().iter() {
+                setp(&out, k, v.clone());
+            }
+        }
+        out
+    }
+
     fn finish(&mut self, ctx: &Rc<Context>, ok: bool) {
         // Finish once per operation: the marker in ctx.out is consumed here.
         let entry = match ctx.out_take(DEBUG_ENTRY_KEY) {
@@ -107,24 +171,24 @@ impl Feature for DebugFeature {
         self.active = fopt_bool(options, "active", false);
     }
 
+    // A trace opens the entry with the call, so a call that stops before its
+    // request is recorded too.
+    fn pre_point(&mut self, ctx: &Rc<Context>) {
+        if !self.active || !self.tracing() {
+            return;
+        }
+        let trace = getp(&self.open(ctx), "trace");
+        if let Value::Map(_) = trace {
+            setp(&trace, "context", DebugFeature::context(ctx));
+        }
+    }
+
     fn pre_request(&mut self, ctx: &Rc<Context>) {
         if !self.active {
             return;
         }
 
-        let (entity, opname) = {
-            let op = ctx.op.borrow();
-            (op.entity.clone(), op.name.clone())
-        };
-
-        let entry = Value::empty_map();
-        setp(&entry, "op", Value::str(format!("{}.{}", entity, opname)));
-        setp(&entry, "correlationId", Value::str(ctx.id.clone()));
-        setp(
-            &entry,
-            "start",
-            Value::Num(fopt_now(&self.options)() as f64),
-        );
+        let entry = self.open(ctx);
         if let Some(spec) = ctx.spec.borrow().clone() {
             let s = spec.borrow();
             setp(&entry, "method", Value::str(s.method.clone()));
@@ -133,9 +197,27 @@ impl Feature for DebugFeature {
             } else {
                 setp(&entry, "url", Value::str(s.path.clone()));
             }
-            setp(&entry, "headers", self.redact(ctx, &s.headers));
+            let headers = self.redact(ctx, &s.headers);
+            setp(&entry, "headers", headers.clone());
+
+            // Copied now: a later hook adds to the live spec.
+            let trace = getp(&entry, "trace");
+            if let Value::Map(_) = trace {
+                let snap = Value::empty_map();
+                setp(&snap, "method", Value::str(s.method.clone()));
+                if !s.url.is_empty() {
+                    setp(&snap, "url", Value::str(s.url.clone()));
+                }
+                setp(&snap, "path", Value::str(s.path.clone()));
+                setp(&snap, "params", DebugFeature::copy(&s.params));
+                setp(&snap, "query", DebugFeature::copy(&s.query));
+                setp(&snap, "headers", headers);
+                if !s.body.is_noval() {
+                    setp(&snap, "body", s.body.clone());
+                }
+                setp(&trace, "spec", snap);
+            }
         }
-        ctx.out_set(DEBUG_ENTRY_KEY, OutVal::Val(entry));
     }
 
     fn pre_response(&mut self, ctx: &Rc<Context>) {
@@ -159,6 +241,20 @@ impl Feature for DebugFeature {
                     setp(&entry, "url", Value::str(spec.borrow().url.clone()));
                 }
             }
+        }
+
+        let trace = getp(&entry, "trace");
+        let fetchdef = ctx.out_val("fetchdef");
+        if let (Value::Map(_), Value::Map(_)) = (&trace, &fetchdef) {
+            let sent = Value::empty_map();
+            setp(&sent, "url", getp(&fetchdef, "url"));
+            setp(&sent, "method", getp(&fetchdef, "method"));
+            setp(&sent, "headers", self.redact(ctx, &getp(&fetchdef, "headers")));
+            let body = getp(&fetchdef, "body");
+            if !body.is_noval() {
+                setp(&sent, "body", body);
+            }
+            setp(&trace, "fetchdef", sent);
         }
     }
 

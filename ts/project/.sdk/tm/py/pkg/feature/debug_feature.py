@@ -6,13 +6,11 @@ import time
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
-# Request/response capture for debugging. Records a bounded ring buffer of
-# per-operation traces — method, URL, redacted headers, response status and
-# timing — on `client._debug["entries"]`. Every entry passes through the
-# SDK's clean rules (clean.keys and every registered secret value); the
-# `redact` option ADDS header names on top of them. An optional `onEntry`
-# callback receives each finished entry (e.g. to stream to a console).
-# `max` caps the buffer (default 100).
+# Request/response capture for debugging: a bounded ring buffer (`max`) of
+# per-operation traces on `client._debug["entries"]`. Every entry passes
+# through the SDK's clean rules, and `redact` ADDS header names on top of
+# them. With `trace` on, each entry also holds the context, the spec and
+# the fetch definition, by step. `onEntry` receives each finished entry.
 class ProjectNameDebugFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -35,28 +33,35 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
         if getattr(client, "_debug", None) is None:
             client._debug = {"entries": []}
 
+    # A trace opens the entry with the call, so a call that stops before its
+    # request is recorded too.
+    def PrePoint(self, ctx):
+        if not self.active or self.options.get("trace") is not True:
+            return
+        self._open(ctx)["trace"]["context"] = self._context(ctx)
+
     def PreRequest(self, ctx):
         if not self.active:
             return
 
         spec = ctx.spec
-        opname = "_._"
-        if ctx.op is not None:
-            opname = (ctx.op.entity or "_") + "." + (ctx.op.name or "_")
+        entry = self._open(ctx)
+        entry["method"] = spec.method if spec is not None else None
+        entry["url"] = (spec.url or spec.path) if spec is not None else None
+        entry["headers"] = self._redact(ctx, spec.headers if spec is not None else None)
 
-        entry = {
-            "op": opname,
-            "correlationId": ctx.id,
-            "method": spec.method if spec is not None else None,
-            "url": (spec.url or spec.path) if spec is not None else None,
-            "headers": self._redact(ctx, spec.headers if spec is not None else None),
-            "start": self._now(),
-            "status": None,
-            "ok": None,
-            "durationMs": None,
-            "error": None,
-        }
-        ctx._debug_entry = entry
+        # Copied now: a later hook adds to the live spec.
+        trace = entry.get("trace")
+        if trace is not None and spec is not None:
+            trace["spec"] = {
+                "method": spec.method,
+                "url": spec.url or None,
+                "path": spec.path,
+                "params": dict(spec.params or {}),
+                "query": dict(spec.query or {}),
+                "headers": entry["headers"],
+                "body": spec.body,
+            }
 
     def PreResponse(self, ctx):
         if not self.active:
@@ -74,6 +79,16 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
             if not entry["url"] and ctx.spec is not None:
                 entry["url"] = ctx.spec.url
 
+        trace = entry.get("trace")
+        fetchdef = ctx.out.get("fetchdef")
+        if trace is not None and isinstance(fetchdef, dict):
+            trace["fetchdef"] = {
+                "url": fetchdef.get("url"),
+                "method": fetchdef.get("method"),
+                "headers": self._redact(ctx, fetchdef.get("headers")),
+                "body": fetchdef.get("body"),
+            }
+
     def PreDone(self, ctx):
         if not self.active:
             return
@@ -88,6 +103,44 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
             if err is not None:
                 entry["error"] = getattr(err, "msg", None) or str(err)
         self._finish(ctx, False)
+
+    def _open(self, ctx):
+        entry = getattr(ctx, "_debug_entry", None)
+        if entry is None:
+            opname = "_._"
+            if ctx.op is not None:
+                opname = (ctx.op.entity or "_") + "." + (ctx.op.name or "_")
+            entry = {
+                "op": opname,
+                "correlationId": ctx.id,
+                "method": None,
+                "url": None,
+                "headers": None,
+                "start": self._now(),
+                "status": None,
+                "ok": None,
+                "durationMs": None,
+                "error": None,
+            }
+            if self.options.get("trace") is True:
+                entry["trace"] = {}
+            ctx._debug_entry = entry
+        return entry
+
+    # Names, never values: bounded whatever the call carries.
+    def _context(self, ctx):
+        def keys(val):
+            return sorted(str(k) for k in val) if isinstance(val, dict) else []
+
+        op = ctx.op
+        return {
+            "op": op.name if op is not None else None,
+            "entity": op.entity if op is not None else None,
+            "match": keys(getattr(ctx, "match", None)),
+            "data": keys(getattr(ctx, "data", None)),
+            "reqmatch": keys(getattr(ctx, "reqmatch", None)),
+            "reqdata": keys(getattr(ctx, "reqdata", None)),
+        }
 
     def _finish(self, ctx, ok):
         entry = getattr(ctx, "_debug_entry", None)

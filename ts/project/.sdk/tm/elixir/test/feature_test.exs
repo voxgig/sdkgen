@@ -776,6 +776,39 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "debug trace is off by default, and on records the context, spec and fetch definition" do
+    if has?("debug") do
+      off = harness([fspec("debug")])
+      FH.op(off)
+      assert S.getprop(S.getelem(S.getprop(track(off, "_debug"), "entries"), 0), "trace") == nil
+
+      h = harness([fspec("debug", %{"trace" => true})])
+
+      FH.op(h, %{
+        op: "create",
+        reqdata: S.jm(["name", "w1"]),
+        query: S.jm(["q", "x"]),
+        body: S.jm(["name", "w1"]),
+        headers: S.jm(["authorization", "Bearer secret", "x-plain", "kept"])
+      })
+
+      trace = S.getprop(S.getelem(S.getprop(track(h, "_debug"), "entries"), 0), "trace")
+      context = S.getprop(trace, "context")
+      spec = S.getprop(trace, "spec")
+      fetchdef = S.getprop(trace, "fetchdef")
+      assert S.getprop(context, "op") == "create"
+      assert S.getelem(S.getprop(context, "reqdata"), 0) == "name"
+      assert S.size(S.getprop(context, "reqdata")) == 1
+      assert S.getprop(spec, "method") == "POST"
+      assert S.getprop(S.getprop(spec, "query"), "q") == "x"
+      assert S.getprop(S.getprop(spec, "body"), "name") == "w1"
+      assert S.getprop(S.getprop(spec, "headers"), "authorization") == "[redacted]"
+      assert S.getprop(fetchdef, "method") == "POST"
+      assert String.contains?(to_string(S.getprop(fetchdef, "url")), "q=x")
+      assert S.getprop(S.getprop(fetchdef, "headers"), "x-plain") == "kept"
+    end
+  end
+
   # === audit ===
 
   test "audit one record per op with sink and actor" do

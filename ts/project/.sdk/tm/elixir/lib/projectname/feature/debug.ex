@@ -1,11 +1,9 @@
 # ProjectName SDK debug feature
 #
-# Request/response capture for debugging. Records a bounded ring buffer of
-# per-operation traces — method, URL, redacted headers, response status and
-# timing — on `client._debug["entries"]`. Sensitive header values (matching
-# `redact`, default authorization/cookie/api-key style names) are masked.
-# An optional `onEntry` callback receives each finished entry (e.g. to
-# stream to a console). `max` caps the buffer (default 100).
+# Request/response capture for debugging: a bounded ring buffer (`max`) of
+# per-operation traces on `client._debug["entries"]`, cleaned whole, with
+# header names in `redact` masked on top. With `trace` on, each entry also
+# holds the context, the spec and the fetch definition, by step.
 
 defmodule ProjectName.Feature.Debug do
   alias Voxgig.Struct, as: S
@@ -15,6 +13,7 @@ defmodule ProjectName.Feature.Debug do
   def new do
     f = F.base("debug")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
+    F.install(f, "PrePoint", fn ctx -> pre_point(f, ctx) end)
     F.install(f, "PreRequest", fn ctx -> pre_request(f, ctx) end)
     F.install(f, "PreResponse", fn ctx -> pre_response(f, ctx) end)
     F.install(f, "PreDone", fn ctx -> pre_done(f, ctx) end)
@@ -34,36 +33,52 @@ defmodule ProjectName.Feature.Debug do
     nil
   end
 
+  # A trace opens the entry with the call, so a call that stops before its
+  # request is recorded too.
+  defp pre_point(f, ctx) do
+    if F.active?(f) and tracing?(f) do
+      trace = S.getprop(open(f, ctx), "trace")
+      if trace != nil, do: S.setprop(trace, "context", context_summary(ctx))
+    end
+
+    nil
+  end
+
   defp pre_request(f, ctx) do
     if not F.active?(f) do
       nil
     else
       spec = S.getprop(ctx, "spec")
-      op = S.getprop(ctx, "op")
+      entry = open(f, ctx)
+      headers = redact(f, ctx, if(spec != nil, do: S.getprop(spec, "headers"), else: nil))
 
-      opname =
-        if op != nil do
-          por(S.getprop(op, "entity"), "_") <> "." <> por(S.getprop(op, "name"), "_")
-        else
-          "_._"
-        end
+      if spec != nil do
+        S.setprop(entry, "method", S.getprop(spec, "method"))
+        S.setprop(entry, "url", H.or_(S.getprop(spec, "url"), S.getprop(spec, "path")))
+      end
 
-      entry =
-        S.jm([
-          "op", opname,
-          "correlationId", S.getprop(ctx, "id"),
-          "method", if(spec != nil, do: S.getprop(spec, "method"), else: nil),
-          "url",
-          if(spec != nil, do: H.or_(S.getprop(spec, "url"), S.getprop(spec, "path")), else: nil),
-          "headers", redact(f, ctx, if(spec != nil, do: S.getprop(spec, "headers"), else: nil)),
-          "start", F.now(f),
-          "status", nil,
-          "ok", nil,
-          "durationMs", nil,
-          "error", nil
-        ])
+      S.setprop(entry, "headers", headers)
 
-      S.setprop(ctx, "_debug_entry", entry)
+      # Copied now: a later hook adds to the live spec.
+      trace = S.getprop(entry, "trace")
+
+      if trace != nil and spec != nil do
+        snap =
+          S.jm([
+            "method", S.getprop(spec, "method"),
+            "path", S.getprop(spec, "path"),
+            "params", copy_map(S.getprop(spec, "params")),
+            "query", copy_map(S.getprop(spec, "query")),
+            "headers", headers
+          ])
+
+        url = S.getprop(spec, "url")
+        if url != nil and url != "", do: S.setprop(snap, "url", url)
+        body = S.getprop(spec, "body")
+        if body != nil, do: S.setprop(snap, "body", body)
+        S.setprop(trace, "spec", snap)
+      end
+
       nil
     end
   end
@@ -90,9 +105,97 @@ defmodule ProjectName.Feature.Debug do
           end
         end
 
+        trace = S.getprop(entry, "trace")
+        fetchdef = S.getprop(S.getprop(ctx, "out"), "fetchdef")
+
+        if trace != nil and S.ismap(fetchdef) do
+          sent =
+            S.jm([
+              "url", S.getprop(fetchdef, "url"),
+              "method", S.getprop(fetchdef, "method"),
+              "headers", redact(f, ctx, S.getprop(fetchdef, "headers"))
+            ])
+
+          body = S.getprop(fetchdef, "body")
+          if body != nil, do: S.setprop(sent, "body", body)
+          S.setprop(trace, "fetchdef", sent)
+        end
+
         nil
       end
     end
+  end
+
+  defp tracing?(f), do: S.getprop(F.opts(f), "trace") == true
+
+  defp open(f, ctx) do
+    case S.getprop(ctx, "_debug_entry") do
+      nil ->
+        op = S.getprop(ctx, "op")
+
+        opname =
+          if op != nil do
+            por(S.getprop(op, "entity"), "_") <> "." <> por(S.getprop(op, "name"), "_")
+          else
+            "_._"
+          end
+
+        entry =
+          S.jm([
+            "op", opname,
+            "correlationId", S.getprop(ctx, "id"),
+            "method", nil,
+            "url", nil,
+            "headers", nil,
+            "start", F.now(f),
+            "status", nil,
+            "ok", nil,
+            "durationMs", nil,
+            "error", nil
+          ])
+
+        if tracing?(f), do: S.setprop(entry, "trace", S.jm([]))
+        S.setprop(ctx, "_debug_entry", entry)
+        entry
+
+      entry ->
+        entry
+    end
+  end
+
+  # Names, never values: bounded whatever the call carries.
+  defp context_summary(ctx) do
+    op = S.getprop(ctx, "op")
+
+    S.jm([
+      "op", if(op != nil, do: S.getprop(op, "name"), else: nil),
+      "entity", if(op != nil, do: S.getprop(op, "entity"), else: nil),
+      "match", key_names(S.getprop(ctx, "match")),
+      "data", key_names(S.getprop(ctx, "data")),
+      "reqmatch", key_names(S.getprop(ctx, "reqmatch")),
+      "reqdata", key_names(S.getprop(ctx, "reqdata"))
+    ])
+  end
+
+  defp key_names(node) do
+    names =
+      if S.ismap(node) do
+        H.entries(node) |> Enum.map(fn {k, _} -> to_string(k) end) |> Enum.sort()
+      else
+        []
+      end
+
+    S.jt(names)
+  end
+
+  defp copy_map(node) do
+    out = S.jm([])
+
+    if S.ismap(node) do
+      Enum.each(H.entries(node), fn {k, v} -> S.setprop(out, k, v) end)
+    end
+
+    out
   end
 
   defp pre_done(f, ctx) do

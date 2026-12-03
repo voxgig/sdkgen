@@ -321,6 +321,7 @@ public final class FeatureHarness {
       if (ctx.spec.body != null) {
         fetchdef.put("body", ctx.spec.body);
       }
+      ctx.out.put("fetchdef", fetchdef);
 
       Object response = null;
       RuntimeException fetchErr = null;

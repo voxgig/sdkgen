@@ -332,6 +332,7 @@ local function make_client(spec)
         body = ctx.spec.body,
         signal = ctx.ctrl.signal,
       }
+      ctx.out["fetchdef"] = fetchdef
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
     end
     ctx.response = response
@@ -1122,6 +1123,27 @@ describe("feature", function()
       } })
       h.op({ op = "load" })
       assert.is_nil(h.client._debug)
+    end)
+
+    it("trace is off by default, and on records the context, spec and fetch definition", function()
+      local off = make_client({ features = { { name = "debug", options = {} } } })
+      off.op({ op = "load" })
+      assert.is_nil(off.client._debug.entries[1].trace)
+
+      local h = make_client({ features = { { name = "debug", options = { trace = true } } } })
+      h.op({ op = "create", reqdata = { name = "w1" }, query = { q = "x" },
+        body = { name = "w1" },
+        headers = { authorization = "Bearer secret", ["x-plain"] = "kept" } })
+      local trace = h.client._debug.entries[1].trace
+      assert.are.equal("create", trace.context.op)
+      assert.are.same({ "name" }, trace.context.reqdata)
+      assert.are.equal("POST", trace.spec.method)
+      assert.are.equal("x", trace.spec.query.q)
+      assert.are.equal("w1", trace.spec.body.name)
+      assert.are.equal("[redacted]", trace.spec.headers.authorization)
+      assert.are.equal("POST", trace.fetchdef.method)
+      assert.is_truthy(string.find(trace.fetchdef.url, "q=x", 1, true))
+      assert.are.equal("kept", trace.fetchdef.headers["x-plain"])
     end)
   end) end
 

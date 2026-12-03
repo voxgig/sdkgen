@@ -886,6 +886,7 @@ impl FhHarness {
                 setp(&fetchdef, "signal", signal);
             }
         }
+        ctx.out_set("fetchdef", OutVal::Val(fetchdef.clone()));
 
         let fetched: Result<Value, ProjectNameError> = match ctx.out_get("request") {
             Some(OutVal::Val(v)) if !v.is_noval() => Ok(v),

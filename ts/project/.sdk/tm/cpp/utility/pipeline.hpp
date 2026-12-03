@@ -1408,6 +1408,9 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
     map_put(ctx->ctrl->explain, "fetchdef", fetchdef);
   }
 
+  // What the transport is handed, for the hooks after this step.
+  ctx->out.extra["fetchdef"] = fetchdef;
+
   spec->step = "prerequest";
 
   Value url = getp(fetchdef, "url");

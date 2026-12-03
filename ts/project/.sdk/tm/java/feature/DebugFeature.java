@@ -1,6 +1,7 @@
 package JAVAPACKAGE.feature;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,12 +11,10 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces — method, URL, redacted headers, response status and
-// timing — on the feature's entries. The SDK's own clean rules apply to the
-// whole entry; header names in `redact` are masked on top of them. An
-// optional `onEntry` callback receives each finished entry (e.g. to stream
-// to a console). `max` caps the buffer (default 100).
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces, cleaned whole, with header names in `redact` masked
+// on top. With `trace` on, each entry also holds the context, the spec and
+// the fetch definition, by step. `onEntry` receives each finished entry.
 @SuppressWarnings({"unchecked"})
 public class DebugFeature extends BaseFeature {
 
@@ -38,23 +37,26 @@ public class DebugFeature extends BaseFeature {
     this.active = FeatureOptions.foptBool(options, "active", false);
   }
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  @Override
+  public void prePoint(Context ctx) {
+    if (!this.active || !tracing()) {
+      return;
+    }
+    Map<String, Object> trace = Helpers.toMapAny(open(ctx).get("trace"));
+    if (trace != null) {
+      trace.put("context", context(ctx));
+    }
+  }
+
   @Override
   public void preRequest(Context ctx) {
     if (!this.active) {
       return;
     }
 
-    String entity = "_";
-    String opname = "_";
-    if (ctx.op != null) {
-      entity = ctx.op.entity;
-      opname = ctx.op.name;
-    }
-
-    Map<String, Object> entry = new LinkedHashMap<>();
-    entry.put("op", entity + "." + opname);
-    entry.put("correlationId", ctx.id);
-    entry.put("start", FeatureOptions.foptNow(this.options).getAsLong());
+    Map<String, Object> entry = open(ctx);
     if (ctx.spec != null) {
       entry.put("method", ctx.spec.method);
       if (!"".equals(ctx.spec.url)) {
@@ -63,9 +65,27 @@ public class DebugFeature extends BaseFeature {
       else {
         entry.put("url", ctx.spec.path);
       }
-      entry.put("headers", redact(ctx, ctx.spec.headers));
+      Map<String, Object> headers = redact(ctx, ctx.spec.headers);
+      entry.put("headers", headers);
+
+      // Copied now: a later hook adds to the live spec.
+      Map<String, Object> trace = Helpers.toMapAny(entry.get("trace"));
+      if (trace != null) {
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("method", ctx.spec.method);
+        if (!"".equals(ctx.spec.url)) {
+          spec.put("url", ctx.spec.url);
+        }
+        spec.put("path", ctx.spec.path);
+        spec.put("params", copy(ctx.spec.params));
+        spec.put("query", copy(ctx.spec.query));
+        spec.put("headers", headers);
+        if (ctx.spec.body != null) {
+          spec.put("body", ctx.spec.body);
+        }
+        trace.put("spec", spec);
+      }
     }
-    ctx.out.put(DEBUG_ENTRY_KEY, entry);
   }
 
   @Override
@@ -85,6 +105,19 @@ public class DebugFeature extends BaseFeature {
         entry.put("url", ctx.spec.url);
       }
     }
+
+    Map<String, Object> trace = Helpers.toMapAny(entry.get("trace"));
+    Map<String, Object> fetchdef = Helpers.toMapAny(ctx.out.get("fetchdef"));
+    if (trace != null && fetchdef != null) {
+      Map<String, Object> fd = new LinkedHashMap<>();
+      fd.put("url", fetchdef.get("url"));
+      fd.put("method", fetchdef.get("method"));
+      fd.put("headers", redact(ctx, Helpers.toMapAny(fetchdef.get("headers"))));
+      if (fetchdef.get("body") != null) {
+        fd.put("body", fetchdef.get("body"));
+      }
+      trace.put("fetchdef", fd);
+    }
   }
 
   @Override
@@ -99,6 +132,61 @@ public class DebugFeature extends BaseFeature {
       entry.put("error", ctx.ctrl.err.getMessage());
     }
     finish(ctx, false);
+  }
+
+  private boolean tracing() {
+    return FeatureOptions.foptBool(this.options, "trace", false);
+  }
+
+  private Map<String, Object> open(Context ctx) {
+    Map<String, Object> entry = Helpers.toMapAny(ctx.out.get(DEBUG_ENTRY_KEY));
+    if (entry != null) {
+      return entry;
+    }
+
+    String entity = "_";
+    String opname = "_";
+    if (ctx.op != null) {
+      entity = ctx.op.entity;
+      opname = ctx.op.name;
+    }
+
+    entry = new LinkedHashMap<>();
+    entry.put("op", entity + "." + opname);
+    entry.put("correlationId", ctx.id);
+    entry.put("start", FeatureOptions.foptNow(this.options).getAsLong());
+    if (tracing()) {
+      entry.put("trace", new LinkedHashMap<String, Object>());
+    }
+    ctx.out.put(DEBUG_ENTRY_KEY, entry);
+    return entry;
+  }
+
+  // Names, never values: bounded whatever the call carries.
+  private static Map<String, Object> context(Context ctx) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    if (ctx.op != null) {
+      out.put("op", ctx.op.name);
+      out.put("entity", ctx.op.entity);
+    }
+    out.put("match", keys(ctx.match));
+    out.put("data", keys(ctx.data));
+    out.put("reqmatch", keys(ctx.reqmatch));
+    out.put("reqdata", keys(ctx.reqdata));
+    return out;
+  }
+
+  private static List<Object> keys(Map<String, Object> map) {
+    List<String> names = new ArrayList<>();
+    if (map != null) {
+      names.addAll(map.keySet());
+    }
+    Collections.sort(names);
+    return new ArrayList<Object>(names);
+  }
+
+  private static Map<String, Object> copy(Map<String, Object> map) {
+    return map == null ? new LinkedHashMap<>() : new LinkedHashMap<>(map);
   }
 
   private void finish(Context ctx, boolean ok) {

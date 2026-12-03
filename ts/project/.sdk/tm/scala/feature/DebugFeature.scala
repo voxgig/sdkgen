@@ -3,12 +3,10 @@ package SCALAPACKAGE.feature
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core.{Context, Helpers, SdkClient}
 
-// Request/response capture for debugging. Records a bounded ring buffer of
-// per-operation traces — method, URL, redacted headers, response status and
-// timing — on the feature's entries. Sensitive header values (matching
-// `redact`, default authorization/cookie/api-key style names) are masked.
-// An optional `onEntry` callback receives each finished entry (e.g. to
-// stream to a console). `max` caps the buffer (default 100).
+// Request/response capture for debugging: a bounded ring buffer (`max`) of
+// per-operation traces, cleaned whole, with header names in `redact` masked
+// on top. With `trace` on, each entry also holds the context, the spec and
+// the fetch definition, by step. `onEntry` receives each finished entry.
 class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
 
   private var client: SdkClient = null
@@ -25,22 +23,24 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
     this.active = FeatureOptions.foptBool(options, "active", false)
   }
 
+  // A trace opens the entry with the call, so a call that stops before its
+  // request is recorded too.
+  override def prePoint(ctx: Context): Unit = {
+    if (!this.active || !tracing) {
+      return
+    }
+    val trace = Helpers.toMapAny(openEntry(ctx).get("trace"))
+    if (trace != null) {
+      trace.put("context", context(ctx))
+    }
+  }
+
   override def preRequest(ctx: Context): Unit = {
     if (!this.active) {
       return
     }
 
-    var entity = "_"
-    var opname = "_"
-    if (ctx.op != null) {
-      entity = ctx.op.entity
-      opname = ctx.op.name
-    }
-
-    val entry = new LinkedHashMap[String, Object]()
-    entry.put("op", entity + "." + opname)
-    entry.put("correlationId", ctx.id)
-    entry.put("start", java.lang.Long.valueOf(FeatureOptions.foptNow(this.options).getAsLong()))
+    val entry = openEntry(ctx)
     if (ctx.spec != null) {
       entry.put("method", ctx.spec.method)
       if (!"".equals(ctx.spec.url)) {
@@ -48,9 +48,27 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
       } else {
         entry.put("url", ctx.spec.path)
       }
-      entry.put("headers", redact(ctx, ctx.spec.headers))
+      val headers = redact(ctx, ctx.spec.headers)
+      entry.put("headers", headers)
+
+      // Copied now: a later hook adds to the live spec.
+      val trace = Helpers.toMapAny(entry.get("trace"))
+      if (trace != null) {
+        val spec = new LinkedHashMap[String, Object]()
+        spec.put("method", ctx.spec.method)
+        if (!"".equals(ctx.spec.url)) {
+          spec.put("url", ctx.spec.url)
+        }
+        spec.put("path", ctx.spec.path)
+        spec.put("params", copy(ctx.spec.params))
+        spec.put("query", copy(ctx.spec.query))
+        spec.put("headers", headers)
+        if (ctx.spec.body != null) {
+          spec.put("body", ctx.spec.body)
+        }
+        trace.put("spec", spec)
+      }
     }
-    ctx.out.put(DEBUG_ENTRY_KEY, entry)
   }
 
   override def preResponse(ctx: Context): Unit = {
@@ -69,7 +87,72 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
         entry.put("url", ctx.spec.url)
       }
     }
+
+    val trace = Helpers.toMapAny(entry.get("trace"))
+    val fetchdef = Helpers.toMapAny(ctx.out.get("fetchdef"))
+    if (trace != null && fetchdef != null) {
+      val fd = new LinkedHashMap[String, Object]()
+      fd.put("url", fetchdef.get("url"))
+      fd.put("method", fetchdef.get("method"))
+      fd.put("headers", redact(ctx, Helpers.toMapAny(fetchdef.get("headers"))))
+      if (fetchdef.get("body") != null) {
+        fd.put("body", fetchdef.get("body"))
+      }
+      trace.put("fetchdef", fd)
+    }
   }
+
+  private def tracing: Boolean = FeatureOptions.foptBool(this.options, "trace", false)
+
+  private def openEntry(ctx: Context): JMap[String, Object] = {
+    val prior = Helpers.toMapAny(ctx.out.get(DEBUG_ENTRY_KEY))
+    if (prior != null) {
+      return prior
+    }
+
+    var entity = "_"
+    var opname = "_"
+    if (ctx.op != null) {
+      entity = ctx.op.entity
+      opname = ctx.op.name
+    }
+
+    val entry = new LinkedHashMap[String, Object]()
+    entry.put("op", entity + "." + opname)
+    entry.put("correlationId", ctx.id)
+    entry.put("start", java.lang.Long.valueOf(FeatureOptions.foptNow(this.options).getAsLong()))
+    if (tracing) {
+      entry.put("trace", new LinkedHashMap[String, Object]())
+    }
+    ctx.out.put(DEBUG_ENTRY_KEY, entry)
+    entry
+  }
+
+  // Names, never values: bounded whatever the call carries.
+  private def context(ctx: Context): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    if (ctx.op != null) {
+      out.put("op", ctx.op.name)
+      out.put("entity", ctx.op.entity)
+    }
+    out.put("match", keys(ctx.matchData))
+    out.put("data", keys(ctx.data))
+    out.put("reqmatch", keys(ctx.reqmatch))
+    out.put("reqdata", keys(ctx.reqdata))
+    out
+  }
+
+  private def keys(m: JMap[String, Object]): JList[Object] = {
+    val names = new ArrayList[String]()
+    if (m != null) {
+      names.addAll(m.keySet())
+    }
+    java.util.Collections.sort(names)
+    new ArrayList[Object](names)
+  }
+
+  private def copy(m: JMap[String, Object]): JMap[String, Object] =
+    if (m == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](m)
 
   override def preDone(ctx: Context): Unit = {
     finish(ctx, true)

@@ -987,6 +987,43 @@ static void test_debug_inactive_records_nothing(void) {
   CHECK_INT_EQ(fh_track_int(f, "entries"), 0, "debug inactive: no entries");
 }
 
+static void test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef(void) {
+  if (!fh_present("debug")) return;
+  voxgig_value* plain = v_list();
+  Feature* off = feature_debug_new();
+  FhFeat offs[] = {{off, cmap(1, "onEntry", vfn(collect_fn, plain))}};
+  FhHarness hoff = fh_make(NULL, offs, 1);
+  fh_op(&hoff, op_load());
+  voxgig_value* e0 = voxgig_getelem(plain, v_int(0), v_undef());
+  CHECK(v_is_noval(getp(e0, "trace")), "debug trace: off by default");
+
+  voxgig_value* seen = v_list();
+  Feature* f = feature_debug_new();
+  FhFeat feats[] = {{f, cmap(2, "trace", v_bool(true), "onEntry", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "create";
+  o.reqdata = cmap(1, "name", v_str("w1"));
+  o.query = cmap(1, "q", v_str("x"));
+  o.body = cmap(1, "name", v_str("w1"));
+  o.headers = cmap(2, "authorization", v_str("Bearer secret"), "x-plain", v_str("kept"));
+  fh_op(&h, o);
+  voxgig_value* trace = getp(voxgig_getelem(seen, v_int(0), v_undef()), "trace");
+  voxgig_value* context = getp(trace, "context");
+  voxgig_value* spec = getp(trace, "spec");
+  voxgig_value* fetchdef = getp(trace, "fetchdef");
+  CHECK_STR_EQ(get_str(context, "op"), "create", "debug trace: context op");
+  CHECK(v_eq(getp(context, "reqdata"), clist(1, v_str("name"))), "debug trace: reqdata key names");
+  CHECK_STR_EQ(get_str(spec, "method"), "POST", "debug trace: spec method");
+  CHECK_STR_EQ(get_str(getp(spec, "query"), "q"), "x", "debug trace: spec query");
+  CHECK_STR_EQ(get_str(getp(spec, "body"), "name"), "w1", "debug trace: spec body");
+  CHECK_STR_EQ(get_str(getp(spec, "headers"), "authorization"), "[redacted]",
+               "debug trace: spec headers redacted");
+  CHECK_STR_EQ(get_str(fetchdef, "method"), "POST", "debug trace: fetchdef method");
+  const char* url = get_str(fetchdef, "url");
+  CHECK(url && strstr(url, "q=x"), "debug trace: fetchdef url");
+  CHECK_STR_EQ(get_str(getp(fetchdef, "headers"), "x-plain"), "kept", "debug trace: fetchdef headers");
+}
+
 // =============================================================================
 // audit
 // =============================================================================
@@ -1826,6 +1863,7 @@ int main(void) {
   RUN(test_debug_captures_failures);
   RUN(test_debug_injected_clock_and_custom_redact);
   RUN(test_debug_inactive_records_nothing);
+  RUN(test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef);
   // audit
   RUN(test_audit_one_record_per_op_sink_actor);
   RUN(test_audit_default_actor_anonymous);

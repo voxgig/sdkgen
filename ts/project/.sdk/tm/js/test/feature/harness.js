@@ -257,6 +257,7 @@ function makeClient(spec) {
         if (null != ctx.ctrl.signal) {
           fetchdef.signal = ctx.ctrl.signal
         }
+        ctx.out.fetchdef = fetchdef
         response = await utility.fetcher(ctx, fetchdef.url, fetchdef)
       }
       ctx.response = response

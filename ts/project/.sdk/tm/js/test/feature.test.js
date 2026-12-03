@@ -442,6 +442,28 @@ describe('feature', () => {
       await h.op({ op: 'load' })
       strictEqual(h.client._debug.entries[0].ok, false)
     })
+
+    test('trace is off by default, and on records the context, spec and fetch definition', async () => {
+      const off = makeClient({ features: [{ name: 'debug' }] })
+      await off.op({ op: 'load' })
+      strictEqual(off.client._debug.entries[0].trace, undefined)
+
+      const h = makeClient({ features: [{ name: 'debug', options: { trace: true } }] })
+      await h.op({
+        op: 'create', reqdata: { name: 'w1' }, query: { q: 'x' }, body: { name: 'w1' },
+        headers: { authorization: 'Bearer secret', 'x-plain': 'kept' },
+      })
+      const trace = h.client._debug.entries[0].trace
+      strictEqual(trace.context.op, 'create')
+      deepStrictEqual(trace.context.reqdata, ['name'])
+      strictEqual(trace.spec.method, 'POST')
+      deepStrictEqual(trace.spec.query, { q: 'x' })
+      deepStrictEqual(trace.spec.body, { name: 'w1' })
+      strictEqual(trace.spec.headers.authorization, '[redacted]')
+      strictEqual(trace.fetchdef.method, 'POST')
+      ok(/q=x/.test(trace.fetchdef.url), trace.fetchdef.url)
+      strictEqual(trace.fetchdef.headers['x-plain'], 'kept')
+    })
   })
 
 

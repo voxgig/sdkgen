@@ -44,6 +44,9 @@ public static partial class SdkUtility
             ctx.Ctrl.Explain["fetchdef"] = fetchdef;
         }
 
+        // What the transport is handed, for the hooks after this step.
+        ctx.Out["fetchdef"] = fetchdef;
+
         spec.Step = "prerequest";
 
         var url = fetchdef.TryGetValue("url", out var u) ? u as string ?? "" : "";

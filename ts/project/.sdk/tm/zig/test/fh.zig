@@ -477,6 +477,7 @@ pub const FhHarness = struct {
         h.setp(fetchdef, "headers", spec.headers);
         if (!h.is_noval(spec.body)) h.setp(fetchdef, "body", spec.body);
         if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
+        ctx.out_set("fetchdef", .{ .val = fetchdef });
 
         var fetched_val: Value = h.vnull();
         var had_err = false;

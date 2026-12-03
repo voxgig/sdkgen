@@ -1848,6 +1848,8 @@
                 (do (oset! response :err err) (oset! ctx :response response) (oset! spec :step "postrequest") [response nil])
                 (do
                   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "fetchdef" fetchdef))
+                  ;; What the transport is handed, for the hooks after this step.
+                  (out-set! ctx "fetchdef" fetchdef)
                   (oset! spec :step "prerequest")
                   (let [url (or (vs/getprop fetchdef "url") "")
                         signal (oget (oget ctx :ctrl) :signal)

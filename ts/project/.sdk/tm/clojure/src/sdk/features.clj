@@ -1357,6 +1357,24 @@
                          (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                            (.put ^java.util.Map out k (if (contains? pset (str/lower-case (str k))) "[redacted]" v))))
                        (core/ucall ctx :clean out))))
+        tracing? (fn [] (true? (opt fa "trace")))
+        ;; Names, never values: bounded whatever the call carries.
+        key-names (fn [m]
+                    (apply vs/jt (sort (map str (if (instance? java.util.Map m) (.keySet ^java.util.Map m) [])))))
+        copy-map (fn [m]
+                   (let [out (vs/jm)]
+                     (when (instance? java.util.Map m) (.putAll ^java.util.Map out ^java.util.Map m))
+                     out))
+        open! (fn [ctx]
+                (or (get (:entries @fa) ctx)
+                    (let [op (core/oget ctx :op)
+                          entry (vs/jm "op" (str (if op (core/op-entity op) "_") "." (if op (core/op-name op) "_"))
+                                       "correlationId" (core/oget ctx :id)
+                                       "method" nil "url" nil "headers" nil "start" (now-ms fa)
+                                       "status" nil "ok" nil "durationMs" nil "error" nil)]
+                      (when (tracing?) (.put ^java.util.Map entry "trace" (vs/jm)))
+                      (swap! fa update :entries assoc ctx entry)
+                      entry)))
         finish (fn [ctx ok]
                  (let [entry (get (:entries @fa) ctx)]
                    (when entry
@@ -1384,19 +1402,43 @@
                            :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :entries {})
                     (when (active? fa)
                       (when (nil? (track-get fa "_debug")) (track-set! fa "_debug" (vs/jm "entries" (vs/jt))))))
+           ;; A trace opens the entry with the call, so a call that stops
+           ;; before its request is recorded too.
+           "PrePoint"
+           (fn [ctx]
+             (when (and (active? fa) (tracing?))
+               (let [trace (mget (open! ctx) "trace")
+                     op (core/oget ctx :op)]
+                 (when (instance? java.util.Map trace)
+                   (.put ^java.util.Map trace "context"
+                         (vs/jm "op" (core/op-name op) "entity" (core/op-entity op)
+                                "match" (key-names (core/oget ctx :match))
+                                "data" (key-names (core/oget ctx :data))
+                                "reqmatch" (key-names (core/oget ctx :reqmatch))
+                                "reqdata" (key-names (core/oget ctx :reqdata))))))))
            "PreRequest"
            (fn [ctx]
              (when (active? fa)
                (let [spec (core/oget ctx :spec)
-                     op (core/oget ctx :op)
-                     url (when spec (if (= "" (str (core/oget spec :url))) (core/oget spec :path) (core/oget spec :url)))
-                     method (when spec (core/oget spec :method))
-                     headers (when spec (core/oget spec :headers))
-                     entry (vs/jm "op" (str (if op (core/op-entity op) "_") "." (if op (core/op-name op) "_"))
-                                  "correlationId" (core/oget ctx :id)
-                                  "method" method "url" url "headers" (redact ctx headers) "start" (now-ms fa)
-                                  "status" nil "ok" nil "durationMs" nil "error" nil)]
-                 (swap! fa update :entries assoc ctx entry))))
+                     entry (open! ctx)
+                     headers (redact ctx (when spec (core/oget spec :headers)))
+                     trace (mget entry "trace")]
+                 (when spec
+                   (.put ^java.util.Map entry "method" (core/oget spec :method))
+                   (.put ^java.util.Map entry "url"
+                         (if (= "" (str (core/oget spec :url))) (core/oget spec :path) (core/oget spec :url))))
+                 (.put ^java.util.Map entry "headers" headers)
+                 ;; Copied now: a later hook adds to the live spec.
+                 (when (and spec (instance? java.util.Map trace))
+                   (let [url (core/oget spec :url)
+                         body (core/oget spec :body)
+                         snap (vs/jm "method" (core/oget spec :method) "path" (core/oget spec :path)
+                                     "params" (copy-map (core/oget spec :params))
+                                     "query" (copy-map (core/oget spec :query))
+                                     "headers" headers)]
+                     (when-not (= "" (str url)) (.put ^java.util.Map snap "url" url))
+                     (when (some? body) (.put ^java.util.Map snap "body" body))
+                     (.put ^java.util.Map trace "spec" snap))))))
            "PreResponse"
            (fn [ctx]
              (when (active? fa)
@@ -1404,7 +1446,14 @@
                  (when (and entry response)
                    (.put ^java.util.Map entry "status" (core/oget response :status))
                    (when (and (or (nil? (mget entry "url")) (= "" (str (mget entry "url")))) (core/oget ctx :spec))
-                     (.put ^java.util.Map entry "url" (core/oget (core/oget ctx :spec) :url)))))))
+                     (.put ^java.util.Map entry "url" (core/oget (core/oget ctx :spec) :url))))
+                 (let [trace (when entry (mget entry "trace"))
+                       fetchdef (core/out-get ctx "fetchdef")]
+                   (when (and (instance? java.util.Map trace) (instance? java.util.Map fetchdef))
+                     (let [sent (vs/jm "url" (mget fetchdef "url") "method" (mget fetchdef "method")
+                                       "headers" (redact ctx (mget fetchdef "headers")))]
+                       (when (some? (mget fetchdef "body")) (.put ^java.util.Map sent "body" (mget fetchdef "body")))
+                       (.put ^java.util.Map trace "fetchdef" sent)))))))
            "PreDone" (fn [ctx] (when (active? fa) (finish ctx true)))
            "PreUnexpected"
            (fn [ctx]

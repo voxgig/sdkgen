@@ -1070,6 +1070,37 @@ func TestFeatureDebug(t *testing.T) {
 			t.Errorf("expected no entries, got %d", len(f.Entries))
 		}
 	})
+
+	t.Run("trace-off-by-default-and-on-records-context-spec-fetchdef", func(t *testing.T) {
+		off := feat.NewDebugFeature()
+		fhMake(nil, fhF(off, nil)).op(fhOpSpec{op: "load"})
+		if _, has := off.Entries[0]["trace"]; has {
+			t.Errorf("expected no trace by default, got %v", off.Entries[0]["trace"])
+		}
+
+		f := feat.NewDebugFeature()
+		h := fhMake(nil, fhF(f, map[string]any{"trace": true}))
+		h.op(fhOpSpec{op: "create", reqdata: map[string]any{"name": "w1"},
+			query: map[string]any{"q": "x"}, body: map[string]any{"name": "w1"},
+			headers: map[string]any{"authorization": "Bearer secret", "x-plain": "kept"}})
+		trace, _ := f.Entries[0]["trace"].(map[string]any)
+		summary, _ := trace["context"].(map[string]any)
+		spec, _ := trace["spec"].(map[string]any)
+		fetchdef, _ := trace["fetchdef"].(map[string]any)
+		if summary["op"] != "create" || !reflect.DeepEqual(summary["reqdata"], []any{"name"}) {
+			t.Errorf("expected the context summary, got %v", summary)
+		}
+		query, _ := spec["query"].(map[string]any)
+		specHeaders, _ := spec["headers"].(map[string]any)
+		if spec["method"] != "POST" || query["q"] != "x" || specHeaders["authorization"] != "[redacted]" {
+			t.Errorf("expected the spec, got %v", spec)
+		}
+		fdHeaders, _ := fetchdef["headers"].(map[string]any)
+		url, _ := fetchdef["url"].(string)
+		if fetchdef["method"] != "POST" || !strings.Contains(url, "q=x") || fdHeaders["x-plain"] != "kept" {
+			t.Errorf("expected the fetch definition, got %v", fetchdef)
+		}
+	})
 }
 
 // --- audit ----------------------------------------------------------------------

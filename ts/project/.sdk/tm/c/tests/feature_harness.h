@@ -438,6 +438,7 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
                                 "headers", v_share(spec->headers));
   if (spec->body && !v_is_noval(spec->body)) setp(fetchdef, "body", v_share(spec->body));
   if (voxgig_is_func(ctx->ctrl->signal)) setp(fetchdef, "signal", v_share(ctx->ctrl->signal));
+  ctx_out_extra_set(ctx, "fetchdef", v_share(fetchdef));
 
   PNError* ferr = NULL;
   voxgig_value* fetched = utility_fetch(util, ctx, url, fetchdef, &ferr);

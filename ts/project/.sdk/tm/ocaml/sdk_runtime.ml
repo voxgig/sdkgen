@@ -1865,6 +1865,8 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (Some !response, None)
         | (fetchdef, None) ->
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
+          (* What the transport is handed, for the hooks after this step. *)
+          scratch_set ctx "fetchdef" fetchdef;
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
           let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in

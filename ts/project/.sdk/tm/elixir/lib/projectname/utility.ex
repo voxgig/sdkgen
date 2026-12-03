@@ -1488,6 +1488,9 @@ defmodule ProjectName.Utility do
           explain = S.getprop(ctrl, "explain")
           if explain != nil, do: S.setprop(explain, "fetchdef", fetchdef)
 
+          # What the transport is handed, for the hooks after this step.
+          S.setprop(out, "fetchdef", fetchdef)
+
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
           signal = S.getprop(ctrl, "signal")
