@@ -90,7 +90,6 @@ main: kit: derive: auth: {
   in: match(maybe($.main.kit.info.security.in), "", "header", lower(maybe($.main.kit.info.security.in)))
   name: match(maybe($.main.kit.info.security.name), "", "Authorization", maybe($.main.kit.info.security.name))
   prefix: match(maybe($.main.kit.info.security.prefix), false, "Bearer", maybe($.main.kit.info.security.prefix))
-  # Given at construction: Basic, a bearer token or an API key.
   static: match(maybe($.main.kit.info.security.type), "",
     match(maybe($.main.kit.config.auth.active), true, true, false),
     match(lower(maybe($.main.kit.info.security.type)), "http", true, "basic", true, "apikey", true, false))
@@ -118,8 +117,7 @@ main: kit: fact: auth: {
         match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))))
 }
 
-# The options table lists a credential and its placement only where the client
-# takes that credential; every other option is listed.
+# A credential and its placement are listed only where the client takes it.
 main: kit: fact: optdoc: {
   apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   secret: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
@@ -158,8 +156,7 @@ server: variables: &: {
   }
 }
 
-# By index: the project's name, else the description lower-cased with each run
-# of other characters as one `_`, else the index. The pass suffixes a repeat.
+# The project's name, else the description as a token, else the index.
 servers: &: {
   fact: {
     token: match(maybe(..description), "", "",
