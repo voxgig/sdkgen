@@ -4,7 +4,8 @@ Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
 ruled and revised 2026-12-03). Nothing here is implemented. Checked against
 sdkgen `main` at 7e9f6ac7 (4.58.0) and apidef `main` at 95a865c (8.37.1),
 and read beside sdkgen pull request #579, open at 0ddd61b3, which is the
-PayConex review's second release and changes the options (section 3.7).
+PayConex review's second release and changes the options, and beside the
+HMAC work that follows it on a branch, at a7affc3d (section 3.7).
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
@@ -312,6 +313,13 @@ and not merged, and it works on today's declarations.
   named server. Two plain-data options, `system.now` and `system.nonce`,
   fix the time and the nonce in test mode. Its credentials are today's
   pair: `apikey` is the key's id and `secret` the signing secret.
+  That work has gone on since, on a branch that is not yet in review
+  (`claude/cplusplus-0-r4-base`, read at a7affc3d). The ts and js targets
+  have the feature, whose one option is `active`. A fifth ruling refuses a
+  `sha512` scheme at construction in the six targets whose vendored
+  crypto has only SHA-256. And `auth.scheme` takes the name a scheme is
+  declared under, or a kind that only one scheme has. A scheme's kind is
+  a fact computed there, and it is `basic`, `key` or `hmac`.
 
 ## 4. What is accidental
 
@@ -672,7 +680,11 @@ target keeps literal keys.
   binding, the apidef keys of D32, how `clean` treats each slot, and what
   the `secrets` feature asks its provider chain for once credentials have
   role names. It is written beside the HMAC note, since the two share
-  `auth.scheme` and the binding.
+  `auth.scheme`, the binding and the kinds. The HMAC work computes a
+  scheme's kind as `basic`, `key` or `hmac`, and a caller may give one as
+  `auth.scheme` (F28), so a kind's name is something a caller types. Its
+  `key` is D23's `apikey` and `bearer` together. The note settles one
+  list of kinds, and how `auth.scheme` names a set of several schemes.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -841,8 +853,8 @@ Of the 108 options the twenty features declare, 34 change and 74 keep
 their names. Twenty-eight of the 34 are the camel-case names, which rule 1
 ends. The others are `retries` (rule 7), `latency` (rule 4) and the four
 credentials of the `secrets` feature. `feature.debug.trace`, which #579
-adds (F27), keeps its name, and the options of the `hmac` feature arrive
-as records when it is written (F28).
+adds (F27), keeps its name, and so does the one option of the `hmac`
+feature, `active` (F28).
 
 | Feature | Today | Canonical |
 | --- | --- | --- |
@@ -1135,11 +1147,13 @@ Where it meets other plans:
   may itself be called `name`, so the string form that #579 ships moves
   at P6 with the rest.
 - **HMAC, the PayConex review's fourth release.** Ruled in its own note
-  (F28). It meets this plan in three places. Its scheme is D23's `hmac`
-  kind, served by its feature as `client` is served by `secrets`.
-  `auth.scheme` is the first rule of D27. Its credentials are `apikey` and
-  `secret` if it is written before P6, and take the role names `key.id`
-  and `key.secret` at P6 or from the start if written after.
+  and written for ts and js on a branch (F28). It meets this plan in four
+  places. Its scheme is D23's `hmac` kind, served by its feature as
+  `client` is served by `secrets`. `auth.scheme` is the first rule of
+  D27. Its kinds are the start of D23's list under other names, which
+  the note of D33 settles. And it is written on today's keys, so its
+  credentials are `apikey` and `secret` until P6 gives them the role
+  names `key.id` and `key.secret`.
 - **File handling.** A transfer's options are per call already and are
   untouched.
 - **API versioning.** Its version option arrives as a record.
@@ -1216,6 +1230,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
     beside the `system.now` and `system.nonce` the HMAC note rules;
   - `key.id` and `key.secret` for the pair the HMAC note calls `apikey`
     and `secret`;
+  - the kinds a caller may give as `auth.scheme`, where D23 has `apikey`
+    and `bearer` and the HMAC work has `key` (D33);
   - the split of `server` into `server.name` and `server.variable`;
   - retiring `auth.basic`, and folding `test.active` into
     `feature.test.active`;
