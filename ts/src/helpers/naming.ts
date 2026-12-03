@@ -88,8 +88,8 @@ const RB_SDK_CONSTANTS = new Set<string>([
   // shipped only when that feature is selected, but declared at the top
   // level when it is
   'VoxgigSekreto', 'VoxgigPlugin',
-  'ConcurrencyTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest', 'NetsimTest',
-  'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
+  'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
+  'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
   'SecretsFeatureTest',
   'TestHookFeature', 'TestInitFeature',
 ])
@@ -160,7 +160,8 @@ function isPhpReservedType(Name: string): boolean {
 
 
 const PHP_SDK_CLASSES = new Set<string>([
-  'cleantest', 'existstest', 'featurecorpustest', 'featuretest', 'netsimtest',
+  'cleantest', 'constructiontest', 'existstest', 'featurecorpustest', 'featuretest',
+  'netsimtest',
   'omnismoketest', 'pipelinetest', 'primaryutilitytest',
   'readmeexamplestest', 'structutilitytest',
   'ftclient', 'ftclock', 'ftctrl', 'ftentity', 'ftharness', 'ftrecorder',

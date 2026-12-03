@@ -4653,9 +4653,11 @@ public static class AuthNullProbe
 
         foreach (var explicitNull in new[] { false, true })
         {
+            // A client without a credential says so with auth null; an empty
+            // auth block is refused at construction.
             var options = new Dictionary<string, object?>
             {
-                ["auth"] = new Dictionary<string, object?>(),
+                ["auth"] = null,
                 ["base"] = "http://localhost:8000",
             };
             var keys = new[] { "apikey", "secret", "prefix", "suffix" };
