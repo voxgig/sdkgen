@@ -186,6 +186,27 @@ describe('the debug trace is recorded and swept', () => {
 })
 
 
+// The explain record holds the fetch definition the transport was handed,
+// whose body is serialised, so where it is cleaned only the body's size stays.
+describe('the explain record keeps the size of the request body', () => {
+
+  // Where it is cleaned, when that is not the done file.
+  const EXPLAIN: Record<string, string> = {
+    java: 'java/utility/Clean.java',
+    lua: 'lua/utility/clean_explain.lua',
+  }
+
+  for (const row of FIXED) {
+    test(row.target + ': the cleaned explain record sizes the body', () => {
+      const file = EXPLAIN[row.target] ?? row.done
+      const src = Fs.readFileSync(Path.join(TM, file), 'utf8')
+      ok(/explain/i.test(src) && /bodySize/.test(src), row.target + ': ' + file +
+        ' does not replace the fetch definition\'s body with its size')
+    })
+  }
+})
+
+
 // The client-credentials grant builds a Basic value from the client's id and
 // secret, which no option or provider ever held, so the code that joins the
 // form-encoded halves registers the result with clean before it leaves.

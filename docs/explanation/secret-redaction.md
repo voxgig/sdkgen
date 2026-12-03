@@ -41,6 +41,11 @@ The `clean` utility applies both layers, and every egress calls it:
   hook throws, `PreUnexpected` included.
 - The `ctrl.explain` record, on every stream path too. It is cleaned where it
   is, so a caller that kept the object it passed reads the masked record.
+  The transport is handed the body already serialised, where a field
+  cannot be masked by its name, so the record's `fetchdef` keeps `url`,
+  `method` and `headers`, and `bodySize` in place of the body, counted as
+  the [`debug` trace](../reference/features.md#debug) counts it. The
+  payload stays readable in `spec.body`, masked field by field.
 - The default serialisation of the context, the error and the client.
 - The record each diagnostic feature hands to its sink, buffer, or logger.
 

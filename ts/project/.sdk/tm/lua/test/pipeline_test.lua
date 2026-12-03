@@ -382,6 +382,30 @@ describe("pipeline", function()
       assert.is_not_nil(ctx.ctrl.explain["fetchdef"])
     end)
 
+    it("the cleaned explain record keeps the body size, never a sensitive field", function()
+      local field = "CANARY-PW-j4k8m2n6p0"
+      local sent = nil
+      local ctx = request_ctx(function(_c, _u, fd)
+        sent = fd.body
+        return transport_resp(200, {}), nil
+      end)
+      ctx.spec.method = "POST"
+      ctx.spec.body = { password = field, title = "t" }
+      ctx.ctrl.explain = {}
+      ctx.utility.make_request(ctx)
+      ctx.ctrl.explain["spec"] = ctx.spec
+      ctx.result = Result.new({ ok = true })
+      ctx.utility.done(ctx)
+      assert.is_true(type(sent) == "string" and sent:find(field, 1, true) ~= nil,
+        "the transport was not handed the field")
+      assert.is_nil(vs.jsonify(ctx.ctrl.explain):find(field, 1, true),
+        "the explain record carries the field")
+      local fetchdef = ctx.ctrl.explain["fetchdef"]
+      assert.are.equal(#sent, fetchdef.bodySize)
+      assert.is_nil(fetchdef.body)
+      assert.are.equal("POST", fetchdef.method)
+    end)
+
     it("a fetchdef error surfaces as a response error", function()
       local ctx = request_ctx(nil)
       ctx.utility.make_fetch_def = function(_c)

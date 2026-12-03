@@ -861,6 +861,21 @@
 (defmethod print-method ::context [ctx ^java.io.Writer w]
   (.write w (str "#sdk/context " (vs/jsonify (ctx->data ctx) (vs/jm "indent" 0)))))
 
+;; The body is serialised here, where clean cannot mask a field by its name,
+;; so only its size is kept; explain.spec.body holds the payload. A record
+;; cleaned before has no body left, and keeps the size it was given.
+(defn- sent-fetchdef [cleaned live]
+  (let [fetchdef (java.util.LinkedHashMap.)
+        body (mget live "body")
+        size (cond (string? body) (count body)
+                   (bytes? body) (alength ^bytes body)
+                   :else (mget live "bodySize"))]
+    (doseq [k ["url" "method" "headers"]]
+      (when (.containsKey ^java.util.Map cleaned k)
+        (.put fetchdef k (.get ^java.util.Map cleaned k))))
+    (when (some? size) (.put fetchdef "bodySize" size))
+    fetchdef))
+
 ;; The explain map is the CALLER's, so it is cleaned in place: what they hold
 ;; after the call is the cleaned record. With clean off its result is the live
 ;; result atom, which the prune leaves alone.
@@ -868,6 +883,9 @@
   (when-let [ex (oget (oget ctx :ctrl) :explain)]
     (let [cleaned (ucall ctx :clean ex)]
       (when (and (vs/ismap ex) (vs/ismap cleaned) (not (identical? cleaned ex)))
+        (let [live (mget ex "fetchdef") copied (mget cleaned "fetchdef")]
+          (when (and (instance? java.util.Map live) (instance? java.util.Map copied))
+            (.put ^java.util.Map cleaned "fetchdef" (sent-fetchdef copied live))))
         (.clear ^java.util.Map ex)
         (.putAll ^java.util.Map ex ^java.util.Map cleaned))
       (let [er (mget ex "result")] (when (vs/ismap er) (vs/delprop er "err"))))))

@@ -573,6 +573,12 @@ defmodule ProjectName.Utility do
       cleaned = clean(ctx, explain)
 
       if S.ismap(cleaned) and cleaned != explain do
+        live = S.getprop(explain, "fetchdef")
+        copied = S.getprop(cleaned, "fetchdef")
+
+        if S.ismap(live) and S.ismap(copied),
+          do: S.setprop(cleaned, "fetchdef", sent_fetchdef(copied, live))
+
         Enum.each(S.keysof(explain), fn k -> S.delprop(explain, k) end)
         Enum.each(H.entries(cleaned), fn {k, v} -> S.setprop(explain, k, v) end)
       end
@@ -582,6 +588,23 @@ defmodule ProjectName.Utility do
     end
 
     nil
+  end
+
+  # The body is serialised here, where clean cannot mask a field by its name,
+  # so only its size is kept; explain.spec.body holds the payload. A record
+  # cleaned before has no body left, and keeps the size it was given.
+  defp sent_fetchdef(cleaned, live) do
+    fetchdef = S.jm([])
+
+    Enum.each(["url", "method", "headers"], fn key ->
+      val = S.getprop(cleaned, key)
+      if val != nil, do: S.setprop(fetchdef, key, val)
+    end)
+
+    body = S.getprop(live, "body")
+    size = if is_binary(body), do: byte_size(body), else: S.getprop(live, "bodySize")
+    if size != nil, do: S.setprop(fetchdef, "bodySize", size)
+    fetchdef
   end
 
   # Whether a named value is a secret: by its name, or by a registered value

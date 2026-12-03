@@ -448,6 +448,77 @@ describe('clean: the registry makeOptions builds', () => {
 })
 
 
+// The transport is handed the body serialised, where clean masks a registered
+// secret but not a field by its name, so the cleaned record keeps its size.
+describe('clean: the fetch definition in the explain record', () => {
+
+  const FIELD = 'CANARY-PW-j4k8m2n6p0'
+
+  function loadDone(lang: string): { cleanmod: any, done: any, cleanExplain: any } {
+    const cleanmod = 'ts' === lang ? loadClean() : loadCleanJs()
+    const { done, cleanExplain } = sandboxLoad(
+      Path.join(TM, lang, 'src', 'utility', 'DoneUtility.' + lang), {
+        '../types': {}, './CleanUtility': cleanmod })
+    return { cleanmod, done, cleanExplain }
+  }
+
+  function call(cleanmod: any, body: any, sent: any, over?: any) {
+    const headers = { 'content-type': 'application/json', authorization: 'Bearer LIVE-TOKEN-1' }
+    const fetchdef: any = { url: 'http://h/p', method: 'POST', headers }
+    if (undefined !== sent) fetchdef.body = sent
+    const result: any = { ok: true, status: 200, resdata: { id: 'p1' } }
+    const explain: any = { spec: { method: 'POST', headers, body }, fetchdef, result }
+    const ctx: any = { ...ctxWith(cleanmod, over), result, ctrl: { explain },
+      utility: { struct, makeError: (c: any) => c.result.err } }
+    return { ctx, explain, fetchdef }
+  }
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': a field of the serialised body never leaves, its size does', () => {
+      const { cleanmod, done, cleanExplain } = loadDone(lang)
+      const body = { password: FIELD, title: 'tÿ' }
+      const sent = JSON.stringify(body, null, 2)
+      const { ctx, explain, fetchdef } = call(cleanmod, body, sent)
+      deepStrictEqual(done(ctx), { id: 'p1' })
+      ok(sent.includes(FIELD), 'the transport was not handed the field')
+      ok(!JSON.stringify(explain).includes(FIELD), 'the explain record carries the field')
+      strictEqual(explain.spec.body.password, MASK)
+      deepStrictEqual(explain.fetchdef, {
+        url: 'http://h/p', method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: MASK },
+        bodySize: sent.length,
+      })
+      // A failed call cleans the record again, from what the first pass left.
+      cleanExplain(ctx)
+      strictEqual(explain.fetchdef.bodySize, sent.length)
+      strictEqual(fetchdef.body, sent)
+      strictEqual(fetchdef.headers.authorization, 'Bearer LIVE-TOKEN-1')
+    })
+
+    test(lang + ': bytes are sized in bytes, and a call with no body has no size', () => {
+      const { cleanmod, done } = loadDone(lang)
+      const bytes = call(cleanmod, undefined, new Uint8Array([1, 2, 255, 4]))
+      done(bytes.ctx)
+      strictEqual(bytes.explain.fetchdef.bodySize, 4)
+      ok(!('body' in bytes.explain.fetchdef))
+      const none = call(cleanmod, undefined, undefined)
+      done(none.ctx)
+      ok(!('bodySize' in none.explain.fetchdef))
+      ok(!('body' in none.explain.fetchdef))
+    })
+
+    test(lang + ': with clean off the record is the live one, field and all', () => {
+      const { cleanmod, done } = loadDone(lang)
+      const body = { password: FIELD }
+      const { ctx, explain, fetchdef } = call(cleanmod, body, JSON.stringify(body), { active: false })
+      done(ctx)
+      strictEqual(explain.fetchdef, fetchdef)
+      ok(JSON.stringify(explain).includes(FIELD), 'clean off should leave the field in the record')
+    })
+  }
+})
+
+
 describe('clean: the option spec', () => {
 
   test('the clean block validates by example and rejects a wrong type', () => {

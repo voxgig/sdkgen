@@ -947,8 +947,10 @@ SKIP: {
     is_deeply($failed->{spec}{body}, $desc, "$cname: the thrown spec describes the body");
     my $explained = $explains{"$cname/ok/explain"} || {};
     is_deeply($explained->{spec}{body}, $desc, "$cname: the explain record describes the body");
-    is_deeply($explained->{fetchdef}{body}, $desc,
-      "$cname: the explained fetch definition describes the body");
+    # The explained fetch keeps the size of what was sent, never the body.
+    my $fetched = $explained->{fetchdef} || {};
+    ok(!exists $fetched->{body}, "$cname: the explained fetch definition keeps no body");
+    is($fetched->{bodySize}, length($CONTENT), "$cname: the explained fetch definition keeps its size");
 
     # The body lifted out of the request data holds what the caller gave: a
     # filehandle is a stream there, and an equal string is the body wherever

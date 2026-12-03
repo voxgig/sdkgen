@@ -14,6 +14,7 @@ use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
+use Data::Dumper ();
 
 use ProjectNameSDK;
 
@@ -378,6 +379,33 @@ sub request_spec {
   $ctx->{spec} = request_spec();
   $u->{make_request}->($ctx);
   ok(defined $ctx->{ctrl}{explain}{fetchdef}, 'make_request records the fetchdef to ctrl explain');
+}
+
+{
+  my $field = 'CANARY-PW-j4k8m2n6p0';
+  my $sent;
+  my $u = util_with(sub {
+    my (undef, undef, $fetchdef) = @_;
+    $sent = $fetchdef->{body};
+    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+      'json' => sub { undef }, 'body' => 'b' }, undef);
+  });
+  my $ctx = make_ctx(utility => $u);
+  $ctx->{ctrl}{explain} = {};
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'POST',
+    'body' => { 'password' => $field, 'title' => 't' });
+  $u->{make_request}->($ctx);
+  $ctx->{ctrl}{explain}{spec} = $ctx->{spec};
+  $ctx->{result}{ok} = 1;
+  $u->{done}->($ctx);
+  ok(defined $sent && !ref $sent && index($sent, $field) >= 0,
+    'explain canary: the transport was handed the field');
+  my $record = Data::Dumper->new([$ctx->{ctrl}{explain}])->Indent(0)->Terse(1)->Dump;
+  ok(index($record, $field) < 0, 'explain canary: the cleaned record never carries the field');
+  my $fetchdef = $ctx->{ctrl}{explain}{fetchdef};
+  ok(!exists $fetchdef->{body}, 'explain canary: the cleaned record keeps no body');
+  is($fetchdef->{bodySize}, length($sent), 'explain canary: the cleaned record keeps the body size');
+  is($fetchdef->{method}, 'POST', 'explain canary: the cleaned record keeps the method');
 }
 
 {

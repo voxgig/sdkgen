@@ -573,6 +573,21 @@ pub fn done_util(ctx: *Context) E!Value {
     return make_error_util(ctx);
 }
 
+// The body is serialised here, where clean cannot mask a field by its name,
+// so only its size is kept; explain.spec.body holds the payload. A record
+// cleaned before has no body left, and keeps the size it was given.
+fn sent_fetchdef(cleaned: Value, live: Value) Value {
+    const fetchdef = h.omap();
+    for ([_][]const u8{ "url", "method", "headers" }) |key| {
+        const val = h.getp(cleaned, key);
+        if (val != .null) h.setp(fetchdef, key, val);
+    }
+    const body = h.getp(live, "body");
+    const size = if (body == .string) h.vnum(@intCast(body.string.len)) else h.getp(live, "bodySize");
+    if (size != .null) h.setp(fetchdef, "bodySize", size);
+    return fetchdef;
+}
+
 // Clean the explain record in place. The caller holds this map, so the
 // masked entries replace its own; with clean off the cleaned record is that
 // map, already current.
@@ -582,6 +597,9 @@ pub fn clean_explain_util(ctx: *Context) void {
     const explain = c.explain;
     const cleaned = clean_util(ctx, explain);
     if (cleaned == .object and cleaned.object != explain.object) {
+        const live = h.getp(explain, "fetchdef");
+        const copied = h.getp(cleaned, "fetchdef");
+        if (live == .object and copied == .object) h.setp(cleaned, "fetchdef", sent_fetchdef(copied, live));
         explain.object.data.clearRetainingCapacity();
         var it = cleaned.object.iterator();
         while (it.next()) |kv| h.setp(explain, kv.key_ptr.*, kv.value_ptr.*);
