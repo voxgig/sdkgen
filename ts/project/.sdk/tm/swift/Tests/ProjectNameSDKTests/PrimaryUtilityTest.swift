@@ -381,6 +381,7 @@ final class PrimaryUtilityTest: XCTestCase {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     let opts = VMap()
+    opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
     let liveClient = ProjectNameSDK(opts)
@@ -404,6 +405,7 @@ final class PrimaryUtilityTest: XCTestCase {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     let opts = VMap()
+    opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
     let blockedClient = ProjectNameSDK(opts)
@@ -481,6 +483,7 @@ final class PrimaryUtilityTest: XCTestCase {
     }
 
     let opts = VMap()
+    opts.entries["auth"] = .null
     opts.entries["base"] = .string(base)
     let liveClient = ProjectNameSDK(opts)
     let liveUtility = liveClient.getUtility()
@@ -625,6 +628,7 @@ final class PrimaryUtilityTest: XCTestCase {
     let opts = VMap(options.entries)
     opts.entries["base"] = .string(apibase)
     opts.entries["apikey"] = .string(PrimaryUtilityTest.redirectSecret)
+    opts.entries["auth"] = .null
     let liveClient = ProjectNameSDK(opts)
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(["opname": "load"], liveClient.getRootCtx())
@@ -691,6 +695,7 @@ final class PrimaryUtilityTest: XCTestCase {
   // Nothing listens on port 9: a request the guard let through fails there.
   func testFetcherGetOnlyGuard() {
     let opts = VMap()
+    opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://127.0.0.1:9")
     let liveClient = ProjectNameSDK(opts)
     let liveUtility = liveClient.getUtility()

@@ -84,7 +84,7 @@ class PrimaryUtilityTest {
     }
 
     fun getOnlyProbe(): String {
-      val liveClient = ProjectNameSDK(fhMap("base", "http://127.0.0.1:9"))
+      val liveClient = ProjectNameSDK(fhMap("base", "http://127.0.0.1:9", "auth", null))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "create", "client", liveClient, "utility", liveUtility), null)
@@ -355,6 +355,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val liveClient = ProjectNameSDK(
       fhMap(
+        "auth", null,
         "base", "http://localhost:8080",
         "system",
         fhMap(
@@ -387,6 +388,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val blockedClient = ProjectNameSDK(
       fhMap(
+        "auth", null,
         "base", "http://localhost:8080",
         "system",
         fhMap("fetch", BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ -> linkedMapOf() }),
@@ -432,7 +434,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(fhMap("base", base))
+      val liveClient = ProjectNameSDK(fhMap("base", base, "auth", null))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -473,7 +475,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(fhMap("base", base))
+      val liveClient = ProjectNameSDK(fhMap("base", base, "auth", null))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -536,7 +538,7 @@ class PrimaryUtilityTest {
     // how a caller's reaches the registry.
     fun send(cleanactive: Boolean, method: String, path: String, body: String?): Map<*, *> {
       val liveClient = ProjectNameSDK(fhMap(
-        "base", apibase, "apikey", SECRET, "clean", fhMap("active", cleanactive)))
+        "base", apibase, "apikey", SECRET, "auth", null, "clean", fhMap("active", cleanactive)))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(fhMap("opname", "load"), liveClient.getRootCtx())
       val headers = fhMap(

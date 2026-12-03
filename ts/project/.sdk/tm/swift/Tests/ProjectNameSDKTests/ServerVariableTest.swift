@@ -25,7 +25,7 @@ final class ServerVariableTest: XCTestCase {
 
   func testAServerValueFillsTheBase() {
     let client = ProjectNameSDK(vm(
-      ("base", .string(base)), ("server", .map(vm(("zzvar", .string("T1")))))))
+      ("base", .string(base)), ("server", .map(vm(("zzvar", .string("T1"))))), ("auth", .null)))
     XCTAssertEqual(client.optionsMap().entries["base"], Value.string("https://api.example.test/botT1"))
   }
 

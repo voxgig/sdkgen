@@ -22,6 +22,7 @@ object SdkConcurrencyTestMain {
     val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) =>
       om("status" -> SdkTestSupport.I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
     new ProjectNameSDK(om(
+      "auth" -> null,
       "base" -> "http://concurrency.test/api",
       "allow" -> om("op" -> "direct"),
       "system" -> om("fetch" -> fetch)))

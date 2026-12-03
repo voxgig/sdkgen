@@ -1040,6 +1040,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
+      opts.put("auth", null)
       val client = new ProjectNameSDK(opts)
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1085,6 +1086,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
+      opts.put("auth", null)
       val client = new ProjectNameSDK(opts)
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1150,7 +1152,7 @@ object SdkTestMain {
     // Sent by a live client that holds the secret as its apikey, which is
     // how a caller's reaches the registry.
     def send(cleanactive: Boolean, method: String, path: String, body: String): JMap[String, Object] = {
-      val client = new ProjectNameSDK(om("base" -> apibase, "apikey" -> REDIRECT_SECRET,
+      val client = new ProjectNameSDK(om("base" -> apibase, "apikey" -> REDIRECT_SECRET, "auth" -> null,
         "clean" -> om("active" -> B(cleanactive))))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
@@ -1351,6 +1353,7 @@ object SdkGetOnlyProbe {
   def probe(): String = {
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", "http://127.0.0.1:9")
+    opts.put("auth", null)
     val client = new ProjectNameSDK(opts)
     val utility = client.getUtility()
     val cm = new LinkedHashMap[String, Object]()

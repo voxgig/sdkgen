@@ -229,7 +229,7 @@ final class CodecTest: XCTestCase {
   }
 
   static func client(_ net: Listener) -> ProjectNameSDK {
-    return ProjectNameSDK(vm(("base", .string(net.base))))
+    return ProjectNameSDK(vm(("base", .string(net.base)), ("auth", .null)))
   }
 
   // The data a form or multipart point is sent, and the parts it must arrive as.
