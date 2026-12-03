@@ -106,6 +106,8 @@ public class DebugFeature : BaseFeature
             }
         }
 
+        // The body is serialised here, where clean cannot mask a field by its
+        // name, so only its size is kept; trace.spec.body holds the payload.
         if (entry.TryGetValue("trace", out var t) && t is Dictionary<string, object?> trace &&
             ctx.Out.TryGetValue("fetchdef", out var fd) && fd is Dictionary<string, object?> fetchdef)
         {
@@ -116,9 +118,14 @@ public class DebugFeature : BaseFeature
                 ["headers"] = Redact(ctx,
                     fetchdef.TryGetValue("headers", out var fh) ? fh as Dictionary<string, object?> : null),
             };
-            if (fetchdef.TryGetValue("body", out var fb) && fb != null)
+            var body = fetchdef.TryGetValue("body", out var fb) ? fb : null;
+            if (body is string text)
             {
-                sent["body"] = fb;
+                sent["bodySize"] = text.Length;
+            }
+            else if (body is byte[] bytes)
+            {
+                sent["bodySize"] = bytes.Length;
             }
             trace["fetchdef"] = sent;
         }

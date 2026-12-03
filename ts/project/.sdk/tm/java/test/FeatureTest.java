@@ -1074,6 +1074,30 @@ public class FeatureTest {
         "expected the fetch definition's headers");
   }
 
+  @Test
+  public void debug_traceKeepsTheBodySizeNeverASensitiveField() {
+    assumeFeatures("debug");
+    String field = "CANARY-PW-j4k8m2n6p0";
+    List<Map<String, Object>> seen = new ArrayList<>();
+    FhRecorder rec = new FhRecorder();
+    DebugFeature f = new DebugFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap(
+        "trace", true,
+        "onEntry", (Consumer<Map<String, Object>>) seen::add)));
+    Map<String, Object> data = fhMap("name", "w1", "password", field);
+    h.op(fhOp("create").reqdata(data).body(data));
+    Object sent = ((Map<String, Object>) rec.calls.get(0).get("fetchdef")).get("body");
+    assertTrue(sent instanceof String && ((String) sent).contains(field),
+        "expected the transport to be handed the field, got " + sent);
+    for (Object out : List.of(f.entries, seen)) {
+      assertFalse(String.valueOf(out).contains(field), "the field left the trace: " + out);
+    }
+    Map<String, Object> trace = (Map<String, Object>) f.entries.get(0).get("trace");
+    Map<String, Object> fetchdef = (Map<String, Object>) trace.get("fetchdef");
+    assertEquals(((String) sent).length(), fetchdef.get("bodySize"), "expected the body's size");
+    assertFalse(fetchdef.containsKey("body"), "expected no body, got " + fetchdef);
+  }
+
   // --- audit ----------------------------------------------------------------------
 
   @Test

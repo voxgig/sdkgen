@@ -7,6 +7,7 @@ import { transform } from 'sucrase'
 
 
 const FEATURE_DIR = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', 'ts', 'src', 'feature')
+const JS_FEATURE_DIR = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', 'js', 'src', 'feature')
 const UTILITY_DIR = Path.resolve(FEATURE_DIR, '..', 'utility')
 
 
@@ -85,9 +86,10 @@ function loadBase(): any {
 }
 
 
-function loadFeatureModule(name: string): any {
+function loadFeatureModule(name: string, lang = 'ts'): any {
   const Base = loadBase()
-  const file = Path.join(FEATURE_DIR, name, cap(name) + 'Feature.ts')
+  const file = 'js' === lang ? Path.join(JS_FEATURE_DIR, name, cap(name) + 'Feature.js')
+    : Path.join(FEATURE_DIR, name, cap(name) + 'Feature.ts')
   return sandboxLoad(file, {
     '../base/BaseFeature': { BaseFeature: Base },
     '../../types': {},
@@ -118,8 +120,8 @@ function loadFeatureModule(name: string): any {
 
 
 // Load a feature class from its shipped template by name.
-function loadFeature(name: string): any {
-  return loadFeatureModule(name)[cap(name) + 'Feature']
+function loadFeature(name: string, lang = 'ts'): any {
+  return loadFeatureModule(name, lang)[cap(name) + 'Feature']
 }
 
 
@@ -194,6 +196,7 @@ function makeClient(spec: {
   base?: string
   headers?: Record<string, any>
   options?: Record<string, any>
+  lang?: 'ts' | 'js'
 }) {
   const base = spec.base || 'http://api.test'
   const server: ServerFn = spec.server || defaultServer()
@@ -290,7 +293,7 @@ function makeClient(spec: {
 
   // Instantiate + init features in the given order, then PostConstruct.
   for (const fspec of spec.features) {
-    const F = loadFeature(fspec.name)
+    const F = loadFeature(fspec.name, spec.lang)
     const f = new F()
     const fopts = { active: true, ...(fspec.options || {}) }
     client._options.feature[f.name] = fopts
@@ -407,11 +410,14 @@ function makeClient(spec: {
         response = ctx.out.request
       }
       else {
+        const body = ctx.spec.body
         const fetchdef: any = {
           url: ctx.spec.url,
           method: ctx.spec.method,
           headers: ctx.spec.headers,
-          body: ctx.spec.body,
+          // Serialised as makeFetchDef serialises a structured body.
+          body: null == body || 'object' !== typeof body || media.isRawValue(body) ?
+            body : struct.jsonify(body),
         }
         if (null != ctx.ctrl.signal) {
           fetchdef.signal = ctx.ctrl.signal

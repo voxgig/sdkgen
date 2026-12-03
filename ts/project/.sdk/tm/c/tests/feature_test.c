@@ -1024,6 +1024,34 @@ static void test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef
   CHECK_STR_EQ(get_str(getp(fetchdef, "headers"), "x-plain"), "kept", "debug trace: fetchdef headers");
 }
 
+// The buffered entry and the onEntry argument are one cleaned value.
+static void test_debug_trace_keeps_the_body_size_never_a_sensitive_field(void) {
+  if (!fh_present("debug")) return;
+  const char* field = "CANARY-PW-j4k8m2n6p0";
+  voxgig_value* seen = v_list();
+  voxgig_value* calls = NULL;
+  Fetcher* server = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_debug_new();
+  FhFeat feats[] = {{f, cmap(2, "trace", v_bool(true), "onEntry", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(server, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "create";
+  o.reqdata = cmap(2, "name", v_str("w1"), "password", v_str(field));
+  o.body = cmap(2, "name", v_str("w1"), "password", v_str(field));
+  fh_op(&h, o);
+  voxgig_value* sent = getp(rec_fetchdef(calls, 0), "body");
+  CHECK(voxgig_is_string(sent) && strstr(voxgig_as_string(sent), field),
+        "debug trace: the transport was handed the field");
+  char* text = voxgig_jsonify(seen, NULL);
+  CHECK(text && strstr(text, "fetchdef") && !strstr(text, field),
+        "debug trace: a field under a sensitive name never leaves");
+  free(text);
+  voxgig_value* fetchdef = getp(getp(voxgig_getelem(seen, v_int(0), v_undef()), "trace"), "fetchdef");
+  int64_t size = -1;
+  CHECK(get_i64(fetchdef, "bodySize", &size) && voxgig_is_string(sent) &&
+        size == (int64_t)voxgig_string_len(sent), "debug trace: the size of the body sent");
+  CHECK(v_is_noval(getp(fetchdef, "body")), "debug trace: no body in the fetch definition");
+}
+
 // =============================================================================
 // audit
 // =============================================================================
@@ -1864,6 +1892,7 @@ int main(void) {
   RUN(test_debug_injected_clock_and_custom_redact);
   RUN(test_debug_inactive_records_nothing);
   RUN(test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef);
+  RUN(test_debug_trace_keeps_the_body_size_never_a_sensitive_field);
   // audit
   RUN(test_audit_one_record_per_op_sink_actor);
   RUN(test_audit_default_actor_anonymous);

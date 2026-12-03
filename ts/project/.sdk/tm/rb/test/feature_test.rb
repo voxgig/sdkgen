@@ -211,11 +211,13 @@ module ProjectNameFeatureHarness
         url = build_url(ctx.spec)
         ctx.spec.url = url
 
+        body = ctx.spec.body
         fetchdef = {
           "url" => url,
           "method" => ctx.spec.method,
           "headers" => ctx.spec.headers,
-          "body" => ctx.spec.body,
+          # Serialised, as make_fetch_def serialises a structured body.
+          "body" => body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body,
         }
         ctx.out["fetchdef"] = fetchdef
         fetched, fetch_err = @utility.fetcher.call(ctx, url, fetchdef)
@@ -897,6 +899,25 @@ class FeatureTest < Minitest::Test
     assert_equal "POST", trace["fetchdef"]["method"]
     assert_includes trace["fetchdef"]["url"], "q=x"
     assert_equal "kept", trace["fetchdef"]["headers"]["x-plain"]
+  end
+
+  def test_debug_trace_keeps_the_body_size_never_a_sensitive_field
+    skip_unless_feature("debug")
+    field = "CANARY-PW-j4k8m2n6p0"
+    seen = []
+    server, calls = H.recording_server
+    h = harness([fspec("debug", "trace" => true, "onEntry" => ->(e) { seen << e })], server: server)
+    data = { "name" => "w1", "password" => field }
+    h.op(opname: "create", reqdata: data, body: data)
+    sent = calls[0]["fetchdef"]["body"]
+    assert_kind_of String, sent
+    assert_includes sent, field
+    [h.track(:@_debug)["entries"], *seen].each do |out|
+      refute_includes JSON.generate(out), field
+    end
+    fetchdef = h.track(:@_debug)["entries"][0]["trace"]["fetchdef"]
+    assert_equal sent.length, fetchdef["bodySize"]
+    refute fetchdef.key?("body")
   end
 
 

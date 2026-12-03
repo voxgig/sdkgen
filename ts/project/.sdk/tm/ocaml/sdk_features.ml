@@ -957,12 +957,16 @@ let debug_feature () : feature =
            | Some (Map _ as entry) ->
              (match ctx.c_response with Some r -> setp entry "status" (vint_of r.rs_status) | None -> ());
              (match getp entry "url" with (Noval | Str "") -> (match ctx.c_spec with Some s when s.sp_url <> "" -> setp entry "url" (Str s.sp_url) | _ -> ()) | _ -> ());
+             (* The body is serialised here, where clean cannot mask a field by its
+                name, so only its size is kept; trace.spec.body holds the payload. *)
              (match getp entry "trace", scratch_get ctx "fetchdef" with
               | (Map _ as trace), Some (Map _ as fetchdef) ->
                 let sent = jo [
                   ("url", getp fetchdef "url"); ("method", getp fetchdef "method");
                   ("headers", redact ctx (getp fetchdef "headers")) ] in
-                (match getp fetchdef "body" with Noval -> () | b -> setp sent "body" b);
+                (match getp fetchdef "body" with
+                 | Str b -> setp sent "bodySize" (vint_of (String.length b))
+                 | _ -> ());
                 setp trace "fetchdef" sent
               | _ -> ())
            | _ -> ())

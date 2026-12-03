@@ -325,11 +325,13 @@ local function make_client(spec)
     if ctx.out["request"] ~= nil then
       response = ctx.out["request"]
     else
+      local body = ctx.spec.body
       local fetchdef = {
         url = ctx.spec.url,
         method = ctx.spec.method,
         headers = ctx.spec.headers,
-        body = ctx.spec.body,
+        -- Serialised, as make_fetch_def serialises a structured body.
+        body = type(body) == "table" and vs.jsonify(body) or body,
         signal = ctx.ctrl.signal,
       }
       ctx.out["fetchdef"] = fetchdef
@@ -1144,6 +1146,29 @@ describe("feature", function()
       assert.are.equal("POST", trace.fetchdef.method)
       assert.is_truthy(string.find(trace.fetchdef.url, "q=x", 1, true))
       assert.are.equal("kept", trace.fetchdef.headers["x-plain"])
+    end)
+
+    it("trace keeps the size of the body sent, never a field under a sensitive name", function()
+      local field = "CANARY-PW-j4k8m2n6p0"
+      local seen = {}
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "debug", options = {
+          trace = true, onEntry = function(e) table.insert(seen, e) end } },
+      }, server = rec.server })
+      local data = { name = "w1", password = field }
+      h.op({ op = "create", reqdata = data, body = data })
+      local sent = rec.calls[1].fetchdef.body
+      assert.are.equal("string", type(sent))
+      assert.is_truthy(string.find(sent, field, 1, true))
+      for _, out in ipairs({ h.client._debug.entries, seen }) do
+        local text = vs.jsonify(out)
+        assert.is_truthy(string.find(text, "fetchdef", 1, true))
+        assert.is_nil(string.find(text, field, 1, true))
+      end
+      local fetchdef = h.client._debug.entries[1].trace.fetchdef
+      assert.are.equal(#sent, fetchdef.bodySize)
+      assert.is_nil(fetchdef.body)
     end)
   end) end
 

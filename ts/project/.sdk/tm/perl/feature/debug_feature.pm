@@ -98,14 +98,18 @@ sub PreResponse {
     }
   }
 
+  # The body is serialised here, where clean cannot mask a field by its
+  # name, so only its size is kept; trace.spec.body holds the payload.
   my $fetchdef = $ctx->{out} ? $ctx->{out}{fetchdef} : undef;
   if ($entry->{trace} && Voxgig::Struct::ismap($fetchdef)) {
-    $entry->{trace}{fetchdef} = {
+    my $sent = {
       'url' => $fetchdef->{url},
       'method' => $fetchdef->{method},
       'headers' => $self->_redact($ctx, $fetchdef->{headers}),
-      'body' => $fetchdef->{body},
     };
+    my $body = $fetchdef->{body};
+    $sent->{bodySize} = length($body) if defined $body && !ref $body;
+    $entry->{trace}{fetchdef} = $sent;
   }
   return;
 }

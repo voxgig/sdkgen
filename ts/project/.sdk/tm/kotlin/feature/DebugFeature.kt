@@ -86,6 +86,8 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
       }
     }
 
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; trace.spec.body holds the payload.
     val trace = Helpers.toMapAny(entry["trace"])
     val fetchdef = Helpers.toMapAny(ctx.out["fetchdef"])
     if (trace != null && fetchdef != null) {
@@ -93,8 +95,9 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
       fd["url"] = fetchdef["url"]
       fd["method"] = fetchdef["method"]
       fd["headers"] = redact(ctx, Helpers.toMapAny(fetchdef["headers"]))
-      if (fetchdef["body"] != null) {
-        fd["body"] = fetchdef["body"]
+      when (val body = fetchdef["body"]) {
+        is String -> { fd["bodySize"] = body.length }
+        is ByteArray -> { fd["bodySize"] = body.size }
       }
       trace["fetchdef"] = fd
     }

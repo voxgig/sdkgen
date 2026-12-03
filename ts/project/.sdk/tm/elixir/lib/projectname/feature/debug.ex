@@ -105,6 +105,8 @@ defmodule ProjectName.Feature.Debug do
           end
         end
 
+        # The body is serialised here, where clean cannot mask a field by its
+        # name, so only its size is kept; trace.spec.body holds the payload.
         trace = S.getprop(entry, "trace")
         fetchdef = S.getprop(S.getprop(ctx, "out"), "fetchdef")
 
@@ -117,7 +119,7 @@ defmodule ProjectName.Feature.Debug do
             ])
 
           body = S.getprop(fetchdef, "body")
-          if body != nil, do: S.setprop(sent, "body", body)
+          if is_binary(body), do: S.setprop(sent, "bodySize", byte_size(body))
           S.setprop(trace, "fetchdef", sent)
         end
 

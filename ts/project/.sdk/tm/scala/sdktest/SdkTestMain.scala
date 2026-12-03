@@ -204,7 +204,9 @@ object SdkTestMain {
 
       val fetchdef = new LinkedHashMap[String, Object]()
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
-      if (ctx.spec.body != null) fetchdef.put("body", ctx.spec.body)
+      // Serialised, as makeFetchDef serialises a structured body.
+      if (ctx.spec.body != null) fetchdef.put("body",
+        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body) else ctx.spec.body)
       if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
       ctx.out.put("fetchdef", fetchdef)
 
@@ -751,6 +753,21 @@ object SdkTestMain {
       eq("debug.trace.fetchdef.method", "POST", fetchdef.get("method"))
       eq("debug.trace.fetchdef.url", B(true), B(String.valueOf(fetchdef.get("url")).contains("q=x")))
       eq("debug.trace.fetchdef.headers", "kept", Helpers.toMapAny(fetchdef.get("headers")).get("x-plain")) }
+    { val field = "CANARY-PW-j4k8m2n6p0"
+      val seen = new ArrayList[JMap[String, Object]](); val f = new DebugFeature()
+      val oe: Consumer[JMap[String, Object]] = (m) => seen.add(m)
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("trace" -> B(true), "onEntry" -> oe)))
+      val o = fhOp("create").withReqdata(om("name" -> "w1", "password" -> field))
+      o.body = om("name" -> "w1", "password" -> field)
+      h.op(o)
+      val sent = rec.fetchdef(0).get("body") match { case s: String => s; case _ => "" }
+      check("debug.trace.body.sent", sent.contains(field), "expected the transport to be handed the field, got " + sent)
+      check("debug.trace.body.buffer", !String.valueOf(f.entries).contains(field), "the field left the buffer: " + f.entries)
+      check("debug.trace.body.onEntry", !String.valueOf(seen).contains(field), "the field left through onEntry: " + seen)
+      val fetchdef = Helpers.toMapAny(Helpers.toMapAny(f.entries.get(0).get("trace")).get("fetchdef"))
+      eq("debug.trace.body.size", I(sent.length), fetchdef.get("bodySize"))
+      check("debug.trace.body.absent", !fetchdef.containsKey("body"), "expected no body, got " + fetchdef) }
   }
 
   private def testAudit(): Unit = {

@@ -1526,6 +1526,52 @@ fn feature_debug_trace_off_by_default_and_on_records_context_spec_fetchdef() {
     assert_eq!(getp(&getp(&fetchdef, "headers"), "x-plain"), Value::str("kept"));
 }
 
+#[test]
+fn feature_debug_trace_keeps_the_body_size_never_a_sensitive_field() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    let field = "CANARY-PW-j4k8m2n6p0";
+    let seen: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let sc = seen.clone();
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(DebugFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&f),
+            jo(vec![
+                ("trace", Value::Bool(true)),
+                (
+                    "onEntry",
+                    vfn(move |e| {
+                        sc.borrow_mut().push(e.clone());
+                        Value::Noval
+                    }),
+                ),
+            ]),
+        )],
+    );
+    let data = jo(vec![("name", Value::str("w1")), ("password", Value::str(field))]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        reqdata: data.clone(),
+        body: data,
+        ..Default::default()
+    });
+    let sent = getp(&getp(&calls.borrow()[0], "fetchdef"), "body");
+    let sent = sent.as_str().unwrap_or_default().to_string();
+    assert!(sent.contains(field), "the transport was not handed the field: {:?}", sent);
+    let fb = f.borrow();
+    for out in fb.entries.iter().chain(seen.borrow().iter()) {
+        let text = format!("{:?}", out);
+        assert!(!text.contains(field), "the field left the trace: {}", text);
+    }
+    let fetchdef = getp(&getp(&fb.entries[0], "trace"), "fetchdef");
+    assert_eq!(getp(&fetchdef, "bodySize"), Value::Num(sent.len() as f64));
+    assert!(getp(&fetchdef, "body").is_noval(), "expected no body, got {:?}", fetchdef);
+}
+
 // --- audit ----------------------------------------------------------------------
 
 #[test]

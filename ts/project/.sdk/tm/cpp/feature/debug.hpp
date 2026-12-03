@@ -93,6 +93,8 @@ public:
       }
     }
 
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; trace.spec.body holds the payload.
     Value trace = getp(entry, "trace");
     auto fd = ctx->out.extra.find("fetchdef");
     if (trace.is_map() && fd != ctx->out.extra.end() && fd->second.is_map()) {
@@ -102,8 +104,8 @@ public:
       map_put(sent, "method", getp(fetchdef, "method"));
       map_put(sent, "headers", redact(ctx, getp(fetchdef, "headers")));
       Value body = getp(fetchdef, "body");
-      if (!body.is_undef()) {
-        map_put(sent, "body", body);
+      if (body.is_string()) {
+        map_put(sent, "bodySize", Value(static_cast<long long>(body.as_string().size())));
       }
       map_put(trace, "fetchdef", sent);
     }

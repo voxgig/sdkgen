@@ -243,6 +243,8 @@ impl Feature for DebugFeature {
             }
         }
 
+        // The body is serialised here, where clean cannot mask a field by its
+        // name, so only its size is kept; trace.spec.body holds the payload.
         let trace = getp(&entry, "trace");
         let fetchdef = ctx.out_val("fetchdef");
         if let (Value::Map(_), Value::Map(_)) = (&trace, &fetchdef) {
@@ -250,9 +252,14 @@ impl Feature for DebugFeature {
             setp(&sent, "url", getp(&fetchdef, "url"));
             setp(&sent, "method", getp(&fetchdef, "method"));
             setp(&sent, "headers", self.redact(ctx, &getp(&fetchdef, "headers")));
-            let body = getp(&fetchdef, "body");
-            if !body.is_noval() {
-                setp(&sent, "body", body);
+            // A list is a raw or encoded body's bytes.
+            let size = match getp(&fetchdef, "body") {
+                Value::Str(s) => Some(s.len()),
+                Value::List(items) => Some(items.borrow().len()),
+                _ => None,
+            };
+            if let Some(n) = size {
+                setp(&sent, "bodySize", Value::Num(n as f64));
             }
             setp(&trace, "fetchdef", sent);
         }

@@ -966,6 +966,32 @@ test "feature debug: trace off by default, on records context, spec and fetch de
     try testing.expect(h.veq(h.getp(h.getp(fetchdef, "headers"), "x-plain"), h.vstr("kept")));
 }
 
+test "feature debug: trace keeps the size of the body sent, never a field under a sensitive name" {
+    if (!fh.fh_present(&.{"debug"})) return;
+    const field = "CANARY-PW-j4k8m2n6p0";
+    const seen = fh.Collector.new();
+    const rec = fh.Recorder.new(null);
+    const f = sdk.DebugFeature.make();
+    const df: *sdk.DebugFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = h.jo(&.{
+        .{ "trace", h.vbool(true) },
+        .{ "onEntry", seen.fn_val() },
+    }) }});
+    const data = h.jo(&.{ .{ "name", h.vstr("w1") }, .{ "password", h.vstr(field) } });
+    _ = hh.op(.{ .op = "create", .reqdata = data, .body = data });
+    const sent = h.get_str(fh.rec_fetchdef(rec, 0), "body") orelse "";
+    try testing.expect(std.mem.indexOf(u8, sent, field) != null);
+    try testing.expect(seen.len() == 1);
+    for ([_]Value{ df.entries.items[0], seen.at(0) }) |out| {
+        const text = h.jsonify_compact(out);
+        try testing.expect(std.mem.indexOf(u8, text, "fetchdef") != null);
+        try testing.expect(std.mem.indexOf(u8, text, field) == null);
+    }
+    const fetchdef = h.getp(h.getp(df.entries.items[0], "trace"), "fetchdef");
+    try testing.expect(h.veq(h.getp(fetchdef, "bodySize"), h.vnum(@intCast(sent.len))));
+    try testing.expect(h.is_noval(h.getp(fetchdef, "body")));
+}
+
 // =====================================================================
 // audit
 // =====================================================================

@@ -1130,6 +1130,35 @@ public class FeatureDebugTest
         Assert.Contains("q=x", (string)fetchdef["url"]!);
         Assert.Equal("kept", ((Dictionary<string, object?>)fetchdef["headers"]!)["x-plain"]);
     }
+
+    [Fact]
+    public void TraceKeepsTheBodySizeNeverASensitiveField()
+    {
+        if (Fh.SkipWithout("debug")) return;
+        const string field = "CANARY-PW-j4k8m2n6p0";
+        var seen = new List<Dictionary<string, object?>>();
+        var rec = new FhRecorder();
+        var f = new DebugFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?>
+        {
+            ["trace"] = true,
+            ["onEntry"] = (Action<Dictionary<string, object?>>)(e => seen.Add(e)),
+        }));
+        var data = new Dictionary<string, object?> { ["name"] = "w1", ["password"] = field };
+        h.Op(new FhOpSpec { Op = "create", Reqdata = data, Body = data });
+        var sent = Assert.IsType<string>(((Dictionary<string, object?>)rec.Calls[0]["fetchdef"]!)["body"]);
+        Assert.Contains(field, sent);
+        foreach (var output in new object[] { f.Entries, seen })
+        {
+            var text = StructUtils.Jsonify(output);
+            Assert.Contains("fetchdef", text);
+            Assert.DoesNotContain(field, text);
+        }
+        var trace = (Dictionary<string, object?>)f.Entries[0]["trace"]!;
+        var fetchdef = (Dictionary<string, object?>)trace["fetchdef"]!;
+        Assert.Equal(sent.Length, fetchdef["bodySize"]);
+        Assert.False(fetchdef.ContainsKey("body"), "expected no body in the fetch definition");
+    }
 }
 
 // --- audit ----------------------------------------------------------------------

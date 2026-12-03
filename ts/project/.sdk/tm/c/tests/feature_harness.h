@@ -436,7 +436,15 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
 
   voxgig_value* fetchdef = cmap(3, "url", v_str(url), "method", v_str(spec->method),
                                 "headers", v_share(spec->headers));
-  if (spec->body && !v_is_noval(spec->body)) setp(fetchdef, "body", v_share(spec->body));
+  // Serialised, as make_fetch_def serialises a structured body.
+  if (spec->body && voxgig_is_node(spec->body)) {
+    char* js = voxgig_jsonify(spec->body, NULL);
+    setp(fetchdef, "body", v_str(js ? js : ""));
+    free(js);
+  }
+  else if (spec->body && !v_is_noval(spec->body)) {
+    setp(fetchdef, "body", v_share(spec->body));
+  }
   if (voxgig_is_func(ctx->ctrl->signal)) setp(fetchdef, "signal", v_share(ctx->ctrl->signal));
   ctx_out_extra_set(ctx, "fetchdef", v_share(fetchdef));
 

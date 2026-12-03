@@ -1040,9 +1040,11 @@ describe('feature:debug-trace', () => {
   })
 
   test('records the context, the spec and the fetch definition', async () => {
+    const rec = recordingServer()
     const h = makeClient({
       features: [{ name: 'debug', options: { trace: true } }],
       headers: { 'x-client': 'c1' },
+      server: rec.server,
     })
     await h.op({
       op: 'create', path: '/account/A1/widget',
@@ -1062,9 +1064,11 @@ describe('feature:debug-trace', () => {
       query: { verbose: 'yes' }, headers: { 'x-client': 'c1' },
       body: { name: 'w1', size: 2 },
     })
+    const sent = rec.calls[0].fetchdef.body
+    strictEqual(typeof sent, 'string')
     deepStrictEqual(entry.trace.fetchdef, {
       url: 'http://api.test/account/A1/widget?verbose=yes', method: 'POST',
-      headers: { 'x-client': 'c1' }, body: { name: 'w1', size: 2 },
+      headers: { 'x-client': 'c1' }, bodySize: sent.length,
     })
   })
 
@@ -1115,6 +1119,59 @@ describe('feature:debug-trace', () => {
     strictEqual(trace.fetchdef.headers['x-trace'], '[redacted]')
     strictEqual(trace.fetchdef.headers['x-plain'], 'kept')
   })
+})
+
+
+// The transport is handed the body serialised, where clean can mask a
+// registered value but not a field by its name: the trace keeps its size.
+describe('feature:debug-trace-body', () => {
+
+  const FIELD = 'CANARY-PW-j4k8m2n6p0'
+
+  async function sendField(lang: 'ts' | 'js', clean?: any) {
+    const seen: any[] = []
+    const rec = recordingServer()
+    const h = makeClient({
+      lang,
+      options: null == clean ? {} : { clean },
+      features: [{ name: 'debug', options: { trace: true, onEntry: (e: any) => seen.push(e) } }],
+      server: rec.server,
+    })
+    const data = { name: 'w1', password: FIELD }
+    await h.op({ op: 'create', reqdata: data, body: data })
+    return { entries: h.client._debug.entries, seen, sent: rec.calls[0].fetchdef.body }
+  }
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': a field under a sensitive name never leaves through the trace', async () => {
+      const { entries, seen, sent } = await sendField(lang)
+      ok('string' === typeof sent && sent.includes(FIELD), 'the transport was not handed the field')
+      strictEqual(seen.length, 1)
+      for (const out of [entries, ...seen]) {
+        ok(!JSON.stringify(out).includes(FIELD), 'the field left: ' + JSON.stringify(out))
+      }
+      const trace = entries[0].trace
+      strictEqual(trace.spec.body.password, '[redacted]')
+      strictEqual(trace.fetchdef.bodySize, sent.length)
+      ok(!('body' in trace.fetchdef), JSON.stringify(trace.fetchdef))
+    })
+
+    test(lang + ': with clean off the field shows in the spec, so the check above is not vacuous',
+      async () => {
+        const { entries } = await sendField(lang, { active: false })
+        strictEqual(entries[0].trace.spec.body.password, FIELD)
+      })
+
+    test(lang + ': a body of bytes is sized in bytes, and a call without a body has no size',
+      async () => {
+        const h = makeClient({ lang, features: [{ name: 'debug', options: { trace: true } }] })
+        await h.op({ op: 'create', body: new Uint8Array([1, 2, 3, 4]) })
+        await h.op({ op: 'load' })
+        const [bytes, none] = h.client._debug.entries.map((e: any) => e.trace.fetchdef)
+        strictEqual(bytes.bodySize, 4)
+        ok(!('bodySize' in none) && !('body' in none), JSON.stringify(none))
+      })
+  }
 })
 
 

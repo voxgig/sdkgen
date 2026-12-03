@@ -1117,6 +1117,28 @@ class FeatureTest extends TestCase
         $this->assertSame('kept', $trace['fetchdef']['headers']['x-plain']);
     }
 
+    public function test_debug_trace_keeps_the_body_size_never_a_sensitive_field(): void
+    {
+        $this->needs('debug');
+        $field = 'CANARY-PW-j4k8m2n6p0';
+        $seen = [];
+        $rec = new FtRecorder();
+        $h = new FtHarness([['name' => 'debug', 'options' => [
+            'trace' => true, 'onEntry' => function ($e) use (&$seen) { $seen[] = $e; },
+        ]]], $rec->server());
+        $data = ['name' => 'w1', 'password' => $field];
+        $h->op(['op' => 'create', 'reqdata' => $data, 'body' => $data]);
+        $sent = $rec->calls[0]['fetchdef']['body'];
+        $this->assertIsString($sent);
+        $this->assertStringContainsString($field, $sent);
+        foreach (array_merge([$h->client->_debug['entries']], $seen) as $out) {
+            $this->assertStringNotContainsString($field, json_encode($out, JSON_THROW_ON_ERROR));
+        }
+        $fetchdef = $h->client->_debug['entries'][0]['trace']['fetchdef'];
+        $this->assertSame(strlen($sent), $fetchdef['bodySize']);
+        $this->assertArrayNotHasKey('body', $fetchdef);
+    }
+
 
     // --- audit ----------------------------------------------------------------
 

@@ -106,6 +106,8 @@ public class DebugFeature extends BaseFeature {
       }
     }
 
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; trace.spec.body holds the payload.
     Map<String, Object> trace = Helpers.toMapAny(entry.get("trace"));
     Map<String, Object> fetchdef = Helpers.toMapAny(ctx.out.get("fetchdef"));
     if (trace != null && fetchdef != null) {
@@ -113,8 +115,12 @@ public class DebugFeature extends BaseFeature {
       fd.put("url", fetchdef.get("url"));
       fd.put("method", fetchdef.get("method"));
       fd.put("headers", redact(ctx, Helpers.toMapAny(fetchdef.get("headers"))));
-      if (fetchdef.get("body") != null) {
-        fd.put("body", fetchdef.get("body"));
+      Object body = fetchdef.get("body");
+      if (body instanceof String) {
+        fd.put("bodySize", ((String) body).length());
+      }
+      else if (body instanceof byte[]) {
+        fd.put("bodySize", ((byte[]) body).length);
       }
       trace.put("fetchdef", fd);
     }

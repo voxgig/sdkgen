@@ -103,13 +103,16 @@ function DebugFeature:PreResponse(ctx)
     end
   end
 
+  -- The body is serialised here, where clean cannot mask a field by its
+  -- name, so only its size is kept; trace.spec.body holds the payload.
   local fetchdef = ctx.out ~= nil and ctx.out["fetchdef"] or nil
   if entry.trace ~= nil and type(fetchdef) == "table" then
+    local body = fetchdef["body"]
     entry.trace.fetchdef = {
       url = fetchdef["url"],
       method = fetchdef["method"],
       headers = self:_redact(ctx, fetchdef["headers"]),
-      body = fetchdef["body"],
+      bodySize = type(body) == "string" and #body or nil,
     }
   end
 end

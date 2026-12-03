@@ -254,6 +254,8 @@ static void debug_pre_response(DebugFeature* df, Context* ctx) {
     }
   }
 
+  // The body is serialised here, where clean cannot mask a field by its
+  // name, so only its size is kept; trace.spec.body holds the payload.
   voxgig_value* trace = getp(entry, "trace");
   voxgig_value* fetchdef = ctx_out_extra_get(ctx, "fetchdef");
   if (voxgig_is_map(trace) && voxgig_is_map(fetchdef)) {
@@ -262,8 +264,8 @@ static void debug_pre_response(DebugFeature* df, Context* ctx) {
     setp(sent, "method", getp(fetchdef, "method"));
     setp(sent, "headers", debug_redact(df, ctx, getp(fetchdef, "headers")));
     voxgig_value* body = getp(fetchdef, "body");
-    if (!v_is_noval(body)) {
-      setp(sent, "body", body);
+    if (voxgig_is_string(body)) {
+      setp(sent, "bodySize", v_num((double)voxgig_string_len(body)));
     }
     setp(trace, "fetchdef", sent);
   }

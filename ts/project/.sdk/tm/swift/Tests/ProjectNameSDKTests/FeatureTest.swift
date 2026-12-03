@@ -134,7 +134,11 @@ final class FhHarness {
     fetchdef.entries["url"] = .string(ctx.spec!.url)
     fetchdef.entries["method"] = .string(ctx.spec!.method)
     fetchdef.entries["headers"] = .map(ctx.spec!.headers)
-    if !isNil(ctx.spec!.body) { fetchdef.entries["body"] = ctx.spec!.body }
+    // Serialised, as makeFetchDef serialises a structured body.
+    if !isNil(ctx.spec!.body) {
+      fetchdef.entries["body"] = ctx.spec!.body.isNode
+        ? Value.string(jsonify(ctx.spec!.body, indent: 0)) : ctx.spec!.body
+    }
     if let signal = ctx.ctrl.signal { fetchdef.entries["signal"] = .nat(signal) }
     ctx.out["fetchdef"] = fetchdef
 
@@ -997,6 +1001,28 @@ final class FeatureDebugTest: XCTestCase {
     XCTAssertEqual(fetchdef?.entries["method"], .string("POST"))
     XCTAssertTrue((fetchdef?.entries["url"]?.asString ?? "").contains("q=x"))
     XCTAssertEqual(fetchdef?.entries["headers"]?.asMap?.entries["x-plain"], .string("kept"))
+  }
+
+  func testTraceKeepsTheBodySizeNeverASensitiveField() {
+    if Fh.skipWithout("debug") { return }
+    let field = "CANARY-PW-j4k8m2n6p0"
+    var seen: [VMap] = []
+    let onEntry: (VMap) -> Void = { seen.append($0) }
+    let rec = FhRecorder()
+    let f = DebugFeature()
+    let h = Fh.make(rec.fetch, (f, vm(("trace", .bool(true)), ("onEntry", .nat(onEntry)))))
+    let data = vm(("name", .string("w1")), ("password", .string(field)))
+    _ = h.op(FhOpSpec(op: "create", body: .map(data), reqdata: data))
+    let sent = rec.fetchdef(0).entries["body"]?.asString ?? ""
+    XCTAssertTrue(sent.contains(field), "expected the transport to be handed the field, got \(sent)")
+    for out in [f.entries, seen] {
+      let text = jsonify(.list(out.map { Value.map($0) }), indent: 0)
+      XCTAssertTrue(text.contains("fetchdef"), "the trace recorded nothing: \(text)")
+      XCTAssertFalse(text.contains(field), "the field left the trace: \(text)")
+    }
+    let fetchdef = f.entries[0].entries["trace"]?.asMap?.entries["fetchdef"]?.asMap
+    XCTAssertEqual(fetchdef?.entries["bodySize"], .int(Int64(sent.count)))
+    XCTAssertNil(fetchdef?.entries["body"], "expected no body in the fetch definition")
   }
 }
 

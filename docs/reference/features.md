@@ -1418,8 +1418,8 @@ built something. Each part is copied at the first hook after its step:
 | Part | Copied at | Holds |
 | --- | --- | --- |
 | `context` | `PrePoint` | `op` and `entity`, and the key names of the entity's `match` and `data` and of the call's `reqmatch` and `reqdata`, sorted. Names only, never values. |
-| `spec` | `PreRequest` | `method`, `url` once one is set, `path`, `params`, `query`, `headers` and `body`. |
-| `fetchdef` | `PreResponse` | What the transport was handed: `url`, `method`, `headers` and `body`. |
+| `spec` | `PreRequest` | `method`, `url` once one is set, `path`, `params`, `query`, `headers` and `body`, the payload as the call built it. |
+| `fetchdef` | `PreResponse` | What the transport was handed: `url`, `method` and `headers`, and `bodySize` in place of the body. |
 
 A part shows its value at its own step, so a header that a later
 `PreRequest` hook adds is in `fetchdef` and not in `spec`. A part the call
@@ -1429,9 +1429,17 @@ at `PrePoint`, so a call refused or failed before its request is recorded
 too, with `context` alone; without it an entry opens at `PreRequest`.
 
 The trace passes through the same redaction as the rest of the entry: a
-credential in a header, the query, the URL or the body is masked, and a
-body of bytes is described rather than copied. A trace copies each call's
-body, so `max` bounds what the buffer holds.
+credential in a header, the query or the URL is masked, so is a field of
+`spec.body` under a sensitive name, and a body of bytes is described
+rather than copied. The transport is handed the body already serialised,
+a JSON or form-encoded string in which redaction can mask a registered
+secret but not a field by its name, so `fetchdef` never copies it. Its
+`bodySize` is the length of that body: the bytes of a byte value, and
+the characters of a string, except in `go`, `php`, `rust`, `c`, `cpp`,
+`lua`, `zig`, `elixir` and `ocaml`, whose strings are bytes and count as
+bytes. It is absent for a stream, a form-data object or a call with no
+body. A trace copies each call's `spec.body`, so `max` bounds what the
+buffer holds.
 
 **Notes.** The feature prints nothing: `onEntry` is how an entry reaches a
 console. `trace` is an option like any other, read when the client is

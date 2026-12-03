@@ -1054,6 +1054,29 @@ class FeatureTest {
       "expected the fetch definition's headers")
   }
 
+  @Test
+  fun debug_traceKeepsTheBodySizeNeverASensitiveField() {
+    assumeFeatures("debug")
+    val field = "CANARY-PW-j4k8m2n6p0"
+    val seen = mutableListOf<MutableMap<String, Any?>>()
+    val rec = FhRecorder()
+    val f = DebugFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap(
+      "trace", true,
+      "onEntry", Consumer<MutableMap<String, Any?>> { seen.add(it) })))
+    val data = fhMap("name", "w1", "password", field)
+    h.op(fhOp("create").reqdata(data).body(data))
+    val sent = (rec.calls[0]["fetchdef"] as MutableMap<String, Any?>)["body"]
+    assertTrue(sent is String && sent.contains(field), "expected the transport to be handed the field, got $sent")
+    for (out in listOf<Any?>(f.entries, seen)) {
+      assertFalse(out.toString().contains(field), "the field left the trace: $out")
+    }
+    val trace = f.entries[0]["trace"] as MutableMap<String, Any?>
+    val fetchdef = trace["fetchdef"] as MutableMap<String, Any?>
+    assertEquals((sent as String).length, fetchdef["bodySize"], "expected the body's size")
+    assertFalse(fetchdef.containsKey("body"), "expected no body, got $fetchdef")
+  }
+
   // --- audit ----------------------------------------------------------------------
 
   @Test

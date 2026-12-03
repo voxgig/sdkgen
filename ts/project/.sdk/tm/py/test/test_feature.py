@@ -5,6 +5,7 @@
 # has_feature), driving the real generated feature class through the
 # offline harness pipeline against a simulated network.
 
+import json
 import re
 import time
 
@@ -700,6 +701,23 @@ class TestDebugFeature:
         assert trace["fetchdef"]["method"] == "POST"
         assert "q=x" in trace["fetchdef"]["url"]
         assert trace["fetchdef"]["headers"]["x-plain"] == "kept"
+
+    def test_trace_keeps_the_body_size_never_a_sensitive_field(self):
+        field = "CANARY-PW-j4k8m2n6p0"
+        seen = []
+        server, calls = recording_server()
+        h = make_client([{"name": "debug",
+                          "options": {"trace": True, "onEntry": seen.append}}],
+                        server=server)
+        data = {"name": "w1", "password": field}
+        h.op(op="create", reqdata=data, body=data)
+        sent = calls[0]["fetchdef"]["body"]
+        assert isinstance(sent, str) and field in sent
+        for out in [h.client._debug["entries"], *seen]:
+            assert field not in json.dumps(out, default=str)
+        fetchdef = h.client._debug["entries"][0]["trace"]["fetchdef"]
+        assert fetchdef["bodySize"] == len(sent)
+        assert "body" not in fetchdef
 
 
 # --- audit ---------------------------------------------------------------------

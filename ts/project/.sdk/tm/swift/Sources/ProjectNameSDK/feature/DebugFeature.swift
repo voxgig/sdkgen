@@ -85,6 +85,8 @@ public final class DebugFeature: BaseFeature {
       }
     }
 
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; trace.spec.body holds the payload.
     if case .map(let trace) = gp(entry, "trace"), let fetchdef = ctx.out["fetchdef"] as? VMap {
       let sent = VMap()
       sent.entries["url"] = gp(fetchdef, "url")
@@ -94,9 +96,17 @@ public final class DebugFeature: BaseFeature {
         headers = h
       }
       sent.entries["headers"] = .map(redact(ctx, headers))
-      let body = gp(fetchdef, "body")
-      if !body.isNoval {
-        sent.entries["body"] = body
+      switch gp(fetchdef, "body") {
+      case .string(let text):
+        sent.entries["bodySize"] = .int(Int64(text.count))
+      case .native(let ref):
+        if let data = ref.value as? Data {
+          sent.entries["bodySize"] = .int(Int64(data.count))
+        } else if let bytes = ref.value as? [UInt8] {
+          sent.entries["bodySize"] = .int(Int64(bytes.count))
+        }
+      default:
+        break
       }
       trace.entries["fetchdef"] = .map(sent)
     }

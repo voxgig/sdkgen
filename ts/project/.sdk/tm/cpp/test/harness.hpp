@@ -274,7 +274,13 @@ struct FhHarness {
     map_put(fetchdef, "url", Value(ctx->spec->url));
     map_put(fetchdef, "method", Value(ctx->spec->method));
     map_put(fetchdef, "headers", ctx->spec->headers);
-    if (!is_nullish(ctx->spec->body)) map_put(fetchdef, "body", ctx->spec->body);
+    // Serialised, as makeFetchDef serialises a structured body.
+    if (ctx->spec->body.is_map()) {
+      map_put(fetchdef, "body", Value(vs::jsonify(ctx->spec->body, 0)));
+    }
+    else if (!is_nullish(ctx->spec->body)) {
+      map_put(fetchdef, "body", ctx->spec->body);
+    }
     if (ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
     ctx->out.extra["fetchdef"] = fetchdef;
 

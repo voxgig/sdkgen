@@ -1101,6 +1101,39 @@ func TestFeatureDebug(t *testing.T) {
 			t.Errorf("expected the fetch definition, got %v", fetchdef)
 		}
 	})
+
+	t.Run("trace-keeps-the-body-size-never-a-sensitive-field", func(t *testing.T) {
+		const field = "CANARY-PW-j4k8m2n6p0"
+		var seen []map[string]any
+		rec := &fhRecorder{}
+		f := feat.NewDebugFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{
+			"trace": true,
+			"onEntry": (func(map[string]any))(func(e map[string]any) {
+				seen = append(seen, e)
+			}),
+		}))
+		data := map[string]any{"name": "w1", "password": field}
+		h.op(fhOpSpec{op: "create", reqdata: data, body: data})
+		sent, _ := rec.fetchdef(0)["body"].(string)
+		if !strings.Contains(sent, field) {
+			t.Fatalf("the transport was not handed the field: %v", rec.fetchdef(0)["body"])
+		}
+		for _, out := range []any{f.Entries, seen} {
+			raw, err := json.Marshal(out)
+			if err != nil || strings.Contains(string(raw), field) {
+				t.Errorf("the field left the trace (%v): %s", err, raw)
+			}
+		}
+		trace, _ := f.Entries[0]["trace"].(map[string]any)
+		fetchdef, _ := trace["fetchdef"].(map[string]any)
+		if fmt.Sprint(fetchdef["bodySize"]) != strconv.Itoa(len(sent)) {
+			t.Errorf("expected bodySize %d, got %v", len(sent), fetchdef["bodySize"])
+		}
+		if _, has := fetchdef["body"]; has {
+			t.Errorf("expected no body in the fetch definition, got %v", fetchdef)
+		}
+	})
 }
 
 // --- audit ----------------------------------------------------------------------

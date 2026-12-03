@@ -833,6 +833,32 @@ static void debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
     "expected the fetch definition's headers");
 }
 
+static void debug_traceKeepsTheBodySizeNeverASensitiveField() {
+  if (!have({"debug"})) return;
+  const std::string field = "CANARY-PW-j4k8m2n6p0";
+  Value seen = vlist();
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto f = std::make_shared<DebugFeature>();
+  auto h = fhMake(server, {FF(f, fhMap({{"trace", Value(true)}, {"onEntry", collectFn(seen)}}))});
+  Value data = fhMap({{"name", Value("w1")}, {"password", Value(field)}});
+  h->op(fhOp("create").setReqdata(data).setBody(data));
+  Value sent = getp(rec->fetchdef(0), "body");
+  ASSERT_TRUE(sent.is_string() && sent.as_string().find(field) != std::string::npos,
+    "expected the transport to be handed the field");
+  if (!sent.is_string()) return;
+  for (const Value& out : {f->entries, seen}) {
+    std::string text = vs::jsonify(out, 0);
+    ASSERT_TRUE(text.find("fetchdef") != std::string::npos && text.find(field) == std::string::npos,
+      "the field left the trace: " + text);
+  }
+  Value fetchdef = getp(getp((*f->entries.as_list())[0], "trace"), "fetchdef");
+  Value size = getp(fetchdef, "bodySize");
+  ASSERT_TRUE(size.is_number() && size.as_int() == (int64_t)sent.as_string().size(),
+    "expected the size of the body sent");
+  ASSERT_TRUE(getp(fetchdef, "body").is_undef(), "expected no body in the fetch definition");
+}
+
 // ============================ action keys ==============================
 // A custom action is `$action` in the request argument, and its keys name
 // it, `<entity>.<op>:<action>` first.
@@ -1511,6 +1537,7 @@ int main() {
   T_RUN(debug_injectedClockAndCustomRedact);
   T_RUN(debug_inactiveRecordsNothing);
   T_RUN(debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef);
+  T_RUN(debug_traceKeepsTheBodySizeNeverASensitiveField);
 
   T_RUN(actionKeys_rbacRecordGrantedActionRefused);
   T_RUN(actionKeys_rbacActionGrantedRecordRefused);

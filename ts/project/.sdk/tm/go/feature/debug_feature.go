@@ -106,8 +106,13 @@ func (f *DebugFeature) PreResponse(ctx *core.Context) {
 			"method":  fetchdef["method"],
 			"headers": f.redact(ctx, headers),
 		}
-		if body, has := fetchdef["body"]; has && body != nil {
-			fd["body"] = body
+		// The body is serialised here, where clean cannot mask a field by its
+		// name, so only its size is kept; trace.spec.body holds the payload.
+		switch body := fetchdef["body"].(type) {
+		case string:
+			fd["bodySize"] = len(body)
+		case []byte:
+			fd["bodySize"] = len(body)
 		}
 		trace["fetchdef"] = fd
 	}

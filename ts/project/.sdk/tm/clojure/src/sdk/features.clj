@@ -1447,12 +1447,16 @@
                    (.put ^java.util.Map entry "status" (core/oget response :status))
                    (when (and (or (nil? (mget entry "url")) (= "" (str (mget entry "url")))) (core/oget ctx :spec))
                      (.put ^java.util.Map entry "url" (core/oget (core/oget ctx :spec) :url))))
+                 ;; The body is serialised here, where clean cannot mask a field by its
+                 ;; name, so only its size is kept; trace.spec.body holds the payload.
                  (let [trace (when entry (mget entry "trace"))
                        fetchdef (core/out-get ctx "fetchdef")]
                    (when (and (instance? java.util.Map trace) (instance? java.util.Map fetchdef))
                      (let [sent (vs/jm "url" (mget fetchdef "url") "method" (mget fetchdef "method")
-                                       "headers" (redact ctx (mget fetchdef "headers")))]
-                       (when (some? (mget fetchdef "body")) (.put ^java.util.Map sent "body" (mget fetchdef "body")))
+                                       "headers" (redact ctx (mget fetchdef "headers")))
+                           body (mget fetchdef "body")]
+                       (cond (string? body) (.put ^java.util.Map sent "bodySize" (count body))
+                             (bytes? body) (.put ^java.util.Map sent "bodySize" (alength ^bytes body)))
                        (.put ^java.util.Map trace "fetchdef" sent)))))))
            "PreDone" (fn [ctx] (when (active? fa) (finish ctx true)))
            "PreUnexpected"

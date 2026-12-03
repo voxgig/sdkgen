@@ -248,11 +248,14 @@ function makeClient(spec) {
         response = ctx.out.request
       }
       else {
+        const body = ctx.spec.body
         const fetchdef = {
           url: ctx.spec.url,
           method: ctx.spec.method,
           headers: ctx.spec.headers,
-          body: ctx.spec.body,
+          // Serialised, as makeFetchDef serialises a structured body.
+          body: null != body && 'object' === typeof body && !ArrayBuffer.isView(body) ?
+            struct.jsonify(body) : body,
         }
         if (null != ctx.ctrl.signal) {
           fetchdef.signal = ctx.ctrl.signal

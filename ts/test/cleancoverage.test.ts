@@ -147,7 +147,8 @@ describe('secret redaction coverage is honest', () => {
 
 // A debug trace copies the spec and the fetch definition into its entry, so
 // each debug feature records it on the entry it cleans, and the sweep, which
-// is what proves nothing leaks, runs with the trace on.
+// is what proves nothing leaks, runs with the trace on. The fetch definition's
+// body is serialised, where clean cannot mask a field by name: only its size goes.
 describe('the debug trace is recorded and swept', () => {
 
   // clojure and ocaml hold every feature in one file.
@@ -167,6 +168,8 @@ describe('the debug trace is recorded and swept', () => {
         ' has no PrePoint hook, where the trace takes the context')
       ok(/\btrace\b/.test(section) && /fetchdef/.test(section), row.target + ': ' + row.debug +
         ' does not record the trace and the fetch definition')
+      ok(/bodySize/.test(section), row.target + ': ' + row.debug +
+        ' does not record the size of the fetch definition\'s body')
       ok(row.call.test(section), row.target + ': the debug feature in ' + row.debug +
         ' never calls clean')
     })

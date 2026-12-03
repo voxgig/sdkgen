@@ -596,7 +596,30 @@ let () =
         let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
         let rec has i = i + 3 <= String.length url && (String.sub url i 3 = "q=x" || has (i + 1)) in
         check "fetchdef url" (has 0);
-        check_vstr "fetchdef headers" (getp (getp fetchdef "headers") "x-plain") "kept")
+        check_vstr "fetchdef headers" (getp (getp fetchdef "headers") "x-plain") "kept");
+    test "debug.trace_body_size_never_a_sensitive_field" (fun () ->
+        let field = "CANARY-PW-j4k8m2n6p0" in
+        let seen = ref [] in
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv
+            [("debug", jo [("trace", Bool true); ("onEntry", vfunc1 (fun e -> seen := !seen @ [e]; Noval))])] in
+        let data = jo [("name", Str "w1"); ("password", Str field)] in
+        ignore (op h ~op:"create" ~reqdata:data ~body:data ());
+        let sent = vs_str (getp (getp (List.nth !calls 0) "fetchdef") "body") in
+        let contains s sub =
+          let n = String.length sub in
+          let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+          at 0 in
+        check "the transport was handed the field" (contains sent field);
+        let entries = getp (track h "debug") "entries" in
+        List.iter (fun out ->
+            let text = jsonify out in
+            check "the trace was rendered" (contains text "fetchdef");
+            check "a field under a sensitive name never leaves" (not (contains text field)))
+          (entries :: !seen);
+        let fetchdef = getp (getp (getelem entries (Num 0.)) "trace") "fetchdef" in
+        check_vnum "bodySize" (getp fetchdef "bodySize") (float_of_int (String.length sent));
+        check "no body in the fetch definition" (getp fetchdef "body" = Noval))
   end;
 
   (* ---------------- audit ---------------- *)

@@ -464,6 +464,26 @@ describe('feature', () => {
       ok(/q=x/.test(trace.fetchdef.url), trace.fetchdef.url)
       strictEqual(trace.fetchdef.headers['x-plain'], 'kept')
     })
+
+    test('trace keeps the size of the body sent, never a field under a sensitive name', async () => {
+      const field = 'CANARY-PW-j4k8m2n6p0'
+      const seen = []
+      const rec = recordingServer()
+      const h = makeClient({
+        server: rec.server,
+        features: [{ name: 'debug', options: { trace: true, onEntry: (e) => seen.push(e) } }],
+      })
+      const data = { name: 'w1', password: field }
+      await h.op({ op: 'create', reqdata: data, body: data })
+      const sent = rec.calls[0].fetchdef.body
+      ok('string' === typeof sent && sent.includes(field), 'the transport was not handed the field')
+      for (const out of [h.client._debug.entries, ...seen]) {
+        ok(!JSON.stringify(out).includes(field), 'the field left: ' + JSON.stringify(out))
+      }
+      const fetchdef = h.client._debug.entries[0].trace.fetchdef
+      strictEqual(fetchdef.bodySize, sent.length)
+      ok(!('body' in fetchdef), JSON.stringify(fetchdef))
+    })
   })
 
 

@@ -70,13 +70,18 @@ class DebugFeature extends BaseFeature {
       entry.url = entry.url || (ctx.spec && ctx.spec.url)
     }
 
+    // The body is serialised here, where clean cannot mask a field by its
+    // name, so only its size is kept; trace.spec.body holds the payload.
     const fetchdef = ctx.out.fetchdef
     if (null != entry.trace && null != fetchdef) {
       entry.trace.fetchdef = {
         url: fetchdef.url,
         method: fetchdef.method,
         headers: this._redact(ctx, fetchdef.headers),
-        body: fetchdef.body,
+      }
+      const size = this._size(fetchdef.body)
+      if (null != size) {
+        entry.trace.fetchdef.bodySize = size
       }
     }
   }
@@ -178,6 +183,21 @@ class DebugFeature extends BaseFeature {
       out[k] = patterns.indexOf(k.toLowerCase()) >= 0 ? '[redacted]' : headers[k]
     }
     return ctx.utility.clean(ctx, out)
+  }
+
+
+  // Characters of a string, bytes of a byte value; none for any other body.
+  _size(this: any, body: any): number | undefined {
+    if ('string' === typeof body) {
+      return body.length
+    }
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+      return body.byteLength
+    }
+    if ('undefined' !== typeof Blob && body instanceof Blob) {
+      return body.size
+    }
+    return undefined
   }
 
 

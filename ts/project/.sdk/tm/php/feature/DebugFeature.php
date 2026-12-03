@@ -96,14 +96,19 @@ class ProjectNameDebugFeature extends ProjectNameBaseFeature
             }
         }
 
+        // The body is serialised here, where clean cannot mask a field by its
+        // name, so only its size is kept; trace.spec.body holds the payload.
         $fetchdef = $ctx->out['fetchdef'] ?? null;
         if (isset($entry['trace']) && is_array($fetchdef)) {
-            $entry['trace']['fetchdef'] = [
+            $sent = [
                 'url' => $fetchdef['url'] ?? null,
                 'method' => $fetchdef['method'] ?? null,
                 'headers' => $this->_redact($ctx, $fetchdef['headers'] ?? null),
-                'body' => $fetchdef['body'] ?? null,
             ];
+            if (is_string($fetchdef['body'] ?? null)) {
+                $sent['bodySize'] = strlen($fetchdef['body']);
+            }
+            $entry['trace']['fetchdef'] = $sent;
         }
 
         // PHP arrays are value types: write the updated entry back.

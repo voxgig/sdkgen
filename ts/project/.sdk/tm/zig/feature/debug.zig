@@ -204,6 +204,8 @@ pub const DebugFeature = struct {
             }
         }
 
+        // The body is serialised here, where clean cannot mask a field by its
+        // name, so only its size is kept; trace.spec.body holds the payload.
         const trace = h.getp(entry, "trace");
         const fetchdef = ctx.out_val("fetchdef");
         if (trace == .object and fetchdef == .object) {
@@ -212,7 +214,7 @@ pub const DebugFeature = struct {
             h.setp(sent, "method", h.getp(fetchdef, "method"));
             h.setp(sent, "headers", self.redact(ctx, h.getp(fetchdef, "headers")));
             const body = h.getp(fetchdef, "body");
-            if (!h.is_noval(body)) h.setp(sent, "body", body);
+            if (body == .string) h.setp(sent, "bodySize", h.vnum(@intCast(body.string.len)));
             h.setp(trace, "fetchdef", sent);
         }
     }

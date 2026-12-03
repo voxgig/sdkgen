@@ -76,15 +76,21 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
       end
     end
 
+    # The body is serialised here, where clean cannot mask a field by its
+    # name, so only its size is kept; trace.spec.body holds the payload.
     trace = entry["trace"]
     fetchdef = ctx.out.is_a?(Hash) ? ctx.out["fetchdef"] : nil
     if trace && fetchdef.is_a?(Hash)
-      trace["fetchdef"] = {
+      sent = {
         "url" => fetchdef["url"],
         "method" => fetchdef["method"],
         "headers" => _redact(ctx, fetchdef["headers"]),
-        "body" => fetchdef["body"],
       }
+      body = fetchdef["body"]
+      if body.is_a?(String)
+        sent["bodySize"] = body.encoding == Encoding::BINARY ? body.bytesize : body.length
+      end
+      trace["fetchdef"] = sent
     end
   end
 

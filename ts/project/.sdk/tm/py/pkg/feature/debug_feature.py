@@ -79,15 +79,20 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
             if not entry["url"] and ctx.spec is not None:
                 entry["url"] = ctx.spec.url
 
+        # The body is serialised here, where clean cannot mask a field by its
+        # name, so only its size is kept; trace.spec.body holds the payload.
         trace = entry.get("trace")
         fetchdef = ctx.out.get("fetchdef")
         if trace is not None and isinstance(fetchdef, dict):
-            trace["fetchdef"] = {
+            sent = {
                 "url": fetchdef.get("url"),
                 "method": fetchdef.get("method"),
                 "headers": self._redact(ctx, fetchdef.get("headers")),
-                "body": fetchdef.get("body"),
             }
+            size = self._size(fetchdef.get("body"))
+            if size is not None:
+                sent["bodySize"] = size
+            trace["fetchdef"] = sent
 
     def PreDone(self, ctx):
         if not self.active:
@@ -185,6 +190,14 @@ class ProjectNameDebugFeature(ProjectNameBaseFeature):
             else:
                 out[key] = headers[key]
         return ctx.utility.clean(ctx, out)
+
+    # Characters of a string, bytes of a byte value; none for any other body.
+    def _size(self, body):
+        if isinstance(body, (str, bytes, bytearray)):
+            return len(body)
+        if isinstance(body, memoryview):
+            return body.nbytes
+        return None
 
     def _now(self):
         now = self.options.get("now")

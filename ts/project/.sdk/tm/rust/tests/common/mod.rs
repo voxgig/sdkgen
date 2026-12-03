@@ -876,7 +876,10 @@ impl FhHarness {
         ]);
         {
             let body = spec.borrow().body.clone();
-            if !body.is_noval() {
+            if let Value::Map(_) = body {
+                // Serialised, as make_fetch_def serialises a structured body.
+                setp(&fetchdef, "body", Value::str(vs::jsonify(&body, None)));
+            } else if !body.is_noval() {
                 setp(&fetchdef, "body", body);
             }
         }

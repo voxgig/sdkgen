@@ -146,8 +146,10 @@
         (core/feature-hook ctx "PreRequest")
         (let [url (build-url spec)]
           (core/oset! spec :url url)
+          ;; The body serialised, as make-fetch-def serialises a structured body.
           (let [fetchdef (vs/jm "url" url "method" (core/oget spec :method)
-                                "headers" (core/oget spec :headers) "body" (core/oget spec :body))
+                                "headers" (core/oget spec :headers)
+                                "body" (let [b (core/oget spec :body)] (if (vs/isnode b) (vs/jsonify b) b)))
                 _ (when-let [signal (core/oget (core/oget ctx :ctrl) :signal)]
                     (.put ^java.util.Map fetchdef "signal" signal))
                 _ (core/out-set! ctx "fetchdef" fetchdef)
@@ -713,6 +715,24 @@
                  (t/is-eq (mget fetchdef "method") "POST" "fetchdef method")
                  (t/is-eq (boolean (re-find #"q=x" (str (mget fetchdef "url")))) true "fetchdef url")
                  (t/is-eq (mget (mget fetchdef "headers") "x-plain") "kept" "fetchdef headers")))))
+    (check "debug-trace-body-size-never-a-sensitive-field" "debug"
+           (fn [] (let [field "CANARY-PW-j4k8m2n6p0"
+                        seen (atom [])
+                        [server calls] (recording-server nil)
+                        h (make-harness [(fspec "debug" "trace" true "onEntry" (fn [e] (swap! seen conj e)))]
+                                        :server server)
+                        data (vs/jm "name" "w1" "password" field)]
+                    (h-op h :opname "create" :reqdata data :body data)
+                    (let [sent (mget (mget (first @calls) "fetchdef") "body")
+                          entries (mget (h-track h "_debug") "entries")
+                          fetchdef (mget (mget (vs/getelem entries 0) "trace") "fetchdef")]
+                      (t/is-true (and (string? sent) (str/includes? sent field)) "the transport was handed the field")
+                      (doseq [out [entries @seen]]
+                        (let [text (pr-str out)]
+                          (t/is-true (str/includes? text "fetchdef") "the trace was rendered")
+                          (t/is-true (not (str/includes? text field)) "a field under a sensitive name never leaves")))
+                      (t/is-eq (mget fetchdef "bodySize") (count sent) "the size of the body sent")
+                      (t/is-eq (mget fetchdef "body") nil "no body in the fetch definition")))))
 
     ;; ---- audit ----
     (check "audit-one-record-per-op" "audit"

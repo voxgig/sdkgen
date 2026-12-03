@@ -809,6 +809,31 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "debug trace keeps the size of the body sent, never a field under a sensitive name" do
+    if has?("debug") do
+      field = "CANARY-PW-j4k8m2n6p0"
+      seen = S.jt([])
+      on_entry = fn e -> S.setprop(seen, S.size(seen), e) end
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("debug", %{"trace" => true, "onEntry" => on_entry})], %{server: server})
+      data = S.jm(["name", "w1", "password", field])
+      FH.op(h, %{op: "create", reqdata: data, body: data})
+      sent = S.getprop(S.getprop(S.getelem(calls, 0), "fetchdef"), "body")
+      assert is_binary(sent) and String.contains?(sent, field)
+      entries = S.getprop(track(h, "_debug"), "entries")
+
+      for out <- [entries, seen] do
+        text = S.jsonify(out)
+        assert String.contains?(text, "fetchdef")
+        refute String.contains?(text, field)
+      end
+
+      fetchdef = S.getprop(S.getprop(S.getelem(entries, 0), "trace"), "fetchdef")
+      assert S.getprop(fetchdef, "bodySize") == byte_size(sent)
+      assert S.getprop(fetchdef, "body") == nil
+    end
+  end
+
   # === audit ===
 
   test "audit one record per op with sink and actor" do

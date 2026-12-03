@@ -232,11 +232,13 @@ sub recording_server {
       my $url = $self->build_url($ctx->{spec});
       $ctx->{spec}{url} = $url;
 
+      my $body = $ctx->{spec}{body};
       my $fetchdef = {
         'url' => $url,
         'method' => $ctx->{spec}{method},
         'headers' => $ctx->{spec}{headers},
-        'body' => $ctx->{spec}{body},
+        # Serialised, as make_fetch_def serialises a structured body.
+        'body' => Voxgig::Struct::isnode($body) ? Voxgig::Struct::jsonify($body) : $body,
       };
       $ctx->{out}{fetchdef} = $fetchdef;
       my ($fetched, $fetch_err) = $self->{utility}{fetcher}->($ctx, $url, $fetchdef);
@@ -922,6 +924,27 @@ if (has_feature('debug')) {
     is($trace->{fetchdef}{method}, 'POST', 'debug trace fetchdef method');
     like($trace->{fetchdef}{url}, qr/q=x/, 'debug trace fetchdef url');
     is($trace->{fetchdef}{headers}{'x-plain'}, 'kept', 'debug trace fetchdef headers');
+  }
+
+  {
+    require Data::Dumper;
+    my $field = 'CANARY-PW-j4k8m2n6p0';
+    my $seen = [];
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('debug', 'trace' => 1, 'onEntry' => sub { push @$seen, $_[0] })],
+      server => $server);
+    my $data = { 'name' => 'w1', 'password' => $field };
+    $h->op('opname' => 'create', 'reqdata' => $data, 'body' => $data);
+    my $sent = $calls->[0]{fetchdef}{body};
+    ok(defined $sent && !ref $sent && index($sent, $field) >= 0,
+      'debug trace: the transport was handed the field');
+    for my $out ($h->track('_debug')->{entries}, @$seen) {
+      unlike(Data::Dumper->new([$out])->Indent(0)->Terse(1)->Dump, qr/\Q$field\E/,
+        'debug trace: a field under a sensitive name never leaves');
+    }
+    my $fetchdef = $h->track('_debug')->{entries}[0]{trace}{fetchdef};
+    is($fetchdef->{bodySize}, length($sent), 'debug trace: the size of the body sent');
+    ok(!exists $fetchdef->{body}, 'debug trace: no body in the fetch definition');
   }
 }
 else { note('feature "debug" not present in this SDK') }
