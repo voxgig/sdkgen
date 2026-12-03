@@ -203,7 +203,7 @@ function makeOptions(ctx) {
     if ('hmac' === scheme.kind && !testmode && true !== opts.feature?.hmac?.active) {
       throw clean(cleanctx, ctx.error('hmac_inactive', sdkname + ": the auth scheme '" +
         scheme.name + "' signs every request, and the hmac feature that signs " +
-        (true === config.hasFeature?.('hmac') ? 'is not active: set feature.hmac.active, or' :
+        (generated.includes('hmac') ? 'is not active: set feature.hmac.active, or' :
           'is not in this SDK:') + ' choose another scheme with auth.scheme'))
     }
   }

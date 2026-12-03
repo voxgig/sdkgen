@@ -304,6 +304,23 @@ for (const lang of ['ts', 'js'] as const) {
       refused(() => make('hmac'), 'scheme_unknown', "'hmac'", 'basicAuth, keyA, keyB')
     })
   })
+
+
+  describe(lang + ' makeOptions: a signing scheme needs the hmac feature', () => {
+    const makeOptions = shipped(lang)
+    const schemes = [{ name: 'sig', kind: 'hmac', credential: ['apikey', 'secret'],
+      auth: { prefix: '', in: 'header', name: 'Authorization' } }]
+    const make = (feature: any) => construct(makeOptions,
+      { apikey: 'k1', secret: 's1', auth: { scheme: 'sig' } }, { ...CONFIG, schemes, feature })
+
+    test('with the feature generated and off, the refusal says to switch it on', () => {
+      refused(() => make({ hmac: {} }), 'hmac_inactive', "'sig'", 'is not active', 'feature.hmac.active')
+    })
+
+    test('with the feature not generated, the refusal says the SDK lacks it', () => {
+      refused(() => make({}), 'hmac_inactive', "'sig'", 'is not in this SDK')
+    })
+  })
 }
 
 
