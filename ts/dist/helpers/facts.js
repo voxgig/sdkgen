@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.applyFacts = applyFacts;
 exports.fact = fact;
 exports.refuseRootPlan = refuseRootPlan;
+exports.unsignedDigests = unsignedDigests;
+exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
 const aontu_1 = require("aontu");
 const jostraca_1 = require("jostraca");
@@ -13,6 +15,7 @@ const opShape_1 = require("./opShape");
 const packageMeta_1 = require("./packageMeta");
 const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
+const applicability_1 = require("./applicability");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
@@ -440,5 +443,41 @@ function refuseRootPlan(model, external = []) {
             'overwrite its own. Declare `main: kit: phase: top: active: false` in ' +
             'model/project.aontu.');
     }
+}
+// Each digest a declared hmac scheme needs that an active signing target's
+// signer lacks; that target's client refuses the scheme at construction.
+function unsignedDigests(model) {
+    const kit = model?.main?.[apidef_1.KIT];
+    const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : [];
+    const targets = isMap(kit?.target) ? kit.target : {};
+    const out = [];
+    for (const name of activeNames(targets)) {
+        const target = targets[name];
+        const carried = target.sign?.digest;
+        if (!Array.isArray(carried) || !(0, applicability_1.providedBy)(target).includes('sign')) {
+            continue;
+        }
+        for (const s of schemes.filter((s) => 'hmac' === s.kind)) {
+            const needed = [...new Set([s.hmac?.digest, s.hmac?.body?.digest])];
+            for (const digest of needed.filter((d) => 'string' === typeof d && !carried.includes(d))) {
+                out.push({ target: name, scheme: s.scheme, digest });
+            }
+        }
+    }
+    return out;
+}
+function warnUnsignedDigests(model, log) {
+    const unsigned = unsignedDigests(model);
+    if (0 < unsigned.length) {
+        log?.warn?.({
+            point: 'hmac-digest-unsigned', unsigned,
+            note: 'a target\'s request signer does not carry the digest a security scheme needs: ' +
+                unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
+                    .join('; ') +
+                '. Its client refuses that scheme at construction: choose another scheme with ' +
+                'auth.scheme, or generate a target whose signer carries the digest',
+        });
+    }
+    return unsigned;
 }
 //# sourceMappingURL=facts.js.map

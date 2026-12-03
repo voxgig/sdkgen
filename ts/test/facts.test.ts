@@ -9,6 +9,7 @@ import { Jostraca, Project, names } from 'jostraca'
 import {
   SdkGen, applyFacts, configDefinition, fact, envName, envToken, isAuthActive, isAuthSuppressed,
   isHttpBasicAuth, resolveAuthIn, resolveAuthName, resolveAuthPrefix, serverVarEnv, serverVariables,
+  warnUnsignedDigests,
 } from '../dist/sdkgen.js'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
 import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_SCHEME } from './hmacvectors'
@@ -466,6 +467,28 @@ describe('security scheme facts', () => {
       undefined, undefined, API_AUTH)), {
       'auth.scheme': false, secret: false, 'system.now': false, 'system.nonce': false,
     })
+  })
+
+  test('a signer lacking a scheme\'s digest is warned about once per run, naming each target', () => {
+    const warns: any[] = []
+    const log = { warn: (e: any) => warns.push(e) }
+    const model = makeModel(['ts', 'rust', 'c'], undefined, PAYCONEX_MODEL, ['test', 'log', 'hmac'],
+      undefined, API_AUTH)
+    deepStrictEqual(warnUnsignedDigests(model, log), [])
+    strictEqual(warns.length, 0)
+
+    model.main[KIT].info.security.hmac.body.digest = 'sha512'
+    applyFacts(model)
+    deepStrictEqual(warnUnsignedDigests(model, log), [
+      { target: 'c', scheme: 'hmac', digest: 'sha512' },
+      { target: 'rust', scheme: 'hmac', digest: 'sha512' },
+    ])
+    strictEqual(warns.length, 1)
+    strictEqual(warns[0].point, 'hmac-digest-unsigned')
+    for (const part of ['c lacks sha512', 'rust lacks sha512', 'refuses that scheme at construction']) {
+      ok(warns[0].note.includes(part), warns[0].note)
+    }
+    ok(!/\bts lacks\b/.test(warns[0].note), 'ts carries both digests: ' + warns[0].note)
   })
 
   // Each case edits the compiled model and runs the pass again, as the pass

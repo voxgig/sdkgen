@@ -5558,10 +5558,116 @@ const HMAC_SUITE_FEATURES = [
 
 const HMAC_SUITE_TESTS = 11
 
-const HMAC_SUITE_LANES = [
-  { target: 'ts', suite: Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js') },
-  { target: 'js', suite: Path.join('test', 'feature', 'hmac', 'Hmac.test.js') },
+type HmacSuiteLane = {
+  target: string,
+  suite: string,
+  // Built and run where the clean lane of the target finds its toolchain.
+  prepare?: (sdkroot: string) => string | null,
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  // How many tests ran, where the framework reports none failed or skipped.
+  passed: (out: string) => number | null,
+}
+
+function nodeSuite(suite: string): HmacSuiteLane['command'] {
+  return () => ({ bin: process.execPath, args: ['--test', '--test-reporter=tap', suite],
+    env: nestedTestEnv() })
+}
+
+function nodePassed(out: string): number | null {
+  const pass = out.match(/^# pass (\d+)$/m)
+  return null != pass && /^# skipped 0$/m.test(out) ? Number(pass[1]) : null
+}
+
+// A suite with no run-time skip prints one, so a SKIP line fails the count.
+function printedSkip(out: string): boolean {
+  return /^SKIP hmac:/m.test(out)
+}
+
+const HMAC_SUITE_LANES: HmacSuiteLane[] = [
+  {
+    target: 'ts', suite: 'test/feature/hmac/Hmac.test.ts',
+    command: nodeSuite(Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js')),
+    passed: nodePassed,
+  },
+  {
+    target: 'js', suite: 'test/feature/hmac/Hmac.test.js',
+    command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
+    passed: nodePassed,
+  },
+  {
+    target: 'rust', suite: 'tests/feature/hmac/main.rs',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'hmac_feature', '--', '--nocapture'] }
+    },
+    passed: (out) => {
+      const res = out.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored/)
+      return null == res || printedSkip(out) ? null : Number(res[1])
+    },
+  },
+  {
+    target: 'c', suite: 'tests/feature/hmac/hmac_test.c',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == secretsCC() ? null
+      : { bin: Path.join('tests', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: ranCases,
+  },
+  {
+    target: 'cpp', suite: 'test/feature/hmac/hmac_test.cpp',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: (out) => ranCases(out, /^hmac: \d+ tests, \d+ checks, 0 failures$/m),
+  },
+  {
+    target: 'ocaml', suite: 'test/feature/hmac/t_hmac.ml',
+    command: () => {
+      const make = toolchain('make')
+      return null == make || null == toolchain('ocamlc') ? null
+        : { bin: make, args: ['OCAMLC=' + toolchain('ocamlc'), 'test-sdk'] }
+    },
+    passed: (out) => ranCases(out, /^SDK PASS \d+ {2}FAIL 0$/m),
+  },
+  {
+    target: 'lua', suite: 'test/feature/hmac/hmac_feature_test.lua',
+    command: () => {
+      const lua = toolchain('lua5.4')
+      const busted = toolchain('busted')
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"']) ? null
+        : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
+    },
+    passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift', suite: 'feature/hmac/HmacFeatureTest.swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', 'HmacFeatureTest'] }
+    },
+    passed: (out) => {
+      const res = [...out.matchAll(/Executed (\d+) tests?, with (.*)$/gm)].pop()
+      return null == res || /skipped/.test(res[2]) || !/^0 failures/.test(res[2])
+        ? null : Number(res[1])
+    },
+  },
 ]
+
+// A suite that prints its own count of cases, and of checks failed.
+function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
+  const ran = out.match(/^hmac: ran (\d+) case\(s\)$/m)
+  return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
+}
 
 describe('the shipped hmac suite runs against a generated SDK', () => {
   let tmp = ''
@@ -5576,10 +5682,18 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 
   for (const lane of HMAC_SUITE_LANES) {
     test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here')
+      }
       const sdkroot = Path.join(tmp, lane.target)
-      await generateTo(lane.target, sdkroot,
+      const files = await generateTo(lane.target, sdkroot,
         PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      linkDeps(sdkroot)
+      ok(Object.keys(files).some((f) => f === lane.suite || f.endsWith('/' + lane.suite)),
+        lane.target + ': the hmac suite was not generated: expected ' + lane.suite)
+      if ('ts' === lane.target || 'js' === lane.target) {
+        linkDeps(sdkroot)
+      }
       if ('ts' === lane.target) {
         if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')
         for (const tree of ['src', 'test']) {
@@ -5587,12 +5701,12 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
           ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + tail(built.out))
         }
       }
-      const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.suite],
-        sdkroot, nestedTestEnv())
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
-      ok(new RegExp('^# pass ' + HMAC_SUITE_TESTS + '$', 'm').test(ran.out) &&
-        /^# skipped 0$/m.test(ran.out),
-      lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
+      strictEqual(lane.passed(ran.out), HMAC_SUITE_TESTS,
+        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
         tail(ran.out))
     })
   }

@@ -10,6 +10,7 @@ import { CANON_OP_ORDER } from './opShape'
 import { hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
 import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
+import { providedBy } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
@@ -549,8 +550,52 @@ function refuseRootPlan(model: any, external: string[] = []): void {
 }
 
 
+type UnsignedDigest = { target: string, scheme: string, digest: string }
+
+// Each digest a declared hmac scheme needs that an active signing target's
+// signer lacks; that target's client refuses the scheme at construction.
+function unsignedDigests(model: any): UnsignedDigest[] {
+  const kit = model?.main?.[KIT]
+  const schemes: SchemeFact[] = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : []
+  const targets = isMap(kit?.target) ? kit.target : {}
+  const out: UnsignedDigest[] = []
+  for (const name of activeNames(targets)) {
+    const target = targets[name]
+    const carried = target.sign?.digest
+    if (!Array.isArray(carried) || !providedBy(target).includes('sign')) {
+      continue
+    }
+    for (const s of schemes.filter((s) => 'hmac' === s.kind)) {
+      const needed = [...new Set([s.hmac?.digest, s.hmac?.body?.digest])]
+      for (const digest of needed.filter((d) => 'string' === typeof d && !carried.includes(d))) {
+        out.push({ target: name, scheme: s.scheme, digest })
+      }
+    }
+  }
+  return out
+}
+
+
+function warnUnsignedDigests(model: any, log: any): UnsignedDigest[] {
+  const unsigned = unsignedDigests(model)
+  if (0 < unsigned.length) {
+    log?.warn?.({
+      point: 'hmac-digest-unsigned', unsigned,
+      note: 'a target\'s request signer does not carry the digest a security scheme needs: ' +
+        unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
+          .join('; ') +
+        '. Its client refuses that scheme at construction: choose another scheme with ' +
+        'auth.scheme, or generate a target whose signer carries the digest',
+    })
+  }
+  return unsigned
+}
+
+
 export {
   applyFacts,
   fact,
   refuseRootPlan,
+  unsignedDigests,
+  warnUnsignedDigests,
 }
