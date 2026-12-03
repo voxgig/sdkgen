@@ -228,9 +228,11 @@ rule, and `ts/test/paramdefault.test.ts` pins it.
 
 4.60.0 builds the C++ SDK into a static library, clears more of what a
 rename or an old add leaves behind, raises the generator's peers in the
-same install, keeps the request body out of the explain record, and fills
-a `direct()` placeholder from the `params` option. [The safe path](#the-safe-path)
-is the whole upgrade. What follows is what a project then changes.
+same install, keeps the request body out of the explain record, fills a
+`direct()` placeholder from the `params` option, refuses a feature the SDK
+does not generate, and keeps a field the language reserves in the typed
+models. [The safe path](#the-safe-path) is the whole upgrade. What follows
+is what a project then changes.
 
 ### Link the C++ library
 
@@ -319,6 +321,35 @@ section. It now prints `feature.<name>: inert (every case needs a feature
 this SDK does not generate: <features>)` and skips it, so an SDK generated
 with `timeout` and without `netsim` passes its own suite. Running no case
 for any other reason still fails.
+
+### Name only a feature the SDK generates
+
+An `options.feature` entry naming a feature the SDK does not generate was
+accepted and did nothing, so `feature: { retry: { active: true } }` on an
+SDK generated without `retry` ran with no retries and no warning. The
+constructor now refuses it with `feature_unknown`, naming the feature and
+the features the SDK does generate; a feature an `extend` instance carries
+counts as generated. An application that names a feature its SDK was
+generated without either adds the feature to the project's model and
+regenerates, or removes the entry.
+
+### Read every operation's counters from the metrics sink
+
+The metrics sink record passed through `clean` as one value, and `clean`
+masks a field by its name, so an operation whose name holds a sensitive
+word, `api_key_scope.list`, reached the sink with its counters masked. An
+operation name is a name, not a field: each bucket is now cleaned on its
+own, and the record carries every operation's counters in full.
+
+### Keep a field the language reserves
+
+A field named by a keyword of the target language, `type` in Scala or
+`class` in Java, Kotlin or C++, was dropped from the Scala, Java, and Kotlin
+typed models, and in C++ was emitted as the keyword, which does not
+compile. The typed models now keep it: backquoted in Scala and Kotlin, and
+with a trailing underscore in Java and C++, which have no escaped form. An
+application reads such a field from the typed model under that spelling;
+the wire name is unchanged.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
