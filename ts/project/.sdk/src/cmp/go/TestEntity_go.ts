@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -1117,6 +1117,34 @@ function routeTest(model: Model, entity: ModelEntity): string {
 				if !strings.Contains(url, val) {
 					t.Fatalf("create %d: %q lacks %q", i, url, val)
 				}
+			}
+		}
+	})
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+	t.Run("direct-route", func(t *testing.T) {
+		dflt := sdk.TestSDK(nil, map[string]any{"params": map[string]any{${given}}})
+		fetchdef, err := dflt.Prepare(map[string]any{"path": ${JSON.stringify(path)}, "method": "GET"})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		url, _ := fetchdef["url"].(string)
+		for _, val := range []string{${shown}} {
+			if !strings.Contains(url, val) {
+				t.Fatalf("%q lacks %q", url, val)
 			}
 		}
 	})

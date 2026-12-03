@@ -500,6 +500,11 @@ The typed-model subsystem (full picture:
   op's first route without an action, when its path is all a call needs to
   reach it, and none otherwise, each with a test value a URL shows; a
   generated test names them on the entity and in the data.
+  **`routeDirectPath(model, op) → string`** — that route's path as the API
+  writes it, when a `direct()` call of it can take each placeholder from those
+  parameters in the `params` option under the model's names, because no other
+  of them stands for the same placeholder on any route of the model; else an
+  empty string.
 
 ---
 

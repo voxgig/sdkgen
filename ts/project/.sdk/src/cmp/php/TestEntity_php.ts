@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -951,6 +951,29 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
         foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
             [$dflt->${accessor}(null), []]] as [$ent, $data]) {
             $this->assertSame($ent, $ent->create($data, null));
+        }
+    }
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '[' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  return `
+    public function test_direct_route(): void
+    {
+        $given = ${given};
+        $fetchdef = ${model.const.Name}SDK::test(null, ["params" => $given])
+            ->prepare(["path" => ${formatPhpValue(path)}, "method" => "GET"]);
+        foreach ($given as $val) {
+            $this->assertStringContainsString((string) $val, $fetchdef["url"]);
         }
     }
 `

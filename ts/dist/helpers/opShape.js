@@ -10,6 +10,7 @@ exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
 exports.opReachable = opReachable;
 exports.routeParams = routeParams;
+exports.routeDirectPath = routeDirectPath;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
 exports.ownPoint = ownPoint;
@@ -217,14 +218,20 @@ function opReachable(op, given) {
     return points.some((pt) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
         !answersBytes(pt));
 }
-// The path parameters of an operation's first plain route, each with a test
-// value that a URL shows, when its path is all a call needs to reach it.
-function routeParams(op) {
+// An operation's first plain route, when its path is all a call needs to reach it.
+function routePoint(op) {
     const pt = selectablePoints(op).find((p) => null == p?.q?.['$action'] && !answersBytes(p));
     const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
     const query = pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [];
-    if (null == pt || query.some((q) => false !== q?.r) ||
-        (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n))) {
+    return null == pt || query.some((q) => false !== q?.r) ||
+        (0, pointPath_1.pointPlaceholders)(pt).some((n) => !params.some((p) => n === p?.n)) ? null : pt;
+}
+// The path parameters of an operation's first plain route, each with a test
+// value that a URL shows, when its path is all a call needs to reach it.
+function routeParams(op) {
+    const pt = routePoint(op);
+    const params = pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : [];
+    if (null == pt) {
         return [];
     }
     return params.filter((p) => null != p?.n).map((p, i) => {
@@ -234,6 +241,35 @@ function routeParams(op) {
             value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
         };
     });
+}
+// The path of the route routeParams describes, as the API names its
+// placeholders, when a direct() call of it fills each from those parameters
+// under the model's names: no other of them stands for the same placeholder
+// on any point of the model. Else ''.
+function routeDirectPath(model, op) {
+    const pt = routePoint(op);
+    const params = (pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : []).filter((p) => null != p?.n);
+    if (null == pt || 'string' !== typeof pt.o || 0 === params.length) {
+        return '';
+    }
+    const given = new Set(params.map((p) => String(p.n)));
+    const stands = new Map();
+    for (const ent of (0, jostraca_1.each)(entityCollection(model))) {
+        for (const o of (0, jostraca_1.each)(ent?.op || {})) {
+            for (const point of (0, jostraca_1.each)(o?.points || [])) {
+                for (const p of (0, jostraca_1.each)(point?.g?.params || [])) {
+                    if (null != p?.n && null != p?.or) {
+                        stands.set(String(p.or), (stands.get(String(p.or)) || new Set()).add(String(p.n)));
+                    }
+                }
+            }
+        }
+    }
+    const wire = (p) => String(p.or ?? p.n);
+    const placeholders = [...pt.o.matchAll(/\{([^{}/]+)\}/g)].map((m) => m[1]);
+    return placeholders.every((name) => params.some((p) => name === wire(p))) &&
+        params.every((p) => [...(stands.get(wire(p)) || [])]
+            .every((n) => n === String(p.n) || !given.has(n))) ? pt.o : '';
 }
 // A point whose response is bytes is read through its slot's handle: a plain
 // call of it is refused.

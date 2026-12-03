@@ -10,7 +10,7 @@ import {
   opRequestShape, opTypeName, OP_SUFFIX, entityClassName, entityConstructorName, pickExampleEntity,
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
-  entitySlots, modelCodecs, codecExcludes,
+  entitySlots, modelCodecs, codecExcludes, routeDirectPath,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1216,3 +1216,34 @@ describe('modelCodecs and codecExcludes: only what the points of a model use shi
   })
 })
 
+
+describe('routeDirectPath: a route a direct() call fills from the params option', () => {
+  const point = (o: string, vars: string[], params: any[]) =>
+    ({ o, s: vars.flatMap((v) => [{ lit: 'x' }, { var: v }]), g: { params } })
+  const iframe = point('/x/{accountId}', ['account_id'], [{ n: 'account_id', or: 'accountId' }])
+  const account = point('/x/{accountId}', ['id'], [{ n: 'id', or: 'accountId' }])
+  const model = (...points: any[]) => ({
+    main: { kit: { entity: Object.fromEntries(points.map((pt, i) =>
+      ['e' + i, { name: 'e' + i, active: true, op: { load: { name: 'load', points: [pt] } } }])) } },
+  })
+  const op = (pt: any) => ({ name: 'create', points: [pt] })
+
+  test('the path as the API writes it, when the model names a placeholder another way', () => {
+    strictEqual(routeDirectPath(model(iframe, account), op(iframe)), '/x/{accountId}')
+    const own = point('/x/{id}', ['id'], [{ n: 'id' }])
+    strictEqual(routeDirectPath(model(own), op(own)), '/x/{id}')
+  })
+
+  test('none when another parameter of the route stands for the same placeholder', () => {
+    const both = point('/x/{a}/x/{b}', ['p', 'q'], [{ n: 'p', or: 'a' }, { n: 'q', or: 'b' }])
+    const other = point('/x/{a}', ['q'], [{ n: 'q', or: 'a' }])
+    strictEqual(routeDirectPath(model(both), op(both)), '/x/{a}/x/{b}')
+    strictEqual(routeDirectPath(model(both, other), op(both)), '')
+  })
+
+  test('none for a route with no parameter, or a placeholder no parameter names', () => {
+    strictEqual(routeDirectPath(model(), op({ o: '/x', s: [{ lit: 'x' }], g: { params: [] } })), '')
+    const stray = point('/x/{other}', ['account_id'], [{ n: 'account_id', or: 'accountId' }])
+    strictEqual(routeDirectPath(model(stray), op(stray)), '')
+  })
+})

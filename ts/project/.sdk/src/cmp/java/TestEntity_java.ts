@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -343,6 +343,7 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     const hasList = opReachable((entity.op as any)?.list, [])
     Content(failureTests(SDK, entity, accessor, hasList))
     Content(routeTest(SDK, entity, accessor))
+    Content(directRouteTest(SDK, model, entity))
 
     // Generate setup function
     Content(`  static RunnerSupport.EntityTestSetup ${accessor}BasicSetup(Map<String, Object> extra) {
@@ -977,6 +978,30 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     assertTrue(inData == inData.create(${given}, null));
     SdkEntity byOption = ${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null);
     assertTrue(byOption == byOption.create(Struct.jm(), null));
+  }
+
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = 'Struct.jm(' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ', ' + JSON.stringify(p.value)).join(', ') + ')'
+  return `  @Test
+  public void directRoute() {
+    Map<String, Object> given = ${given};
+    Map<String, Object> fetchdef = ${SDK}.testSDK(null, Struct.jm("params", given))
+        .prepare(Struct.jm("path", ${JSON.stringify(path)}, "method", "GET"));
+    String url = String.valueOf(fetchdef.get("url"));
+    for (Object val : given.values()) {
+      assertTrue(url.contains(String.valueOf(val)), url);
+    }
   }
 
 `
