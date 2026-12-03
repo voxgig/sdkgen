@@ -1502,7 +1502,8 @@ server URL's account or tenant segment is already in it. A token server on
 another host is named by `exchange.url` instead, an absolute `http` or
 `https` URL: when it is set it is the endpoint, and `exchange.path` is not
 read. Any other `url` is refused when the client is constructed, with an
-error naming the option, so no token request goes to a relative address.
+error that names `feature.secrets` and quotes the `url`, so no token
+request goes to a relative address.
 
 When the token response states `expires_in`, the feature renews the token
 a minute before it expires, and no sooner than a second after the purchase:
