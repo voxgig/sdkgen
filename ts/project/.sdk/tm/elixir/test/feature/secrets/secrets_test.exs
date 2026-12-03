@@ -254,11 +254,11 @@ defmodule ProjectName.SecretsTest do
 
     test "inactive: the apikey option behaves exactly as before" do
       r = recorder()
-      client = sdk(r, [{"apikey", "OPTKEY01"}])
+      client = sdk(r, [{"apikey", "OPTKEY01"}, {"secret", "PASS01"}])
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
       assert length(api(r)) == 1
-      auth_is(hd(api(r)), "OPTKEY01")
+      auth_is(hd(api(r)), "OPTKEY01", "PASS01")
 
       # No feature, no instance: the accessor is the only way in.
       assert Secrets.feature(client) == nil
@@ -267,7 +267,7 @@ defmodule ProjectName.SecretsTest do
 
     test "inactive: no apikey means no credential header" do
       r = recorder()
-      client = sdk(r, [])
+      client = sdk(r, [{"auth", nil}])
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
       assert hd(api(r)).auth == nil

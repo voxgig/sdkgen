@@ -371,7 +371,7 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base])), "load")
+    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do
@@ -501,7 +501,8 @@ defmodule ProjectName.PipelineTest do
   end
 
   defp redirect_ctx(base, clean) do
-    options = S.jm(["base", base, "apikey", @redirect_secret, "clean", S.jm(["active", clean])])
+    options =
+      S.jm(["base", base, "apikey", @redirect_secret, "auth", nil, "clean", S.jm(["active", clean])])
     make_ctx(ProjectName.new(options), "load")
   end
 
@@ -549,7 +550,7 @@ defmodule ProjectName.PipelineTest do
   test "fetcher keeps a response that is not valid UTF-8 as text" do
     bytes = <<"RIFF", 0, 255, 254, "wav", 195>>
     base = "http://127.0.0.1:#{origin(:api, fn _path -> {200, nil, bytes} end)}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base])), "load")
+    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
     {res, err} = Utility.fetcher(ctx, base <> "/file", S.jm(["method", "GET", "headers", S.jm([])]))
     assert err == nil
     assert S.getprop(res, "unreadable") == true
@@ -558,7 +559,7 @@ defmodule ProjectName.PipelineTest do
 
   # Nothing listens on port 9: a request the guard let through fails there.
   test "fetcher refuses a non-GET under the GET-only guard" do
-    c = ProjectName.new(S.jm(["base", "http://127.0.0.1:9"]))
+    c = ProjectName.new(S.jm(["base", "http://127.0.0.1:9", "auth", nil]))
     ctx = make_ctx(c, "create")
     url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"
     fetchdef = fn method -> S.jm(["method", method, "headers", S.jm([])]) end

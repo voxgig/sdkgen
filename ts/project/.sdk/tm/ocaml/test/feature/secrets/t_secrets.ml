@@ -232,8 +232,8 @@ let credential_is ?(secret = "") (header : value) (token : string) : bool =
 
 (* What prepare_auth placed: the header form, or the bare value in a query
  * parameter or a cookie. *)
-let placed_is (placed : value) (token : string) : bool =
-  if Sdk_prepare_auth.cred_where = "header" then credential_is placed token
+let placed_is ?(secret = "") (placed : value) (token : string) : bool =
+  if Sdk_prepare_auth.cred_where = "header" then credential_is ~secret placed token
   else placed = Str token
 
 let absent (header : value) : bool = is_nullish header
@@ -358,18 +358,18 @@ let memory ?(name = "options2") (values : (string * value) list) : value =
 let () =
   test "inactive.apikey_option_behaves_as_before" (fun () ->
       let (r, fetch) = recorder () in
-      let client = inactive ~sdkopts:[("apikey", Str "OPTKEY01")] fetch in
+      let client = inactive ~sdkopts:[("apikey", Str "OPTKEY01"); ("secret", Str "PASS01")] fetch in
       check "ok" (res_ok (direct client));
       check_int "one call" (List.length (api_calls r)) 1;
       (* THE FEATURE IS INACTIVE HERE, so what reaches the wire is exactly
          what the generated prepare_auth placed - in the bag this API's
          scheme names, which for an apiKey-in-query SDK is the query string
          and not a header. *)
-      check "carries OPTKEY01" (placed_is (placed_of r 0) "OPTKEY01"));
+      check "carries OPTKEY01" (placed_is ~secret:"PASS01" (placed_of r 0) "OPTKEY01"));
 
   test "inactive.no_apikey_no_header" (fun () ->
       let (r, fetch) = recorder () in
-      let client = inactive fetch in
+      let client = inactive ~sdkopts:[("auth", Null)] fetch in
       check "ok" (res_ok (direct client));
       check "no header" (absent (placed_of r 0)));
 

@@ -265,7 +265,7 @@ let () =
   (* Nothing listens on port 9; this target has no transport of its own, so
    * a request the guard let through fails as fetch_no_transport. *)
   test "fetcher.getonly_guard" (fun () ->
-      let cl = Sdk_client.make (jo [("base", Str "http://127.0.0.1:9")]) in
+      let cl = Sdk_client.make (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)]) in
       let ctx = mk_ctx cl "create" in
       let url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" in
       let def m = jo [("method", Str m); ("headers", empty_map ())] in

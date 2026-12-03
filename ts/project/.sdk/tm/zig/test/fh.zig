@@ -26,10 +26,12 @@ fn vnull() Value {
 }
 
 // A live client over `opts`, given a plain base where they name none, so a
-// server variable of the API's own URL cannot refuse it.
+// server variable of the API's own URL cannot refuse it, and auth null where
+// they name no apikey, so neither can the credential its scheme needs.
 pub fn live_client(opts: Value) *sdk.SDK {
     const o: Value = if (opts == .object) opts else h.omap();
     if (h.getp(o, "base") != .string) h.setp(o, "base", h.vstr("http://localhost:8080"));
+    if (h.getp(o, "apikey") != .string and h.getp(o, "auth") == .null) h.setp(o, "auth", vnull());
     return switch (sdk.SDK.new(o)) {
         .ok => |client| client,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
