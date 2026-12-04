@@ -11,6 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -34,6 +37,9 @@ import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -42,6 +48,7 @@ import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.HmacFeature;
 
 @SuppressWarnings({"unchecked"})
@@ -225,8 +232,95 @@ public class HmacFeatureTest {
     return Map.of("signed", signed, "refused", refused);
   }
 
-  // What the JDK signs for a request the transport received, in the vendor's format.
+  // The client signing with the format given in place of its API's.
+  static ProjectNameSDK signingAs(ProjectNameSDK sdk, Map<String, Object> format) {
+    for (Feature f : sdk.features) {
+      if (f instanceof HmacFeature) {
+        ((HmacFeature) f).format = format;
+      }
+    }
+    return sdk;
+  }
+
+  // The vendor's format, with the entries given in place of its own.
+  static Map<String, Object> vendorWith(Object... kv) {
+    Map<String, Object> out = new LinkedHashMap<>(VENDOR_FORMAT);
+    out.putAll(map(kv));
+    return out;
+  }
+
+  // A local server recording each request, answering through the handler given.
+  static final class Server implements AutoCloseable {
+    final List<Map<String, Object>> seen = Collections.synchronizedList(new ArrayList<>());
+    final HttpServer http;
+
+    interface Answer {
+      void answer(HttpExchange ex) throws IOException;
+    }
+
+    Server(Answer answer) throws IOException {
+      http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      http.createContext("/", ex -> {
+        Map<String, Object> headers = new LinkedHashMap<>();
+        for (String name : ex.getRequestHeaders().keySet()) {
+          headers.put(name.toLowerCase(), ex.getRequestHeaders().getFirst(name));
+        }
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("url", base() + ex.getRequestURI());
+        req.put("method", ex.getRequestMethod());
+        req.put("headers", headers);
+        req.put("body", new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        seen.add(req);
+        answer.answer(ex);
+        ex.close();
+      });
+      http.start();
+    }
+
+    String base() {
+      return "http://127.0.0.1:" + http.getAddress().getPort();
+    }
+
+    // A live client of this server, signing in the vendor's format.
+    ProjectNameSDK client() {
+      return signingAs(new ProjectNameSDK(map(
+          "test", map("active", false),
+          "apikey", APIKEY, "secret", SECRET,
+          "base", base(), "prefix", "", "suffix", "",
+          "auth", map("scheme", SCHEME.get("name")),
+          "feature", map("hmac", map("active", true)))), VENDOR_FORMAT);
+    }
+
+    static void ok(HttpExchange ex) throws IOException {
+      byte[] body = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8);
+      ex.getResponseHeaders().set("content-type", "application/json");
+      ex.sendResponseHeaders(200, body.length);
+      try (OutputStream out = ex.getResponseBody()) {
+        out.write(body);
+      }
+    }
+
+    @Override
+    public void close() {
+      http.stop(0);
+    }
+  }
+
+  static Map<String, Integer> signedBy(ProjectNameSDK sdk) {
+    for (Feature f : sdk.features) {
+      if (f instanceof HmacFeature) {
+        return counts(((HmacFeature) f).signed, ((HmacFeature) f).refused);
+      }
+    }
+    return null;
+  }
+
   static String verify(Map<String, Object> req) throws Exception {
+    return verify(req, SECRET);
+  }
+
+  // What the JDK signs for a request the transport received, in the vendor's format.
+  static String verify(Map<String, Object> req, String secret) throws Exception {
     Matcher m = Pattern.compile("nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"")
         .matcher((String) ((Map<String, Object>) req.get("headers")).get("authorization"));
     assertTrue(m.find());
@@ -236,7 +330,7 @@ public class HmacFeatureTest {
     String data = req.get("method") + " " + URI.create((String) req.get("url")).getRawPath()
         + "\n" + m.group(1) + "\n" + m.group(2) + "\n\n" + bodyhash;
     assertEquals(HexFormat.of().formatHex(HmacFeature.hmac("sha256",
-        SECRET.getBytes(StandardCharsets.UTF_8), data.getBytes(StandardCharsets.UTF_8))), m.group(3));
+        secret.getBytes(StandardCharsets.UTF_8), data.getBytes(StandardCharsets.UTF_8))), m.group(3));
     return m.group(1);
   }
 
@@ -334,6 +428,80 @@ public class HmacFeatureTest {
       byte[] mac = HmacFeature.hmac(digest, RFC4231_2.get("key").getBytes(StandardCharsets.UTF_8),
           RFC4231_2.get("data").getBytes(StandardCharsets.UTF_8));
       assertEquals(RFC4231_2.get(digest), HexFormat.of().formatHex(mac), digest);
+    }
+  }
+
+  @Test
+  void anUntypedBodyIsSignedWithTheTypeItIsSentWith() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server server = new Server(Server::ok)) {
+      ProjectNameSDK sdk = signingAs(server.client(), vendorWith("sign",
+          List.of("", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", "")));
+      // The request reaches the signer untyped, whatever this SDK's default headers say.
+      Utility utility = sdk.getRootCtx().utility;
+      Utility.FetcherFn signing = utility.fetcher;
+      utility.fetcher = (ctx, url, fetchdef) -> {
+        Map<String, Object> def = new LinkedHashMap<>(fetchdef);
+        Map<String, Object> headers = new LinkedHashMap<>((Map<String, Object>) fetchdef.get("headers"));
+        headers.keySet().removeIf((k) -> "content-type".equalsIgnoreCase(k));
+        def.put("headers", headers);
+        return signing.fetch(ctx, url, def);
+      };
+      Map<String, Object> res = sdk.direct(map("method", "POST", "path", PATH, "body", POSTED_BODY));
+      assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
+      // java.net.http adds no Content-Type of its own, so none is signed or sent.
+      Map<String, Object> sent = server.seen.get(0);
+      assertEquals(POSTED_BODY, sent.get("body"));
+      Object type = ((Map<String, Object>) sent.get("headers")).get("content-type");
+      assertEquals(null, type);
+      Matcher m = Pattern.compile("nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"")
+          .matcher((String) ((Map<String, Object>) sent.get("headers")).get("authorization"));
+      assertTrue(m.find());
+      String data = "POST " + PATH + "\n" + (null == type ? "" : type) + "\n" + m.group(1) + "\n"
+          + m.group(2);
+      assertEquals(HexFormat.of().formatHex(HmacFeature.hmac("sha256",
+          SECRET.getBytes(StandardCharsets.UTF_8), data.getBytes(StandardCharsets.UTF_8))), m.group(3));
+    }
+  }
+
+  @Test
+  void aHexKeySignsAsTheBytesItSpells() throws Exception {
+    skipUnless(NO_SCHEME);
+    List<String> headers = new ArrayList<>();
+    for (List<String> pair : List.of(List.of(RFC4231_2.get("key"), "utf8"), List.of("4a656665", "hex"))) {
+      Client c = new Client(null, null, null, true, null, pair.get(0));
+      signingAs(c.sdk, vendorWith("decode", pair.get(1)));
+      Map<String, Object> res = c.get();
+      assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
+      assertEquals(counts(1, 0), c.signed(), pair.get(1));
+      verify(c.sent.get(0), RFC4231_2.get("key"));
+      headers.add((String) ((Map<String, Object>) c.sent.get(0).get("headers")).get("authorization"));
+    }
+    assertEquals(headers.get(0), headers.get(1));
+  }
+
+  @Test
+  void aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server server = new Server(ex -> {
+      if ("/first".equals(ex.getRequestURI().getPath())) {
+        ex.getResponseHeaders().set("location", "/second");
+        ex.sendResponseHeaders(307, -1);
+      }
+      else {
+        Server.ok(ex);
+      }
+    })) {
+      ProjectNameSDK sdk = server.client();
+      Map<String, Object> res = sdk.direct(map("method", "GET", "path", "/first"));
+      assertEquals(true, res.get("ok"), String.valueOf(res.get("err")));
+      List<String> paths = new ArrayList<>();
+      for (Map<String, Object> req : server.seen) {
+        paths.add(URI.create((String) req.get("url")).getPath());
+      }
+      assertEquals(List.of("/first", "/second"), paths);
+      assertNotEquals(verify(server.seen.get(0)), verify(server.seen.get(1)));
+      assertEquals(counts(2, 0), signedBy(sdk));
     }
   }
 

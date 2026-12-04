@@ -131,17 +131,94 @@ class ProjectNameHmacTest extends TestCase
         return [$sdk, $sent];
     }
 
-    // What hash_hmac signs for a request the transport received, in the vendor's format.
-    private function verify(array $req): string
+    // The client signing with the format given in place of its API's.
+    private static function signingAs(ProjectNameSDK $sdk, array $format): ProjectNameSDK
+    {
+        foreach ($sdk->features as $f) {
+            if ('hmac' === $f->name) {
+                (fn () => $this->format = $format)->call($f);
+            }
+        }
+        return $sdk;
+    }
+
+    private static function signedParts(array $req): array
     {
         preg_match('/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/',
             $req['headers']['authorization'], $m);
-        [, $nonce, $timestamp, $response] = $m;
+        return array_slice($m, 1);
+    }
+
+    // What hash_hmac signs for a request the transport received, in the vendor's format.
+    private function verify(array $req, string $secret = self::VENDOR['secret']): string
+    {
+        [$nonce, $timestamp, $response] = self::signedParts($req);
         $bodyhash = hash('sha256', (string)($req['body'] ?? ''));
         $signed = $req['method'] . ' ' . parse_url($req['url'], PHP_URL_PATH) . "\n" . $nonce . "\n" .
             $timestamp . "\n\n" . $bodyhash;
-        $this->assertSame(hash_hmac('sha256', $signed, self::VENDOR['secret']), $response);
+        $this->assertSame(hash_hmac('sha256', $signed, $secret), $response);
         return $nonce;
+    }
+
+    /**
+     * A local server, in a child process since PHP serves nothing while it
+     * waits: /first answers 307 to /second, anything else 200. $run is handed
+     * the base URL and returns once its requests are made; each request seen
+     * is returned.
+     */
+    private function serving(int $requests, callable $run): array
+    {
+        if (!function_exists('proc_open')) {
+            $this->fail('the server runs in a child process, and proc_open is unavailable');
+        }
+        $server = <<<'SERVER'
+            $srv = stream_socket_server('tcp://127.0.0.1:0');
+            fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+            fflush(STDOUT);
+            for ($i = 0; $i < (int)$argv[1] && ($sock = @stream_socket_accept($srv, 20)); $i++) {
+                [$method, $path] = explode(' ', (string)fgets($sock));
+                $headers = [];
+                while (!in_array($line = fgets($sock), ["\r\n", "\n", false], true)) {
+                    [$name, $value] = explode(':', rtrim($line, "\r\n"), 2);
+                    $headers[strtolower($name)] = trim($value);
+                }
+                $length = (int)($headers['content-length'] ?? 0);
+                $body = 0 < $length ? fread($sock, $length) : '';
+                fwrite(STDOUT, json_encode(['method' => $method, 'path' => $path,
+                    'headers' => $headers, 'body' => $body]) . "\n");
+                fwrite($sock, '/first' === $path
+                    ? "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n"
+                        . "Connection: close\r\n\r\n{\"id\":\"i1\"}");
+                fclose($sock);
+            }
+            SERVER;
+        $proc = proc_open([PHP_BINARY, '-r', $server, (string)$requests], [1 => ['pipe', 'w']], $pipes);
+        try {
+            $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
+            $run($base);
+            $seen = [];
+            for ($i = 0; $i < $requests && false !== ($line = fgets($pipes[1])); $i++) {
+                $req = json_decode($line, true);
+                $req['url'] = $base . $req['path'];
+                $seen[] = $req;
+            }
+            return $seen;
+        } finally {
+            proc_terminate($proc);
+            proc_close($proc);
+        }
+    }
+
+    private static function liveClient(string $base): ProjectNameSDK
+    {
+        return new ProjectNameSDK([
+            'test' => ['active' => false],
+            'apikey' => self::VENDOR['apikey'], 'secret' => self::VENDOR['secret'],
+            'base' => $base, 'prefix' => '', 'suffix' => '',
+            'auth' => ['scheme' => self::scheme()['name']],
+            'feature' => ['hmac' => ['active' => true]],
+        ]);
     }
 
     /**
@@ -213,12 +290,53 @@ class ProjectNameHmacTest extends TestCase
         $this->assertSame(self::POSTED['header'], $sent[0]['headers']['authorization']);
     }
 
+    public function testAnUntypedBodyIsSignedWithTheTypeItIsSentWith(): void
+    {
+        $this->skipUnless(self::noScheme());
+        $seen = $this->serving(1, function (string $base): void {
+            $sdk = self::signingAs(self::liveClient($base), array_merge(self::VENDOR_FORMAT,
+                ['sign' => ['', 'method', ' ', 'path', "\n", 'contenttype', "\n", 'nonce', "\n", 'timestamp', '']]));
+            // The request reaches the signer untyped, whatever this SDK's default headers say.
+            $utility = (fn () => $this->_utility)->call($sdk);
+            $signing = $utility->fetcher;
+            $utility->fetcher = function ($ctx, string $url, array $fetchdef) use ($signing): array {
+                $fetchdef['headers'] = array_filter($fetchdef['headers'] ?? [],
+                    fn ($k) => 'content-type' !== strtolower((string)$k), ARRAY_FILTER_USE_KEY);
+                return $signing($ctx, $url, $fetchdef);
+            };
+            $res = $sdk->direct(['method' => 'POST', 'path' => '/typed', 'body' => self::POSTED['body']]);
+            $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
+        });
+        $this->assertCount(1, $seen);
+        $type = $seen[0]['headers']['content-type'] ?? '';
+        $this->assertSame('application/x-www-form-urlencoded', $type);
+        [$nonce, $timestamp, $response] = self::signedParts($seen[0]);
+        $this->assertSame(hash_hmac('sha256', "POST /typed\n$type\n$nonce\n$timestamp", self::VENDOR['secret']),
+            $response);
+    }
+
     public function testTheSigningPrimitiveMeetsRfc4231TestCase2(): void
     {
         foreach (['sha256', 'sha512'] as $digest) {
             $mac = ProjectNameHmacFeature::hmac($digest, self::RFC4231_2['key'], self::RFC4231_2['data']);
             $this->assertSame(self::RFC4231_2[$digest], bin2hex($mac), $digest);
         }
+    }
+
+    public function testAHexKeySignsAsTheBytesItSpells(): void
+    {
+        $this->skipUnless(self::noScheme());
+        $headers = [];
+        foreach ([[self::RFC4231_2['key'], 'utf8'], ['4a656665', 'hex']] as [$secret, $decode]) {
+            [$sdk, $sent] = self::client(null, null, null, true, null, $secret);
+            self::signingAs($sdk, array_merge(self::VENDOR_FORMAT, ['decode' => $decode]));
+            $res = $sdk->direct(['method' => 'GET', 'path' => self::VENDOR['path']]);
+            $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
+            $this->assertSame(['signed' => 1, 'refused' => 0], $sdk->_hmac, $decode);
+            $this->verify($sent[0], self::RFC4231_2['key']);
+            $headers[] = $sent[0]['headers']['authorization'];
+        }
+        $this->assertSame($headers[0], $headers[1]);
     }
 
     public function testARetryIsSignedAfreshWhereverHmacIsActivated(): void
@@ -239,6 +357,20 @@ class ProjectNameHmacTest extends TestCase
             }
             $this->assertSame(['signed' => 2, 'refused' => 0], $sdk->_hmac);
         }
+    }
+
+    public function testARedirectOnTheSameOriginIsSignedAfreshForItsOwnPath(): void
+    {
+        $this->skipUnless(self::noScheme());
+        $sdk = null;
+        $seen = $this->serving(2, function (string $base) use (&$sdk): void {
+            $sdk = self::signingAs(self::liveClient($base), self::VENDOR_FORMAT);
+            $res = $sdk->direct(['method' => 'GET', 'path' => '/first']);
+            $this->assertTrue($res['ok'], (string)($res['err'] ?? ''));
+        });
+        $this->assertSame(['/first', '/second'], array_column($seen, 'path'));
+        $this->assertNotSame($this->verify($seen[0]), $this->verify($seen[1]));
+        $this->assertSame(['signed' => 2, 'refused' => 0], $sdk->_hmac);
     }
 
     public function testARetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh(): void
@@ -322,7 +454,10 @@ class ProjectNameHmacTest extends TestCase
         try {
             self::client([], null, null, false);
         } catch (\Throwable $e) {
-            $this->assertMatchesRegularExpression('/hmac_inactive|signs every request/', $e->getMessage());
+            // preg_match rather than assertMatchesRegularExpression, which
+            // PHPUnit 8 does not have.
+            $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
+                $e->getMessage());
             return;
         }
         $this->fail('the client was built');

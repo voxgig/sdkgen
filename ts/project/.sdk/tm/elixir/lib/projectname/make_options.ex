@@ -170,7 +170,7 @@ defmodule ProjectName.MakeOptions do
 
     validated =
       try do
-        S.validate(merged, optspec)
+        S.validate(merged, given_optspec(optspec, merged))
       rescue
         e in Voxgig.Struct.Error ->
           reraise %Voxgig.Struct.Error{message: Clean.clean_impl(cleanctx, Exception.message(e))},
@@ -497,6 +497,59 @@ defmodule ProjectName.MakeOptions do
     if S.islist(v) and S.size(v) > 0,
       do: Enum.map(0..(S.size(v) - 1), &S.getelem(v, &1)),
       else: []
+  end
+
+  # The spec less the optional entries the options leave out, one per set:
+  # validating their alternatives is the bulk of a client's construction.
+  defp given_optspec(optspec, opts) do
+    top = unused_optional(optspec, opts)
+    named = unused_optional(S.getprop(optspec, "feature"), S.getprop(opts, "feature"))
+
+    if top == [] and named == [] do
+      optspec
+    else
+      key = {__MODULE__, :given_optspec, top, named}
+
+      case :persistent_term.get(key, nil) do
+        nil ->
+          spec = S.clone(optspec)
+          Enum.each(top, &S.delprop(spec, &1))
+          Enum.each(named, &S.delprop(S.getprop(spec, "feature"), &1))
+          :persistent_term.put(key, spec)
+          spec
+
+        spec ->
+          spec
+      end
+    end
+  end
+
+  # An absent value gives no keys. A map spec left with no named key validates
+  # as open, unless its `$CHILD` names every given key anyway.
+  defp unused_optional(spec, given) do
+    if S.ismap(spec) and (given == nil or S.ismap(given)) do
+      names = if given == nil, do: [], else: S.keysof(given)
+      keys = S.keysof(spec)
+
+      drop =
+        Enum.filter(keys, fn key ->
+          not String.contains?(key, "$") and key not in names and
+            optional_entry?(S.getprop(spec, key))
+        end)
+
+      named = Enum.any?(keys, &(not String.contains?(&1, "$") and &1 not in drop))
+      if named or S.haskey(spec, "`$CHILD`"), do: drop, else: []
+    else
+      []
+    end
+  end
+
+  # [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  defp optional_entry?(spec) do
+    count = S.getelem(spec, 1)
+
+    S.islist(spec) and S.getelem(spec, 0) == "`$NOF`" and S.getelem(spec, -1) == "`$NIL`" and
+      S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
   # The options to scan for secrets. The feature map is keyed by feature

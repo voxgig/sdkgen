@@ -143,15 +143,99 @@ defmodule ProjectName.HmacTest do
 
   defp sig(req), do: Map.get(req.headers, signheader())
 
-  # What :crypto signs for a request the transport received, in the vendor's format.
-  defp verify(req) do
-    [_, nonce, timestamp, response] =
-      Regex.run(~r/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/, req.headers["authorization"])
+  defp signed_parts(req) do
+    tl(Regex.run(~r/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/, req.headers["authorization"]))
+  end
 
+  # What :crypto signs for a request the transport received, in the vendor's format.
+  defp verify(req, secret \\ @secret) do
+    [nonce, timestamp, response] = signed_parts(req)
     body = if is_binary(req.body), do: req.body, else: ""
     signed = "#{req.method} #{URI.parse(req.url).path}\n#{nonce}\n#{timestamp}\n\n#{hex(:crypto.hash(:sha256, body))}"
-    assert hex(:crypto.mac(:hmac, :sha256, @secret, signed)) == response
+    assert hex(:crypto.mac(:hmac, :sha256, secret, signed)) == response
     nonce
+  end
+
+  # A plain map or list as the struct nodes the feature reads.
+  defp as_node(v) when is_map(v), do: S.jm(Enum.flat_map(Enum.sort(v), fn {k, x} -> [k, as_node(x)] end))
+  defp as_node(v) when is_list(v), do: S.jt(Enum.map(v, &as_node/1))
+  defp as_node(v), do: v
+
+  # The client signing with the format given in place of its API's.
+  defp signing_as(sdk, format) do
+    S.setprop(hmac_of(sdk), "format", as_node(format))
+    sdk
+  end
+
+  defp live_client(base) do
+    ProjectName.new(
+      S.jm([
+        "test", S.jm(["active", false]),
+        "apikey", @apikey, "secret", @secret,
+        "base", base, "prefix", "", "suffix", "",
+        "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
+        "feature", hmac_on()
+      ])
+    )
+  end
+
+  # A local server: /first answers 307 to /second, anything else 200. Each
+  # request it reads is sent to the test process, and returned once run has
+  # been handed the base URL.
+  defp serving(requests, run) do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    parent = self()
+    spawn(fn -> serve(listen, parent, requests) end)
+
+    try do
+      run.("http://127.0.0.1:#{port}")
+      for _ <- 1..requests, do: (receive do {:seen, req} -> req after 5000 -> nil end)
+    after
+      :gen_tcp.close(listen)
+    end
+  end
+
+  defp serve(_listen, _parent, 0), do: :ok
+
+  defp serve(listen, parent, n) do
+    with {:ok, sock} <- :gen_tcp.accept(listen) do
+      [head, rest] = String.split(read_until(sock, "", &String.contains?(&1, "\r\n\r\n")), "\r\n\r\n", parts: 2)
+      [line | lines] = String.split(head, "\r\n")
+      [method, path | _] = String.split(line, " ")
+
+      headers =
+        Map.new(lines, fn l ->
+          [k, v] = String.split(l, ":", parts: 2)
+          {String.downcase(k), String.trim(v)}
+        end)
+
+      length = String.to_integer(Map.get(headers, "content-length", "0"))
+      body = binary_part(read_until(sock, rest, &(byte_size(&1) >= length)), 0, length)
+      send(parent, {:seen, %{method: method, path: path, url: "http://#{headers["host"]}#{path}",
+                             headers: headers, body: body}})
+      reply = ~s({"id":"i1"})
+
+      :gen_tcp.send(sock,
+        if(path == "/first",
+          do: "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+          else: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(reply)}\r\n" <>
+            "Connection: close\r\n\r\n" <> reply))
+
+      :gen_tcp.close(sock)
+      serve(listen, parent, n - 1)
+    end
+  end
+
+  defp read_until(sock, acc, done?) do
+    if done?.(acc) do
+      acc
+    else
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_until(sock, acc <> data, done?)
+        _ -> acc
+      end
+    end
   end
 
   # Every entity accessor on the client, with the module its operations live
@@ -232,6 +316,72 @@ defmodule ProjectName.HmacTest do
       else
         IO.puts("SKIP hmac: this SDK's hmac scheme does not sign as the vendor example does")
       end
+    end
+
+    # The transport sends a body it is given untyped as application/json.
+    test "an untyped body is signed with the type it is sent with" do
+      [req] =
+        serving(1, fn base ->
+          sdk =
+            signing_as(live_client(base), Map.put(@vendor_format, "sign",
+              ["", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", ""]))
+
+          # The request reaches the signer untyped, whatever this SDK's default headers say.
+          utility = S.getprop(sdk, "_utility")
+          signing = S.getprop(utility, "fetcher")
+
+          S.setprop(utility, "fetcher", fn ctx, url, fetchdef ->
+            untyped = S.jm([])
+            Enum.each(S.keysof(fetchdef), fn k -> S.setprop(untyped, k, S.getprop(fetchdef, k)) end)
+            headers = S.getprop(fetchdef, "headers")
+            kept = S.jm([])
+
+            Enum.each(S.keysof(headers), fn k ->
+              if String.downcase(to_string(k)) != "content-type", do: S.setprop(kept, k, S.getprop(headers, k))
+            end)
+
+            S.setprop(untyped, "headers", kept)
+            signing.(ctx, url, untyped)
+          end)
+
+          res = ProjectName.direct(sdk, S.jm(["method", "POST", "path", "/typed", "body", @posted_body]))
+          assert S.getprop(res, "ok") == true, inspect(S.getprop(res, "err"))
+        end)
+
+      type = Map.get(req.headers, "content-type", "")
+      assert type == "application/json"
+      [nonce, timestamp, response] = signed_parts(req)
+      assert hex(:crypto.mac(:hmac, :sha256, @secret, "POST /typed\n#{type}\n#{nonce}\n#{timestamp}")) == response
+    end
+
+    test "a hex key signs as the bytes it spells" do
+      headers =
+        for {secret, decode} <- [{"Jefe", "utf8"}, {"4a656665", "hex"}] do
+          {sdk, sent} = client(secret: secret)
+          signing_as(sdk, Map.put(@vendor_format, "decode", decode))
+          assert S.getprop(direct(sdk, "GET"), "ok") == true
+          assert counts(sdk) == {1, 0}, decode
+          verify(hd(sent.()), "Jefe")
+          hd(sent.()).headers["authorization"]
+        end
+
+      assert Enum.at(headers, 0) == Enum.at(headers, 1)
+    end
+
+    test "a redirect on the same origin is signed afresh for its own path" do
+      parent = self()
+
+      seen =
+        serving(2, fn base ->
+          sdk = signing_as(live_client(base), @vendor_format)
+          res = ProjectName.direct(sdk, S.jm(["method", "GET", "path", "/first"]))
+          assert S.getprop(res, "ok") == true, inspect(S.getprop(res, "err"))
+          send(parent, {:counts, counts(sdk)})
+        end)
+
+      assert Enum.map(seen, & &1.path) == ["/first", "/second"]
+      assert verify(Enum.at(seen, 0)) != verify(Enum.at(seen, 1))
+      assert_received {:counts, {2, 0}}
     end
 
     test "a retry is signed afresh, wherever hmac is activated" do
