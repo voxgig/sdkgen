@@ -31,7 +31,7 @@ src/cmp/c/ReadmeTopHowto_c.ts 1cb63edd8a24
 src/cmp/c/ReadmeTopQuick_c.ts 8139beb37c5a
 src/cmp/c/ReadmeTopTest_c.ts ce7f06be9b3d
 src/cmp/c/Schema_c.ts c4ed362679d7
-src/cmp/c/TestClean_c.ts 7803017bd12d
+src/cmp/c/TestClean_c.ts 48094b02ff69
 src/cmp/c/TestDirect_c.ts 86f65c43ab0e
 src/cmp/c/TestEntity_c.ts c5bba57cc9bd
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
