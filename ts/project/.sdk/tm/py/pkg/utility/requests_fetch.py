@@ -25,23 +25,41 @@ _SESSION: _Session | None = None
 _SESSION_LOCK = threading.Lock()
 
 
+# A hop the client's signer refused, carried out of requests' redirect loop.
+class _Refused(Exception):
+    def __init__(self, err: Any) -> None:
+        super().__init__(str(err))
+        self.err = err
+
+
 # requests rebuilds each hop from the one before it, without its Cookie
 # and, on a change of host or port, without its Authorization.
 class _Session(requests.Session):
     # Another origin is sent no credential, under any name; the same origin
-    # keeps the Cookie it was sent.
+    # keeps the Cookie it was sent, and is signed afresh.
     def rebuild_auth(self, prepared_request: requests.PreparedRequest,
                      response: requests.Response) -> None:
         sent = response.request
         headers = prepared_request.headers
-        if _origin_of(prepared_request.url) != _origin_of(sent.url):
-            ctx = _SENDING.get()
+        ctx = _SENDING.get()
+        crosses = _origin_of(prepared_request.url) != _origin_of(sent.url)
+        if crosses:
             for name in list(headers):
                 if _is_credential(ctx, name, headers[name]):
                     del headers[name]
         elif "Cookie" in sent.headers:
             headers.setdefault("Cookie", sent.headers["Cookie"])
         super().rebuild_auth(prepared_request, response)
+
+        signer = getattr(getattr(ctx, "client", None), "_signer", None)
+        if not crosses and signer is not None:
+            signed, refused = signer(ctx, prepared_request.url, {
+                "method": prepared_request.method, "headers": dict(headers),
+                "body": prepared_request.body})
+            if refused is not None:
+                raise _Refused(refused)
+            headers.clear()
+            headers.update(signed["headers"])
 
     # A body is not sent on to another origin: the 3xx is the answer.
     def get_redirect_target(self, resp: requests.Response) -> str | None:
@@ -121,6 +139,8 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
             }, None
         # Bytes that are not text still reach the unreadable-body error.
         body = resp.content.decode("utf-8", errors="replace")
+    except _Refused as e:
+        return None, e.err
     except Exception as e:
         return None, str(e)
 

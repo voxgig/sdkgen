@@ -5632,6 +5632,8 @@ const HMAC_SUITE_TESTS = 11
 type HmacSuiteLane = {
   target: string,
   needs: string,
+  // A suite that has gained tests its ports have yet to follow.
+  tests?: number,
   // A build step, for targets that have one.
   prepare?: (sdkroot: string) => string | null,
   command: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
@@ -5655,6 +5657,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'ts',
     needs: 'the local typescript (run `npm install`)',
+    tests: 14,
     prepare: (sdkroot) => {
       for (const tree of ['src', 'test']) {
         const built = tsc(sdkroot, tree)
@@ -5669,12 +5672,14 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'js',
     needs: 'node',
+    tests: 14,
     command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
     tally: tapTally,
   },
   {
     target: 'go',
     needs: 'go',
+    tests: 14,
     command: () => {
       const go = toolchain('go')
       return null == go ? null
@@ -5688,6 +5693,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'py',
     needs: 'python3 with pytest',
+    tests: 14,
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
@@ -5702,6 +5708,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'rb',
     needs: 'ruby with minitest',
+    tests: 14,
     command: () => {
       const rb = toolchain('ruby')
       if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
@@ -5717,6 +5724,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    tests: 14,
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
     tally: (out) => {
       const ok = /^OK \((\d+) tests?, /m.exec(out)
@@ -5729,6 +5737,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'perl',
     needs: 'perl with Test::More',
+    tests: 14,
     command: () => {
       const perl = toolchain('perl')
       return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
@@ -5742,6 +5751,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
+    tests: 14,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -5753,9 +5763,17 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
 ]
 
 // A suite that prints its own count of cases, and of checks failed.
-// A suite with no run-time skip prints one, so a SKIP line fails the count.
+// A suite with no run-time skip prints one, so a SKIP line fails the count,
+// except the one the c suite prints on Windows, where its local server's
+// POSIX sockets do not exist: that case is the platform's to skip.
+const PLATFORM_SKIP = /^SKIP hmac: this platform has no POSIX sockets for a local server$/mg
+
+function platformSkips(out: string): number {
+  return 'win32' === process.platform ? (out.match(PLATFORM_SKIP) ?? []).length : 0
+}
+
 function printedSkip(out: string): boolean {
-  return /^SKIP hmac:/m.test(out)
+  return (out.match(/^SKIP hmac:.*$/mg) ?? []).length > platformSkips(out)
 }
 
 function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
@@ -5787,9 +5805,10 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
       const ran = run(command.bin, command.args, sdkroot, command.env)
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const counted = lane.tally(ran.out)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
       t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
-      ok(null != counted && HMAC_SUITE_TESTS === counted.passed && 0 === counted.skipped,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
+      ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
         tail(ran.out))
     })
   }
@@ -5798,10 +5817,11 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 
 // The same suite in each port that has no node runner: built and run by the
 // target's own toolchain, every test counted, none skipped.
-const HMAC_PORT_LANES: FeatureSuiteLane[] = [
+const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
+    tests: 14,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -5811,6 +5831,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    tests: 14,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -5829,6 +5850,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    tests: 14,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -5840,6 +5862,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
+    tests: 14,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -5854,6 +5877,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'elixir',
     runner: 'test/feature/hmac/hmac_test.exs',
     needs: 'elixir + mix',
+    tests: 14,
     command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
     // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
     passed: (out) => {
@@ -5866,6 +5890,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'zig',
     runner: 'test/feature/hmac/hmac_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    tests: 13,
     command: () => {
       const zig = toolchain('zig')
       if (null == zig) return null
@@ -5885,6 +5910,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'rust',
     runner: 'tests/feature/hmac/main.rs',
     needs: 'cargo',
+    tests: 14,
     command: () => {
       const cargo = toolchain('cargo')
       return null == cargo ? null
@@ -5899,6 +5925,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'c',
     runner: 'tests/feature/hmac/hmac_test.c',
     needs: 'make and a C compiler',
+    tests: 14,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -5912,6 +5939,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'cpp',
     runner: 'test/feature/hmac/hmac_test.cpp',
     needs: 'make and a C++ compiler',
+    tests: 13,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -5925,6 +5953,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'ocaml',
     runner: 'test/feature/hmac/t_hmac.ml',
     needs: 'make and ocamlc',
+    tests: 13,
     command: () => {
       const make = toolchain('make')
       return null == make || null == toolchain('ocamlc') ? null
@@ -5935,11 +5964,12 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'lua',
     runner: 'test/feature/hmac/hmac_feature_test.lua',
-    needs: 'lua5.4 with busted and dkjson',
+    needs: 'lua5.4 with busted, dkjson and luasocket',
+    tests: 14,
     command: () => {
       const lua = toolchain('lua5.4')
       const busted = toolchain('busted')
-      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"']) ? null
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"; require "socket"']) ? null
         : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
     },
     passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
@@ -5949,6 +5979,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
+    tests: 14,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null
@@ -6002,9 +6033,12 @@ describe('the shipped hmac suite runs in each port', () => {
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
         (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
-      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      strictEqual(lane.passed(seen), tests,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+      const skipped = platformSkips(seen)
+      t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+        (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
     })
   }
 })
@@ -9859,6 +9893,8 @@ type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
+  // A suite that has gained tests other ports have yet to follow.
+  tests?: number,
   prepare?: (sdkroot: string) => string | null,
   // The suite's source, for the names a filter selects it by.
   command: (suite: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,

@@ -59,6 +59,10 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
             }
             return $inner($fctx, $url, $signed);
         };
+
+        // The base transport asks it to sign each redirect hop it follows itself.
+        $this->client->_signer = fn (ProjectNameContext $sctx, string $url, array $fetchdef): array =>
+            $this->sign($sctx, $url, $fetchdef);
     }
 
     private function sign(ProjectNameContext $ctx, string $url, array $fetchdef): array
@@ -90,6 +94,10 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
             return [null, $this->refuse($ctx, 'hmac_body',
                 'the hmac scheme hashes the body it signs, and a ' . $body[0] .
                 ' body cannot be hashed without buffering it')];
+        }
+
+        if (in_array('contenttype', $fmt['sign'], true) || in_array('contenttype', $fmt['value'], true)) {
+            $fetchdef = self::withBodyType($fetchdef);
         }
 
         $seam = $testmode && is_array($options['system'] ?? null) ? $options['system'] : [];
@@ -222,6 +230,20 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     public static function hmac(string $name, string $key, string $data): string
     {
         return hash_hmac(self::algorithm($name), $data, $key, true);
+    }
+
+    // The type the transport's client gives a body sent without one: cURL for
+    // any string, the http stream wrapper for a non-empty one.
+    private static function withBodyType(array $fetchdef): array
+    {
+        $body = $fetchdef['body'] ?? null;
+        $headers = is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : [];
+        if (!is_string($body) || ('' === $body && !function_exists('curl_init'))
+            || '' !== ProjectNameMedia::headerValue($headers, 'content-type')) {
+            return $fetchdef;
+        }
+        $fetchdef['headers'] = self::withHeader($headers, 'content-type', 'application/x-www-form-urlencoded');
+        return $fetchdef;
     }
 
     // A copy, so the signature never lands in the spec a later attempt starts from.

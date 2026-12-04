@@ -8,6 +8,8 @@ import io
 import json
 import re
 import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlsplit
 
 import pytest
@@ -109,17 +111,89 @@ def client(feature=None, statuses=None, seam=None, test=True, apikey=None, secre
     return sdk, sent
 
 
-def verify(req):
+def signing_as(sdk, fmt):
+    """The client signing with the format given in place of its API's."""
+    next(f for f in sdk.features if "hmac" == f.name)._format = fmt
+    return sdk
+
+
+def signed_parts(req):
+    return re.search(r'nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"',
+                     req["headers"]["authorization"]).group(1, 2, 3)
+
+
+def verify(req, secret=VENDOR["secret"]):
     """What hashlib signs for a request the transport received, in the vendor's format."""
-    _, nonce, timestamp, response = re.search(
-        r'nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"',
-        req["headers"]["authorization"]).group(0, 1, 2, 3)
-    bodyhash = hashlib.sha256((req["body"] or "").encode("utf-8")).hexdigest()
+    nonce, timestamp, response = signed_parts(req)
+    body = req["body"] or ""
+    bodyhash = hashlib.sha256(body if isinstance(body, bytes) else body.encode("utf-8")).hexdigest()
     signed = req["method"] + " " + urlsplit(req["url"]).path + "\n" + nonce + "\n" + \
         timestamp + "\n\n" + bodyhash
-    assert response == _hmac.new(VENDOR["secret"].encode("utf-8"), signed.encode("utf-8"),
+    assert response == _hmac.new(secret.encode("utf-8"), signed.encode("utf-8"),
                                  hashlib.sha256).hexdigest()
     return nonce
+
+
+@contextmanager
+def serving():
+    """A local server recording each request: /first answers 307 to /second,
+    anything else 200."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            length = int(self.headers.get("content-length") or 0)
+            seen.append({"url": "http://" + self.headers["host"] + self.path,
+                         "method": self.command,
+                         "headers": {k.lower(): v for k, v in self.headers.items()},
+                         "body": self.rfile.read(length) if length else b""})
+            if "/first" == self.path:
+                self.send_response(307)
+                self.send_header("location", "/second")
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", "11")
+            self.end_headers()
+            self.wfile.write(b'{"id":"i1"}')
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield "http://127.0.0.1:%d" % server.server_address[1], seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def live_client(base, **system):
+    return ProjectNameSDK({
+        "test": {"active": False},
+        "apikey": VENDOR["apikey"], "secret": VENDOR["secret"],
+        "base": base, "prefix": "", "suffix": "",
+        "auth": {"scheme": SCHEME["name"]},
+        "system": system,
+        "feature": {"hmac": {"active": True}},
+    })
+
+
+def transports():
+    """The client's own transport, and the opt-in requests one where requests is installed."""
+    out = [{}]
+    try:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"fetch": requests_fetch})
+    except ImportError:
+        pass
+    return out
 
 
 def usable_op(only=None):
@@ -171,10 +245,47 @@ def test_a_post_hashes_its_body_exactly_as_sent():
     assert sent[0]["headers"]["authorization"] == POSTED["header"]
 
 
+@skip_unless(NO_SCHEME)
+def test_an_untyped_body_is_signed_with_the_type_it_is_sent_with():
+    # The standard library's transport adds no Content-Type of its own, so an
+    # untyped body is signed, and sent, with none.
+    with serving() as (base, seen):
+        sdk = signing_as(live_client(base), dict(
+            VENDOR_FORMAT, sign=["", "method", " ", "path", "\n", "contenttype", "\n",
+                                 "nonce", "\n", "timestamp", ""]))
+        # The request reaches the signer untyped, whatever this SDK's default headers say.
+        signing = sdk._utility.fetcher
+        sdk._utility.fetcher = lambda ctx, url, fetchdef: signing(ctx, url, dict(
+            fetchdef, headers={k: v for k, v in (fetchdef.get("headers") or {}).items()
+                               if "content-type" != k.lower()}))
+        res = sdk.direct({"method": "POST", "path": "/typed", "body": POSTED["body"]})
+        assert res["ok"] is True, str(res.get("err"))
+        assert 1 == len(seen)
+        sent_type = seen[0]["headers"].get("content-type", "")
+        nonce, timestamp, response = signed_parts(seen[0])
+        signed = "POST /typed\n" + sent_type + "\n" + nonce + "\n" + timestamp
+        assert response == _hmac.new(VENDOR["secret"].encode("utf-8"), signed.encode("utf-8"),
+                                     hashlib.sha256).hexdigest()
+
+
 def test_the_signing_primitive_meets_rfc_4231_test_case_2():
     for digest in ("sha256", "sha512"):
         mac = hmac(digest, RFC4231_2["key"].encode("utf-8"), RFC4231_2["data"].encode("utf-8"))
         assert mac.hex() == RFC4231_2[digest], digest
+
+
+@skip_unless(NO_SCHEME)
+def test_a_hex_key_signs_as_the_bytes_it_spells():
+    headers = []
+    for secret, decode in ((RFC4231_2["key"], "utf8"), ("4a656665", "hex")):
+        sdk, sent = client(secret=secret)
+        signing_as(sdk, dict(VENDOR_FORMAT, decode=decode))
+        res = sdk.direct({"method": "GET", "path": VENDOR["path"]})
+        assert res["ok"] is True, str(res.get("err"))
+        assert sdk._hmac == {"signed": 1, "refused": 0}, decode
+        verify(sent[0], RFC4231_2["key"])
+        headers.append(sent[0]["headers"]["authorization"])
+    assert headers[0] == headers[1]
 
 
 @skip_unless(NO_SCHEME or without("retry"))
@@ -191,6 +302,18 @@ def test_a_retry_is_signed_afresh_wherever_hmac_is_activated():
         if NO_VENDOR is None:
             assert verify(sent[0]) != verify(sent[1])
         assert sdk._hmac == {"signed": 2, "refused": 0}
+
+
+@skip_unless(NO_SCHEME)
+def test_a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path():
+    for system in transports():
+        with serving() as (base, seen):
+            sdk = signing_as(live_client(base, **system), VENDOR_FORMAT)
+            res = sdk.direct({"method": "GET", "path": "/first"})
+            assert res["ok"] is True, str(res.get("err"))
+            assert [urlsplit(req["url"]).path for req in seen] == ["/first", "/second"]
+            assert verify(seen[0]) != verify(seen[1])
+            assert sdk._hmac == {"signed": 2, "refused": 0}
 
 
 @skip_unless(NO_SCHEME or without("retry", "idempotency"))

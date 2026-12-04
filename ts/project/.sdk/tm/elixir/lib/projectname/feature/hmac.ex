@@ -34,7 +34,16 @@ defmodule ProjectName.Feature.Hmac do
 
       utility = S.getprop(ctx, "utility")
       inner = S.getprop(utility, "fetcher")
-      S.setprop(utility, "fetcher", fn fctx, url, fd -> sign(f, fctx, url, fd, inner) end)
+
+      S.setprop(utility, "fetcher", fn fctx, url, fd ->
+        case sign(f, fctx, url, fd) do
+          {nil, err} -> {nil, err}
+          {signed, _} -> inner.(fctx, url, signed)
+        end
+      end)
+
+      # The base transport asks it to sign each redirect hop it follows itself.
+      S.setprop(S.getprop(ctx, "client"), "_signer", fn sctx, url, fd -> sign(f, sctx, url, fd) end)
     end
 
     nil
@@ -49,7 +58,7 @@ defmodule ProjectName.Feature.Hmac do
       else: nil
   end
 
-  defp sign(f, ctx, url, fetchdef, inner) do
+  defp sign(f, ctx, url, fetchdef) do
     format = S.getprop(f, "format")
     options = S.getprop(ctx, "options")
     testmode = S.getpath(options, "__derived__.testmode") == true
@@ -62,7 +71,7 @@ defmodule ProjectName.Feature.Hmac do
 
     cond do
       ("" == id or "" == secret) and testmode ->
-        inner.(ctx, url, fetchdef)
+        {fetchdef, nil}
 
       "" == id or "" == secret ->
         refuse(f, ctx, "hmac_credential",
@@ -78,6 +87,11 @@ defmodule ProjectName.Feature.Hmac do
             "body cannot be hashed without buffering it")
 
       true ->
+        fetchdef =
+          if "contenttype" in sign_parts or "contenttype" in value_parts,
+            do: with_body_type(fetchdef),
+            else: fetchdef
+
         key = key_bytes(secret, S.getprop(format, "decode"))
         body = if hashed, do: body_bytes(ctx, fetchdef), else: ""
         seam = if testmode, do: S.getprop(options, "system"), else: nil
@@ -131,7 +145,7 @@ defmodule ProjectName.Feature.Hmac do
             fill(value_parts, values))
         )
 
-        inner.(ctx, url, out)
+        {out, nil}
     end
   end
 
@@ -241,6 +255,22 @@ defmodule ProjectName.Feature.Hmac do
       end)
     else
       ""
+    end
+  end
+
+  # The type the transport gives a body it sends without one.
+  defp with_body_type(fetchdef) do
+    method = String.upcase(str(S.getprop(fetchdef, "method")))
+    headers = S.getprop(fetchdef, "headers")
+
+    if method in ["POST", "PUT", "PATCH", "DELETE"] and is_binary(S.getprop(fetchdef, "body")) and
+         "" == header_value(headers, "content-type") do
+      out = S.jm([])
+      Enum.each(S.keysof(fetchdef), fn k -> S.setprop(out, k, S.getprop(fetchdef, k)) end)
+      S.setprop(out, "headers", with_header(headers, "content-type", "application/json"))
+      out
+    else
+      fetchdef
     end
   end
 

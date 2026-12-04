@@ -1186,8 +1186,8 @@ sub exchange_sdk {
 }
 
 # Real listeners and the SDK's raw HTTP fetch: a stub follows nothing. One
-# child per case serves both origins, printing each request it records,
-# until it is told to stop. The exchange itself is only counted.
+# child per case serves both origins, recording each request, until it is
+# told to stop. The exchange itself is only counted.
 sub redirect_exchange {
   my ($status, $location, $exchange) = @_;
   require IO::Socket::INET;
@@ -1206,6 +1206,7 @@ sub redirect_exchange {
     close $seen_r;
     $seen_w->autoflush(1);
     my $select = IO::Select->new($api, $other);
+    my @records;
     SERVE: while (my @ready = $select->can_read(20)) {
       for my $srv (@ready) {
         my $sock = $srv->accept or next;
@@ -1219,8 +1220,8 @@ sub redirect_exchange {
         read($sock, $sent, $length) if $length;
         $sent =~ s/\r?\n/ /g;
         my $hop = $srv == $api && '/api/auth/token' eq $rpath;
-        print {$seen_w} join("\t", $hop ? 'exchange' : $srv == $api ? 'origin' : 'other',
-          $method, $rpath, $sent), "\n";
+        push @records, join("\t", $hop ? 'exchange' : $srv == $api ? 'origin' : 'other',
+          $method, $rpath, $sent);
         my $body = $srv == $api ? '{"access_token":"MOVED01"}' : '{"access_token":"ELSEWHERE01"}';
         $body = '' if $hop;
         print {$sock} 'HTTP/1.1 ' . ($hop ? $status : 200) . " X\r\n"
@@ -1229,6 +1230,11 @@ sub redirect_exchange {
         close $sock;
       }
     }
+    # Written once told to stop: perl's Windows pipe holds 512 bytes, and a
+    # record written before the answer blocks the child until the parent
+    # reads, which it does only after the stop.
+    print {$seen_w} "$_\n" for @records;
+    close $seen_w;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }
