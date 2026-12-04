@@ -522,13 +522,12 @@ sub subset {
 }
 
 
-# Whether the SDK built the feature at all. The activity record is the
-# wrong probe: most features create theirs on first use, so an idle client
-# has none and every section but the eager ones read as inert.
-sub present {
-  my ($client, $name) = @_;
-  return scalar grep { ref $_ && ($_->{name} // '') eq $name }
-    @{ $client->{features} || [] };
+# Whether this SDK was generated with the feature: a client switching on one
+# it was not is refused at construction.
+sub generated {
+  my ($name) = @_;
+  my $f = ProjectNameConfig::make_config()->{feature};
+  return (ref $f eq 'HASH' && defined $f->{$name}) ? 1 : 0;
 }
 
 sub record {
@@ -536,8 +535,8 @@ sub record {
   return $client->{"_$name"};
 }
 
-# The first feature a case composes that this SDK does not generate, probed
-# as a section's own feature is. Such a case is skipped rather than failed.
+# The first feature a case composes that this SDK does not generate. Such a
+# case is skipped rather than failed.
 sub missing_feature {
   my ($kase, $have) = @_;
   my $spec = $kase->{feature};
@@ -546,8 +545,7 @@ sub missing_feature {
     : ();
   for my $name (@names) {
     next unless defined $name && !ref $name;
-    $have->{$name} //=
-      present(build_client({ feature => [ { name => $name, active => 1 } ] }), $name) ? 1 : 0;
+    $have->{$name} //= generated($name);
     return $name unless $have->{$name};
   }
   return undef;
@@ -580,10 +578,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     "corpus section feature.$name has cases (an emptied fixture must fail loudly)")
     or next;
 
-  # Probed by ACTIVATING it: the feature defaults to inactive, so an idle
-  # client never builds it and its absence says nothing.
-  my $probe = build_client({ feature => [ { name => $name, active => 1 } ] });
-  unless (present($probe, $name)) {
+  unless (generated($name)) {
     # The one line every runner prints for an inert section.
     diag("feature.$name: inert (this SDK does not generate the feature)");
     next;
@@ -691,6 +686,16 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       1;
     };
     fail("$label: $@") unless $done;
+  }
+
+  # A section whose every case composes a feature this SDK does not generate
+  # is inert, as one naming such a feature is.
+  my @absent = $ran ? () : map { missing_feature($_, \%have) } @$cases;
+  if (@absent && !grep { !defined } @absent) {
+    my %named = map { $_ => 1 } @absent;
+    diag(sprintf('feature.%s: inert (every case needs a feature this SDK does not generate: %s)',
+      $name, join(', ', sort keys %named)));
+    next;
   }
 
   # Say how many ran. A partial run is legitimate (an SDK with one operation

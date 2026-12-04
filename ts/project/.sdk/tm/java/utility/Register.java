@@ -43,6 +43,7 @@ public final class Register {
     u.resultHeaders = ResultHeaders::resultHeaders;
     u.transformRequest = TransformRequest::transformRequest;
     u.transformResponse = TransformResponse::transformResponse;
+    u.directParams = Param::directParams;
     u.codec = JAVAPACKAGE.utility.codec.CodecIndex.codec();
     u.multipartBoundary = JAVAPACKAGE.utility.codec.CodecIndex.multipartBoundary();
   }

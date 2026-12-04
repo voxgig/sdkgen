@@ -84,7 +84,7 @@ async function runLiveScenarios(SDK, plan, envPrefix, liveDefaults = {}, settle 
                 let wire;
                 let wireSchema;
                 const options = (0, utility_1.liveClientOptions)();
-                const client = new SDK({ ...options, ...liveDefaults, apikey,
+                const client = new SDK({ ...options, ...liveDefaults, apikey, ...(role === 'public' ? { auth: null } : {}),
                     feature: { ...options.feature, test: { active: false }, retry: { active: false },
                         secrets: { ...options.feature?.secrets, active: role === 'account' && (!apikey || options.feature?.secrets?.active === true) } },
                     system: { ...options.system, fetch: async (url, init) => {

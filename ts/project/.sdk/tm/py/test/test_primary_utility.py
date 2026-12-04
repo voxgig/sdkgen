@@ -357,6 +357,7 @@ class TestPrimaryUtility:
             return {"status": 200, "statusText": "OK"}, None
 
         live_client = ProjectNameSDK({
+            "auth": None,
             # Concrete base: a live construction must satisfy any server
             # variables a templated base URL declares; a literal base
             # sidesteps the requirement.
@@ -383,6 +384,7 @@ class TestPrimaryUtility:
             return {}, None
 
         blocked_client = ProjectNameSDK({
+            "auth": None,
             "base": "http://localhost:8080",
             "system": {
                 "fetch": mock_fetch,
@@ -432,7 +434,7 @@ class TestPrimaryUtility:
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
             for transport in _transports():
-                live_client = ProjectNameSDK(dict(transport, base=base))
+                live_client = ProjectNameSDK(dict(transport, base=base, auth=None))
                 live_utility = live_client._utility
                 ctx = live_utility.make_context({
                     "opname": "load",
@@ -583,7 +585,7 @@ class TestPrimaryUtility:
 
         def fetch(via, tls=None, extra=None):
             transport_module._pool_close()
-            options = dict(extra or {}, base="https://127.0.0.1:%d" % port)
+            options = dict(extra or {}, base="https://127.0.0.1:%d" % port, auth=None)
             if tls is not None:
                 options["tls"] = tls
             live_client = ProjectNameSDK(options)
@@ -701,7 +703,8 @@ class TestPrimaryUtility:
         # The secret is registered as a caller's is: it is the client's apikey.
         def fetch(path, fetchdef, cleanactive=True):
             live_client = ProjectNameSDK(dict(transport, **{
-                "base": bases["api"], "apikey": secret, "clean": {"active": cleanactive}}))
+                "base": bases["api"], "apikey": secret, "auth": None,
+                "clean": {"active": cleanactive}}))
             live_utility = live_client._utility
             ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
             del arrived[:]
@@ -761,7 +764,7 @@ class TestPrimaryUtility:
                 server.server_close()
 
     def test_fetcher_getonly_guard(self, monkeypatch):
-        live_client = ProjectNameSDK({"base": "http://127.0.0.1:9"})
+        live_client = ProjectNameSDK({"base": "http://127.0.0.1:9", "auth": None})
         live_utility = live_client._utility
         ctx = live_utility.make_context({
             "opname": "create",

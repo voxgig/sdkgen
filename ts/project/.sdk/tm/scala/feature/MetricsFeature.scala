@@ -96,23 +96,32 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
 
     this.options.get("sink") match {
       case c: java.util.function.Consumer[_] =>
-        val ops = new LinkedHashMap[String, Object]()
-        this.ops.forEach((k, b) => ops.put(k, b.record()))
-        val raw = new LinkedHashMap[String, Object]()
-        raw.put("total", this.total.record())
-        raw.put("ops", ops)
-        val cleaned =
-          if (ctx.utility == null || ctx.utility.clean == null) null
-          else Helpers.toMapAny(ctx.utility.clean(ctx, raw))
+        val sent = counters(ctx)
         // A failing sink never changes the operation's outcome.
         try {
-          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]]
-            .accept(if (cleaned == null) raw else cleaned)
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(sent)
         } catch {
           case _: Exception =>
         }
       case _ =>
     }
+  }
+
+  // Each bucket is cleaned on its own, so a sensitive word in an operation
+  // name cannot mask the counters filed under it.
+  private def counters(ctx: Context): JMap[String, Object] = {
+    def cleaned(bucket: JMap[String, Object]): JMap[String, Object] = {
+      val out =
+        if (ctx.utility == null || ctx.utility.clean == null) null
+        else Helpers.toMapAny(ctx.utility.clean(ctx, bucket))
+      if (out == null) bucket else out
+    }
+    val ops = new LinkedHashMap[String, Object]()
+    this.ops.forEach((k, b) => ops.put(k, cleaned(b.record())))
+    val out = new LinkedHashMap[String, Object]()
+    out.put("total", cleaned(this.total.record()))
+    out.put("ops", ops)
+    out
   }
 
   private def bump(bucket: MetricsBucket, ok: Boolean, dur: Long): Unit = {

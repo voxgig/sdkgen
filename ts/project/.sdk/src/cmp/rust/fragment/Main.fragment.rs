@@ -157,10 +157,7 @@ impl ProjectNameSDK {
             ));
         }
 
-        let params = match to_map(&getp(&fetchargs, "params")) {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
+        let params = crate::utility::param::direct_params(&ctx, &path, &to_map(&getp(&fetchargs, "params")));
         let query = match to_map(&getp(&fetchargs, "query")) {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),

@@ -87,7 +87,7 @@
             (core/sdk-throw (core/ctx-error ctx "spec_method_allow"
                                             (str "Method \"" method "\" not allowed by SDK option allow.method value: \""
                                                  (if (string? allow-method) allow-method "") "\""))))
-        params (let [p (core/to-map (vs/getprop fetchargs "params"))] (if p p (vs/jm)))
+        params (core/direct-params ctx path (core/to-map (vs/getprop fetchargs "params")))
         query (let [q (core/to-map (vs/getprop fetchargs "query"))] (if q q (vs/jm)))
         headers ((core/uget ctx :prepare-headers) ctx)
         gstr (fn [k] (let [v (vs/getprop opts k)] (if (string? v) v "")))

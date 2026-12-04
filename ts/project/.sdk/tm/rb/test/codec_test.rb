@@ -58,7 +58,7 @@ class ProjectNameCodecTest < Minitest::Test
     sock.write(out)
   end
 
-  PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1" })
+  PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil })
   CONFIG = ProjectNameConfig.shared_config
 
   # The client's entity accessors, by entity name.
@@ -243,7 +243,7 @@ class ProjectNameCodecTest < Minitest::Test
       @@arrivals.clear
       @@answer = {}
       begin
-        run.call(self, ProjectNameSDK.new({ "base" => self.class.listener }))
+        run.call(self, ProjectNameSDK.new({ "base" => self.class.listener, "auth" => nil }))
       rescue StandardError, Minitest::Assertion
         @@failed += 1
         raise

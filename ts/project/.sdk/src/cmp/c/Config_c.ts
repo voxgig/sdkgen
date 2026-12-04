@@ -202,6 +202,9 @@ const Config = cmp(async function Config(props: any) {
     feature: featureConfig,
     options,
     entity: entityConfig,
+    // The servers a caller names, and the options a client is refused without.
+    ...(null == configDef.servers ? {} : { servers: configDef.servers }),
+    ...(null == configDef.credential ? {} : { credential: configDef.credential }),
   }
 
   File({ name: 'config.c' }, () => {

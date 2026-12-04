@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -89,6 +89,8 @@ ${refusal}
 | \`options\` | \`map[string]any\` | SDK configuration options. |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -396,6 +398,8 @@ Return the entity name.
 `)
     })
 
+
+    ReadmeRefOptions({ target })
 
     const activeFeatures = featureDocs(model, target)
     if (activeFeatures.length > 0) {

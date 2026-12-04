@@ -179,7 +179,7 @@ Sixteen categories:
 | **customized** | In merge mode (the default `main.kit.copies`), a copy the copy record shows the project changed after an add wrote it. An add merges its updates in, so it is the project's own work and never a failure. |
 | **forked** | A file in `.sdk/src/cmp/**`, or a target's own `.sdk/model/target/<t>.aontu`, differs from the scaffold. `target add` will silently revert it. |
 | **edited** | A template master in `.sdk/tm/**` differs — compared *after* applying the same substitutions `target add` applied, so placeholder replacement is not reported as an edit. |
-| **stale** | Present in the project, but `target add` would no longer write it: orphaned output, or a component an earlier add copied that its source no longer ships. Nothing loads such a component, and `target add` removes it when the project left it as written. |
+| **stale** | Present in the project, but `target add` would no longer write it: orphaned output, or a component or fragment an earlier add copied that its source no longer ships, such as the `fragment/SdkError.fragment.*` files of the go, lua, perl, php, py and rb targets. Nothing loads such a file. `target add` removes a stale template, and a stale component the copy record shows unchanged since an add wrote it; delete any other stale file by hand. |
 | **missing** | `target add` would write it and the project does not have it. |
 | **outdated** | Differs from its source, although the copy record shows the project has not touched it since an add wrote it: the generator or the package moved on and the copy was not refreshed. `package update <pkg> --no-fetch` refreshes it without `--force`. |
 | **ahead** | As **outdated**, but the copy record dates it from a newer release of the package than the one installed, so the package was moved back. `package update <pkg>` fetches the latest release and moves the package up to it; a re-add from the installed release would put older copies back. |
@@ -194,10 +194,11 @@ Sixteen categories:
 | **unwired** | A root-level component this sdkgen provides that the project's `src/*.ts` wiring never calls. Informational: opting out is legitimate. |
 
 **forked** to **untested** fail the check, except the copies reported as
-**customized** that are not also **unfolded**. A plain `diff -r` against the scaffold cannot
-do this job: `target add` writes template masters with substitution partly
-applied and inconsistently, so most of what a naive diff reports is not an
-edit at all.
+**customized** that are not also **unfolded**. The closing line counts each
+kind of drift found and names the command or step that clears it. A plain
+`diff -r` against the scaffold cannot do this job: `target add` writes
+template masters with substitution partly applied and inconsistently, so
+most of what a naive diff reports is not an edit at all.
 
 An ALIASED target (`target add go~go2`) is exempt from the model-file
 comparison: the scaffold ships no `go2.aontu` to compare against, and
@@ -540,6 +541,16 @@ can be ported by hand rather than silently never applied.
 because then the command would only re-apply the source it already has,
 which is `package add`. It is the command `generate` suggests after a
 package was updated with `npm`.
+
+The fetch reads the latest release's version and peer dependencies with
+`npm view`, then installs that version. Where no version meets both a peer
+range of the release and the project's own range for that package, npm
+refuses the install (`ERESOLVE`), so each peer the project declares and
+holds below the release's range joins the same install as
+`<peer>@<range>`. That is how `aontu` and `jostraca` rise with
+the generator's peer floors. npm saves each one with a tilde range under
+`devDependencies`. A dry run installs nothing, and names the install a real
+run would perform.
 
 A failed fetch leaves the project untouched: nothing is overwritten
 before step 3.

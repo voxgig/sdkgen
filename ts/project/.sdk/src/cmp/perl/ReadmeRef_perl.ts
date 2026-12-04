@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -111,6 +111,8 @@ Create a new SDK client instance.
 | \`$options\` | \`hashref\` | SDK configuration options. |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -372,6 +374,9 @@ Return the entity name.
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

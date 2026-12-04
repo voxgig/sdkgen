@@ -70,11 +70,13 @@ defmodule ProjectName.PipelineTest do
   # make_options resolves the feature add-order into __derived__.featureorder:
   # a map defaults test-first (so the test mock is the base transport), an
   # explicit array preserves the developer order, and a map without test is
-  # deterministic (names sorted).
+  # deterministic (names sorted). The config declares each feature named here:
+  # make_options refuses any other.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
     S.setprop(ctx, "options", S.jm(["feature", feature]))
-    S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
+    generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
+    S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
     Utility.make_options(ctx)
   end
 
@@ -371,7 +373,7 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base])), "load")
+    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do
@@ -501,7 +503,8 @@ defmodule ProjectName.PipelineTest do
   end
 
   defp redirect_ctx(base, clean) do
-    options = S.jm(["base", base, "apikey", @redirect_secret, "clean", S.jm(["active", clean])])
+    options =
+      S.jm(["base", base, "apikey", @redirect_secret, "auth", nil, "clean", S.jm(["active", clean])])
     make_ctx(ProjectName.new(options), "load")
   end
 
@@ -549,7 +552,7 @@ defmodule ProjectName.PipelineTest do
   test "fetcher keeps a response that is not valid UTF-8 as text" do
     bytes = <<"RIFF", 0, 255, 254, "wav", 195>>
     base = "http://127.0.0.1:#{origin(:api, fn _path -> {200, nil, bytes} end)}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base])), "load")
+    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
     {res, err} = Utility.fetcher(ctx, base <> "/file", S.jm(["method", "GET", "headers", S.jm([])]))
     assert err == nil
     assert S.getprop(res, "unreadable") == true
@@ -558,7 +561,7 @@ defmodule ProjectName.PipelineTest do
 
   # Nothing listens on port 9: a request the guard let through fails there.
   test "fetcher refuses a non-GET under the GET-only guard" do
-    c = ProjectName.new(S.jm(["base", "http://127.0.0.1:9"]))
+    c = ProjectName.new(S.jm(["base", "http://127.0.0.1:9", "auth", nil]))
     ctx = make_ctx(c, "create")
     url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"
     fetchdef = fn method -> S.jm(["method", method, "headers", S.jm([])]) end
@@ -623,6 +626,34 @@ defmodule ProjectName.PipelineTest do
     S.setprop(ctx, "spec", request_spec())
     Utility.make_request(ctx)
     assert S.getprop(S.getprop(S.getprop(ctx, "ctrl"), "explain"), "fetchdef") != nil
+  end
+
+  test "done keeps the body size in the cleaned explain record, never a sensitive field" do
+    field = "CANARY-PW-j4k8m2n6p0"
+    seen = S.jm([])
+
+    c =
+      util_override(client(), "fetcher", fn _c, _u, f ->
+        S.setprop(seen, "body", S.getprop(f, "body"))
+        {S.jm(["status", 200, "statusText", "OK", "headers", S.jm([]), "json", fn -> nil end, "body", "b"]), nil}
+      end)
+
+    ctx = make_ctx(c)
+    explain = S.jm([])
+    S.setprop(S.getprop(ctx, "ctrl"), "explain", explain)
+    spec = spec_of(%{"method" => "POST", "base" => "http://h", "path" => "a", "body" => %{"password" => field, "title" => "t"}})
+    S.setprop(ctx, "spec", spec)
+    Utility.make_request(ctx)
+    S.setprop(explain, "spec", spec)
+    S.setprop(ctx, "result", Result.new(H.deep(%{"ok" => true})))
+    Utility.done(ctx)
+    sent = S.getprop(seen, "body")
+    assert is_binary(sent) and String.contains?(sent, field)
+    refute String.contains?(S.jsonify(explain), field)
+    fetchdef = S.getprop(explain, "fetchdef")
+    assert S.getprop(fetchdef, "bodySize") == byte_size(sent)
+    assert S.getprop(fetchdef, "body") == nil
+    assert S.getprop(fetchdef, "method") == "POST"
   end
 
   test "make_request a fetchdef error surfaces as a response error" do

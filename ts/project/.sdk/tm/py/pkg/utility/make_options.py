@@ -72,6 +72,9 @@ def make_options_util(ctx):
     # construction. They are stripped here so they never enter the cloned
     # option map: vs.clone flattens arbitrary objects, and options_map()
     # re-clones self.options on every request.
+    extend = options.get("extend") if isinstance(options, dict) else None
+    extended = [f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+                for f in (extend if isinstance(extend, list) else [])]
     if isinstance(options, dict) and options.get("extend") is not None:
         options = {k: v for k, v in options.items() if k != "extend"}
 
@@ -174,6 +177,35 @@ def make_options_util(ctx):
     if authsuppressed:
         opts["auth"] = None
 
+    testmode = (
+        vs.getpath(opts, "test.active") is True
+        or vs.getpath(opts, "feature.test.active") is True
+    )
+    sdkname = "SDK"
+    if isinstance(config, dict):
+        mn = vs.getpath(config, "main.name")
+        if isinstance(mn, str) and mn != "":
+            sdkname = mn
+    given = options if isinstance(options, dict) else {}
+
+    # A server named by the caller gives the base URL, unless the caller gave
+    # one, and its own variables' defaults.
+    server = opts.get("server")
+    if isinstance(given.get("server"), str):
+        servers = config.get("servers") if isinstance(config, dict) else None
+        servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
+        named = next((s for s in servers if given["server"] == s.get("name")), None)
+        if named is None:
+            names = [str(s.get("name")) for s in servers]
+            err = ctx.make_error(
+                "server_unknown", sdkname + ": no server is named '" + given["server"] +
+                "': the API declares " + (", ".join(names) if names else "none"))
+            clean_util(cleanctx, err)
+            raise err
+        if not isinstance(given.get("base"), str) or given.get("base") == "":
+            opts["base"] = named.get("url")
+        server = named.get("variables")
+
     # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
     # Every placeholder must resolve to a non-empty value: from
     # options["server"] (user), else the config default. A placeholder that
@@ -183,16 +215,7 @@ def make_options_util(ctx):
     base = opts.get("base")
     if isinstance(base, str) and "{" in base:
         import re as _re
-        testmode = (
-            vs.getpath(opts, "test.active") is True
-            or vs.getpath(opts, "feature.test.active") is True
-        )
-        server = opts.get("server") if isinstance(opts.get("server"), dict) else {}
-        sdkname = "SDK"
-        if isinstance(config, dict):
-            mn = vs.getpath(config, "main.name")
-            if isinstance(mn, str) and mn != "":
-                sdkname = mn
+        server = server if isinstance(server, dict) else {}
 
         def _sub(m):
             name = m.group(1)
@@ -208,6 +231,36 @@ def make_options_util(ctx):
             return val
 
         opts["base"] = _re.sub(r"\{([A-Za-z0-9_]+)\}", _sub, base)
+
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    cfgfeature = config.get("feature") if isinstance(config, dict) else None
+    generated = sorted(cfgfeature.keys()) if isinstance(cfgfeature, dict) else []
+    fmap = opts.get("feature") if isinstance(opts.get("feature"), dict) else {}
+    for fname in sorted(fmap.keys()):
+        fopts = fmap.get(fname)
+        if isinstance(fopts, dict) and fopts.get("active") is True \
+                and fname not in generated and fname not in extended:
+            err = ctx.make_error(
+                "feature_unknown", sdkname + ": no feature is named '" + fname +
+                "': the SDK generates " + (", ".join(generated) if generated else "none"))
+            clean_util(cleanctx, err)
+            raise err
+
+    # Refused without the credential the API's scheme needs, unless auth is
+    # off, the client is in test mode, or the secrets feature supplies it later.
+    credential = config.get("credential") if isinstance(config, dict) else None
+    missing = [name for name in (credential if isinstance(credential, list) else [])
+               if not isinstance(opts.get(name), str) or opts.get(name) == ""]
+    if missing and not authsuppressed and not testmode \
+            and vs.getpath(opts, "feature.secrets.active") is not True:
+        err = ctx.make_error(
+            "auth_required", sdkname + ": the API requires a credential: set the " +
+            " and ".join(missing) + " option" + ("s" if 1 < len(missing) else "") +
+            ", or, for a client that calls only endpoints needing no credential, "
+            'pass "auth": None')
+        clean_util(cleanctx, err)
+        raise err
 
     # Restore system.fetch.
     if sys_fetch is not None:

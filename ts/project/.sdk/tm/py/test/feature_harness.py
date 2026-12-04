@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from urllib.parse import quote
 
 from projectname_sdk.config import shared_config
@@ -339,12 +340,15 @@ class Harness:
             response = ctx.out.get("request")
             fetch_err = None
             if response is None:
+                body = ctx.spec.body
                 fetchdef = {
                     "url": ctx.spec.url,
                     "method": ctx.spec.method,
                     "headers": ctx.spec.headers,
-                    "body": ctx.spec.body,
+                    # Serialised, as make_fetch_def serialises a structured body.
+                    "body": json.dumps(body) if isinstance(body, (dict, list)) else body,
                 }
+                ctx.out["fetchdef"] = fetchdef
                 response, fetch_err = self.utility.fetcher(
                     ctx, fetchdef["url"], fetchdef)
             ctx.response = response

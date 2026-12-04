@@ -26,6 +26,7 @@ import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
 public final class FeatureHarness {
@@ -319,8 +320,11 @@ public final class FeatureHarness {
       fetchdef.put("method", ctx.spec.method);
       fetchdef.put("headers", ctx.spec.headers);
       if (ctx.spec.body != null) {
-        fetchdef.put("body", ctx.spec.body);
+        // Serialised, as makeFetchDef serialises a structured body.
+        fetchdef.put("body", Struct.isnode(ctx.spec.body)
+            ? Struct.jsonify(ctx.spec.body) : ctx.spec.body);
       }
+      ctx.out.put("fetchdef", fetchdef);
 
       Object response = null;
       RuntimeException fetchErr = null;

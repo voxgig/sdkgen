@@ -74,8 +74,20 @@ class MetricsFeature extends BaseFeature {
 
     const sink = this._options.sink
     if ('function' === typeof sink) {
-      try { sink(ctx.utility.clean(ctx, m)) } catch (_e) { }
+      try { sink(this._counters(ctx, m)) } catch (_e) { }
     }
+  }
+
+
+  // An operation name is a name, not a field: each bucket is cleaned on its
+  // own, so a sensitive word in the name cannot mask the counters under it.
+  _counters(this: any, ctx: any, m: any): any {
+    const clean = ctx.utility.clean
+    const ops: any = Object.create(null)
+    for (const name of Object.keys(m.ops)) {
+      ops[name] = clean(ctx, m.ops[name])
+    }
+    return { total: clean(ctx, m.total), ops }
   }
 
 

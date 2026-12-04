@@ -484,18 +484,18 @@
     (chk "secrets-inactive-apikey-unchanged"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :apikey "OPTKEY01")
+                 sdk (live-sdk stub :apikey "OPTKEY01" :secret "PASS01")
                  res (client/direct sdk (vs/jm "path" "/thing"))]
              (t/is-true (= true (vs/getprop res "ok")) (str "direct failed: " (brief res)))
              (t/is-eq (sent stub) 1 "one request")
-             (credential-is (:auth (call-at stub 0)) "OPTKEY01" "inactive")
+             (credential-is (:auth (call-at stub 0)) "OPTKEY01" "inactive" "PASS01")
              ;; No feature, no instance.
              (t/is-nil (feature-of sdk "secrets") "no secrets feature installed"))))
 
     (chk "secrets-inactive-no-apikey-no-header"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub)]
+                 sdk (live-sdk stub :auth-nil true)]
              (client/direct sdk (vs/jm "path" "/thing"))
              (t/is-eq (sent stub) 1 "one request")
              (t/is-nil (:auth (call-at stub 0)) "no credential header"))))

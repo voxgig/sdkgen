@@ -319,7 +319,7 @@ struct Case {
 }
 
 fn ent(base: &str, ename: &str) -> CodecEntity {
-    let client = new_client(jo(vec![("base", Value::str(base))]));
+    let client = new_client(jo(vec![("base", Value::str(base)), ("auth", Value::Null)]));
     entity(&client, ename).expect("the generated codec table names the entity")
 }
 
@@ -437,7 +437,7 @@ fn cases() -> Vec<Case> {
             }
         }
 
-        if let Some(e) = entity(&new_client(Value::Noval), &ename) {
+        if let Some(e) = entity(&new_client(jo(vec![("auth", Value::Null)])), &ename) {
             if let (Some(_), Some(_)) = (&e.inactive, &e.bytes) {
                 let ename = ename.clone();
                 out.push(Case {

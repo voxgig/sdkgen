@@ -49,4 +49,4 @@ main: kit: target: c: feature: {
 }
 
 
-main: kit: target: c: make: unix: ['all', 'build', 'check-tls', 'clean', 'test']
+main: kit: target: c: make: unix: ['all', 'build', 'check-tls', 'clean', 'lib', 'test']

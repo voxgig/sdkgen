@@ -1,13 +1,9 @@
 # ProjectName SDK debug feature
 #
-# Request/response capture for debugging. Records a bounded ring buffer of
-# per-operation traces - method, URL, redacted headers, response status and
-# timing. The SDK's own clean rules (clean.keys and every registered secret
-# value) apply to the whole entry, and the "redact" option ADDS header names
-# on top of them. An optional
-# "onEntry" callback receives each finished entry (e.g. to stream to a
-# console). "max" caps the buffer (default 100). The clock is injectable
-# ("now", ms) for deterministic tests.
+# Request/response capture for debugging: a bounded ring buffer ("max") of
+# per-operation traces, cleaned whole, with header names in "redact" masked
+# on top. With "trace" on, each entry also holds the context, the spec and
+# the fetch definition, by step. "onEntry" receives each finished entry.
 
 use strict;
 use warnings;
@@ -54,30 +50,38 @@ sub init {
   return;
 }
 
+# A trace opens the entry with the call, so a call that stops before its
+# request is recorded too.
+sub PrePoint {
+  my ($self, $ctx) = @_;
+  return unless $self->{active} && $self->_tracing;
+  $self->_open($ctx)->{trace}{context} = $self->_context($ctx);
+  return;
+}
+
 sub PreRequest {
   my ($self, $ctx) = @_;
   return unless $self->{active};
   my $spec = $ctx->{spec};
-  my ($url, $method, $headers);
+  my $entry = $self->_open($ctx);
   if ($spec) {
-    $url = (defined $spec->{url} && '' ne "$spec->{url}") ? $spec->{url} : $spec->{path};
-    $method = $spec->{method};
-    $headers = $spec->{headers};
+    $entry->{url} = (defined $spec->{url} && '' ne "$spec->{url}") ? $spec->{url} : $spec->{path};
+    $entry->{method} = $spec->{method};
   }
-  my $entry = {
-    'op' => ($ctx->{op} ? $ctx->{op}{entity} : '_') . '.'
-      . ($ctx->{op} ? $ctx->{op}{name} : '_'),
-    'correlationId' => $ctx->{id},
-    'method' => $method,
-    'url' => $url,
-    'headers' => $self->_redact($ctx, $headers),
-    'start' => $self->_now,
-    'status' => undef,
-    'ok' => undef,
-    'durationMs' => undef,
-    'error' => undef,
-  };
-  $self->{entries}{Scalar::Util::refaddr($ctx)} = $entry;
+  $entry->{headers} = $self->_redact($ctx, $spec ? $spec->{headers} : undef);
+
+  # Copied now: a later hook adds to the live spec.
+  if ($entry->{trace} && $spec) {
+    $entry->{trace}{spec} = {
+      'method' => $spec->{method},
+      'url' => (defined $spec->{url} && '' ne "$spec->{url}") ? $spec->{url} : undef,
+      'path' => $spec->{path},
+      'params' => { %{ $spec->{params} || {} } },
+      'query' => { %{ $spec->{query} || {} } },
+      'headers' => $entry->{headers},
+      'body' => $spec->{body},
+    };
+  }
   return;
 }
 
@@ -92,6 +96,20 @@ sub PreResponse {
     if ((!defined $entry->{url} || '' eq "$entry->{url}") && $ctx->{spec}) {
       $entry->{url} = $ctx->{spec}{url};
     }
+  }
+
+  # The body is serialised here, where clean cannot mask a field by its
+  # name, so only its size is kept; trace.spec.body holds the payload.
+  my $fetchdef = $ctx->{out} ? $ctx->{out}{fetchdef} : undef;
+  if ($entry->{trace} && Voxgig::Struct::ismap($fetchdef)) {
+    my $sent = {
+      'url' => $fetchdef->{url},
+      'method' => $fetchdef->{method},
+      'headers' => $self->_redact($ctx, $fetchdef->{headers}),
+    };
+    my $body = $fetchdef->{body};
+    $sent->{bodySize} = length($body) if defined $body && !ref $body;
+    $entry->{trace}{fetchdef} = $sent;
   }
   return;
 }
@@ -112,6 +130,51 @@ sub PreUnexpected {
   }
   $self->_finish($ctx, 0);
   return;
+}
+
+sub _tracing {
+  my ($self) = @_;
+  return ProjectNameHelpers::is_true($self->{options}{trace});
+}
+
+sub _open {
+  my ($self, $ctx) = @_;
+  my $key = Scalar::Util::refaddr($ctx);
+  my $entry = $self->{entries}{$key};
+  return $entry if $entry;
+  $entry = {
+    'op' => ($ctx->{op} ? $ctx->{op}{entity} : '_') . '.'
+      . ($ctx->{op} ? $ctx->{op}{name} : '_'),
+    'correlationId' => $ctx->{id},
+    'method' => undef,
+    'url' => undef,
+    'headers' => undef,
+    'start' => $self->_now,
+    'status' => undef,
+    'ok' => undef,
+    'durationMs' => undef,
+    'error' => undef,
+  };
+  $entry->{trace} = {} if $self->_tracing;
+  $self->{entries}{$key} = $entry;
+  return $entry;
+}
+
+# Names, never values: bounded whatever the call carries.
+sub _context {
+  my ($self, $ctx) = @_;
+  my $keys = sub {
+    my ($val) = @_;
+    return Voxgig::Struct::ismap($val) ? [ sort map { "$_" } keys %$val ] : [];
+  };
+  return {
+    'op' => $ctx->{op} ? $ctx->{op}{name} : undef,
+    'entity' => $ctx->{op} ? $ctx->{op}{entity} : undef,
+    'match' => $keys->($ctx->{match}),
+    'data' => $keys->($ctx->{data}),
+    'reqmatch' => $keys->($ctx->{reqmatch}),
+    'reqdata' => $keys->($ctx->{reqdata}),
+  };
 }
 
 sub _finish {

@@ -193,6 +193,8 @@ describe('the binary', () => {
         strictEqual(report.ok, false)
         deepStrictEqual(report.orphanModel, ['orphan.aontu'])
         match(String(res.stderr), /drifted/, 'the summary did not reach stderr')
+        ok(String(res.stderr).includes('\n' + report.summary + '\n'), res.stderr)
+        match(report.summary, /: 1 orphan model file\. `voxgig-sdkgen doctor prune --orphans`/)
       }
       finally {
         Fs.rmSync(proj, { recursive: true, force: true })

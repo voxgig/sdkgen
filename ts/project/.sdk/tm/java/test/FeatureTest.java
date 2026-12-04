@@ -929,6 +929,44 @@ public class FeatureTest {
     assertEquals(0, f.total.count, "expected no records");
   }
 
+  // --- sensitive names ------------------------------------------------------------
+  // clean masks a value by the name of its field, and an operation or an actor is
+  // no field: a name holding a sensitive word reaches the sink in full.
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void sensitiveNames_metricsSinkGetsTheCountersOfEachSuchOperation() {
+    assumeFeatures("metrics");
+    List<Map<String, Object>> seen = new ArrayList<>();
+    MetricsFeature f = new MetricsFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap("sink", (Consumer<Map<String, Object>>) seen::add)));
+    h.op(fhOp("list").entity("api_key_scope"));
+    h.op(fhOp("load").entity("token"));
+    assertEquals(2, seen.size());
+    Map<String, Object> ops = (Map<String, Object>) seen.get(1).get("ops");
+    assertEquals(1, ((Map<String, Object>) ops.get("api_key_scope.list")).get("count"));
+    assertEquals(1, ((Map<String, Object>) ops.get("token.load")).get("count"));
+    assertEquals(2, ((Map<String, Object>) seen.get(1).get("total")).get("count"));
+  }
+
+  @Test
+  public void sensitiveNames_costSinkGetsEachSuchActorAndOperation() {
+    assumeFeatures("cost");
+    List<Map<String, Object>> sunk = new ArrayList<>();
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap(
+        "unit", 1,
+        "sink", (Consumer<Map<String, Object>>) sunk::add)));
+    h.op(fhOp("list").entity("api_key_scope").ctrl(fhMap("actor", "token-bot")));
+    assertEquals("api_key_scope", sunk.get(0).get("entity"));
+    assertEquals("token-bot", sunk.get(0).get("actor"));
+    assertEquals(1, f.ops.get("api_key_scope.list").calls);
+    assertEquals(1.0, f.ops.get("api_key_scope.list").amount);
+    assertEquals(1, f.actors.get("token-bot").calls);
+    assertEquals(1.0, f.actors.get("token-bot").amount);
+  }
+
+
   // --- telemetry ------------------------------------------------------------------
 
   @Test
@@ -1042,6 +1080,60 @@ public class FeatureTest {
     FhHarness h = fhMake(null, fhF(f, fhMap("active", false)));
     h.op(fhOp("load"));
     assertEquals(0, f.entries.size(), "expected no entries");
+  }
+
+  @Test
+  public void debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+    assumeFeatures("debug");
+    DebugFeature off = new DebugFeature();
+    fhMake(null, fhF(off, null)).op(fhOp("load"));
+    assertEquals(false, off.entries.get(0).containsKey("trace"), "expected no trace by default");
+
+    DebugFeature f = new DebugFeature();
+    FhHarness h = fhMake(null, fhF(f, fhMap("trace", true)));
+    h.op(fhOp("create").reqdata(fhMap("name", "w1")).query(fhMap("q", "x"))
+        .body(fhMap("name", "w1"))
+        .headers(fhMap("authorization", "Bearer secret", "x-plain", "kept")));
+    Map<String, Object> trace = (Map<String, Object>) f.entries.get(0).get("trace");
+    Map<String, Object> context = (Map<String, Object>) trace.get("context");
+    Map<String, Object> spec = (Map<String, Object>) trace.get("spec");
+    Map<String, Object> fetchdef = (Map<String, Object>) trace.get("fetchdef");
+    assertEquals("create", context.get("op"), "expected the context's operation");
+    assertEquals(List.of("name"), context.get("reqdata"), "expected the reqdata key names");
+    assertEquals("POST", spec.get("method"), "expected the spec's method");
+    assertEquals(fhMap("q", "x"), spec.get("query"), "expected the spec's query");
+    assertEquals(fhMap("name", "w1"), spec.get("body"), "expected the spec's body");
+    assertEquals("[redacted]", ((Map<String, Object>) spec.get("headers")).get("authorization"),
+        "expected the spec's authorization redacted");
+    assertEquals("POST", fetchdef.get("method"), "expected the fetch definition's method");
+    assertEquals(true, String.valueOf(fetchdef.get("url")).contains("q=x"),
+        "expected the fetch definition's url");
+    assertEquals("kept", ((Map<String, Object>) fetchdef.get("headers")).get("x-plain"),
+        "expected the fetch definition's headers");
+  }
+
+  @Test
+  public void debug_traceKeepsTheBodySizeNeverASensitiveField() {
+    assumeFeatures("debug");
+    String field = "CANARY-PW-j4k8m2n6p0";
+    List<Map<String, Object>> seen = new ArrayList<>();
+    FhRecorder rec = new FhRecorder();
+    DebugFeature f = new DebugFeature();
+    FhHarness h = fhMake(rec::fetch, fhF(f, fhMap(
+        "trace", true,
+        "onEntry", (Consumer<Map<String, Object>>) seen::add)));
+    Map<String, Object> data = fhMap("name", "w1", "password", field);
+    h.op(fhOp("create").reqdata(data).body(data));
+    Object sent = ((Map<String, Object>) rec.calls.get(0).get("fetchdef")).get("body");
+    assertTrue(sent instanceof String && ((String) sent).contains(field),
+        "expected the transport to be handed the field, got " + sent);
+    for (Object out : List.of(f.entries, seen)) {
+      assertFalse(String.valueOf(out).contains(field), "the field left the trace: " + out);
+    }
+    Map<String, Object> trace = (Map<String, Object>) f.entries.get(0).get("trace");
+    Map<String, Object> fetchdef = (Map<String, Object>) trace.get("fetchdef");
+    assertEquals(((String) sent).length(), fetchdef.get("bodySize"), "expected the body's size");
+    assertFalse(fetchdef.containsKey("body"), "expected no body, got " + fetchdef);
   }
 
   // --- audit ----------------------------------------------------------------------

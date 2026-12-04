@@ -98,13 +98,19 @@ public final class MetricsFeature: BaseFeature {
 
     // A sink may throw; its failure never changes the operation's outcome.
     if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {
-      let opsOut = VMap()
-      for (k, b) in ops { opsOut.entries[k] = .map(b.record()) }
-      let raw = VMap()
-      raw.entries["total"] = .map(total.record())
-      raw.entries["ops"] = .map(opsOut)
-      try? sink(fclean(ctx, raw))
+      try? sink(counters(ctx))
     }
+  }
+
+  // Each bucket is cleaned on its own, so a sensitive word in an operation
+  // name cannot mask the counters filed under it.
+  private func counters(_ ctx: Context) -> VMap {
+    let opsOut = VMap()
+    for (k, b) in ops { opsOut.entries[k] = .map(fclean(ctx, b.record())) }
+    let out = VMap()
+    out.entries["total"] = .map(fclean(ctx, total.record()))
+    out.entries["ops"] = .map(opsOut)
+    return out
   }
 
   private func bump(_ bucket: MetricsBucket, _ ok: Bool, _ dur: Int64) {

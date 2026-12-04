@@ -309,7 +309,7 @@ ${liveExcludedLines(plan).map((line) => '            Console.WriteLine(' + forma
       Content(`    [Fact]
     public async Task Stream()
     {
-        var setup = ${entity.Name}BasicSetup(new Dictionary<string, object?>
+        var setup = ${entity.Name}BasicSetup(!Fh.HasFeature("streaming") ? null : new Dictionary<string, object?>
         {
             ["feature"] = new Dictionary<string, object?>
             {

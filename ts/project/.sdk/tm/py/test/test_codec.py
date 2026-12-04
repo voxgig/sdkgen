@@ -14,7 +14,7 @@ import pytest
 from projectname_sdk import ProjectNameSDK
 
 
-PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1"})
+PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
 CONFIG = PROBE.get_root_ctx().config
 
 RAN = {"ran": 0, "failed": 0}
@@ -267,7 +267,7 @@ def test_codec(base, name, run):
     NET.arrivals.clear()
     NET.reply = {}
     try:
-        run(ProjectNameSDK({"base": base}), NET)
+        run(ProjectNameSDK({"base": base, "auth": None}), NET)
     except BaseException:
         RAN["failed"] += 1
         raise

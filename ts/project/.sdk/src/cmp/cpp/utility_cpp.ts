@@ -111,6 +111,7 @@ function cppListMatch(entity: any): string {
 
 
 export {
+  CPP_RESERVED,
   cppListMatch,
   cleanModel,
   cppConfigLiterals,

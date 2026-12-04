@@ -2,6 +2,7 @@ package KOTLINPACKAGE.core
 
 import java.util.function.Supplier
 
+import KOTLINPACKAGE.utility.directParams
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -151,10 +152,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
           ((allowMethod as? String) ?: "") + "\"")
     }
 
-    var params = Helpers.toMapAny(Struct.getprop(fetchargs, "params"))
-    if (params == null) {
-      params = linkedMapOf()
-    }
+    val params = directParams(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")))
     var query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"))
     if (query == null) {
       query = linkedMapOf()

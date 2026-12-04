@@ -37,6 +37,7 @@ class ConcurrencyTest {
       )
     }
     return ProjectNameSDK(linkedMapOf<String, Any?>(
+      "auth" to null,
       "base" to "http://concurrency.test/api",
       "allow" to linkedMapOf<String, Any?>("op" to "direct"),
       "system" to linkedMapOf<String, Any?>("fetch" to fetch),

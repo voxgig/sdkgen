@@ -477,7 +477,7 @@ func TestAuthProbe(t *testing.T) {
   for _, c := range cases {
     spec := sdk.NewSpec(map[string]any{"headers": c.Headers, "query": c.Query})
     for _, s := range c.Steps {
-      client := newClient(s.Options)
+      client := sdk.TestSDK(nil, s.Options)
       utility := client.GetUtility()
       ctx := sdk.NewContext(map[string]any{"client": client, "spec": spec,
         "point": c.Point, "reqmatch": s.Reqmatch, "reqdata": s.Reqdata}, client.GetRootCtx())
@@ -510,7 +510,7 @@ public class AuthProbe {
     for (var c : cases) {
       var spec = new Spec(Map.of("headers", c.get("headers"), "query", c.get("query")));
       for (var s : (List<Map<String, Object>>) c.get("steps")) {
-        var client = new DemoSDK((Map<String, Object>) s.get("options"));
+        var client = DemoSDK.testSDK(null, (Map<String, Object>) s.get("options"));
         var ctxmap = new HashMap<String, Object>(Map.of("client", client, "spec", spec));
         ctxmap.put("point", c.get("point"));
         ctxmap.put("reqmatch", s.get("reqmatch"));
@@ -767,7 +767,8 @@ public static class AuthProbe
                 var options = (Dictionary<string, object?>)s["options"]!;
                 var hasKey = options.TryGetValue("apikey", out var apikey);
                 // Construct with a valid key, then exercise raw missing/null values in prepareAuth.
-                var client = new DemoSDK(new(options) { ["apikey"] = apikey ?? "" });
+                var client = new DemoSDK(new(options)
+                    { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" });
                 var resolved = client.GetRootCtx().Options
                     ?? throw new Exception("Expected resolved client options");
                 if (hasKey) resolved["apikey"] = apikey;

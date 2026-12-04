@@ -57,9 +57,12 @@ module ProjectNameUtilities
         out[wire.fetch(key, key)] = val if val && key.is_a?(String) && key != "$action" && !params.include?(key)
       end
     end
-    # A create or update passes its query arguments in its data.
+    # A create or update passes its query arguments in its data, and the
+    # client's params option gives one the call does not.
     ProjectNameUtilities.call_args(ctx, "query").each do |name, orig, val|
-      out[orig] = val if !val.nil? && !params.include?(name)
+      next if params.include?(name)
+      val = ProjectNameUtilities.param_default(ctx, name, orig) if val.nil? && out[orig].nil?
+      out[orig] = val unless val.nil?
     end
     out
   }

@@ -179,10 +179,8 @@ public abstract class SdkClient {
               + (allowMethod instanceof String ? allowMethod : "") + "\"");
     }
 
-    Map<String, Object> params = Helpers.toMapAny(Struct.getprop(fetchargs, "params"));
-    if (params == null) {
-      params = new LinkedHashMap<>();
-    }
+    Map<String, Object> params =
+        utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
     Map<String, Object> query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
     if (query == null) {
       query = new LinkedHashMap<>();

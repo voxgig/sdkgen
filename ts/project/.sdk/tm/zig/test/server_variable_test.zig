@@ -28,6 +28,7 @@ test "server variable: a missing or empty value refuses construction" {
 
 test "server variable: a value fills the base" {
     const client = sdk.SDK.new(h.jo(&.{
+        .{ "auth", h.vnull() },
         .{ "base", h.vstr(BASE) },
         .{ "server", h.jo(&.{.{ "zzvar", h.vstr("T1") }}) },
     })).ok;

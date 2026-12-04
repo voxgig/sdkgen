@@ -192,9 +192,14 @@ func prepareQueryUtil(_ ctx: Context) -> VMap {
     }
   }
 
-  // A create or update passes its query arguments in its data.
-  for arg in callArgs(ctx, "query") where !isNil(arg.val) && !containsStr(paramnames, arg.name) {
-    query.entries[arg.wire] = arg.val
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
+  for arg in callArgs(ctx, "query") where !containsStr(paramnames, arg.name) {
+    var val = arg.val
+    if isNil(val) && isNil(query.entries[arg.wire] ?? .noval) {
+      val = paramDefault(ctx, arg.name, arg.wire)
+    }
+    if !isNil(val) { query.entries[arg.wire] = val }
   }
   return query
 }
@@ -311,7 +316,7 @@ private func paramAlias(_ point: VMap?, _ key: String) -> String {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 func paramValue(_ ctx: Context, _ point: VMap?, _ key: String) -> Value {
   let akey = paramAlias(point, key)
 
@@ -326,5 +331,84 @@ func paramValue(_ ctx: Context, _ point: VMap?, _ key: String) -> Value {
     if isNil(val) { val = gp(ctx.data, akey) }
   }
 
+  if isNil(val), let pl = gpath(point, "args", "params").asList,
+    let pd = pl.items.first(where: { gp($0, "name").asString == key }) {
+    val = paramDefault(ctx, key, gp(pd, "orig").asString)
+  }
+
   return val
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+func paramDefault(_ ctx: Context, _ name: String, _ orig: String? = nil) -> Value {
+  let params = gp(ctx.options, "params")
+
+  var val = gp(params, name)
+  if isNil(val), let orig = orig, !orig.isEmpty { val = gp(params, orig) }
+
+  return val
+}
+
+// A model-names table beside the config it came from.
+private let modelNamesLock = NSLock()
+private var modelNamesLast: (config: VMap, names: [String: [String]])?
+
+private func valuesOf(_ v: Value) -> [Value] { v.asMap.map { Array($0.entries.values) } ?? [] }
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+private func modelNames(_ config: VMap?) -> [String: [String]] {
+  modelNamesLock.lock()
+  defer { modelNamesLock.unlock() }
+  if let config = config, let last = modelNamesLast, last.config === config {
+    return last.names
+  }
+
+  var found: [String: Set<String>] = [:]
+  for entity in valuesOf(gp(config, "entity")) {
+    for op in valuesOf(gp(entity, "op")) {
+      for point in gp(op, "points").asList?.items ?? [] {
+        for pd in gpath(point, "args", "params").asList?.items ?? [] {
+          if let name = gp(pd, "name").asString, !name.isEmpty,
+            let orig = gp(pd, "orig").asString, !orig.isEmpty {
+            found[orig, default: []].insert(name)
+          }
+        }
+      }
+    }
+  }
+
+  let names = found.mapValues { $0.sorted() }
+  if let config = config {
+    modelNamesLast = (config, names)
+  }
+  return names
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+private func directDefault(_ ctx: Context, _ name: String) -> Value {
+  for model in modelNames(ctx.config)[name] ?? [] {
+    let val = paramDefault(ctx, model)
+    if !isNil(val) { return val }
+  }
+  return paramDefault(ctx, name)
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+func directParams(_ ctx: Context, _ path: String, _ params: VMap?) -> VMap {
+  let out = VMap(params?.entries ?? [:])
+
+  for placeholder in pathPlaceholders(path) {
+    let name = String(placeholder.dropFirst().dropLast())
+    if isNil(out.entries[name] ?? .noval) {
+      let val = directDefault(ctx, name)
+      if !isNil(val) { out.entries[name] = val }
+    }
+  }
+
+  return out
 }

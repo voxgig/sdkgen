@@ -145,6 +145,26 @@ describe('textguard', () => {
     deepStrictEqual(gaps(['```', '### 3. Not a heading', '```']), [])
   })
 
+  // The reference row's code is foreign in another target's document, under
+  // its own tag or under that target's.
+  test('a code block is in its target\'s language, by its tag and by its content', () => {
+    const causes = (doc: string, texts: string[]): string[] => codeFences({
+      id: 'control', files: {}, present: new Set(), on: {}, applies: {},
+      lines: { [doc]: texts.map((text: string) => ({ text, chain: 'Control' })) },
+    }).map((f: Finding) => f.cause)
+
+    deepStrictEqual(causes('go/README.md', ['```ts', 'console.error(err)', '```']), ['ts'])
+    deepStrictEqual(causes('go/README.md', ['```go', '  console.error(\'load failed:\', err)', '```']),
+      ['content:ts'])
+    deepStrictEqual(causes('cpp/REFERENCE.md', ['```', 'console.log(x)', '```']), ['content:ts'])
+    deepStrictEqual(causes('go-cli/README.md', ['```go', 'console.log(x)', '```']), ['content:ts'])
+    deepStrictEqual(causes('go/README.md', ['```go', 'fmt.Println(err)', '```', 'console.log(x)']), [])
+    deepStrictEqual(causes('ts/README.md', ['```ts', 'console.log(x)', '```']), [])
+    deepStrictEqual(causes('js/README.md', ['```js', 'console.log(x)', '```']), [])
+    deepStrictEqual(causes('csharp/README.md', ['```csharp', 'Console.WriteLine(x);', '```']), [])
+    deepStrictEqual(causes('README.md', ['```go', 'console.log(x)', '```']), [])
+  })
+
   test('a sentence says features start off only when every feature it covers does', () => {
     const causes = (texts: string[]): string[] => startsOff({
       id: 'control', files: {}, present: new Set(),

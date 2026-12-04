@@ -32,6 +32,7 @@ public class ConcurrencyTest
     {
         return new ProjectNameSDK(new Dictionary<string, object?>
         {
+            ["auth"] = null,
             ["base"] = "http://concurrency.test/api",
             ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
             ["system"] = new Dictionary<string, object?>

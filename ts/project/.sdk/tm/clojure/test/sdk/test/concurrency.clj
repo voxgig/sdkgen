@@ -48,7 +48,8 @@
 ;; A live client whose transport answers at once.
 (defn- live-sdk []
   (client/make-sdk
-   (vs/jm "base" "http://concurrency.test/api"
+   (vs/jm "auth" nil
+          "base" "http://concurrency.test/api"
           "allow" (vs/jm "op" "direct")
           "system" (vs/jm "fetch" (fn [_url _fetchdef]
                                     [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)

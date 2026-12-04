@@ -1,6 +1,6 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -751,7 +751,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -764,12 +765,35 @@ function routeTest(model: Model, entity: ModelEntity): string {
   test('create-route', async () => {
     const client = ${SDK}.test()
     const given: any = ${args}
-    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given]] as any[]) {
+    const dflt = ${SDK}.test(undefined, { params: given })
+    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given], [dflt.${E}(), {}]] as any[]) {
       const explain: any = {}
       await ent.create({ ...data }, { explain })
       for (const val of Object.values(given)) {
         assert(String(explain.fetchdef?.url).includes(String(val)), String(explain.fetchdef?.url))
       }
+    }
+  })
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{ ' + routeParams((entity.op as any)?.create)
+    .map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  return `
+  test('direct-route', async () => {
+    const given = ${given}
+    const fetchdef: any = await ${model.Name}SDK.test(undefined, { params: given })
+      .prepare({ path: ${JSON.stringify(path)}, method: 'GET' })
+    for (const val of Object.values(given)) {
+      assert(String(fetchdef?.url).includes(String(val)), String(fetchdef?.url ?? fetchdef))
     }
   })
 `

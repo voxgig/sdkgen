@@ -320,7 +320,7 @@ class ${Name}CleanTest < Minitest::Test
     capture = ->(name) { ->(rec) { sinks.concat(Sweep.forms(name, rec)) } }
     feature = {}
     feature["log"] = { "active" => true, "logger" => CaptureLogger.new(sinks) } if has_feature?("log")
-    feature["debug"] = { "active" => true, "onEntry" => capture.call("debug") } if has_feature?("debug")
+    feature["debug"] = { "active" => true, "trace" => true, "onEntry" => capture.call("debug") } if has_feature?("debug")
     feature["audit"] = { "active" => true, "sink" => capture.call("audit") } if has_feature?("audit")
     feature["telemetry"] = { "active" => true, "exporter" => capture.call("telemetry") } if has_feature?("telemetry")
     feature["cost"] = { "active" => true, "sink" => capture.call("cost") } if has_feature?("cost")
@@ -727,7 +727,10 @@ class ${Name}CleanTest < Minitest::Test
       assert_equal desc, failed.spec["body"], "#{carrier}: the thrown spec"
       explained = explains["#{carrier}/ok/explain"] || {}
       assert_equal desc, explained.dig("spec", "body"), "#{carrier}: the explain record"
-      assert_equal desc, explained.dig("fetchdef", "body"), "#{carrier}: the explained fetch definition"
+      # The explained fetch keeps the size of what was sent, never the body.
+      fetched = explained["fetchdef"] || {}
+      refute fetched.key?("body"), "#{carrier}: the explained fetch definition keeps the body"
+      assert_equal CONTENT.bytesize, fetched["bodySize"], "#{carrier}: the explained fetch definition"
 
       # The sources lifted from the request data hold what the caller gave:
       # an IO is a stream there, and an equal copy of the bytes is the body

@@ -308,7 +308,7 @@ defmodule ${Name}.CleanTest do
     end
 
     on.("log", ["logger", capture.("log")])
-    on.("debug", ["onEntry", capture.("debug")])
+    on.("debug", ["onEntry", capture.("debug"), "trace", true])
     on.("audit", ["sink", capture.("audit")])
     on.("telemetry", ["exporter", capture.("telemetry")])
     on.("cost", ["sink", capture.("cost")])

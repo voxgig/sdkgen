@@ -80,10 +80,18 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
     sink = @options["sink"]
     if sink.is_a?(Proc)
       begin
-        sink.call(ctx.utility.clean.call(ctx, m))
+        sink.call(_counters(ctx, m))
       rescue StandardError
       end
     end
+  end
+
+  # Each bucket is cleaned on its own, so a sensitive word in an operation
+  # name cannot mask the counters filed under it.
+  def _counters(ctx, m)
+    clean = ctx.utility.clean
+    ops = m["ops"].transform_values { |bucket| clean.call(ctx, bucket) }
+    { "total" => clean.call(ctx, m["total"]), "ops" => ops }
   end
 
   def _bump(bucket, ok, dur)

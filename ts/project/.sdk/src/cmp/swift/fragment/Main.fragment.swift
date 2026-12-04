@@ -129,7 +129,7 @@ public final class ProjectNameSDK {
           + (gpath(options, "allow", "method").asString ?? "") + "\"")
     }
 
-    let pathParams = gp(fetchargs, "params").asMap ?? ProjectNameSdk.VMap()
+    let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
     let query = gp(fetchargs, "query").asMap ?? ProjectNameSdk.VMap()
 
     let headers = utility.prepareHeaders(ctx)

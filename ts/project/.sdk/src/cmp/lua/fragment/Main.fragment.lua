@@ -242,7 +242,7 @@ function ProjectNameSDK:prepare(fetchargs)
       '" not allowed by SDK option allow.method value: "' .. tostring(allow_method or "") .. '"')
   end
 
-  local params = helpers.to_map(vs.getprop(fetchargs, "params")) or {}
+  local params = helpers.direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
   local query = helpers.to_map(vs.getprop(fetchargs, "query")) or {}
 
   local headers = utility.prepare_headers(ctx)

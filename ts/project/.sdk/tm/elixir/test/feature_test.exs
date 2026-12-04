@@ -688,6 +688,43 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # === sensitive names ===
+  # clean masks a value by the name of its field, and an operation or an actor
+  # is no field: a name holding a sensitive word reaches the sink in full.
+
+  test "sensitive names metrics: the sink gets the counters of each such operation" do
+    if has?("metrics") do
+      seen = S.jt([])
+      sink_fn = fn m -> S.setprop(seen, S.size(seen), m) end
+      h = harness([fspec("metrics", %{"sink" => sink_fn})])
+      FH.op(h, %{entity: "api_key_scope", op: "list"})
+      FH.op(h, %{entity: "token"})
+      assert S.size(seen) == 2
+      ops = S.getprop(S.getelem(seen, 1), "ops")
+      assert S.getprop(S.getprop(ops, "api_key_scope.list"), "count") == 1
+      assert S.getprop(S.getprop(ops, "token.load"), "count") == 1
+      assert S.getprop(S.getprop(S.getelem(seen, 1), "total"), "count") == 2
+    end
+  end
+
+  test "sensitive names cost: the sink gets each such actor and operation" do
+    if has?("cost") do
+      sink = S.jt([])
+      sink_fn = fn r -> S.setprop(sink, S.size(sink), r) end
+      h = harness([fspec("cost", %{"unit" => 1, "sink" => sink_fn})])
+      FH.op(h, %{entity: "api_key_scope", op: "list", ctrl: S.jm(["actor", "token-bot"])})
+      assert S.getprop(S.getelem(sink, 0), "entity") == "api_key_scope"
+      assert S.getprop(S.getelem(sink, 0), "actor") == "token-bot"
+      cost = track(h, "_cost")
+      op = S.getprop(S.getprop(cost, "ops"), "api_key_scope.list")
+      assert S.getprop(op, "calls") == 1
+      assert S.getprop(op, "amount") == 1
+      actor = S.getprop(S.getprop(cost, "actors"), "token-bot")
+      assert S.getprop(actor, "calls") == 1
+      assert S.getprop(actor, "amount") == 1
+    end
+  end
+
   # === telemetry ===
 
   test "telemetry opens spans and propagates trace headers" do
@@ -773,6 +810,64 @@ defmodule ProjectName.FeatureTest do
       hdrs = S.getprop(entry, "headers")
       assert S.getprop(hdrs, "x-secret") == "[redacted]"
       assert S.getprop(hdrs, "x-ok") == "show"
+    end
+  end
+
+  test "debug trace is off by default, and on records the context, spec and fetch definition" do
+    if has?("debug") do
+      off = harness([fspec("debug")])
+      FH.op(off)
+      assert S.getprop(S.getelem(S.getprop(track(off, "_debug"), "entries"), 0), "trace") == nil
+
+      h = harness([fspec("debug", %{"trace" => true})])
+
+      FH.op(h, %{
+        op: "create",
+        reqdata: S.jm(["name", "w1"]),
+        query: S.jm(["q", "x"]),
+        body: S.jm(["name", "w1"]),
+        headers: S.jm(["authorization", "Bearer secret", "x-plain", "kept"])
+      })
+
+      trace = S.getprop(S.getelem(S.getprop(track(h, "_debug"), "entries"), 0), "trace")
+      context = S.getprop(trace, "context")
+      spec = S.getprop(trace, "spec")
+      fetchdef = S.getprop(trace, "fetchdef")
+      assert S.getprop(context, "op") == "create"
+      assert S.getelem(S.getprop(context, "reqdata"), 0) == "name"
+      assert S.size(S.getprop(context, "reqdata")) == 1
+      assert S.getprop(spec, "method") == "POST"
+      assert S.getprop(S.getprop(spec, "query"), "q") == "x"
+      assert S.getprop(S.getprop(spec, "body"), "name") == "w1"
+      assert S.getprop(S.getprop(spec, "headers"), "authorization") == "[redacted]"
+      assert S.getprop(fetchdef, "method") == "POST"
+      assert String.contains?(to_string(S.getprop(fetchdef, "url")), "q=x")
+      assert S.getprop(S.getprop(fetchdef, "headers"), "x-plain") == "kept"
+    end
+  end
+
+  test "debug trace keeps the size of the body sent, never a field under a sensitive name" do
+    if has?("debug") do
+      field = "CANARY-PW-j4k8m2n6p0"
+      seen = S.jt([])
+      on_entry = fn e -> S.setprop(seen, S.size(seen), e) end
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("debug", %{"trace" => true, "onEntry" => on_entry})], %{server: server})
+      data = S.jm(["name", "w1", "password", field])
+      FH.op(h, %{op: "create", reqdata: data, body: data})
+      sent = S.getprop(S.getprop(S.getelem(calls, 0), "fetchdef"), "body")
+      assert is_binary(sent) and String.contains?(sent, field)
+      entries = S.getprop(track(h, "_debug"), "entries")
+
+      for out <- [entries, seen] do
+        text = S.jsonify(out)
+        assert String.contains?(text, "fetchdef")
+        refute String.contains?(text, field)
+      end
+
+      fetchdef = S.getprop(S.getprop(S.getelem(entries, 0), "trace"), "fetchdef")
+      assert S.getprop(fetchdef, "bodySize") == byte_size(sent)
+      assert S.getprop(fetchdef, "body") == nil
     end
   end
 

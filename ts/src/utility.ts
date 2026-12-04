@@ -12,6 +12,7 @@ import { pointParts } from './helpers/pointPath'
 import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { packageVersion } from './helpers/packageMeta'
+import { fact } from './helpers/facts'
 
 
 function resolvePath(ctx$: any, path: string): any {
@@ -210,6 +211,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configOptions,
   clean,
   rawStringLiteral,
 }
@@ -361,15 +363,13 @@ function withPointParts(
 }
 
 
-function configDefinition(model: any, targetname?: string): { def: any, json: string } {
-  const entity = getModelPath(model, `main.${KIT}.entity`)
+// The options a generated config holds, which every client starts from beneath
+// the caller's own.
+function configOptions(model: any): any {
+  const entity = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
 
-  const feature = targetFeatures(model, targetname)
+  const headers = getModelPath(model, `main.${KIT}.config.headers`, { required: false }) || {}
 
-  const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
-
-  const authActive = isAuthActive(model)
-  const authPrefix = resolveAuthPrefix(model)
   const authIn = resolveAuthIn(model)
   const authName = resolveAuthName(model)
   // PrepareAuth composes Basic only in the header; elsewhere nothing reads the flag.
@@ -380,8 +380,32 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
 
   const svars = serverVariables(model)
 
+  const options: any = { base: baseUrl }
+  if (0 < svars.length) {
+    options.server = svars.reduce((a: any, v: any) => (a[v.name] = v.dflt, a), {})
+  }
+  // The placement only where it is not the default, as every Config literal writes it.
+  if (isAuthActive(model)) {
+    options.auth = {
+      prefix: resolveAuthPrefix(model),
+      ...(authBasic ? { basic: true } : {}),
+      ...('header' === authIn ? {} : { in: authIn }),
+      ...('Authorization' === authName ? {} : { name: authName }),
+    }
+  }
+  options.headers = headers
+  options.entity = Object.fromEntries(each(entity).map((e: any) => [e.name, {}]))
+
+  return options
+}
+
+
+function configDefinition(model: any, targetname?: string): { def: any, json: string } {
+  const entity = getModelPath(model, `main.${KIT}.entity`)
+
+  const feature = targetFeatures(model, targetname)
+
   const entityDefs: any = {}
-  const entityStubs: any = {}
   each(entity, (e: any) => {
     const fields = each(e.fields || {}).filter((f: any) => false !== f.a)
     entityDefs[e.name] = clean({
@@ -395,7 +419,6 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
         { name: e.id.name || 'id', field: entityRecordIdField(e) }),
       relations: e.relations,
     }, true)
-    entityStubs[e.name] = {}
   })
 
   const featureDefs: any = {}
@@ -418,21 +441,7 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     featureDefs[f.name] = fdef
   })
 
-  const options: any = { base: baseUrl }
-  if (0 < svars.length) {
-    options.server = svars.reduce((a: any, v: any) => (a[v.name] = v.dflt, a), {})
-  }
-  // The placement only where it is not the default, as every Config literal writes it.
-  if (authActive) {
-    options.auth = {
-      prefix: authPrefix,
-      ...(authBasic ? { basic: true } : {}),
-      ...('header' === authIn ? {} : { in: authIn }),
-      ...('Authorization' === authName ? {} : { name: authName }),
-    }
-  }
-  options.headers = headers
-  options.entity = entityStubs
+  const options = configOptions(model)
 
   const main: any = { name: model.const.Name }
   if (null != targetname) {
@@ -441,11 +450,27 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     main.target = targetname
   }
 
-  const def = {
+  const def: any = {
     main,
     feature: featureDefs,
     options,
     entity: entityDefs,
+  }
+
+  // A model built by hand for a test carries no facts.
+  const kit = model.main?.[KIT]
+  if (null != kit?.fact) {
+    const servers = fact(kit, 'servers')
+    if (0 < servers.length) {
+      def.servers = servers.map((s: any) => ({
+        name: s.name, url: s.url,
+        ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+      }))
+    }
+    const credential = fact(kit, 'auth').credential
+    if (0 < credential.length) {
+      def.credential = [...credential]
+    }
   }
 
   return { def, json: JSON.stringify(def) }

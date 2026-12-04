@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.utility.param import call_args
+from projectname_sdk.utility.param import call_args, param_default
 
 
 def _contains_param(params, s):
@@ -69,9 +69,14 @@ def prepare_query_util(ctx):
                     and not _contains_param(params, key):
                 out[wire.get(key, key)] = val
 
-    # A create or update passes its query arguments in its data.
+    # A create or update passes its query arguments in its data, and the
+    # client's params option gives one the call does not.
     for name, orig, val in call_args(ctx, "query"):
-        if val is not None and not _contains_param(params, name):
+        if _contains_param(params, name):
+            continue
+        if val is None and out.get(orig) is None:
+            val = param_default(ctx, name, orig)
+        if val is not None:
             out[orig] = val
 
     return out

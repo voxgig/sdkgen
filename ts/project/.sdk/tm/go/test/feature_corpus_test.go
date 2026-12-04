@@ -819,8 +819,7 @@ func fcRecord(client *sdk.ProjectNameSDK, name string) any {
 }
 
 // fcMissingFeature names the first feature a case composes that this SDK
-// does not generate, probed as a section's own feature is. Such a case is
-// skipped rather than failed.
+// does not generate. Such a case is skipped rather than failed.
 func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	var names []string
 	switch f := kase["feature"].(type) {
@@ -842,10 +841,7 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	for _, name := range names {
 		known, seen := have[name]
 		if !seen {
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			known = fcRecord(probe, name) != nil
+			known = fhHasFeature(name)
 			have[name] = known
 		}
 		if !known {
@@ -853,6 +849,32 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// fcAbsent names, sorted, the features the cases compose that this SDK does
+// not generate, when every case composes one; else nil.
+func fcAbsent(cases []any, have map[string]bool) []string {
+	seen := map[string]bool{}
+	for _, raw := range cases {
+		kase, _ := raw.(map[string]any)
+		if kase == nil {
+			return nil
+		}
+		missing := fcMissingFeature(kase, have)
+		if missing == "" {
+			return nil
+		}
+		seen[missing] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // fcLacking names the first token a case uses that this SDK cannot drive.
@@ -919,13 +941,8 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 
 			// Only run what this SDK actually has, the same rule the rest of
-			// the feature tests use. Probed by ACTIVATING it: the feature
-			// defaults to inactive, so an idle client never constructs it and
-			// its absence from Features says nothing about the SDK.
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			if fcRecord(probe, name) == nil {
+			// the feature tests use.
+			if !fhHasFeature(name) {
 				t.Logf("feature.%s: inert (this SDK does not generate the feature)", name)
 				t.Skipf("this SDK was generated without the %s feature", name)
 			}
@@ -1095,6 +1112,13 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 
 			if ran == 0 {
+				// A section whose every case composes a feature this SDK does
+				// not generate is inert, as one naming such a feature is.
+				if absent := fcAbsent(cases, have); absent != nil {
+					t.Logf("feature.%s: inert (every case needs a feature this SDK does not generate: %s)",
+						name, strings.Join(absent, ", "))
+					t.Skipf("every %s case needs a feature this SDK was generated without", name)
+				}
 				t.Fatalf("every feature.%s case was skipped", name)
 			}
 			// Say how many ran. A partial run is legitimate (an SDK with one

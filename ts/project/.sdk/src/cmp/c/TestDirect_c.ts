@@ -137,7 +137,8 @@ static voxgig_value* ${evar}_mock(void* ud, voxgig_value* args) {
 }
 
 static ${Name}SDK* ${evar}_direct_setup(voxgig_value* mockres) {
-  voxgig_value* opts = cmap(2,
+  voxgig_value* opts = cmap(3,
+    "auth", v_null(),
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(${evar}_mock, mockres)));
   return ${ident}_sdk_new(opts, NULL);

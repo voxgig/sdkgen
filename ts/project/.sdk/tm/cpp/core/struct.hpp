@@ -133,6 +133,16 @@ inline Value json_thunk(const Value& data) {
   return Value(fn);
 }
 
+inline std::string replace_all(std::string s, const std::string& from, const std::string& to) {
+  if (from.empty()) return s;
+  size_t pos = 0;
+  while ((pos = s.find(from, pos)) != std::string::npos) {
+    s.replace(pos, from.size(), to);
+    pos += to.size();
+  }
+  return s;
+}
+
 // ---- Struct facade (java Struct.X call sites) -------------------------
 
 namespace Struct {

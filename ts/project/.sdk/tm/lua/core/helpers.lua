@@ -38,7 +38,7 @@ end
 
 
 -- The value the call or its entity gives a point's parameter, under its name
--- or the point's alias for it.
+-- or the point's alias for it, else the client's default for a declared one.
 function helpers.param_value(ctx, point, key)
   local akey = helpers.param_alias(point, key)
 
@@ -67,7 +67,118 @@ function helpers.param_value(ctx, point, key)
     end
   end
 
+  if val == nil and point ~= nil then
+    local pl = vs.getpath(point, "args.params")
+    if type(pl) == "table" then
+      for _, pd in ipairs(pl) do
+        if vs.getprop(pd, "name") == key then
+          val = helpers.param_default(ctx, key, vs.getprop(pd, "orig"))
+          break
+        end
+      end
+    end
+  end
+
   return val
+end
+
+
+-- The client's params option for a parameter, under the model's name for it,
+-- else the API's.
+function helpers.param_default(ctx, name, orig)
+  local params = vs.getprop(ctx.options, "params")
+
+  local val = vs.getprop(params, name)
+
+  if val == nil and type(orig) == "string" and orig ~= "" then
+    val = vs.getprop(params, orig)
+  end
+
+  return val
+end
+
+
+-- A model-names table beside the config it came from.
+local model_names_memo = nil
+
+
+local function tables_in(val)
+  return type(val) == "table" and val or {}
+end
+
+
+-- The model's names for each name the API gives a path parameter, sorted,
+-- from every point the config declares. Derived once per config.
+local function model_names(config)
+  if config ~= nil and model_names_memo ~= nil and rawequal(model_names_memo.config, config) then
+    return model_names_memo.names
+  end
+
+  local found = {}
+  for _, entity in pairs(tables_in(vs.getprop(config, "entity"))) do
+    for _, op in pairs(tables_in(vs.getprop(entity, "op"))) do
+      for _, point in ipairs(tables_in(vs.getprop(op, "points"))) do
+        for _, pd in ipairs(tables_in(vs.getpath(point, "args.params"))) do
+          local name = vs.getprop(pd, "name")
+          local orig = vs.getprop(pd, "orig")
+          if type(name) == "string" and name ~= "" and type(orig) == "string" and orig ~= "" then
+            found[orig] = found[orig] or {}
+            found[orig][name] = true
+          end
+        end
+      end
+    end
+  end
+
+  local names = {}
+  for orig, named in pairs(found) do
+    local list = {}
+    for name in pairs(named) do
+      list[#list + 1] = name
+    end
+    table.sort(list)
+    names[orig] = list
+  end
+
+  if config ~= nil then
+    model_names_memo = { config = config, names = names }
+  end
+  return names
+end
+
+
+-- The client's params option for a placeholder of a direct call's path, which
+-- has no point to name its parameter: under the first model name the API's
+-- name stands for, in sorted order, that the option holds, else the API's.
+local function direct_default(ctx, name)
+  for _, model in ipairs(model_names(ctx.config)[name] or {}) do
+    local val = helpers.param_default(ctx, model)
+    if val ~= nil then
+      return val
+    end
+  end
+  return helpers.param_default(ctx, name)
+end
+
+
+-- A direct call's path parameters: the call's own, and the client's params
+-- option for each other placeholder its path names.
+function helpers.direct_params(ctx, path, params)
+  local out = {}
+  for key, val in pairs(params or {}) do
+    out[key] = val
+  end
+
+  for name in string.gmatch(type(path) == "string" and path or "", "{([^{}/]+)}") do
+    if out[name] == nil then
+      local val = direct_default(ctx, name)
+      if val ~= nil then
+        out[name] = val
+      end
+    end
+  end
+
+  return out
 end
 
 

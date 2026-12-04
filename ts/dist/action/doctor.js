@@ -33,9 +33,9 @@ const IGNORED_RE = /(~|-jostraca-off)$/;
 function ignoredEntry(name) {
     return IGNORED_RE.test(name) || (0, junk_1.isJunk)(name);
 }
-// Components every scaffold once shipped and none ships now. Nothing loads a
+// Components and fragments the scaffold has stopped shipping. Nothing loads a
 // copy, so it is stale whoever wrote it, an add from before the copy record too.
-const RETIRED_RE = /^ReadmeOptions_[^/]+\.ts$/;
+const RETIRED_RE = /^(ReadmeOptions_[^/]+\.ts|fragment\/SdkError\.fragment\.(go|lua|pm|php|py|rb))$/;
 // Extensions jostraca copies byte-for-byte. Comparing them as text would
 // report spurious differences, so they are compared by raw bytes.
 const BINARY_RE = /\.(png|jpg|jpeg|gif|ico|pdf|zip|gz|woff2?|ttf|eot|wasm)$/i;
@@ -280,7 +280,7 @@ async function doctor(actx, scope, selected) {
         resyncPending: [], aliasedDiff: [], aliasedBehind: [],
         outdated: [], ahead: [], unrecorded: [], customized: [], unfolded: [],
         belowFloor: [], unreadable: [], unresolved: [], byItem: {},
-        ignoredLog: false, untested: [], ok: true,
+        ignoredLog: false, untested: [], ok: true, summary: '',
     };
     const copies = (0, copies_1.readCopies)(fs, root);
     const untested = [];
@@ -359,6 +359,7 @@ async function doctor(actx, scope, selected) {
         report.orphanModel.length + report.outdated.length + report.ahead.length +
         report.unfolded.length + report.belowFloor.length +
         report.unreadable.length + report.unresolved.length + report.untested.length;
+    report.summary = driftSummary(report);
     const customized = new Set(report.customized);
     const unmergeable = copymerge_1.MERGE === (0, copies_1.projectCopyMode)(actx) ? new Set(report.unrecorded) : new Set();
     for (const [kind, note] of [
@@ -464,18 +465,61 @@ async function doctor(actx, scope, selected) {
         unresolved: report.unresolved.length,
         untested: report.untested.length,
         customized: report.customized.length,
-        note: report.ok ?
-            ('.sdk matches the scaffold (' + report.additive.length + ' additive, ' +
-                report.customized.length + ' customized)') :
-            ('.sdk has drifted: ' + report.forked.length + ' forked, ' +
-                report.edited.length + ' edited, ' + report.stale.length + ' stale, ' +
-                report.missing.length + ' missing, ' + report.outdated.length +
-                ' outdated, ' + report.ahead.length + ' ahead, ' +
-                report.unfolded.length + ' unfolded, ' + report.belowFloor.length +
-                ' below the floor, ' + report.unreadable.length + ' unreadable, ' +
-                report.unresolved.length + ' unresolved, ' + report.untested.length + ' untested')
+        note: report.summary,
     });
     return { report };
+}
+function driftSummary(report) {
+    if (report.ok) {
+        return '.sdk matches the scaffold (' + report.additive.length + ' additive, ' +
+            report.customized.length + ' customized)';
+    }
+    const customized = new Set(report.customized);
+    const own = (files) => files.filter((file) => !customized.has(file)).length;
+    const orphans = report.orphanModel.length;
+    const resync = own(report.forked) + own(report.edited) + report.missing.length;
+    // Each of these has its step in its own finding line.
+    const rest = [
+        [report.outdated.length, 'outdated'],
+        [report.ahead.length, 'ahead'],
+        [report.unfolded.length, 'unfolded'],
+        [report.belowFloor.length, 'below the floor'],
+        [report.unreadable.length, 'unreadable'],
+        [report.unresolved.length, 'unresolved'],
+        [report.untested.length, 'untested'],
+    ];
+    const counts = [
+        [own(report.forked), 'forked'],
+        [own(report.edited), 'edited'],
+        [report.missing.length, 'missing'],
+        [report.stale.length, 'stale'],
+        [report.superseded.length, 'superseded'],
+        [orphans, 1 === orphans ? 'orphan model file' : 'orphan model files'],
+        ...rest,
+    ];
+    const others = rest.filter(([n]) => 0 < n).map(([, name]) => name);
+    return [
+        '.sdk has drifted from the scaffold: ' +
+            counts.filter(([n]) => 0 < n).map(([n, name]) => n + ' ' + name).join(', ') + '.',
+        0 < resync ?
+            'Run `voxgig-sdkgen target add <lang>` to resync, and move any project decision ' +
+                'into .sdk/model/.' : '',
+        0 < report.stale.length ?
+            'An add removes a stale template, and a stale component the copy record shows ' +
+                'unchanged since an add wrote it; delete any other stale file by hand.' : '',
+        0 < report.superseded.length ?
+            '`voxgig-sdkgen doctor prune` deletes the superseded output.' : '',
+        0 < orphans ?
+            '`voxgig-sdkgen doctor prune --orphans` lists the orphan model files: restore the ' +
+                'include of one that holds configuration, and delete the rest with ' +
+                '`voxgig-sdkgen doctor prune --orphans --select <files>`.' : '',
+        0 < others.length ?
+            'The findings above name the step for the ' + listed(others) + ' ones.' : '',
+    ].filter((line) => '' !== line).join(' ');
+}
+function listed(names) {
+    return 1 === names.length ? names[0] :
+        names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
 }
 // Which root-level components the project's own wiring calls. The wiring is
 // hand-written TypeScript (Root.ts / Top.ts / BuildSDK.ts), so this is a

@@ -56,6 +56,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
     let system = VMap()
     system.entries["fetch"] = .nat(fetch)
     let opts = VMap()
+    opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(system)
     let sdk = ${Name}SDK(opts)

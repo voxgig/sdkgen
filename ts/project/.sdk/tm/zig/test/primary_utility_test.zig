@@ -116,7 +116,7 @@ test "primary utility exists" {
     try testing.expect(utility.prepare_headers(ctx) == .object);
     try testing.expect(util.prepare_query_util(ctx) == .object);
     try testing.expect(util.prepare_params_util(ctx) == .object);
-    ctx.options = h.omap();
+    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
     try testing.expect((try utility.make_options(ctx)) == .object);
     _ = utility.clean(ctx, h.vstr("x"));
 }
@@ -144,7 +144,7 @@ test "primary make_options basic" {
     const client = baseClient();
     const utility = client.get_utility();
     const ctx = makeTestCtx(client, utility);
-    ctx.options = h.omap();
+    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
     const opts = try utility.make_options(ctx);
     try testing.expect(opts == .object);
     try testing.expect(!h.is_noval(h.getp(opts, "base")));
@@ -371,10 +371,12 @@ test "primary fetcher getonly guard" {
 }
 
 test "primary new sdk smoke" {
-    // A templated base URL with no default refuses a client with no options.
+    // A client with no options is refused where the base URL is templated with
+    // no default, or where the API requires a credential.
     switch (sdk.new()) {
         .ok => |client| try testing.expect(std.mem.eql(u8, client.mode, "live")),
-        .err => |e| try testing.expectEqualStrings("server_var_required", e.code),
+        .err => |e| try testing.expect(std.mem.eql(u8, "server_var_required", e.code) or
+            std.mem.eql(u8, "auth_required", e.code)),
     }
 }
 

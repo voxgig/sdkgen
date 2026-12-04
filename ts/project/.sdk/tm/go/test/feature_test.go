@@ -120,7 +120,8 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 				"retry": map[string]any{"active": true, "retries": jsonNum["retries"]},
 			},
 		}
-		ctx.Config = map[string]any{"options": map[string]any{}}
+		ctx.Config = map[string]any{"options": map[string]any{},
+			"feature": map[string]any{"retry": map[string]any{}}}
 
 		opts, err := utility.MakeOptions(ctx)
 		if err != nil {
@@ -920,6 +921,53 @@ func TestFeatureMetrics(t *testing.T) {
 	})
 }
 
+// --- sensitive names ------------------------------------------------------------
+
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+func TestFeatureSensitiveNames(t *testing.T) {
+	t.Run("metrics-the-sink-gets-the-counters-of-each-such-operation", func(t *testing.T) {
+		fhSkipWithout(t, "metrics")
+		var seen []map[string]any
+		f := feat.NewMetricsFeature()
+		h := fhMake(nil, fhF(f, map[string]any{
+			"sink": (func(map[string]any))(func(m map[string]any) { seen = append(seen, m) }),
+		}))
+		h.op(fhOpSpec{entity: "api_key_scope", op: "list"})
+		h.op(fhOpSpec{entity: "token", op: "load"})
+		if len(seen) != 2 {
+			t.Fatalf("expected 2 sink calls, got %d", len(seen))
+		}
+		ops, _ := seen[1]["ops"].(map[string]any)
+		for _, name := range []string{"api_key_scope.list", "token.load"} {
+			bucket, _ := ops[name].(map[string]any)
+			if fmt.Sprint(bucket["count"]) != "1" {
+				t.Errorf("expected %s count 1, got %v", name, seen[1])
+			}
+		}
+	})
+
+	t.Run("cost-the-sink-gets-each-such-actor-and-operation", func(t *testing.T) {
+		fhSkipWithout(t, "cost")
+		var sunk []map[string]any
+		f := feat.NewCostFeature()
+		h := fhMake(nil, fhF(f, map[string]any{
+			"unit": 1,
+			"sink": (func(map[string]any))(func(r map[string]any) { sunk = append(sunk, r) }),
+		}))
+		h.op(fhOpSpec{entity: "api_key_scope", op: "list", ctrl: map[string]any{"actor": "token-bot"}})
+		if len(sunk) != 1 || sunk[0]["entity"] != "api_key_scope" || sunk[0]["actor"] != "token-bot" {
+			t.Fatalf("expected the record of api_key_scope by token-bot, got %v", sunk)
+		}
+		if b := f.Ops["api_key_scope.list"]; b == nil || b.Calls != 1 || b.Amount != 1 {
+			t.Errorf("expected api_key_scope.list 1/1, got %+v", b)
+		}
+		if b := f.Actors["token-bot"]; b == nil || b.Calls != 1 || b.Amount != 1 {
+			t.Errorf("expected token-bot 1/1, got %+v", b)
+		}
+	})
+}
+
 // --- telemetry ------------------------------------------------------------------
 
 func TestFeatureTelemetry(t *testing.T) {
@@ -1068,6 +1116,70 @@ func TestFeatureDebug(t *testing.T) {
 		h.op(fhOpSpec{op: "load"})
 		if len(f.Entries) != 0 {
 			t.Errorf("expected no entries, got %d", len(f.Entries))
+		}
+	})
+
+	t.Run("trace-off-by-default-and-on-records-context-spec-fetchdef", func(t *testing.T) {
+		off := feat.NewDebugFeature()
+		fhMake(nil, fhF(off, nil)).op(fhOpSpec{op: "load"})
+		if _, has := off.Entries[0]["trace"]; has {
+			t.Errorf("expected no trace by default, got %v", off.Entries[0]["trace"])
+		}
+
+		f := feat.NewDebugFeature()
+		h := fhMake(nil, fhF(f, map[string]any{"trace": true}))
+		h.op(fhOpSpec{op: "create", reqdata: map[string]any{"name": "w1"},
+			query: map[string]any{"q": "x"}, body: map[string]any{"name": "w1"},
+			headers: map[string]any{"authorization": "Bearer secret", "x-plain": "kept"}})
+		trace, _ := f.Entries[0]["trace"].(map[string]any)
+		summary, _ := trace["context"].(map[string]any)
+		spec, _ := trace["spec"].(map[string]any)
+		fetchdef, _ := trace["fetchdef"].(map[string]any)
+		if summary["op"] != "create" || !reflect.DeepEqual(summary["reqdata"], []any{"name"}) {
+			t.Errorf("expected the context summary, got %v", summary)
+		}
+		query, _ := spec["query"].(map[string]any)
+		specHeaders, _ := spec["headers"].(map[string]any)
+		if spec["method"] != "POST" || query["q"] != "x" || specHeaders["authorization"] != "[redacted]" {
+			t.Errorf("expected the spec, got %v", spec)
+		}
+		fdHeaders, _ := fetchdef["headers"].(map[string]any)
+		url, _ := fetchdef["url"].(string)
+		if fetchdef["method"] != "POST" || !strings.Contains(url, "q=x") || fdHeaders["x-plain"] != "kept" {
+			t.Errorf("expected the fetch definition, got %v", fetchdef)
+		}
+	})
+
+	t.Run("trace-keeps-the-body-size-never-a-sensitive-field", func(t *testing.T) {
+		const field = "CANARY-PW-j4k8m2n6p0"
+		var seen []map[string]any
+		rec := &fhRecorder{}
+		f := feat.NewDebugFeature()
+		h := fhMake(rec.fetch, fhF(f, map[string]any{
+			"trace": true,
+			"onEntry": (func(map[string]any))(func(e map[string]any) {
+				seen = append(seen, e)
+			}),
+		}))
+		data := map[string]any{"name": "w1", "password": field}
+		h.op(fhOpSpec{op: "create", reqdata: data, body: data})
+		sent, _ := rec.fetchdef(0)["body"].(string)
+		if !strings.Contains(sent, field) {
+			t.Fatalf("the transport was not handed the field: %v", rec.fetchdef(0)["body"])
+		}
+		for _, out := range []any{f.Entries, seen} {
+			raw, err := json.Marshal(out)
+			if err != nil || strings.Contains(string(raw), field) {
+				t.Errorf("the field left the trace (%v): %s", err, raw)
+			}
+		}
+		trace, _ := f.Entries[0]["trace"].(map[string]any)
+		fetchdef, _ := trace["fetchdef"].(map[string]any)
+		if fmt.Sprint(fetchdef["bodySize"]) != strconv.Itoa(len(sent)) {
+			t.Errorf("expected bodySize %d, got %v", len(sent), fetchdef["bodySize"])
+		}
+		if _, has := fetchdef["body"]; has {
+			t.Errorf("expected no body in the fetch definition, got %v", fetchdef)
 		}
 	})
 }

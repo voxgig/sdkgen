@@ -71,6 +71,7 @@ defmodule ProjectName.ConcurrencyTest do
 
     ProjectName.new(
       S.jm([
+        "auth", nil,
         "base", "http://concurrency.test/api",
         "allow", S.jm(["op", "direct"]),
         "system", S.jm(["fetch", fetch])

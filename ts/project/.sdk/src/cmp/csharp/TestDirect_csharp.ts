@@ -635,6 +635,7 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd("${key}", ${formatCsVa
 
         var client = new ${Name}SDK(new Dictionary<string, object?>
         {
+            ["auth"] = null,
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {

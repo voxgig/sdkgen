@@ -14,6 +14,7 @@
 #include <string>
 
 #include "../core/types.hpp"
+#include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -81,24 +82,30 @@ private:
     long long dur = fopt::foptNow(options)() - start;
     if (dur < 0) dur = 0;
 
-    MetricsBucket& op = ops[opFileKey(ctx)];
+    MetricsBucket& op = ops[util::opFileKey(ctx)];
 
     bump(total, ok, dur);
     bump(op, ok, dur);
 
     Value sink = getp(options, "sink");
     if (sink.is_injector()) {
-      Value opsv = vmap();
-      for (const auto& entry : ops) map_put(opsv, entry.first, entry.second.value());
-      Value counters = ctx->utility->clean(ctx, vmap({{"total", total.value()}, {"ops", opsv}}));
+      Value sent = counters(ctx);
       vs::Injection inj(Value::undef(), Value::undef());
       // A failing sink never changes the operation's outcome.
       try {
-        sink.as_injector()(inj, vlist({counters}), std::string(""), Value::undef());
+        sink.as_injector()(inj, vlist({sent}), std::string(""), Value::undef());
       }
       catch (...) {
       }
     }
+  }
+
+  // Each bucket is cleaned on its own, so a sensitive word in an operation
+  // name cannot mask the counters filed under it.
+  Value counters(CtxPtr ctx) const {
+    Value opsv = vmap();
+    for (const auto& entry : ops) map_put(opsv, entry.first, ctx->utility->clean(ctx, entry.second.value()));
+    return vmap({{"total", ctx->utility->clean(ctx, total.value())}, {"ops", opsv}});
   }
 
   void bump(MetricsBucket& bucket, bool ok, long long dur) {

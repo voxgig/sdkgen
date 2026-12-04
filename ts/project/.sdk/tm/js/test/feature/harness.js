@@ -99,7 +99,8 @@ function makeClient(spec) {
   // One clean registry per client, as makeOptions gives a real one, so a value
   // a feature registers with cleanAdd is masked by every clean after it.
   const regctx = {
-    utility, options: { feature: { test: { active: true } }, ...(spec.options || {}) }, config: {},
+    utility, options: { feature: { test: { active: true } }, ...(spec.options || {}) },
+    config: { feature: { test: {} } },
   }
   const derived = stdutil.makeOptions(regctx).__derived__
 
@@ -248,15 +249,19 @@ function makeClient(spec) {
         response = ctx.out.request
       }
       else {
+        const body = ctx.spec.body
         const fetchdef = {
           url: ctx.spec.url,
           method: ctx.spec.method,
           headers: ctx.spec.headers,
-          body: ctx.spec.body,
+          // Serialised, as makeFetchDef serialises a structured body.
+          body: null != body && 'object' === typeof body && !ArrayBuffer.isView(body) ?
+            struct.jsonify(body) : body,
         }
         if (null != ctx.ctrl.signal) {
           fetchdef.signal = ctx.ctrl.signal
         }
+        ctx.out.fetchdef = fetchdef
         response = await utility.fetcher(ctx, fetchdef.url, fetchdef)
       }
       ctx.response = response

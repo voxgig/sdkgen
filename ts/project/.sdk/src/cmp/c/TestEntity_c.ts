@@ -12,10 +12,11 @@ import {
   opReachable,
   invalidRequest,
   routeParams,
+  routeDirectPath,
 } from '@voxgig/sdkgen'
 
 
-import { cIdent, cVarName } from './utility_c'
+import { cIdent, cString, cVarName } from './utility_c'
 
 
 // Generated entity instance test: constructs the SDK in test mode, obtains
@@ -60,16 +61,18 @@ int main(void) {
         cmap(2,
           "strm01", cmap(1, "id", v_str("strm01")),
           "strm02", cmap(1, "id", v_str("strm02")))));
-    voxgig_value* sdkopts = cmap(1, "feature",
-      cmap(1, "streaming", cmap(1, "active", v_bool(true))));
+    if (!v_is_noval(getp(getp(shared_config(), "feature"), "streaming"))) {
+      voxgig_value* sdkopts = cmap(1, "feature",
+        cmap(1, "streaming", cmap(1, "active", v_bool(true))));
 
-    ${Name}SDK* strsdk = test_sdk(seed, sdkopts);
-    Entity* se = ${ident}_${evar}(strsdk, NULL);
-    PNError* serr = NULL;
-    voxgig_value* items = ${evar}_stream(se, "list", NULL, NULL, &serr);
-    CHECK(serr == NULL, "stream: no error");
-    CHECK(v_is_list(items), "stream: returns a list");
-    CHECK_INT_EQ((int64_t)voxgig_as_list(items)->len, 2, "stream: yields both items");
+      ${Name}SDK* strsdk = test_sdk(seed, sdkopts);
+      Entity* se = ${ident}_${evar}(strsdk, NULL);
+      PNError* serr = NULL;
+      voxgig_value* items = ${evar}_stream(se, "list", NULL, NULL, &serr);
+      CHECK(serr == NULL, "stream: no error");
+      CHECK(v_is_list(items), "stream: returns a list");
+      CHECK_INT_EQ((int64_t)voxgig_as_list(items)->len, 2, "stream: yields both items");
+    }
 
     // Fallback: streaming inactive still yields both materialised items.
     ${Name}SDK* plainsdk = test_sdk(seed, NULL);
@@ -84,6 +87,7 @@ int main(void) {
 
     Content(failureTests(ident, evar, entity, hasList))
     Content(routeTest(Name, ident, evar, entity))
+    Content(directRouteTest(Name, model, entity))
 
     Content(`
   TEST_SUMMARY("${evar}_entity");
@@ -164,7 +168,8 @@ function failureTests(ident: string, evar: string, entity: ModelEntity, hasList:
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(Name: string, ident: string, evar: string, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -183,6 +188,35 @@ function routeTest(Name: string, ident: string, evar: string, entity: ModelEntit
     PNError* derr = NULL;
     CHECK(indata == indata->vt->create(indata, ${given}, NULL, &derr) && NULL == derr,
       "create takes its route parameters from the data");
+    ${Name}SDK* dsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    Entity* byopt = ${ident}_${evar}(dsdk, NULL);
+    PNError* perr = NULL;
+    CHECK(byopt == byopt->vt->create(byopt, voxgig_new_map(), NULL, &perr) && NULL == perr,
+      "create takes its route parameters from the params option");
+  }
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(Name: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  const shown = params.map((p) => ' && NULL != strstr(url, ' + cString(String(p.value)) + ')').join('')
+  return `
+  {
+    ${Name}SDK* xsdk = test_sdk(NULL, cmap(1, "params", ${given}));
+    PNError* xerr = NULL;
+    voxgig_value* fetchdef = sdk_prepare(xsdk, cmap(2, "path", v_str(${cString(path)}),
+      "method", v_str("GET")), &xerr);
+    const char* url = NULL == xerr ? get_str(fetchdef, "url") : NULL;
+    CHECK(NULL != url${shown}, "direct takes its route parameters from the params option");
   }
 `
 }

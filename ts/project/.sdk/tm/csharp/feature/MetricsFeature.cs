@@ -104,12 +104,7 @@ public class MetricsFeature : BaseFeature
 
         if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
         {
-            var ops = new Dictionary<string, object?>();
-            foreach (var entry in Ops)
-            {
-                ops[entry.Key] = entry.Value.Record();
-            }
-            var counters = Fclean(ctx, new Dictionary<string, object?> { ["total"] = Total.Record(), ["ops"] = ops });
+            var counters = Counters(ctx);
             // A failing sink never changes the operation's outcome.
             try
             {
@@ -119,6 +114,18 @@ public class MetricsFeature : BaseFeature
             {
             }
         }
+    }
+
+    // Each bucket is cleaned on its own, so a sensitive word in an operation
+    // name cannot mask the counters filed under it.
+    private Dictionary<string, object?> Counters(Context ctx)
+    {
+        var ops = new Dictionary<string, object?>();
+        foreach (var entry in Ops)
+        {
+            ops[entry.Key] = Fclean(ctx, entry.Value.Record());
+        }
+        return new Dictionary<string, object?> { ["total"] = Fclean(ctx, Total.Record()), ["ops"] = ops };
     }
 
     private static void Bump(MetricsBucket bucket, bool ok, long dur)

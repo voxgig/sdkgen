@@ -709,6 +709,41 @@ static void metrics_inactiveRecordsNothing() {
   ASSERT_EQ(f->total.count, 0, "expected no records");
 }
 
+// ============================ sensitive names ==========================
+// clean masks a value by the name of its field, and an operation or an actor
+// is no field: a name holding a sensitive word reaches the sink in full.
+
+static void sensitiveNames_metricsSinkGetsEachSuchOperation() {
+  if (!have({"metrics"})) return;
+  Value seen = vlist();
+  auto f = std::make_shared<MetricsFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"sink", collectFn(seen)}}))});
+  h->op(fhOp("list").setEntity("api_key_scope"));
+  h->op(fhOp("load").setEntity("token"));
+  ASSERT_EQ((int)seen.as_list()->size(), 2, "expected 2 sink calls");
+  Value last = (*seen.as_list())[1];
+  ASSERT_EQ_VAL(getp(getp(getp(last, "ops"), "api_key_scope.list"), "count"), Value(1),
+                "expected api_key_scope.list count 1");
+  ASSERT_EQ_VAL(getp(getp(getp(last, "ops"), "token.load"), "count"), Value(1),
+                "expected token.load count 1");
+  ASSERT_EQ_VAL(getp(getp(last, "total"), "count"), Value(2), "expected total count 2");
+}
+
+static void sensitiveNames_costSinkGetsEachSuchActorAndOperation() {
+  if (!have({"cost"})) return;
+  Value sunk = vlist();
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"unit", Value(1)}, {"sink", collectFn(sunk)}}))});
+  h->op(fhOp("list").setEntity("api_key_scope").setCtrl(fhMap({{"actor", Value("token-bot")}})));
+  ASSERT_EQ((int)sunk.as_list()->size(), 1, "expected 1 sunk record");
+  ASSERT_EQ_VAL(getp((*sunk.as_list())[0], "entity"), Value("api_key_scope"), "expected the entity");
+  ASSERT_EQ_VAL(getp((*sunk.as_list())[0], "actor"), Value("token-bot"), "expected the actor");
+  ASSERT_EQ(f->ops["api_key_scope.list"].calls, 1, "expected api_key_scope.list calls 1");
+  ASSERT_EQ(f->ops["api_key_scope.list"].amount, 1.0, "expected api_key_scope.list amount 1");
+  ASSERT_EQ(f->actors["token-bot"].calls, 1, "expected token-bot calls 1");
+  ASSERT_EQ(f->actors["token-bot"].amount, 1.0, "expected token-bot amount 1");
+}
+
 // ============================ telemetry ================================
 
 static void telemetry_opensSpansAndPropagatesHeaders() {
@@ -799,6 +834,64 @@ static void debug_inactiveRecordsNothing() {
   auto h = fhMake(nullptr, {FF(f, fhMap({{"active", Value(false)}}))});
   h->op(fhOp("load"));
   ASSERT_EQ((int)f->entries.as_list()->size(), 0, "expected no entries");
+}
+
+static void debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+  if (!have({"debug"})) return;
+  auto off = std::make_shared<DebugFeature>();
+  fhMake(nullptr, {FF(off, Value::undef())})->op(fhOp("load"));
+  ASSERT_TRUE(getp((*off->entries.as_list())[0], "trace").is_undef(), "expected no trace by default");
+
+  auto f = std::make_shared<DebugFeature>();
+  auto h = fhMake(nullptr, {FF(f, fhMap({{"trace", Value(true)}}))});
+  h->op(fhOp("create")
+    .setReqdata(fhMap({{"name", Value("w1")}}))
+    .setQuery(fhMap({{"q", Value("x")}}))
+    .setBody(fhMap({{"name", Value("w1")}}))
+    .setHeaders(fhMap({{"authorization", Value("Bearer secret")}, {"x-plain", Value("kept")}})));
+  Value trace = getp((*f->entries.as_list())[0], "trace");
+  Value context = getp(trace, "context");
+  Value spec = getp(trace, "spec");
+  Value fetchdef = getp(trace, "fetchdef");
+  ASSERT_EQ_VAL(getp(context, "op"), Value("create"), "expected the context's operation");
+  ASSERT_EQ_VAL(getp(context, "reqdata"), vlist({Value("name")}), "expected the reqdata key names");
+  ASSERT_EQ_VAL(getp(spec, "method"), Value("POST"), "expected the spec's method");
+  ASSERT_EQ_VAL(getp(getp(spec, "query"), "q"), Value("x"), "expected the spec's query");
+  ASSERT_EQ_VAL(getp(getp(spec, "body"), "name"), Value("w1"), "expected the spec's body");
+  ASSERT_EQ_VAL(getp(getp(spec, "headers"), "authorization"), Value("[redacted]"),
+    "expected the spec's authorization redacted");
+  ASSERT_EQ_VAL(getp(fetchdef, "method"), Value("POST"), "expected the fetch definition's method");
+  Value url = getp(fetchdef, "url");
+  ASSERT_TRUE(url.is_string() && url.as_string().find("q=x") != std::string::npos,
+    "expected the fetch definition's url");
+  ASSERT_EQ_VAL(getp(getp(fetchdef, "headers"), "x-plain"), Value("kept"),
+    "expected the fetch definition's headers");
+}
+
+static void debug_traceKeepsTheBodySizeNeverASensitiveField() {
+  if (!have({"debug"})) return;
+  const std::string field = "CANARY-PW-j4k8m2n6p0";
+  Value seen = vlist();
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto f = std::make_shared<DebugFeature>();
+  auto h = fhMake(server, {FF(f, fhMap({{"trace", Value(true)}, {"onEntry", collectFn(seen)}}))});
+  Value data = fhMap({{"name", Value("w1")}, {"password", Value(field)}});
+  h->op(fhOp("create").setReqdata(data).setBody(data));
+  Value sent = getp(rec->fetchdef(0), "body");
+  ASSERT_TRUE(sent.is_string() && sent.as_string().find(field) != std::string::npos,
+    "expected the transport to be handed the field");
+  if (!sent.is_string()) return;
+  for (const Value& out : {f->entries, seen}) {
+    std::string text = vs::jsonify(out, 0);
+    ASSERT_TRUE(text.find("fetchdef") != std::string::npos && text.find(field) == std::string::npos,
+      "the field left the trace: " + text);
+  }
+  Value fetchdef = getp(getp((*f->entries.as_list())[0], "trace"), "fetchdef");
+  Value size = getp(fetchdef, "bodySize");
+  ASSERT_TRUE(size.is_number() && size.as_int() == (int64_t)sent.as_string().size(),
+    "expected the size of the body sent");
+  ASSERT_TRUE(getp(fetchdef, "body").is_undef(), "expected no body in the fetch definition");
 }
 
 // ============================ action keys ==============================
@@ -1468,6 +1561,8 @@ int main() {
   T_RUN(metrics_countsOkAndErrPerOp);
   T_RUN(metrics_injectedClock);
   T_RUN(metrics_inactiveRecordsNothing);
+  T_RUN(sensitiveNames_metricsSinkGetsEachSuchOperation);
+  T_RUN(sensitiveNames_costSinkGetsEachSuchActorAndOperation);
 
   T_RUN(telemetry_opensSpansAndPropagatesHeaders);
   T_RUN(telemetry_recordsFailedSpan);
@@ -1478,6 +1573,8 @@ int main() {
   T_RUN(debug_capturesFailures);
   T_RUN(debug_injectedClockAndCustomRedact);
   T_RUN(debug_inactiveRecordsNothing);
+  T_RUN(debug_traceOffByDefaultAndOnRecordsContextSpecFetchdef);
+  T_RUN(debug_traceKeepsTheBodySizeNeverASensitiveField);
 
   T_RUN(actionKeys_rbacRecordGrantedActionRefused);
   T_RUN(actionKeys_rbacActionGrantedRecordRefused);

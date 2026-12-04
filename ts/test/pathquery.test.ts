@@ -129,7 +129,7 @@ describe('prepareQuery', () => {
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/prepare_query.c', 'voxgig_value* prepare_query_util('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-query'],
-    cpp: ['cpp/utility/pipeline.hpp', 'inline Value prepareQuery('],
+    cpp: ['cpp/utility/prepare_query.cpp', 'Value prepareQuery('],
     csharp: ['csharp/utility/PrepareQuery.cs', 'PrepareQueryUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def prepare_query_impl('],
     go: ['go/utility/prepare_query.go', 'func prepareQueryUtil('],
@@ -361,7 +361,7 @@ describe('prepareHeaders', () => {
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/prepare_headers.c', 'voxgig_value* prepare_headers_util('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-headers'],
-    cpp: ['cpp/utility/pipeline.hpp', 'inline Value prepareHeaders('],
+    cpp: ['cpp/utility/prepare_headers.cpp', 'Value prepareHeaders('],
     csharp: ['csharp/utility/PrepareHeaders.cs', 'PrepareHeadersUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def prepare_headers_impl('],
     go: ['go/utility/prepare_headers.go', 'func prepareHeadersUtil('],
@@ -540,7 +540,7 @@ describe('makeUrl', () => {
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/make_url.c', 'char* make_url_util('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-make-url '],
-    cpp: ['cpp/utility/pipeline.hpp', 'inline std::string makeUrl('],
+    cpp: ['cpp/utility/make_url.cpp', 'std::string makeUrl('],
     csharp: ['csharp/utility/MakeUrl.cs', 'MakeUrlUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def make_url_impl('],
     go: ['go/utility/make_url.go', 'func makeUrlUtil('],
@@ -678,7 +678,7 @@ describe('callArgs', () => {
   const HELPERS: Record<string, [string, string]> = {
     c: ['c/utility/param.c', 'voxgig_value* call_args('],
     clojure: ['clojure/src/sdk/core.clj', '(defn- call-args '],
-    cpp: ['cpp/utility/pipeline.hpp', 'inline std::vector<CallArg> callArgs('],
+    cpp: ['cpp/utility/param.cpp', 'std::vector<CallArg> callArgs('],
     csharp: ['csharp/utility/Param.cs', 'CallArgs(Context ctx, string kind)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def call_args('],
     go: ['go/utility/param.go', 'func callArgs('],

@@ -56,6 +56,21 @@ read it; none of them computes it.
     eight auth states. The rules declare, for the pass only, an unset slot of
     `config.auth` and `info.security` as `''`, and an unset prefix as `false`,
     because `''` is a prefix a project may declare.
+  - `main.kit.fact.auth.credential` (#565): the options a client is refused
+    at construction without. `['apikey', 'secret']` where `secret` is true,
+    `['apikey']` for any other static scheme (`http`, `basic` or `apiKey`, or
+    no scheme where `config.auth.active` declares one), and `[]` for OAuth,
+    OpenID Connect, a cookie, or auth off. `configDefinition` writes it into
+    every target's config as `credential`, where each `makeOptions` reads it.
+  - `servers.<index>.fact.name` (#566): each server's name, from `name` where
+    the project gives one in `main.kit.info.servers`, else its description
+    lower-cased with each run of characters outside `a-z0-9` as one `_` and
+    leading and trailing `_` trimmed, else its index. The pass supplies every
+    server by index, since a rule cannot iterate a list, and lists the result
+    as `main.kit.fact.servers` (`name`, `url`, `description`, `variables`),
+    suffixing a name an earlier server holds with the lowest `_<n>` no server
+    holds, since a rule cannot compare members. `configDefinition` writes it
+    into every target's config as `servers`, and `ReadmeRefServers` prints it.
   - `main.kit.fact.server` (WP19): the server variables, as `serverVariables`
     lists them. A rule decides `required` from `re()` built from each
     variable's key, `key(2)` where it sits; only a word-character name can be

@@ -127,6 +127,7 @@ test "gotcha3: zero features" {
 }
 
 test "gotcha3: many features" {
+    if (!fh.fh_present(&.{ "retry", "cache", "timeout" })) return;
     const opts = h.jo(&.{.{ "feature", h.jo(&.{
         .{ "retry", h.jo(&.{.{ "active", h.vbool(true) }}) },
         .{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) },
@@ -167,6 +168,7 @@ test "gotcha4: featureAdd before ordering" {
 // ---- gotcha #6: netsim exact error codes + seeded determinism ----------
 
 test "gotcha6: netsim offline error code" {
+    if (!fh.fh_present(&.{"netsim"})) return;
     const opts = h.jo(&.{
         .{ "feature", h.jo(&.{.{ "netsim", h.jo(&.{
             .{ "active", h.vbool(true) },
@@ -183,6 +185,7 @@ test "gotcha6: netsim offline error code" {
 }
 
 test "gotcha6: netsim conn error code" {
+    if (!fh.fh_present(&.{"netsim"})) return;
     const opts = h.jo(&.{
         .{ "feature", h.jo(&.{.{ "netsim", h.jo(&.{
             .{ "active", h.vbool(true) },
@@ -199,6 +202,7 @@ test "gotcha6: netsim conn error code" {
 }
 
 test "gotcha6: netsim seeded latency is deterministic" {
+    if (!fh.fh_present(&.{"netsim"})) return;
     const mk = struct {
         fn build() []const i64 {
             sleep_log = .empty;

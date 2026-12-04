@@ -306,7 +306,7 @@ describe('makePoint in every target', () => {
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/make_point.c', 'static voxgig_value* select_point('],
     clojure: ['clojure/src/sdk/core.clj', '(defn u-make-point '],
-    cpp: ['cpp/utility/pipeline.hpp', 'inline Value selectPoint('],
+    cpp: ['cpp/utility/make_point.cpp', 'Value selectPoint('],
     csharp: ['csharp/utility/MakePoint.cs', 'MakePointUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def make_point_impl('],
     go: ['go/utility/make_point.go', 'func makePointUtil('],
@@ -373,7 +373,7 @@ describe('makePoint in every target', () => {
   const LOOKUP: Record<string, { unfilled: [string, string, string], param: [string, string, string], def: string }> = {
     c: { unfilled: ['c/utility/make_point.c', 'static voxgig_value* unfilled(', 'param_value(ctx, point, '], param: ['c/utility/param.c', 'voxgig_value* param_util(', 'param_value(ctx, ctx->point, key)'], def: 'voxgig_value* param_value(Context' },
     clojure: { unfilled: ['clojure/src/sdk/core.clj', '(defn- unfilled-params ', '(param-value ctx point pname)'], param: ['clojure/src/sdk/core.clj', '(defn u-param ', '(param-value ctx point key)'], def: '(defn param-value ' },
-    cpp: { unfilled: ['cpp/utility/pipeline.hpp', 'inline std::vector<std::string> unfilledParams(', 'paramValue(ctx, point, name)'], param: ['cpp/utility/pipeline.hpp', 'inline Value param(CtxPtr ctx', 'paramValue(ctx, ctx->point, key)'], def: 'inline Value paramValue(' },
+    cpp: { unfilled: ['cpp/utility/make_point.cpp', 'std::vector<std::string> unfilled(', 'paramValue(ctx, point, name)'], param: ['cpp/utility/param.cpp', 'Value param(CtxPtr ctx', 'paramValue(ctx, ctx->point, key)'], def: 'Value paramValue(' },
     csharp: { unfilled: ['csharp/utility/MakePoint.cs', 'private static List<string> UnfilledParams(', 'ParamValue(ctx, point, '], param: ['csharp/utility/Param.cs', 'internal static object? ParamUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'internal static object? ParamValue(' },
     elixir: { unfilled: ['elixir/lib/projectname/utility.ex', 'defp unfilled(', 'param_value(ctx, point, name)'], param: ['elixir/lib/projectname/utility.ex', 'def param_impl(', 'param_value(ctx, point, key)'], def: 'defp param_value(' },
     go: { unfilled: ['go/utility/make_point.go', 'func unfilledParams(', 'paramValue(ctx, point, found[1])'], param: ['go/utility/param.go', 'func paramUtil(', 'paramValue(ctx, ctx.Point, key)'], def: 'func paramValue(' },

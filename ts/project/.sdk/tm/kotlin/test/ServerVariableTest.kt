@@ -17,7 +17,7 @@ class ServerVariableTest {
   private val base = "https://api.example.test/bot{zzvar}"
 
   private fun build(vararg kv: Pair<String, Any?>): ProjectNameSDK =
-    ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, *kv))
+    ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "auth" to null, *kv))
 
   @Test
   fun aMissingOrEmptyValueFailsConstruction() {
