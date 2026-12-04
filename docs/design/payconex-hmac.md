@@ -205,10 +205,17 @@ Recorded on 2026-12-04, when the three porting groups were integrated.
   with a node-style tally in the hmac suite table, and twelve in the port
   table, which asserts the suite file was generated before it looks for a
   toolchain and skips, by name, without one. At integration, ts, js, go,
-  py, rb, php, perl, java, kotlin, rust, c and cpp built and ran the eleven
-  tests where their toolchains were present; scala, clojure, csharp,
-  elixir, zig, swift, ocaml and lua were read against ts by eye and wait
-  for the nightly, whose runners carry every toolchain.
+  py, rb, php, perl, java, kotlin, rust, c, cpp, ocaml, lua and elixir
+  built and ran the eleven tests where their toolchains were present;
+  scala, clojure, csharp, zig and swift were read against ts by eye and
+  wait for the nightly, whose runners carry every toolchain. The first run
+  of the last three lanes found two defects a reading had missed: ocaml's
+  signer named the standard library's `result` type where the SDK's own
+  `result` record shadows it, and elixir's suite found its entity
+  accessors by calling every one-argument function of the client module,
+  `new/1` among them, which handed the client as its own options and built
+  without end until the kernel killed it at twelve gigabytes. The
+  accessors now come from the entity names the generated config declares.
 - The hmac corpus cases belong in create-sdkgen's corpus, outside this
   repository, and the language pack's targets gain the feature when the
   pack is updated.

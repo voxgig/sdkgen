@@ -154,21 +154,18 @@ defmodule ProjectName.HmacTest do
     nonce
   end
 
-  # Every entity accessor on the client, with the module its operations live in.
+  # Every entity accessor on the client, with the module its operations live
+  # in, by the entity names the generated config declares. The main module's
+  # other one-argument functions are not accessors: `new/1` handed the client
+  # as its options builds without end.
   defp accessors(sdk) do
-    ProjectName.__info__(:functions)
-    |> Enum.filter(fn {_, arity} -> arity == 1 end)
-    |> Enum.sort()
-    |> Enum.flat_map(fn {fun, _} ->
-      ent =
-        try do
-          apply(ProjectName, fun, [sdk])
-        rescue
-          _ -> nil
-        catch
-          _, _ -> nil
-        end
+    ents = S.getprop(ProjectName.Config.shared_config(), "entity")
+    names = if S.ismap(ents), do: Enum.sort(S.keysof(ents)), else: []
+    Code.ensure_loaded(ProjectName)
 
+    Enum.flat_map(names, fn name ->
+      fun = String.to_atom(to_string(name))
+      ent = if function_exported?(ProjectName, fun, 2), do: apply(ProjectName, fun, [sdk, nil]), else: nil
       if S.ismap(ent) and is_atom(S.getprop(ent, "_module")), do: [{fun, ent}], else: []
     end)
   end

@@ -127,7 +127,7 @@ let split_url (url : string) : string * string * string =
   (host, (if path = "" then "/" else path), (if query = "?" then "" else query))
 
 (* The bytes the transport sends, or the kind of a body it would have to buffer. *)
-let body_bytes (ctx : ctx) (fetchdef : value) : (string, string) result =
+let body_bytes (ctx : ctx) (fetchdef : value) : (string, string) Stdlib.result =
   let ctype = String.lowercase_ascii (Sdk_binary.header_value (getp fetchdef "headers") "content-type") in
   if getpath_s ctx.c_point "body.kind" = Str "multipart"
   || (String.length ctype >= 10 && String.sub ctype 0 10 = "multipart/") then Error "multipart"
