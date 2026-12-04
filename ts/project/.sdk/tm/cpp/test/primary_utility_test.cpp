@@ -690,7 +690,10 @@ static void paramBasic() {
     Value ctxmap = Helpers::toMapAny(arg0(args));
     if (!ctxmap.is_map()) ctxmap = vmap();
     CtxPtr ctx = res::omni_ctx(ctxmap, c, utility);
-    Value paramdef = args[1];
+    // The corpus names the parameter; param takes its record.
+    ParamDef paramdef;
+    if (args[1].is_string()) paramdef.name = args[1].as_string();
+    else paramdef = ParamDef::fromValue(args[1]);
 
     Value result = utility->param(ctx, paramdef);
 

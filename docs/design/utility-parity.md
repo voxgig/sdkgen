@@ -75,7 +75,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### cpp
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.hpp`, beside `Point`, with
+  `std::optional<Value> example`. `Point::args` stays a `Value`, since the
+  context carries the point as a tree and `Point` is not retyped here.
+- (b) `ParamDef::fromValue` is the one conversion, called where
+  `prepareParams` walks the point's `args.params`.
+- (c) `util::param` and the `Utility::param` slot take `const ParamDef&`;
+  the compiler checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `util::paramValue(ctx, ctx->point, key)`; the corpus runner wraps a name.
 
 ### csharp
 
