@@ -353,6 +353,30 @@ class ProjectNameCodecTest < Minitest::Test
         end]
       end
 
+      # A raw binary body that is no slot is the operation's own: in test mode
+      # the operation answers its record, and no bytes are kept.
+      %w[create update patch].each do |opname|
+        points(ops, opname).each do |point|
+          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor)
+          out << ["#{ename}.#{opname}: a plain raw binary body answers a record offline", lambda do |t, _client|
+            client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => params(point) } } })
+            ent = client.public_send(accessor)
+            unless opname == "create"
+              ent.data_set(params(point))
+              ent.match_set(params(point))
+            end
+            got = ent.public_send(opname, params(point).merge(select(point))
+              .merge("$body" => client.binary.bytes(content("plain #{opname}"), { "type" => point["body"]["media"] })))
+            t.assert_same ent, got
+            record = ent.data_get
+            t.assert_kind_of Hash, record
+            t.refute_nil record["id"], record.inspect
+            t.refute_includes JSON.generate(record), "plain "
+            t.assert_equal({}, client.features.find { |f| f.get_name == "test" }.slots[ename] || {})
+          end]
+        end
+      end
+
       ["create", "update", "patch"].each do |opname|
         ((ops[opname] || {})["points"] || []).each do |point|
           rb = point["body"] || {}
@@ -518,10 +542,10 @@ class ProjectNameCodecOriginsTest < Minitest::Test
 
   if SLOTS.empty?
     puts "binary: origins skipped, this SDK declares no binary slot"
-  elsif SLOTS.none? { |s| s["way"] == "read" }
-    puts "binary: origins left out slot reads, this SDK declares no binary slot it reads"
-  elsif SLOTS.none? { |s| s["way"] == "write" }
-    puts "binary: origins left out slot writes, this SDK declares no binary slot it writes"
+  else
+    lack = [["read", "no read slot to follow"], ["write", "no write slot to refuse"]]
+      .reject { |way, _| SLOTS.any? { |s| s["way"] == way } }.map { |_, why| why }
+    puts "binary: origins has #{lack.join(' and ')}" unless lack.empty?
   end
 
   def test_this_sdk_has_a_slot_to_send_to_another_origin

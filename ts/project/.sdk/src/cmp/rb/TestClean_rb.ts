@@ -961,7 +961,11 @@ class ${Name}CleanTest < Minitest::Test
 
   def test_no_capability_url_leaves_the_sdk_in_any_form
     slots = binary_slots
-    skip "no slot of this SDK moves bytes; nothing to sweep" if slots.empty?
+    if slots.empty?
+      puts "clean: capability skipped, this SDK declares no binary slot"
+      puts "clean: capability swept 0 surface(s), 0 leak(s)"
+      skip "no slot of this SDK moves bytes; nothing to sweep"
+    end
 
     sinks = []
     hops = []

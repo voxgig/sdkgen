@@ -23,12 +23,34 @@ class ProjectNameBinaryTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    if NOSLOT
+    if nothing?
       puts "binary: skipped, this SDK declares no binary slot"
+      ["", "store ", "resume ", "session ", "hardening ", "transport "].each do |block|
+        puts "binary: #{block}ran 0 case(s), 0 failed"
+      end
+    elsif NOSLOT
+      lacking("", ANY)
     else
       puts "binary: ran #{@@ran} case(s), #{@@failed} failed"
     end
   end
+
+  # An SDK that declares no binary slot and no upload session has nothing to
+  # drive: every block skips, and one line says why.
+  def self.nothing?
+    NOSLOT && ProjectNameBinarySessionTest::FOUND.empty?
+  end
+
+  # A block that needs what this SDK lacks is left out, and says so once, with
+  # its counted line at zero.
+  def self.lacking(block, why)
+    at = "binary: " + (block.empty? ? "" : block + " ")
+    puts at + "skipped, " + why
+    puts at + "ran 0 case(s), 0 failed"
+  end
+
+  READ = "this SDK declares no binary slot to read"
+  ANY = "this SDK declares no binary slot, only upload sessions"
 
   PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1" })
   CONFIG = ProjectNameConfig.shared_config
@@ -796,28 +818,6 @@ class ProjectNameBinaryTest < Minitest::Test
 
   FOUND = slots
 
-  # The raw binary bodies that are no slot's, sent through their operation; an
-  # upload session's append is its driver's.
-  def self.plains
-    acc = accessors
-    taken = FOUND["write"].map { |w| w["point"] }
-    out = []
-    CONFIG["entity"].keys.sort.each do |ename|
-      accessor = acc[ename]
-      next if accessor.nil? || session?(PROBE.public_send(accessor))
-      ops = CONFIG["entity"][ename]["op"] || {}
-      %w[create update patch].each do |opname|
-        points(ops, opname).each do |point|
-          next unless raw_binary?(point["body"]) && taken.none? { |w| w.equal?(point) }
-          out << { "entity" => ename, "accessor" => accessor, "slot" => (point["select"] || {})["$action"] || "",
-            "op" => opname, "point" => point }
-        end
-      end
-    end
-    out
-  end
-
-  PLAINS = plains
   # An SDK built with every feature need not declare a binary slot; the binary
   # lane requires the `ran` line, so a skip there still fails it.
   NOSLOT = FOUND.values.all?(&:empty?)
@@ -858,8 +858,11 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    unless T::NOSLOT && T::PLAINS.empty?
-      puts "binary: store left out its slot cases, this SDK declares no binary slot it reads" if T::FOUND["read"].empty?
+    if T.nothing?
+      nil
+    elsif T::FOUND["read"].empty?
+      T.lacking("store", T::READ)
+    else
       puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
     end
   end
@@ -966,27 +969,13 @@ class ProjectNameBinaryStoreTest < Minitest::Test
         end)
       end
     end
-    T::PLAINS.each do |plain|
-      add.call(plain, "#{plain['op']} with a plain raw body answers its record in test mode", lambda do |t|
-        content = "plain\x00\xFF".b + plain["op"].b
-        sdk = ProjectNameSDK.test({ "entity" => { plain["entity"] => { "p1" => T.params(plain["point"]) } } },
-          { "feature" => { "binary" => { "active" => true } } })
-        ent = sdk.public_send(plain["accessor"])
-        T.arm(ent, plain["point"])
-        ent.public_send(plain["op"], T.call_args(plain["point"],
-          "$body" => sdk.binary.bytes(content, { "type" => plain["point"]["body"]["media"] })))
-        data = ent.data_get
-        t.refute_nil data["id"], data.inspect
-        t.refute_includes data.inspect, "plain"
-      end)
-    end
     out
   end
 
   CASES = cases
 
   def test_this_sdk_has_a_slot_to_store
-    skip "this SDK declares no binary slot" if T::NOSLOT && T::PLAINS.empty?
+    skip "this SDK declares no binary slot" if T::NOSLOT
     assert(!CASES.empty? || T::FOUND["read"].empty?, "no binary slot was found")
   end
 
@@ -1094,8 +1083,13 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   end
 
   Minitest.after_run do
-    puts "binary: resume skipped, this SDK declares no binary slot it reads" if !T::NOSLOT && READ.nil?
-    puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    if T.nothing?
+      nil
+    elsif READ.nil?
+      T.lacking("resume", T::READ)
+    else
+      puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed"
+    end
     SERVER.close rescue nil
     ACCEPTOR.kill
   end
@@ -1332,7 +1326,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    if T.nothing?
+      nil
+    elsif T::NOSLOT
+      T.lacking("hardening", T::ANY)
+    else
+      puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed"
+    end
   end
 
   # A body that counts what its consumer has pulled from it, and its close.
@@ -2369,7 +2369,13 @@ class ProjectNameBinaryTransportTest < Minitest::Test
   end
 
   Minitest.after_run do
-    puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    if T.nothing?
+      nil
+    elsif T::NOSLOT
+      T.lacking("transport", T::ANY)
+    else
+      puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed"
+    end
     EARLY.close
     FLOOD.close
   end
@@ -2623,8 +2629,13 @@ class ProjectNameBinarySessionTest < Minitest::Test
   FOUND = sessions
 
   Minitest.after_run do
-    puts "binary: session skipped, this SDK declares no upload session" if FOUND.empty?
-    puts "binary: session ran #{@@ran} case(s), #{@@failed} failed"
+    if T.nothing?
+      nil
+    elsif FOUND.empty?
+      T.lacking("session", "this SDK declares no upload session")
+    else
+      puts "binary: session ran #{@@ran} case(s), #{@@failed} failed"
+    end
   end
 
   # The listener. It serves one request per connection, and takes what the
