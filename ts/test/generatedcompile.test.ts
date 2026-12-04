@@ -12983,6 +12983,15 @@ const PROBE_LANES: ProbeLane[] = [
     seam: () => !probeOk(mediaLua()!, ['-e', 'require "socket.http"']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.lua', probe.source.lua)
+      // The secrets feature sends through a compiled helper the generated
+      // Makefile builds, so an SDK carrying the feature is built first.
+      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const make = toolchain('make')
+      if (null != make && Fs.existsSync(native + '.mk') &&
+        !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
+        const built = run(make, ['build'], sdkroot)
+        if (!built.ok) return built
+      }
       return run(mediaLua()!, [probe.name + '_probe.lua'], sdkroot, env)
     },
   },
@@ -13337,7 +13346,8 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: lua's needs luasocket, c's and
+// cannot supply: lua's needs luasocket, and its exchange the compiled
+// secrets helper, which make builds against the OpenSSL headers; c's and
 // the vendored client cpp and ocaml fall back to POSIX sockets, and that
 // client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
@@ -13346,10 +13356,14 @@ function liveExchangeUnready(target: string): string | null {
   }
   if ('lua' === target) {
     const lua = mediaLua()
-    return null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])
-      ? 'needs lua with luasocket to send the exchange' : null
+    if (null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])) {
+      return 'needs lua with luasocket to send the exchange'
+    }
+    if (null == toolchain('make') || null == authProbeCc()) {
+      return 'needs make and a C compiler to build the secrets transport helper'
+    }
   }
-  if ('cpp' === target || 'ocaml' === target) {
+  if ('cpp' === target || 'ocaml' === target || 'lua' === target) {
     const cc = 'cpp' === target ? cleanCxx() : authProbeCc()
     if (null == cc) return null
     const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ssl-'))
@@ -13357,7 +13371,9 @@ function liveExchangeUnready(target: string): string | null {
       const probe = Path.join(dir, 'cpp' === target ? 'ssl.cpp' : 'ssl.c')
       Fs.writeFileSync(probe, '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
       const hdr = run(cc, ['-fsyntax-only', probe], dir)
-      return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
+      return hdr.ok ? null : 'lua' === target
+        ? 'the secrets transport helper needs the OpenSSL development headers'
+        : 'the vendored client needs the OpenSSL development headers'
     }
     finally {
       Fs.rmSync(dir, { recursive: true, force: true })
