@@ -2356,6 +2356,54 @@ inline std::string resolveServerBase(const std::string& base, const Value& opts,
   return out;
 }
 
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+inline bool optionalEntry(const Value& spec) {
+  Value count = Struct::getelem(spec, 1);
+  Value first = Struct::getelem(spec, 0);
+  Value last = Struct::getelem(spec, -1);
+  Value least = getp(count, "min");
+  return Struct::islist(spec) && first.is_string() && "`$NOF`" == first.as_string() &&
+    last.is_string() && "`$NIL`" == last.as_string() && Struct::ismap(count) &&
+    1 == Struct::keysof(count).size() && least.is_number() && 1.0 == least.as_double();
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+inline std::vector<std::string> unusedOptional(const Value& spec, Value given) {
+  if (is_nullish(given)) given = vmap();
+  if (!Struct::ismap(spec) || !Struct::ismap(given)) return {};
+  std::vector<std::string> names = Struct::keysof(given);
+  std::vector<std::string> drop;
+  bool named = false;
+  for (const auto& key : Struct::keysof(spec)) {
+    if (std::string::npos != key.find('$')) continue;
+    if (names.end() == std::find(names.begin(), names.end(), key) &&
+        optionalEntry(getp(spec, key))) {
+      drop.push_back(key);
+    } else {
+      named = true;
+    }
+  }
+  return named || Struct::haskey(spec, "`$CHILD`") ? drop : std::vector<std::string>();
+}
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+inline const Value& givenOptspec(const Value& optspec, const Value& opts) {
+  std::vector<std::string> top = unusedOptional(optspec, opts);
+  std::vector<std::string> named = unusedOptional(getp(optspec, "feature"), getp(opts, "feature"));
+  if (top.empty() && named.empty()) return optspec;
+  static std::mutex lock;
+  static std::map<std::pair<std::vector<std::string>, std::vector<std::string>>, Value> memo;
+  std::lock_guard<std::mutex> guard(lock);
+  auto found = memo.find({top, named});
+  if (memo.end() != found) return found->second;
+  Value spec = Struct::clone(optspec);
+  for (const auto& name : top) Struct::delprop(spec, name);
+  for (const auto& name : named) Struct::delprop(getp(spec, "feature"), name);
+  return memo.emplace(std::make_pair(top, named), spec).first->second;
+}
+
 inline Value makeOptions(CtxPtr ctx) {
   Value options = ctx->options;
   if (!options.is_map()) options = vmap();
@@ -2509,7 +2557,7 @@ inline Value makeOptions(CtxPtr ctx) {
   Value vopts = vmap();
   Value verrs = vlist();
   map_put(vopts, "errs", verrs);
-  Value validated = Struct::validate(merged, optspec, vopts);
+  Value validated = Struct::validate(merged, givenOptspec(optspec, merged), vopts);
   if (!verrs.as_list()->empty()) {
     std::string vmsg;
     for (const auto& e : *verrs.as_list()) {

@@ -174,6 +174,113 @@ static bool mo_resolve_base(voxgig_value* opts, voxgig_value* config, PNError** 
   return true;
 }
 
+/* [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent. */
+static bool mo_optional_entry(voxgig_value* spec) {
+  if (!voxgig_is_list(spec)) return false;
+  voxgig_value* first = voxgig_getelem(spec, v_int(0), NULL);
+  voxgig_value* last = voxgig_getelem(spec, v_int(-1), NULL);
+  voxgig_value* count = voxgig_getelem(spec, v_int(1), NULL);
+  if (!voxgig_is_string(first) || 0 != strcmp("`$NOF`", voxgig_as_string(first)) ||
+      !voxgig_is_string(last) || 0 != strcmp("`$NIL`", voxgig_as_string(last)) ||
+      !voxgig_is_map(count)) {
+    return false;
+  }
+  voxgig_strvec names = voxgig_keysof(count);
+  size_t len = names.len;
+  voxgig_strvec_free(&names);
+  voxgig_value* least = getp(count, "min");
+  return 1 == len && voxgig_is_number(least) && 1.0 == voxgig_as_double(least);
+}
+
+/* An absent value gives no keys. A map spec left with no named key validates
+ * as open, unless its `$CHILD` names every given key anyway. */
+static void mo_unused_optional(voxgig_value* spec, voxgig_value* given, voxgig_strvec* drop) {
+  if (v_is_noval(given) || v_is_null(given)) given = v_map();
+  if (!voxgig_is_map(spec) || !voxgig_is_map(given)) return;
+  voxgig_strvec names = voxgig_keysof(given);
+  voxgig_strvec keys = voxgig_keysof(spec);
+  bool named = false;
+  for (size_t i = 0; i < keys.len; i++) {
+    if (NULL != strchr(keys.data[i], '$')) continue;
+    bool absent = true;
+    for (size_t j = 0; absent && j < names.len; j++) {
+      absent = 0 != strcmp(keys.data[i], names.data[j]);
+    }
+    if (absent && mo_optional_entry(getp(spec, keys.data[i]))) {
+      voxgig_strvec_push(drop, keys.data[i]);
+    } else {
+      named = true;
+    }
+  }
+  voxgig_strvec_free(&names);
+  voxgig_strvec_free(&keys);
+  if (!named && !voxgig_haskey(spec, v_str("`$CHILD`"))) voxgig_strvec_clear(drop);
+}
+
+/* The spec less the optional entries the options leave out, one per set:
+ * validating their alternatives is the bulk of a client's construction. Per
+ * thread, so no lock: each thread validates against copies only it reads. */
+typedef struct mo_given {
+  char* key;
+  voxgig_value* spec;
+} mo_given;
+
+static _Thread_local mo_given* mo_given_memo = NULL;
+static _Thread_local size_t mo_given_len = 0;
+
+static voxgig_value* mo_given_optspec(voxgig_value* optspec, voxgig_value* opts) {
+  voxgig_strvec top;
+  voxgig_strvec named;
+  voxgig_strvec_init(&top);
+  voxgig_strvec_init(&named);
+  mo_unused_optional(optspec, opts, &top);
+  mo_unused_optional(getp(optspec, "feature"), getp(opts, "feature"), &named);
+  if (0 == top.len && 0 == named.len) {
+    voxgig_strvec_free(&top);
+    voxgig_strvec_free(&named);
+    return optspec;
+  }
+
+  size_t len = 0;
+  size_t cap = 64;
+  char* key = (char*)malloc(cap);
+  key[0] = '\0';
+  for (size_t i = 0; i < top.len; i++) {
+    mo_append(&key, &len, &cap, top.data[i], strlen(top.data[i]));
+    mo_append(&key, &len, &cap, "\x1f", 1);
+  }
+  mo_append(&key, &len, &cap, "\x1e", 1);
+  for (size_t i = 0; i < named.len; i++) {
+    mo_append(&key, &len, &cap, named.data[i], strlen(named.data[i]));
+    mo_append(&key, &len, &cap, "\x1f", 1);
+  }
+  for (size_t i = 0; i < mo_given_len; i++) {
+    if (0 == strcmp(key, mo_given_memo[i].key)) {
+      free(key);
+      voxgig_strvec_free(&top);
+      voxgig_strvec_free(&named);
+      return mo_given_memo[i].spec;
+    }
+  }
+
+  voxgig_value* spec = voxgig_clone(optspec);
+  for (size_t i = 0; i < top.len; i++) voxgig_delprop(spec, v_str(top.data[i]));
+  voxgig_value* feature = getp(spec, "feature");
+  for (size_t i = 0; i < named.len; i++) voxgig_delprop(feature, v_str(named.data[i]));
+  voxgig_strvec_free(&top);
+  voxgig_strvec_free(&named);
+  mo_given* grown = (mo_given*)realloc(mo_given_memo, (mo_given_len + 1) * sizeof(mo_given));
+  if (NULL == grown) {
+    free(key);
+    return spec;
+  }
+  mo_given_memo = grown;
+  mo_given_memo[mo_given_len].key = key;
+  mo_given_memo[mo_given_len].spec = spec;
+  mo_given_len++;
+  return spec;
+}
+
 voxgig_value* make_options_util(Context* ctx, PNError** err) {
   voxgig_value* options = voxgig_is_map(ctx->options) ? ctx->options : voxgig_new_map();
 
@@ -281,7 +388,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   vinj->mode = 0;
   voxgig_release(vinj->errs);
   vinj->errs = voxgig_new_list();
-  voxgig_value* validated = voxgig_validate(merged, optspec, vinj);
+  voxgig_value* validated = voxgig_validate(merged, mo_given_optspec(optspec, merged), vinj);
   voxgig_list* verrs = voxgig_as_list(vinj->errs);
   if (0 < verrs->len) {
     size_t mlen = strlen("invalid options: ") + 1;
