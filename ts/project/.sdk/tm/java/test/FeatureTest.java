@@ -125,7 +125,7 @@ public class FeatureTest {
         fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
             "body", new ByteArrayInputStream("abcdefghij".getBytes()));
     JAVAPACKAGE.core.ProjectNameSDK client = new JAVAPACKAGE.core.ProjectNameSDK(fhMap(
-        "base", "http://api.test", "system", fhMap("fetch", fetch),
+        "base", "http://api.test", "auth", null, "system", fhMap("fetch", fetch),
         "feature", fhMap("netsim", fhMap("active", true,
             "body", fhMap("cut", fhMap("after", 4))))));
     Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
