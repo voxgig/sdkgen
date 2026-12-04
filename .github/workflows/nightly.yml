@@ -77,13 +77,21 @@ jobs:
         luaVersion: '5.4'
     - name: LuaRocks
       uses: leafo/gh-actions-luarocks@35d062def313a7699a0d513e996bcf4352f05389 # v6
-    # The lanes run `lua5.4`, the name Debian and Homebrew install.
-    - name: busted, dkjson and lua5.4
+    # The lanes run `lua5.4`, the name Debian and Homebrew install. LuaSocket
+    # is the lua SDK's transport: its redirect tests are pending without it.
+    - name: busted, dkjson, luasocket and lua5.4
       shell: bash
       run: |
         luarocks install busted
         luarocks install dkjson
+        luarocks install luasocket
         ln -sf lua "$(dirname "$(command -v lua)")/lua5.4"
+
+    # c's secrets suite links libcurl and OpenSSL, and skips without their
+    # headers.
+    - name: libcurl and OpenSSL headers
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
 
     # setup-beam has no macOS build.
     - name: Elixir
