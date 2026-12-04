@@ -51,6 +51,9 @@ public final class HmacFeature: BaseFeature {
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
       try inner(ctx2, url, try self.sign(ctx2, url, fetchdef, format))
     }
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    ctx.client?.signer = { ctx2, url, fetchdef in try self.sign(ctx2, url, fetchdef, format) }
   }
 
   private func sign(_ ctx: Context, _ url: String, _ fetchdef: VMap,
@@ -92,6 +95,11 @@ public final class HmacFeature: BaseFeature {
         throw refuse(ctx, "hmac_body", "the hmac scheme hashes the body it signs, and a "
           + kind.kind + " body cannot be hashed without buffering it")
       }
+    }
+
+    var fetchdef = fetchdef
+    if signParts.contains("contenttype") || valueParts.contains("contenttype") {
+      fetchdef = hmacWithBodyType(fetchdef)
     }
 
     let seam = testmode ? gp(opts, "system") : .noval
@@ -267,6 +275,24 @@ private func hmacSplitURL(_ url: String) -> (String, String, String) {
   if path.isEmpty { path = "/" }
   if "?" == search { search = "" }
   return (host, path, search)
+}
+
+// The type the transport sends a body with when none is given: sendOnce's
+// JSON for text, and URLSession's form type for a POST's bytes.
+private func hmacWithBodyType(_ fetchdef: VMap) -> VMap {
+  if !Response.headerValue(gp(fetchdef, "headers"), "content-type").isEmpty {
+    return fetchdef
+  }
+  let body = gp(fetchdef, "body")
+  var type = ""
+  if let text = body.asString, !text.isEmpty {
+    type = "application/json"
+  } else if let native = body.asNative,
+    "POST" == (gp(fetchdef, "method").asString ?? "").uppercased(),
+    let bytes = (native as? Data).map({ [UInt8]($0) }) ?? (native as? [UInt8]), !bytes.isEmpty {
+    type = "application/x-www-form-urlencoded"
+  }
+  return type.isEmpty ? fetchdef : hmacWithHeader(fetchdef, "content-type", type)
 }
 
 // A copy, so the signature never lands in the spec a later attempt starts from.

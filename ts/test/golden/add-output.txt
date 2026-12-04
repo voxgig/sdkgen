@@ -2133,7 +2133,7 @@ src/cmp/swift/fragment/EntityLoadOp.fragment.swift c16476c536cc
 src/cmp/swift/fragment/EntityPatchOp.fragment.swift abcd6512f979
 src/cmp/swift/fragment/EntityRemoveOp.fragment.swift 4e69dd17d00d
 src/cmp/swift/fragment/EntityUpdateOp.fragment.swift a4e849adaa27
-src/cmp/swift/fragment/Main.fragment.swift 3121e7cb08cb
+src/cmp/swift/fragment/Main.fragment.swift b58fd05f5cbf
 src/cmp/swift/fragment/SdkError.fragment.swift 927b9a03be0d
 src/cmp/swift/tsconfig.json 720a3f229019
 src/cmp/swift/utility_swift.ts 9e76972fbb77
@@ -2168,7 +2168,7 @@ tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
 tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 93ff7359f823
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift 0dc95192647e
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
-tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 6f25724e89c0
+tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 80fab6bc6309
 tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift 4fc1e36ca091
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift 2a48884280ab
