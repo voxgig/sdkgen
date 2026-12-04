@@ -37,6 +37,10 @@ $REGISTRY{clean_explain} = sub {
   my $cleaned = $ctx->{utility}{clean}->($ctx, $explain);
   if (Voxgig::Struct::ismap($cleaned)
     && Scalar::Util::refaddr($cleaned) != Scalar::Util::refaddr($explain)) {
+    my $live = $explain->{fetchdef};
+    if (Voxgig::Struct::ismap($live) && Voxgig::Struct::ismap($cleaned->{fetchdef})) {
+      $cleaned->{fetchdef} = _sent_fetchdef($cleaned->{fetchdef}, $live);
+    }
     %$explain = %$cleaned;
   }
   # A copy: with clean off, explain.result is the live result make_error reads.
@@ -48,5 +52,21 @@ $REGISTRY{clean_explain} = sub {
   }
   return;
 };
+
+# The body is serialised here, where clean cannot mask a field by its name,
+# so only its size is kept; explain.spec.body holds the payload. A record
+# cleaned before has no body left, and keeps the size it was given.
+sub _sent_fetchdef {
+  my ($cleaned, $live) = @_;
+  my %fetchdef = map { exists $cleaned->{$_} ? ($_ => $cleaned->{$_}) : () } qw(url method headers);
+  my $body = $live->{body};
+  if (defined $body && !ref $body) {
+    $fetchdef{bodySize} = length($body);
+  }
+  elsif (exists $live->{bodySize}) {
+    $fetchdef{bodySize} = $live->{bodySize};
+  }
+  return \%fetchdef;
+}
 
 1;

@@ -5,6 +5,8 @@ import type {
   JostracaResult
 } from 'jostraca'
 
+import type { NpmHost } from './helpers/npm'
+
 
 import {
   KIT,
@@ -122,6 +124,9 @@ type ActionContext = {
   flags?: Record<string, any>
 
   fetchPackage?: (pkgname: string, actx: ActionContext) => Promise<void>
+
+  // How npm is run, where a test stands one in.
+  npmHost?: NpmHost
 
   copyGuarded?: boolean
 }

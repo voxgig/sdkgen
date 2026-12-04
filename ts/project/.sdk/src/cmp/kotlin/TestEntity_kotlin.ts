@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -26,7 +26,7 @@ import {
 } from '@voxgig/sdkgen'
 
 
-import { kotlinVarName } from './utility_kotlin'
+import { kotlinVarName, kotlinString } from './utility_kotlin'
 
 
 // Convert snake_case to camelCase for Kotlin variable names.
@@ -280,7 +280,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
         "streaming" to linkedMapOf<String, Any?>("active" to true),
       ),
     )
-    val setup = ${accessor}BasicSetup(streamingActive)
+    val setup = ${accessor}BasicSetup(if (hasFeature("streaming")) streamingActive else null)
     Assumptions.assumeFalse(
       setup.live,
       "stream test streams the seeded fixture data (unit mode only)",
@@ -311,6 +311,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
 
     Content(failureTests(SDK, entity, accessor))
     Content(routeTest(SDK, entity, accessor))
+    Content(directRouteTest(SDK, model, entity))
 
     // Setup function (companion object).
     Content(`  companion object {
@@ -892,7 +893,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -907,6 +909,32 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     assertTrue(onEntity === onEntity.create(linkedMapOf<String, Any?>(), null))
     val inData = client.${accessor}(null)
     assertTrue(inData === inData.create(${given}, null))
+    val byOption = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to ${given})).${accessor}(null)
+    assertTrue(byOption === byOption.create(linkedMapOf<String, Any?>(), null))
+  }
+
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = 'linkedMapOf<String, Any?>(' + routeParams((entity.op as any)?.create)
+    .map((p) => kotlinString(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
+  return `  @Test
+  fun directRoute() {
+    val given = ${given}
+    val fetchdef = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to given))
+      .prepare(linkedMapOf<String, Any?>("path" to ${kotlinString(path)}, "method" to "GET"))
+    val url = fetchdef["url"].toString()
+    for (v in given.values) {
+      assertTrue(url.contains(v.toString()), url)
+    }
   }
 
 `

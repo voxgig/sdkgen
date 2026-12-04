@@ -195,7 +195,7 @@ defmodule ${Name}.Config do
       // the threshold. Same fix as dart, rust and zig.
       Content(`      },
       "options" => ${templateSafe('elixir', formatElixir(configDef.options, 3))},
-      "entity" => ${templateSafe('elixir', formatElixir(entityClean, 3))}
+      "entity" => ${templateSafe('elixir', formatElixir(entityClean, 3))}${constructEntries(configDef)}
     })
   end
 
@@ -229,6 +229,16 @@ ${featurePluginsBlock}end
     })
   })
 })
+
+
+
+// The servers a caller names, and the options a client is refused without.
+function constructEntries(configDef: any): string {
+  return (null == configDef.servers ? '' :
+    `,\n      "servers" => ${templateSafe('elixir', formatElixir(configDef.servers, 3))}`) +
+    (null == configDef.credential ? '' :
+      `,\n      "credential" => ${formatElixir(configDef.credential, 3)}`)
+}
 
 
 export {

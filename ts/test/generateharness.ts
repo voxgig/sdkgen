@@ -486,6 +486,29 @@ main: kit: flow: BasicMetricFlow: {
 `
 
 
+const STEPLESS_ENTITY = `
+main: kit: entity: quiet: {
+  alias: field: {}
+  name: "quiet"
+  id: { field: "id", name: "id" }
+  field: {
+    id: { name: "id", kind: "field", type: "\`$STRING\`", required: true }
+  }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
+      m: "GET", o: "/quiet/{id}", s: [{ lit: "quiet" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" } } ] }
+  }
+}
+
+main: kit: flow: BasicQuietFlow: {
+  entity: "quiet", kind: "basic", name: "BasicQuietFlow"
+}
+`
+
+
 // Required parameters a live run can only take from their examples: a list
 // under a path parameter, a list requiring a query parameter, and an
 // id-less load requiring a query parameter.
@@ -1614,12 +1637,13 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 // Bluefin PayConex's payment iframe: every operation is nested under
 // an account, whose `{accountId}` is renamed `account_id`. The flow passes it
 // in the data, so the generated tests reach the other route themselves.
-function nestedEntity(): string {
+function nestedEntity(query = false): string {
   const param = (n: string, or: string) => `{ k: "param", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
   const body = `{ currency: "\`reqdata.currency\`", label: "\`reqdata.label\`" }`
+  const pageSize = `, query: [ { k: "query", n: "page_size", or: "pageSize", r: false, t: "\`$INTEGER\`" } ]`
   const point = (m: string, own: boolean, bf: boolean) => `{${bf ? `
       bf: ["currency", "label"]` : ''}
-      g: { params: [ ${param('account_id', 'accountId')}${own ? ', ' + param('id', 'iframeId') : ''} ] }
+      g: { params: [ ${param('account_id', 'accountId')}${own ? ', ' + param('id', 'iframeId') : ''} ]${query && !own ? pageSize : ''} }
       m: "${m}", o: "/accounts/{accountId}/payment-iframe${own ? '/{iframeId}' : ''}"
       r: { param: { accountId: "account_id"${own ? ', iframeId: "id"' : ''} } }
       s: [{ lit: "accounts" }, { var: "account_id" }, { lit: "payment-iframe" }${own ? ', { var: "id" }' : ''}]
@@ -2596,6 +2620,7 @@ export {
   pythonEnv,
   API_MODEL,
   CREATELESS_ENTITY,
+  STEPLESS_ENTITY,
   ROUTING_MODEL,
   SEARCH_ENTITY,
   searchOnly,

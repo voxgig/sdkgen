@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -211,6 +211,7 @@ use ${rustcrate}::utility::voxgigstruct as vs;
 use ${rustcrate}::{test_sdk, Entity, ${model.const.Name}EntityBase, ${model.const.Name}SDK, Value};
 
 ${liveStrictNote(strict, '//')}
+#[allow(dead_code)]
 const LIVE_STRICT: bool = ${strict};
 
 #[test]
@@ -244,18 +245,20 @@ fn ${evar}_entity_stream() {
         )]),
     )]);
 
-    let sdkopts = jo(vec![(
-        "feature",
-        jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]),
-    )]);
+    if !getp(&getp(&${rustcrate}::make_config(), "feature"), "streaming").is_noval() {
+        let sdkopts = jo(vec![(
+            "feature",
+            jo(vec![("streaming", jo(vec![("active", Value::Bool(true))]))]),
+        )]);
 
-    let testsdk = test_sdk(seed.clone(), sdkopts);
-    let ent = testsdk.${method}(Value::Noval);
-    let items: Vec<Value> = ent
-        .stream("list", Value::empty_map(), Value::empty_map())
-        .expect("stream failed")
-        .collect();
-    assert_eq!(items.len(), 2, "stream should yield both seeded items");
+        let testsdk = test_sdk(seed.clone(), sdkopts);
+        let ent = testsdk.${method}(Value::Noval);
+        let items: Vec<Value> = ent
+            .stream("list", Value::empty_map(), Value::empty_map())
+            .expect("stream failed")
+            .collect();
+        assert_eq!(items.len(), 2, "stream should yield both seeded items");
+    }
 
     // Fallback: streaming inactive still yields both materialised items.
     let plainsdk = test_sdk(seed, Value::Noval);
@@ -271,6 +274,7 @@ fn ${evar}_entity_stream() {
 
     Content(failureTests(rustcrate, entity, evar, method))
     Content(routeTest(entity, evar, method))
+    Content(directRouteTest(model, entity, evar))
 
     Content(`
 #[test]
@@ -992,7 +996,8 @@ fn ${evar}_entity_validate() {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(entity: ModelEntity, evar: string, method: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1005,9 +1010,42 @@ function routeTest(entity: ModelEntity, evar: string, method: string): string {
 #[test]
 fn ${evar}_entity_create_route() {
     let client = test_sdk(Value::Noval, Value::Noval);
-    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given})] {
+    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given}),
+        (dflt.${method}(Value::Noval), jo(vec![]))] {
         let out = ent.create(data, Value::Noval).expect("create should reach its route");
         assert!(Rc::ptr_eq(&out, &ent));
+    }
+}
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity, evar: string): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = 'jo(vec![' + params.map((p) => '(' + JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
+    ')').join(', ') + '])'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+#[test]
+fn ${evar}_entity_direct_route() {
+    let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
+    let fetchdef = dflt
+        .prepare(jo(vec![("path", Value::str(${JSON.stringify(path)})), ("method", Value::str("GET"))]))
+        .expect("prepare should fill its route");
+    let url = match getp(&fetchdef, "url") {
+        Value::Str(s) => s,
+        _ => String::new(),
+    };
+    for val in [${shown}] {
+        assert!(url.contains(val), "{} lacks {}", url, val);
     }
 }
 `

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, javaMap, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -92,6 +92,8 @@ Create a new SDK client instance. \`options\` is a \`java.util.Map[String, Objec
 | \`options\` | \`Map\` | SDK configuration options. |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -352,6 +354,9 @@ Return the entity name.
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

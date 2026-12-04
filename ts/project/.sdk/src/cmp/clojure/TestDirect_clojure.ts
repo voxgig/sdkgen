@@ -2,8 +2,11 @@
 import {
   Content,
   cmp,
+  fact,
   isAuthActive,
 } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
@@ -19,8 +22,11 @@ const TestDirect = cmp(function TestDirect(props: any) {
 
   const ename = entity.name
   // A live-mode client must satisfy prepare-auth when auth is active, so pass a
-  // dummy apikey; otherwise prepare() (and thus direct()) would throw.
-  const apikeyOpt = isAuthActive(model) ? ` "apikey" "test-key"` : ''
+  // dummy apikey, and a secret where the scheme needs one; otherwise
+  // construction, or prepare() (and thus direct()), would throw.
+  const apikeyOpt = isAuthActive(model)
+    ? ` "apikey" "test-key"` + (fact(model.main[KIT], 'auth').secret ? ` "secret" "test-secret"` : '')
+    : ''
 
   // prepare(): pure request-definition build, no transport.
   Content(`  (t/run-check rec "gen-prepare-${ename}"

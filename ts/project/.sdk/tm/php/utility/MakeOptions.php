@@ -201,6 +201,12 @@ class ProjectNameMakeOptions
         // construction. Strip it here so it never enters the cloned option
         // map: Struct::clone flattens arbitrary objects, and options_map()
         // re-clones $this->options on every request.
+        $extended = [];
+        foreach (is_array($options['extend'] ?? null) ? $options['extend'] : [] as $ef) {
+            if (is_object($ef) && method_exists($ef, 'get_name')) {
+                $extended[] = $ef->get_name();
+            }
+        }
         if (isset($options['extend'])) {
             unset($options['extend']);
         }
@@ -325,16 +331,46 @@ class ProjectNameMakeOptions
         // that resolves to '' is a construction ERROR in live mode — the URL
         // cannot work — but in test mode substitutes the deterministic value
         // "test-<name>" so offline tests need no configuration.
+        $testmode =
+            \Voxgig\Struct\Struct::getpath($opts, 'test.active') === true
+            || \Voxgig\Struct\Struct::getpath($opts, 'feature.test.active') === true;
+        $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
+        if (!is_string($sdkname) || $sdkname === '') {
+            $sdkname = 'SDK';
+        }
+
+        // A server named by the caller gives the base URL, unless the caller
+        // gave one, and its own variables' defaults.
+        $server = $opts['server'] ?? null;
+        $given = $rawopts['server'] ?? null;
+        if (is_string($given)) {
+            $named = null;
+            $names = [];
+            $servers = \Voxgig\Struct\Struct::getprop($config, 'servers');
+            foreach (is_array($servers) ? $servers : [] as $s) {
+                $s = is_object($s) ? get_object_vars($s) : $s;
+                if (is_array($s) && is_string($s['name'] ?? null)) {
+                    $names[] = $s['name'];
+                    if (null === $named && $given === $s['name']) {
+                        $named = $s;
+                    }
+                }
+            }
+            if (null === $named) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('server_unknown',
+                    $sdkname . ": no server is named '" . $given . "': the API declares " .
+                    (empty($names) ? 'none' : implode(', ', $names))));
+            }
+            $givenbase = $rawopts['base'] ?? null;
+            if (!is_string($givenbase) || $givenbase === '') {
+                $opts['base'] = $named['url'] ?? null;
+            }
+            $server = $named['variables'] ?? null;
+        }
+        $server = is_object($server) ? get_object_vars($server) : (is_array($server) ? $server : []);
+
         $base = $opts['base'] ?? null;
         if (is_string($base) && strpos($base, '{') !== false) {
-            $testmode =
-                \Voxgig\Struct\Struct::getpath($opts, 'test.active') === true
-                || \Voxgig\Struct\Struct::getpath($opts, 'feature.test.active') === true;
-            $server = is_array($opts['server'] ?? null) ? $opts['server'] : [];
-            $sdkname = \Voxgig\Struct\Struct::getpath($config, 'main.name');
-            if (!is_string($sdkname) || $sdkname === '') {
-                $sdkname = 'SDK';
-            }
             $opts['base'] = preg_replace_callback(
                 '/\{([A-Za-z0-9_]+)\}/',
                 function ($m) use ($server, $testmode, $sdkname, $base, $cleanctx) {
@@ -357,6 +393,43 @@ class ProjectNameMakeOptions
                 },
                 $base
             );
+        }
+
+        // An active feature is one this SDK generates, or one an extend
+        // instance carries (station's adopt path): the constructor can add no
+        // other.
+        $generated = array_map('strval', array_keys(is_array($config['feature'] ?? null)
+            ? $config['feature'] : []));
+        sort($generated, SORT_STRING);
+        $fmap = is_array($opts['feature'] ?? null) ? $opts['feature'] : [];
+        $fnames = array_map('strval', array_keys($fmap));
+        sort($fnames, SORT_STRING);
+        foreach ($fnames as $fname) {
+            if (true === \Voxgig\Struct\Struct::getprop($fmap[$fname] ?? null, 'active')
+                && !in_array($fname, $generated, true) && !in_array($fname, $extended, true)) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('feature_unknown',
+                    $sdkname . ": no feature is named '" . $fname . "': the SDK generates " .
+                    (empty($generated) ? 'none' : implode(', ', $generated))));
+            }
+        }
+
+        // Refused without the credential the API's scheme needs, unless auth
+        // is off, the client is in test mode, or the secrets feature supplies
+        // it later.
+        $missing = [];
+        $credential = \Voxgig\Struct\Struct::getprop($config, 'credential');
+        foreach (is_array($credential) ? $credential : [] as $name) {
+            $val = $opts[$name] ?? null;
+            if (!is_string($val) || $val === '') {
+                $missing[] = $name;
+            }
+        }
+        if (!empty($missing) && !$authsuppressed && !$testmode
+            && \Voxgig\Struct\Struct::getpath($opts, 'feature.secrets.active') !== true) {
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
+                $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
+                ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .
+                "only endpoints needing no credential, pass 'auth' => null"));
         }
 
         if ($sys_fetch) {

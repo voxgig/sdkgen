@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -882,7 +882,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -892,9 +893,31 @@ function routeTest(model: Model, entity: ModelEntity): string {
   return `
   def test_create_route
     client = ${model.const.Name}SDK.test(nil, nil)
-    [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}]].each do |ent, data|
+    dflt = ${model.const.Name}SDK.test(nil, { "params" => ${given} })
+    [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}],
+     [dflt.${entity.Name}(nil), {}]].each do |ent, data|
       assert_same ent, ent.create(data, nil)
     end
+  end
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{ ' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ' => ' + formatRubyValue(p.value)).join(', ') + ' }'
+  return `
+  def test_direct_route
+    given = ${given}
+    fetchdef = ${model.const.Name}SDK.test(nil, { "params" => given })
+      .prepare({ "path" => ${formatRubyValue(path)}, "method" => "GET" })
+    given.each_value { |val| assert_includes fetchdef["url"], val.to_s }
   end
 `
 }

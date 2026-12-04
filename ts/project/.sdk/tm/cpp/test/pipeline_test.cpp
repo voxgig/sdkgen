@@ -270,6 +270,36 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+  const std::string field = "CANARY-PW-j4k8m2n6p0";
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  auto sent = std::make_shared<Value>(Value::undef());
+  utility->fetcher = [sent](CtxPtr, const std::string&, const Value& fetchdef) -> Value {
+    *sent = getp(fetchdef, "body");
+    return fhResponse(200, Value(nullptr), Value::undef());
+  };
+  CtxPtr ctx = plCtx(client, utility, fhMap({{"explain", vmap()}}));
+  ctx->spec = reqSpec();
+  ctx->spec->method = "POST";
+  ctx->spec->body = fhMap({{"password", Value(field)}, {"title", Value("t")}});
+  utility->makeRequest(ctx);
+  map_put(ctx->ctrl->explain, "spec", ctx->spec->toValue());
+  ctx->result = std::make_shared<Result>(vmap({{"ok", Value(true)}}));
+  utility->done(ctx);
+  ASSERT_TRUE(sent->is_string() && sent->as_string().find(field) != std::string::npos,
+    "expected the transport to be handed the field");
+  if (!sent->is_string()) return;
+  std::string text = vs::jsonify(ctx->ctrl->explain, 0);
+  ASSERT_TRUE(text.find(field) == std::string::npos, "the explain record carries the field: " + text);
+  Value fetchdef = getp(ctx->ctrl->explain, "fetchdef");
+  Value size = getp(fetchdef, "bodySize");
+  ASSERT_TRUE(size.is_number() && size.as_int() == (int64_t)sent->as_string().size(),
+    "expected the size of the body sent");
+  ASSERT_TRUE(getp(fetchdef, "body").is_undef(), "expected no body in the fetch definition");
+  ASSERT_EQ_VAL(getp(fetchdef, "method"), Value("POST"), "expected the fetch definition's method");
+}
+
 // --- done / makeError -------------------------------------------------------
 
 static void done_returnsResdataOnSuccess() {
@@ -454,13 +484,15 @@ static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
 
 // --- feature order (array form + test-first default) ------------------------
 
+// The config declares each feature named here: makeOptions refuses any other.
 static Value featureOrderOpts(const Value& feature) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
   cs.options = fhMap({{"feature", feature}});
-  cs.config = fhMap({{"options", vmap()}});
+  cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
+    {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   return utility->makeOptions(ctx);
 }
@@ -563,6 +595,7 @@ int main() {
   T_RUN(makeRequest_nilTransportResultBecomesResponseError);
   T_RUN(makeRequest_normalTransportResponseWrapped);
   T_RUN(makeRequest_recordsFetchdefToCtrlExplain);
+  T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);
   T_RUN(makeError_returnsResdataWhenThrowFalse);

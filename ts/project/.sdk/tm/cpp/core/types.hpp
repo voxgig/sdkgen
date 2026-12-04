@@ -67,8 +67,17 @@ inline Value makeConfig();
 inline const Value& sharedConfig();
 inline FeaturePtr makeFeature(const std::string& name);
 
-// Defined in utility/pipeline.hpp; wires the Utility function fields.
-inline void register_all(Utility& u);
+// Defined in utility/utility.cpp; wires the Utility function fields.
+void register_all(Utility& u);
+
+// Utilities the inline code below calls, compiled into libsdk.a.
+namespace util {
+bool allowed(const Value& names, const std::string& item);
+std::string headerValue(const Value& headers, const std::string& name);
+bool isBinaryResponse(const Value& point, const std::string& declared);
+SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
+                           const Value& sent, SdkErrorPtr failed);
+}  // namespace util
 
 // ---- Helpers ----------------------------------------------------------
 
@@ -79,26 +88,6 @@ inline long long toLong(const Value& v, long long def) {
   return v.is_number() ? static_cast<long long>(v.as_int()) : def;
 }
 inline Value toMapAny(const Value& v) { return v.is_map() ? v : Value::undef(); }
-
-// Whether a comma-separated allow option names the item: whole names, any case.
-inline bool allowed(const Value& names, const std::string& item) {
-  if (!names.is_string() || item.empty()) return false;
-  const std::string list = names.as_string();
-  size_t start = 0;
-  for (;;) {
-    size_t end = list.find(',', start);
-    size_t s = start;
-    size_t e = std::string::npos == end ? list.size() : end;
-    while (s < e && std::isspace((unsigned char)list[s])) s++;
-    while (e > s && std::isspace((unsigned char)list[e - 1])) e--;
-    if (e - s == item.size() && std::equal(item.begin(), item.end(), list.begin() + s,
-          [](char a, char b) { return std::toupper((unsigned char)a) == std::toupper((unsigned char)b); })) {
-      return true;
-    }
-    if (std::string::npos == end) return false;
-    start = end + 1;
-  }
-}
 
 SdkErrorPtr unsupportedOp(const std::string& opname, const std::string& entityname);
 
@@ -684,6 +673,8 @@ public:
   std::function<ResultPtr(CtxPtr)> resultHeaders;
   std::function<Value(CtxPtr)> transformRequest;
   std::function<Value(CtxPtr)> transformResponse;
+  // SdkClient::prepare reaches it here: it is defined after this header.
+  std::function<Value(CtxPtr, const std::string&, const Value&)> directParams;
   Value custom = vmap();
 
   // An encoded body: the content type and the bytes.
@@ -744,6 +735,7 @@ public:
     u->resultHeaders = resultHeaders;
     u->transformRequest = transformRequest;
     u->transformResponse = transformResponse;
+    u->directParams = directParams;
     u->codec = codec;
     u->multipartBoundary = multipartBoundary;
     // Shallow copy of custom: keep the (function) Values by reference.
@@ -1073,52 +1065,6 @@ inline std::string Context::to_string() const {
   }
   return "Context " + vs::jsonify(record, 0);
 }
-
-// ---- operation keys ----
-// (mirrors ts src/utility/OpKeyUtility.ts)
-
-// The custom action a call names: `$action` in its own request argument,
-// never in a response. Empty when there is none.
-inline std::string opAction(const CtxPtr& ctx) {
-  if (!ctx || !ctx->op) return "";
-  Value req = "data" == ctx->op->input ? ctx->reqdata : ctx->reqmatch;
-  Value action = getp(req, "$action", Value(nullptr));
-  return action.is_string() ? action.as_string() : "";
-}
-
-// The keys an operation is looked up and filed by, most specific first:
-// `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
-inline std::vector<std::string> opKeys(const CtxPtr& ctx) {
-  auto set = [](const std::string& s) { return !s.empty() && "_" != s; };
-  std::string name = "_";
-  std::string entity = "_";
-  if (ctx && ctx->op && set(ctx->op->name)) name = ctx->op->name;
-  if (ctx && ctx->op && set(ctx->op->entity)) {
-    entity = ctx->op->entity;
-  } else if (ctx && ctx->entity && set(ctx->entity->getName())) {
-    entity = ctx->entity->getName();
-  }
-  std::string base = entity + "." + name;
-  std::string action = opAction(ctx);
-  if (action.empty()) return {base, name, "*"};
-  return {base + ":" + action, base, name, "*"};
-}
-
-// The key a call is filed under where a consumer reads it: the first op key
-// with the action cleaned, as the field `action` of a record, so a sensitive
-// key name masks it as well as a registered value.
-inline std::string opFileKey(const CtxPtr& ctx) {
-  std::vector<std::string> keys = opKeys(ctx);
-  std::string action = opAction(ctx);
-  if (action.empty()) return keys[0];
-  std::string named = action;
-  if (ctx->utility && ctx->utility->clean) {
-    Value cleaned = getp(ctx->utility->clean(ctx, vmap({{"action", Value(action)}})), "action");
-    if (cleaned.is_string()) named = cleaned.as_string();
-  }
-  return keys[1] + ":" + named;
-}
-
 // ---- SdkClient ----
 inline SdkClient::SdkClient(const Value& options_) {
   utility = std::make_shared<Utility>();
@@ -1212,14 +1158,13 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
   for (auto& ch : method) ch = (char)std::toupper((unsigned char)ch);
 
   Value allowMethod = Struct::getpath(opts, {"allow", "method"});
-  if (!Helpers::allowed(allowMethod, method)) {
+  if (!util::allowed(allowMethod, method)) {
     throw ctx->makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option allow.method value: \"" +
         (allowMethod.is_string() ? allowMethod.as_string() : std::string()) + "\"");
   }
 
-  Value params = Helpers::toMapAny(getp(fetchargs, "params"));
-  if (!params.is_map()) params = vmap();
+  Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
   Value query = Helpers::toMapAny(getp(fetchargs, "query"));
   if (!query.is_map()) query = vmap();
 
@@ -1270,7 +1215,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
 
 // Is this raw-access op permitted by the SDK's allow.op option?
 inline bool SdkClient::opAllowed(const std::string& op) {
-  return Helpers::allowed(Struct::getpath(options, {"allow", "op"}), op);
+  return util::allowed(Struct::getpath(options, {"allow", "op"}), op);
 }
 
 inline Value SdkClient::opDenied(const std::string& op) {
@@ -1339,89 +1284,6 @@ inline Value SdkClient::graphql(const std::string& query, const Value& variables
 inline std::string lowerOf(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
-}
-
-// A header's value under its name in any case; empty when it has none.
-inline std::string headerValue(const Value& headers, const std::string& name) {
-  if (!headers.is_map()) return "";
-  for (const auto& kv : *headers.as_map()) {
-    if (lowerOf(kv.first) == name) {
-      return kv.second.is_string() ? kv.second.as_string() : Struct::stringify(kv.second);
-    }
-  }
-  return "";
-}
-
-// A response whose body is bytes: by the model, or by the type it declares.
-// Text is no declared type, text/*, or a structured text format.
-inline bool isBinaryResponse(const Value& point, const std::string& declared) {
-  Value binary = getp(getp(point, "response"), "binary");
-  if (binary.is_bool() && binary.as_bool()) return true;
-  std::string media = lowerOf(declared.substr(0, declared.find(';')));
-  media.erase(0, media.find_first_not_of(" \t"));
-  media.erase(media.find_last_not_of(" \t") + 1);
-  if (media.empty() || 0 == media.compare(0, 5, "text/")) return false;
-  for (const char* part : {"json", "xml", "html", "javascript", "ecmascript", "yaml",
-                           "urlencoded", "graphql"}) {
-    if (std::string::npos != media.find(part)) return false;
-  }
-  return true;
-}
-
-// A body that is not JSON. An HTTP failure keeps its own error, with the
-// response described; otherwise the code tells a wrong content type from
-// malformed JSON.
-inline SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
-                                  const Value& sent, SdkErrorPtr failed) {
-  auto clean = [&ctx](const std::string& s) -> std::string {
-    if (!ctx->utility || !ctx->utility->clean) return s;
-    Value v = ctx->utility->clean(ctx, Value(s));
-    return v.is_string() ? v.as_string() : s;
-  };
-
-  std::string type = headerValue(headers, "content-type");
-  std::string agent = clean(headerValue(sent, "user-agent"));
-  std::string detail = "HTTP " + std::to_string(status) + ", content-type " +
-    (type.empty() ? std::string("none") : type) + ", user-agent " +
-    (agent.empty() ? std::string("transport default") : agent);
-
-  // Only text is quoted: bytes are a file's.
-  if (!is_nullish(text) && !isBinaryResponse(ctx->point, type)) {
-    // Cleaned whole: a secret the bound would split could leave its prefix.
-    std::string raw = text.is_string() ? text.as_string() : Struct::stringify(text);
-    std::string flat;
-    bool space = false;
-    for (unsigned char c : raw) {
-      if (std::isspace(c)) {
-        space = !flat.empty();
-        continue;
-      }
-      if (space) {
-        flat += ' ';
-        space = false;
-      }
-      flat += static_cast<char>(c);
-    }
-    flat = clean(flat);
-    size_t points = 0;
-    size_t end = 0;
-    for (; end < flat.size(); end++) {
-      if ((static_cast<unsigned char>(flat[end]) & 0xC0) == 0x80) continue;
-      if (160 == points) break;
-      points++;
-    }
-    detail += ", body: " + (end < flat.size() ? flat.substr(0, end) + "..." : flat);
-  }
-
-  if (failed) {
-    failed->msg += " (" + detail + ")";
-    return failed;
-  }
-  if (type.empty() || lowerOf(type).find("json") != std::string::npos) {
-    return ctx->makeError("response_json_invalid", "response: body is not valid JSON (" + detail + ")");
-  }
-  return ctx->makeError("response_content_type",
-    "response: expected JSON, got " + type + " (" + detail + ")");
 }
 
 // Ungated request path shared by direct and graphql, each of which checks its
@@ -1497,7 +1359,7 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
         failed = ctx->makeError("request_status", "request: " + std::to_string(status) + ": " +
           (st.is_string() ? st.as_string() : std::string("")));
       }
-      bodyErr = unreadableBody(ctx, status, headers, getp(fetched, "body"),
+      bodyErr = util::unreadableBody(ctx, status, headers, getp(fetched, "body"),
         getp(fetchdef, "headers"), failed);
     }
 
@@ -1508,7 +1370,7 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     // Bytes are not text: decoding them would invent characters.
     Value body = getp(fetched, "body");
     if ((noBody || body.is_string()) &&
-        !isBinaryResponse(Value::undef(), headerValue(headers, "content-type"))) {
+        !util::isBinaryResponse(Value::undef(), util::headerValue(headers, "content-type"))) {
       map_put(out, "text", noBody ? Value("") : body);
     }
     if (bodyErr) map_put(out, "err", vmap({{"message", u->clean(ctx, Value(bodyErr->msg))}}));

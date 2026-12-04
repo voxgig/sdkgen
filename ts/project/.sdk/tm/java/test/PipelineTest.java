@@ -60,7 +60,8 @@ public class PipelineTest {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list)
   // and returns the derived options so __derived__.featureorder can be
-  // asserted.
+  // asserted. The config declares each feature named here: makeOptions
+  // refuses any other.
   static Map<String, Object> resolveOpts(Object feature) {
     ProjectNameSDK client = plClient(null);
     Utility utility = client.getUtility();
@@ -68,6 +69,11 @@ public class PipelineTest {
     options.put("feature", feature);
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    Map<String, Object> generated = new LinkedHashMap<>();
+    for (String name : List.of("cache", "metrics", "retry", "test")) {
+      generated.put(name, new LinkedHashMap<>());
+    }
+    cfg.put("feature", generated);
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
@@ -395,6 +401,35 @@ public class PipelineTest {
     ctx.spec = reqSpec();
     utility.makeRequest.apply(ctx);
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
+  }
+
+  @Test
+  public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+    String field = "CANARY-PW-j4k8m2n6p0";
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Object[] sent = new Object[1];
+    utility.fetcher = (ctx, url, fetchdef) -> {
+      sent[0] = fetchdef.get("body");
+      return fhResponse(200, null, null);
+    };
+
+    Context ctx = plCtx(client, utility, fhMap("explain", new LinkedHashMap<>()));
+    ctx.spec = reqSpec();
+    ctx.spec.method = "POST";
+    ctx.spec.body = fhMap("password", field, "title", "t");
+    utility.makeRequest.apply(ctx);
+    ctx.ctrl.explain.put("spec", ctx.spec);
+    ctx.result.ok = true;
+    utility.done.apply(ctx);
+    assertTrue(sent[0] instanceof String && ((String) sent[0]).contains(field),
+        "the transport was not handed the field: " + sent[0]);
+    assertFalse(String.valueOf(ctx.ctrl.explain).contains(field),
+        "the explain record carries the field: " + ctx.ctrl.explain);
+    Map<?, ?> fetchdef = (Map<?, ?>) ctx.ctrl.explain.get("fetchdef");
+    assertFalse(fetchdef.containsKey("body"), "the explain record keeps the body");
+    assertEquals(((String) sent[0]).length(), fetchdef.get("bodySize"));
+    assertEquals("POST", fetchdef.get("method"));
   }
 
   // --- done / makeError -------------------------------------------------------

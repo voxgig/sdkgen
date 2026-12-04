@@ -12,7 +12,7 @@ const { ProjectNameSDK } = require('..')
 // cases come from the client's own config, so no case names an entity.
 
 
-const PROBE = new ProjectNameSDK({ base: 'http://127.0.0.1:1' })
+const PROBE = new ProjectNameSDK({ base: 'http://127.0.0.1:1', auth: null })
 const CONFIG = PROBE._rootctx.config
 
 
@@ -258,7 +258,7 @@ describe('codec', () => {
       arrivals.length = 0
       answer = {}
       try {
-        await kase.run(new ProjectNameSDK({ base }), net)
+        await kase.run(new ProjectNameSDK({ base, auth: null }), net)
       }
       catch (err) {
         failed++

@@ -70,6 +70,11 @@ public class Utility {
     Object apply(Context ctx, Object paramdef);
   }
 
+  @FunctionalInterface
+  public interface DirectParamsFn {
+    Map<String, Object> apply(Context ctx, String path, Map<String, Object> params);
+  }
+
   public CleanFn clean;
   public CleanAddFn cleanAdd;
   public CleanSecretFn cleanSecret;
@@ -103,6 +108,8 @@ public class Utility {
   public CtxFn<Result> resultHeaders;
   public CtxFn<Object> transformRequest;
   public CtxFn<Object> transformResponse;
+  // The client's prepare reaches it here: Param is private to its package.
+  public DirectParamsFn directParams;
   // The body codecs this SDK was generated with; see utility/codec/CodecIndex.
   public Map<String, Object> codec = new LinkedHashMap<>();
   public CtxFn<String> multipartBoundary;
@@ -151,6 +158,7 @@ public class Utility {
     u.resultHeaders = this.resultHeaders;
     u.transformRequest = this.transformRequest;
     u.transformResponse = this.transformResponse;
+    u.directParams = this.directParams;
     u.codec = new LinkedHashMap<>(this.codec);
     u.multipartBoundary = this.multipartBoundary;
 

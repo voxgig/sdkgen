@@ -272,11 +272,11 @@ defmodule ProjectName.SecretsTest do
 
     test "inactive: the apikey option behaves exactly as before" do
       r = recorder()
-      client = sdk(r, [{"apikey", "OPTKEY01"}])
+      client = sdk(r, [{"apikey", "OPTKEY01"}, {"secret", "PASS01"}])
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
       assert length(api(r)) == 1
-      auth_is(hd(api(r)), "OPTKEY01")
+      auth_is(hd(api(r)), "OPTKEY01", "PASS01")
 
       # No feature, no instance: the accessor is the only way in.
       assert Secrets.feature(client) == nil
@@ -285,7 +285,7 @@ defmodule ProjectName.SecretsTest do
 
     test "inactive: no apikey means no credential header" do
       r = recorder()
-      client = sdk(r, [])
+      client = sdk(r, [{"auth", nil}])
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
       assert hd(api(r)).auth == nil
@@ -829,8 +829,9 @@ defmodule ProjectName.SecretsTest do
           exit(:boom)
         end)
 
-      # A builder that crashes says why; one still building after ten seconds
-      # is a slow runner's construction, which can take seconds on its own.
+      # A builder that crashes says why; one still building after a minute is
+      # a slow runner's construction, which took over ten seconds on a loaded
+      # macOS runner.
       client =
         receive do
           {:client, ^builder, c} ->
@@ -839,7 +840,7 @@ defmodule ProjectName.SecretsTest do
           {:DOWN, ^ref, :process, ^builder, reason} ->
             flunk("the builder process exited before handing the client back: " <> inspect(reason))
         after
-          10_000 -> flunk("the builder process never handed the client back")
+          60_000 -> flunk("the builder process never handed the client back")
         end
 
       Process.demonitor(ref, [:flush])

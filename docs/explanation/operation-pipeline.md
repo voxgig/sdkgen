@@ -200,7 +200,10 @@ low-level methods:
 
 Both accept a map with `path`, `method`, `params`, `query`, `headers`,
 and `body`. A request whose headers name no `accept` asks for
-`application/json`, the format the SDK reads.
+`application/json`, the format the SDK reads. A `{name}` placeholder in
+`path` that `params` leaves out takes the value the client's `params`
+option gives that name, as an operation's own path parameter does; the
+query is sent as given.
 
 `direct()` answers with `ok`, `status`, `headers`, `data`, the parsed
 body, and `text`, the body as the transport read it before parsing, so a

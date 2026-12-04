@@ -19,7 +19,7 @@ import type {
 
 import { SdkGenError, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, credentialPlacement, isAuthSuppressed, isHttpBasicAuth,
   CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr,
-  configReprSetting, configDefinition, clean, rawStringLiteral } from './utility'
+  configReprSetting, configDefinition, configOptions, clean, rawStringLiteral } from './utility'
 
 import { Main } from './cmp/Main'
 import { featureApplies, targetFeatures, featureTags, unknownTags, TAGS } from './helpers/applicability'
@@ -55,6 +55,9 @@ import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
+import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
+import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
 import { FeatureHook } from './cmp/FeatureHook'
@@ -83,7 +86,7 @@ import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
-import { OP_SUFFIX, opTypeName, opParams, opReachable, routeParams, opNeedsAction, ownPoint, opActions, entityActions, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, opNeedsHandle, entitySlots, modelCodecs } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, opReachable, routeParams, routeDirectPath, opNeedsAction, ownPoint, opActions, entityActions, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, opNeedsHandle, entitySlots, modelCodecs } from './helpers/opShape'
 import { isReservedName, safeVarName, exampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
@@ -1054,6 +1057,7 @@ export type {
   Manifest,
   ManifestRead,
   FeatureDoc,
+  OptionDoc,
 }
 
 export type {
@@ -1133,6 +1137,8 @@ export {
   ReadmeExplanation,
   ReadmeRef,
   ReadmeRefFeatures,
+  ReadmeRefServers,
+  ReadmeRefOptions,
   FeatureHook,
   registerComponent,
   resolvedFor,
@@ -1170,6 +1176,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configOptions,
   clean,
   rawStringLiteral,
 
@@ -1213,6 +1220,7 @@ export {
   opParams,
   opReachable,
   routeParams,
+  routeDirectPath,
   invalidRequest,
   opNeedsAction,
   opNeedsHandle,
@@ -1342,6 +1350,7 @@ export {
   featureApplies,
   targetFeatures,
   featureDocs,
+  optionDocs,
   featureTags,
   unknownTags,
   TAGS,

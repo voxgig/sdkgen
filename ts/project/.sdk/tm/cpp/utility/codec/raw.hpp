@@ -8,6 +8,7 @@
 #include <string>
 
 #include "../binary.hpp"
+#include "../media.hpp"
 
 namespace sdk {
 namespace util {
@@ -67,7 +68,7 @@ inline void readRaw(CtxPtr ctx) {
   }
 
   Value text = rawReadBounded(ctx, max, "response_too_large");
-  result->body = vmap({ { rawBodyKey(), text } });
+  result->body = vmap({ { RAW_BODY, text } });
   result->text = text;
 }
 

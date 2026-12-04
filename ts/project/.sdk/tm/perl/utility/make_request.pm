@@ -40,6 +40,9 @@ $REGISTRY{make_request} = sub {
 
   $ctx->{ctrl}{explain}{fetchdef} = $fetchdef if $ctx->{ctrl}{explain};
 
+  # What the transport is handed, for the hooks after this step.
+  $ctx->{out}{fetchdef} = $fetchdef;
+
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
   my $signal = $ctx->{ctrl}{signal};

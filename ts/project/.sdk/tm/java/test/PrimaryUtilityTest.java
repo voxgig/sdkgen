@@ -364,6 +364,7 @@ public class PrimaryUtilityTest {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     ProjectNameSDK liveClient = new ProjectNameSDK(fhMap(
+        "auth", null,
         "base", "http://localhost:8080",
         "system", fhMap(
             "fetch", (BiFunction<String, Map<String, Object>, Map<String, Object>>)
@@ -392,6 +393,7 @@ public class PrimaryUtilityTest {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     ProjectNameSDK blockedClient = new ProjectNameSDK(fhMap(
+        "auth", null,
         "base", "http://localhost:8080",
         "system", fhMap(
             "fetch", (BiFunction<String, Map<String, Object>, Map<String, Object>>)
@@ -444,7 +446,7 @@ public class PrimaryUtilityTest {
     server.start();
     String base = "http://127.0.0.1:" + server.getAddress().getPort();
     try {
-      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base));
+      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base, "auth", null));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap(
           "opname", "load", "client", liveClient, "utility", liveUtility), null);
@@ -489,7 +491,7 @@ public class PrimaryUtilityTest {
     server.start();
     String base = "http://127.0.0.1:" + server.getAddress().getPort();
     try {
-      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base));
+      ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", base, "auth", null));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap(
           "opname", "load", "client", liveClient, "utility", liveUtility), null);
@@ -560,7 +562,8 @@ public class PrimaryUtilityTest {
     // how a caller's reaches the registry.
     Map<String, Object> send(boolean cleanactive, String method, String path, String body) {
       ProjectNameSDK liveClient = new ProjectNameSDK(fhMap(
-          "base", apibase, "apikey", SECRET, "clean", fhMap("active", cleanactive)));
+          "base", apibase, "apikey", SECRET, "auth", null,
+          "clean", fhMap("active", cleanactive)));
       Utility liveUtility = liveClient.getUtility();
       Context ctx = liveUtility.makeContext.apply(fhMap("opname", "load"), liveClient.getRootCtx());
       Map<String, Object> headers = fhMap(
@@ -707,7 +710,7 @@ public class PrimaryUtilityTest {
   }
 
   static String getOnlyProbe() {
-    ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", "http://127.0.0.1:9"));
+    ProjectNameSDK liveClient = new ProjectNameSDK(fhMap("base", "http://127.0.0.1:9", "auth", null));
     Utility liveUtility = liveClient.getUtility();
     Context ctx = liveUtility.makeContext.apply(fhMap(
         "opname", "create", "client", liveClient, "utility", liveUtility), null);

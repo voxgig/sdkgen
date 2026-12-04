@@ -21,6 +21,7 @@ const DOCUMENTED: [string, OptionKind, string][] = [
   ['prefix', 'string', 'URL path prefix prepended to all requests.'],
   ['suffix', 'string', 'URL path suffix appended to all requests.'],
   ['headers', 'map', 'Headers sent with every request.'],
+  ['params', 'map', 'Defaults for the path and query parameters an operation declares, keyed by the model\'s name or the API\'s: used where the call and the entity give none, and for the placeholders of a direct request\'s path. A parameter no operation declares is never sent.'],
   ['feature', 'map', 'Feature activation flags.'],
   ['extend', 'list', 'Additional feature instances to load.'],
   ['system', 'map', 'System overrides, such as a custom fetch function.'],

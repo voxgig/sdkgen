@@ -18,7 +18,7 @@ object SdkServerTestMain {
     rep.scope("server.missing") {
       for (server <- List(om(), om("zzvar" -> ""))) {
         val err =
-          try { new ProjectNameSDK(om("base" -> BASE, "server" -> server)); null }
+          try { new ProjectNameSDK(om("base" -> BASE, "server" -> server, "auth" -> null)); null }
           catch { case e: SdkError => e }
         rep.check("server.missing.fails", err != null,
           "construction should fail without a value for zzvar: " + server)
@@ -31,7 +31,7 @@ object SdkServerTestMain {
     }
 
     rep.scope("server.filled") {
-      val client = new ProjectNameSDK(om("base" -> BASE, "server" -> om("zzvar" -> "T1")))
+      val client = new ProjectNameSDK(om("base" -> BASE, "server" -> om("zzvar" -> "T1"), "auth" -> null))
       rep.eq("server.filled", "https://api.example.test/botT1", client.optionsMap().get("base"))
     }
 

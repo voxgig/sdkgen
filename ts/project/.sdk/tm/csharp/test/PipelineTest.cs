@@ -152,10 +152,16 @@ public class PipelineTest
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
     // and returns the derived options so __derived__.featureorder can be
-    // asserted.
+    // asserted. The config declares each feature named here: makeOptions
+    // refuses any other.
     private static Dictionary<string, object?> ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
+        var generated = new Dictionary<string, object?>();
+        foreach (var name in new[] { "cache", "metrics", "retry", "test" })
+        {
+            generated[name] = new Dictionary<string, object?>();
+        }
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["client"] = client,
@@ -164,6 +170,7 @@ public class PipelineTest
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
+                ["feature"] = generated,
             },
         }, client.GetRootCtx());
         return utility.MakeOptions(ctx);
@@ -479,6 +486,39 @@ public class PipelineTest
         utility.MakeRequest(ctx);
         Assert.True(ctx.Ctrl.Explain!.ContainsKey("fetchdef"),
             "expected explain.fetchdef recorded");
+    }
+
+    [Fact]
+    public void DoneCleanedExplainKeepsTheBodySizeNeverASensitiveField()
+    {
+        const string field = "CANARY-PW-j4k8m2n6p0";
+        object? sent = null;
+        var (client, _) = PlClient(null);
+        var utility = UtilWith(client, (_, _, fd) =>
+        {
+            sent = fd.TryGetValue("body", out var b) ? b : null;
+            return Fh.Response(200, null, null);
+        });
+        var ctx = PlCtx(client, utility, new Dictionary<string, object?>
+        {
+            ["explain"] = new Dictionary<string, object?>(),
+        });
+        var spec = ReqSpec();
+        spec.Method = "POST";
+        spec.Body = new Dictionary<string, object?> { ["password"] = field, ["title"] = "t" };
+        ctx.Spec = spec;
+        utility.MakeRequest(ctx);
+        var explain = ctx.Ctrl.Explain!;
+        explain["spec"] = spec;
+        ctx.Result = new Result(new Dictionary<string, object?> { ["ok"] = true });
+        utility.Done(ctx);
+        var body = Assert.IsType<string>(sent);
+        Assert.Contains(field, body);
+        Assert.DoesNotContain(field, StructUtils.Jsonify(explain));
+        var fetchdef = (Dictionary<string, object?>)explain["fetchdef"]!;
+        Assert.Equal(body.Length, fetchdef["bodySize"]);
+        Assert.False(fetchdef.ContainsKey("body"), "expected no body in the fetch definition");
+        Assert.Equal("POST", fetchdef["method"]);
     }
 
     // --- Done / MakeError -------------------------------------------------------

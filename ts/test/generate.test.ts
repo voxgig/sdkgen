@@ -12,14 +12,14 @@ import { memfs } from 'memfs'
 import { cmp, each, names, Project, Folder } from 'jostraca'
 import * as sucrase from 'sucrase'
 
-import { SdkGen, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions } from '../dist/sdkgen.js'
+import { SdkGen, mcpTools, alongsideNote, applyFacts, installCommand, packageName, featureDocs, targetFeatures, Main, fact, clientOptions, optionDocs } from '../dist/sdkgen.js'
 import { aliasCmpText } from '../dist/action/target.js'
 
 // Fixture, miniature Root and memfs layering — shared with
 // generatedcompile.test.ts so both suites generate the SAME SDK.
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
-  FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY,
+  FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
@@ -345,6 +345,11 @@ function structureTree(readme: string): { line: string, path: string }[] {
     return { line, path }
   })
 }
+
+
+// The source a target's PrepareAuth defines prepareAuth in: a C or C++ header
+// beside it only declares it.
+const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.(?!h(pp)?$)[a-z]+$/i
 
 
 describe('generate', () => {
@@ -2022,12 +2027,14 @@ main: kit: feature: station: {
   })
 
   // PrepareAuth composes a Basic credential only with the key in the header.
+  // The redaction keys' default names `secret` as a field to mask, not a credential.
   test('every target\'s documents ask for a secret exactly where PrepareAuth reads one', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(targets, undefined, extra)
       for (const file of ['README.md', ...targets.flatMap((t) => [t + '/README.md', t + '/REFERENCE.md'])]) {
-        strictEqual(/secret/i.test(String(out[file])), wanted, file + ', ' +
+        const text = String(out[file]).replace(/^\| `clean\.keys` \|.*\n/m, '')
+        strictEqual(/secret/i.test(text), wanted, file + ', ' +
           (wanted ? 'Basic in the header' : 'Basic in the query'))
       }
     }
@@ -2745,7 +2752,6 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   // toolchain is present; this holds the read itself in every target.
   test('every target reads the auth.name option at run time', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
-    const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.[a-z]+$/i
     const READS_NAME = /\.auth\.name\b|["']auth\.name["']|["']auth["']\s*,\s*["']name["']/
     const missing: string[] = []
 
@@ -2784,7 +2790,6 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       swift: /lowercased\(with/,
       perl: /\buse locale\b/,
     }
-    const PREPARE_AUTH_FILE = /(^|\/)(sdk_)?prepare_?auth(utility)?\.[a-z]+$/i
     const targets = Object.keys(LOCALE_FOLD)
     const out = await generate(targets, undefined,
       "main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Declared' }")
@@ -4429,6 +4434,32 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       if (!reads) gaps.push(`${target}:${entity[0]} does not read a listed record`)
     }
     deepStrictEqual(gaps, [])
+  })
+
+
+  // A flow with no step, as apidef writes it for an entity it finds no
+  // sequence for, runs nothing. PHPUnit reports a test that asserts nothing
+  // as risky, so php skips it with the reason; and a rust test whose live
+  // gates read no LIVE_STRICT must not warn that it is unused.
+  test('a flow with no step skips in php and leaves rust nothing to warn of', async () => {
+    const out = await generate(['php', 'rust'], undefined, STEPLESS_ENTITY)
+
+    const php = findFile(out, 'php/test/QuietEntityTest.php') ?? ''
+    const basic = php.slice(php.indexOf('function test_basic_flow'))
+    const body = basic.slice(0, basic.indexOf('\n    }\n'))
+    ok(body.includes("$this->markTestSkipped('quiet: the basic flow has no step to run');"),
+      'php: the stepless basic flow does not skip')
+    ok(!/\btry \{/.test(body), 'php: the stepless basic flow opens a try it never closes')
+    ok(!(findFile(out, 'php/test/PlanetEntityTest.php') ?? '').includes('has no step to run'),
+      'php: a flow with steps skips')
+
+    const unread = testFiles(out, 'rust')
+      .filter(([, src]) => 1 === (src.match(/LIVE_STRICT/g) || []).length)
+    ok(unread.some(([name]) => /quiet_entity_test/.test(name)),
+      'rust: the stepless flow reads LIVE_STRICT, so the fixture no longer pins the warning')
+    deepStrictEqual(unread
+      .filter(([, src]) => !/#\[allow\(dead_code\)\]\nconst LIVE_STRICT/.test(src))
+      .map(([name]) => name), [], 'rust: LIVE_STRICT is declared, never read, and warned of')
   })
 
 
@@ -8221,8 +8252,8 @@ main: kit: flow: BasicNoteFlow: {
     const declared = [...Object.keys(model.main[KIT].optspec), 'feature']
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
-    deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature',
-      'extend', 'system', 'tls'])
+    deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'params',
+      'feature', 'extend', 'system', 'tls'])
     for (const target of targets) {
       for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
         [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {
@@ -8236,6 +8267,36 @@ main: kit: flow: BasicNoteFlow: {
           file)
       }
     }
+  })
+
+  // Every SDK target's REFERENCE carries the one client options table, row for
+  // row; a closed value union leaves out the options it cannot hold.
+  test('every REFERENCE lists the client options with their defaults', async () => {
+    const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
+    const closed = ['rust', 'c', 'cpp', 'zig', 'ocaml']
+    const out = await generate(targets, undefined, BASIC_TEMPLATED)
+    const model = makeModel(targets, undefined, BASIC_TEMPLATED)
+    const head = '| Option | Type | Default | Description |'
+
+    for (const target of targets) {
+      const file = target + '/REFERENCE.md'
+      const text = String(out[file])
+      const at = text.indexOf('\n## Client options\n')
+      ok(-1 < at, file + ': no Client options section')
+      const rows = text.slice(text.indexOf(head, at)).split('\n\n')[0].split('\n').slice(2)
+      const want = optionDocs(model, closed.includes(target) ? ['extend', 'utility'] : [])
+      deepStrictEqual(rows, want.map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' +
+        ('' === o.value ? 'none' : o.value) + ' | ' + o.desc + ' |'), file)
+      ok(at < text.indexOf('\n## Features\n'), file + ': the options table is not before Features')
+    }
+
+    // The defaults the project's configuration gives, over the schema's.
+    const dflt = Object.fromEntries(optionDocs(model).map((o: any) => [o.name, o.value || 'none']))
+    deepStrictEqual([dflt.base, dflt['auth.prefix'], dflt.server, dflt.headers,
+      dflt.apikey, dflt.secret, dflt['clean.mask']], [
+      "`'https://{tenant}.example.test/{region}'`", "`'Basic'`", "`{tenant: '', region: 'eu'}`",
+      "`{content-type: 'application/json'}`", 'none', 'none', "`'[redacted]'`",
+    ])
   })
 
   // BASIC_TEMPLATED's client needs its key, its secret and `tenant`, not `region`.

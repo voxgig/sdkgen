@@ -35,6 +35,9 @@ fun makeRequest(ctx: Context): Response {
     ctx.ctrl.explain!!["fetchdef"] = fetchdef
   }
 
+  // What the transport is handed, for the hooks after this step.
+  ctx.out["fetchdef"] = fetchdef
+
   spec.step = "prerequest"
 
   val url = fetchdef["url"]

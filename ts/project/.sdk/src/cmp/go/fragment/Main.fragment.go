@@ -189,10 +189,7 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 			"Method \""+method+"\" not allowed by SDK option allow.method value: \""+allowMethod+"\"")
 	}
 
-	params := ToMapAny(vs.GetProp(fetchargs, "params"))
-	if params == nil {
-		params = map[string]any{}
-	}
+	params := utility.DirectParams(ctx, path, ToMapAny(vs.GetProp(fetchargs, "params")))
 	query := ToMapAny(vs.GetProp(fetchargs, "query"))
 	if query == nil {
 		query = map[string]any{}

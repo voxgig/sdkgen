@@ -325,13 +325,16 @@ local function make_client(spec)
     if ctx.out["request"] ~= nil then
       response = ctx.out["request"]
     else
+      local body = ctx.spec.body
       local fetchdef = {
         url = ctx.spec.url,
         method = ctx.spec.method,
         headers = ctx.spec.headers,
-        body = ctx.spec.body,
+        -- Serialised, as make_fetch_def serialises a structured body.
+        body = type(body) == "table" and vs.jsonify(body) or body,
         signal = ctx.ctrl.signal,
       }
+      ctx.out["fetchdef"] = fetchdef
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
     end
     ctx.response = response
@@ -1022,6 +1025,41 @@ describe("feature", function()
   end) end
 
 
+  -- sensitive names -------------------------------------------------------
+  -- clean masks a value by the name of its field, and an operation or an
+  -- actor is no field: a name holding a sensitive word reaches the sink in full.
+  describe("sensitive names", function()
+    if has_feature("metrics") then
+      it("metrics: the sink gets the counters of each such operation", function()
+        local seen = {}
+        local h = make_client({ features = {
+          { name = "metrics", options = { sink = function(m) table.insert(seen, m) end } },
+        } })
+        h.op({ entity = "api_key_scope", op = "list" })
+        h.op({ entity = "token", op = "load" })
+        assert.are.equal(2, #seen)
+        assert.are.equal(1, seen[2].ops["api_key_scope.list"].count)
+        assert.are.equal(1, seen[2].ops["token.load"].count)
+        assert.are.equal(2, seen[2].total.count)
+      end)
+    end
+
+    if has_feature("cost") then
+      it("cost: the sink gets each such actor and operation", function()
+        local sunk = {}
+        local h = make_client({ features = {
+          { name = "cost", options = { unit = 1, sink = function(r) table.insert(sunk, r) end } },
+        } })
+        h.op({ entity = "api_key_scope", op = "list", ctrl = { actor = "token-bot" } })
+        assert.are.equal("api_key_scope", sunk[1].entity)
+        assert.are.equal("token-bot", sunk[1].actor)
+        assert.are.same({ calls = 1, amount = 1 }, h.client._cost.ops["api_key_scope.list"])
+        assert.are.same({ calls = 1, amount = 1 }, h.client._cost.actors["token-bot"])
+      end)
+    end
+  end)
+
+
   -- telemetry -------------------------------------------------------------
   if has_feature("telemetry") then describe("telemetry", function()
 
@@ -1122,6 +1160,50 @@ describe("feature", function()
       } })
       h.op({ op = "load" })
       assert.is_nil(h.client._debug)
+    end)
+
+    it("trace is off by default, and on records the context, spec and fetch definition", function()
+      local off = make_client({ features = { { name = "debug", options = {} } } })
+      off.op({ op = "load" })
+      assert.is_nil(off.client._debug.entries[1].trace)
+
+      local h = make_client({ features = { { name = "debug", options = { trace = true } } } })
+      h.op({ op = "create", reqdata = { name = "w1" }, query = { q = "x" },
+        body = { name = "w1" },
+        headers = { authorization = "Bearer secret", ["x-plain"] = "kept" } })
+      local trace = h.client._debug.entries[1].trace
+      assert.are.equal("create", trace.context.op)
+      assert.are.same({ "name" }, trace.context.reqdata)
+      assert.are.equal("POST", trace.spec.method)
+      assert.are.equal("x", trace.spec.query.q)
+      assert.are.equal("w1", trace.spec.body.name)
+      assert.are.equal("[redacted]", trace.spec.headers.authorization)
+      assert.are.equal("POST", trace.fetchdef.method)
+      assert.is_truthy(string.find(trace.fetchdef.url, "q=x", 1, true))
+      assert.are.equal("kept", trace.fetchdef.headers["x-plain"])
+    end)
+
+    it("trace keeps the size of the body sent, never a field under a sensitive name", function()
+      local field = "CANARY-PW-j4k8m2n6p0"
+      local seen = {}
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "debug", options = {
+          trace = true, onEntry = function(e) table.insert(seen, e) end } },
+      }, server = rec.server })
+      local data = { name = "w1", password = field }
+      h.op({ op = "create", reqdata = data, body = data })
+      local sent = rec.calls[1].fetchdef.body
+      assert.are.equal("string", type(sent))
+      assert.is_truthy(string.find(sent, field, 1, true))
+      for _, out in ipairs({ h.client._debug.entries, seen }) do
+        local text = vs.jsonify(out)
+        assert.is_truthy(string.find(text, "fetchdef", 1, true))
+        assert.is_nil(string.find(text, field, 1, true))
+      end
+      local fetchdef = h.client._debug.entries[1].trace.fetchdef
+      assert.are.equal(#sent, fetchdef.bodySize)
+      assert.is_nil(fetchdef.body)
     end)
   end) end
 

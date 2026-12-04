@@ -123,10 +123,27 @@ implementation in `ts/project/.sdk/src/cmp/<lang>/`:
 `ReadmeEntity`, `ReadmeHowto`, `ReadmeExplanation`, `ReadmeRef`, and
 `FeatureHook`.
 
-`ReadmeOptions` is still exported and writes nothing. The client options
-table is in the section `ReadmeModel` writes, and in `REFERENCE.md`, both
-from `clientOptions`. No bundled target ships a `ReadmeOptions_<lang>`
+`ReadmeOptions` is still exported and writes nothing. The constructor's
+options table is in the section `ReadmeModel` writes, and in `REFERENCE.md`,
+both from `clientOptions`. No bundled target ships a `ReadmeOptions_<lang>`
 component, and generation loads none that a package ships.
+
+#### `ReadmeRefOptions`
+
+```ts
+ReadmeRefOptions({ target, omit: ['extend', 'utility'] })
+```
+
+Writes the `## Client options` section of `REFERENCE.md`: every option the
+client takes, with its type, the default the client starts from, and one line
+of meaning, as [`optionDocs`](#optiondocsmodel-omit--optiondoc) gives them.
+Each bundled target's `ReadmeRef_<lang>` calls it before its features
+section. `omit` names options the target cannot honour, and a block's name
+leaves out all of its members. The targets whose options are a closed value
+union (`c`, `cpp`, `ocaml`, `rust`, `zig`) omit `extend` and `utility`, since
+that union holds no feature instance or function. With no row to list it
+writes nothing, not even the heading. The rules the rows follow are in
+[the model schema](./model.md#the-client-options-table).
 
 #### `ReadmeIntro`
 
@@ -137,6 +154,13 @@ targets. A project that declares `main: kit: target: 'go-mcp': active: false`
 is not promised an MCP server, and a project with one target gets no note. A
 per-language file that exports a whole `ReadmeIntro` instead writes the
 introduction itself, unframed.
+
+#### `ReadmeRefServers`
+
+The servers section of a target's `REFERENCE.md`, which each per-language
+`ReadmeRef` writes after the constructor's options. It lists each server the
+API declares, by the name the `server` option takes and with its URL, from the
+`servers` fact. Where the model declares one server or none, it writes nothing.
 
 #### `TargetLicense` and `TargetVersion`
 
@@ -379,6 +403,26 @@ hooks, and its option rows. The shared README and REFERENCE feature
 sections read it, and a per-language component that lists features calls it
 so that it lists the same ones.
 
+### `optionDocs(model, omit?) → OptionDoc[]`
+
+The rows of the client options table, in name order, each as `{ name, type,
+typeCell, value, desc, credential }`: the type as `struct.validate` names it,
+and again escaped for a table cell, the default as a code span escaped for a
+cell (`''` where there is none), and the description escaped for a cell. It
+reads the `optdoc` fact the fact pass writes beside the kit, and leaves out a
+row that fact marks unlisted and every row under a name in `omit`.
+`ReadmeRefOptions` prints it; a package's own reference component calls it to
+list the same rows.
+
+### `configOptions(model) → object`
+
+The options a generated config holds, which every client starts from beneath
+the caller's own: `base` from the first server, `server` with each URL
+variable's default, `auth` where the client takes a credential, the
+project's `headers`, and an empty entry per active entity. `configDefinition`
+writes it as the config's `options`, and the client options table reads its
+defaults from it.
+
 ### `consumedTarget(model, target, sdkrel) → Consumed`
 
 The installed target that a consumer such as `go-cli` builds on, which the
@@ -472,6 +516,11 @@ The typed-model subsystem (full picture:
   op's first route without an action, when its path is all a call needs to
   reach it, and none otherwise, each with a test value a URL shows; a
   generated test names them on the entity and in the data.
+  **`routeDirectPath(model, op) → string`** — that route's path as the API
+  writes it, when a `direct()` call of it can take each placeholder from those
+  parameters in the `params` option under the model's names, because no other
+  of them stands for the same placeholder on any route of the model; else an
+  empty string.
 
 ---
 
@@ -515,6 +564,7 @@ throwing. A finding is `{ relation, doc, line, cause }`:
 | `link` | links or changes directory to a path the run did not write, or to an anchor its page lacks | the path, with the anchor |
 | `marker` | holds a `$$path$$` marker outside a code span | `unfired` |
 | `fence` | opens a code block tagged with a language other than its target's | the tag |
+| `fence` | calls `console` inside a code block of a target whose tag is neither `ts` nor `js`, whatever the block's tag | `content:ts` |
 | `off` | names a word in `opts.absent` | the word |
 
 `opts.fences` maps a target's directory to the tag its documents use,
@@ -539,10 +589,11 @@ and `SDKGEN_ROOT` is the root of the installed `@voxgig/sdkgen`.
 
 ## Exported types
 
-`SdkGenOptions`, `DepEntry`, and the model interfaces `SdkModel`,
-`ModelKit`, `ModelTarget`, `ModelFeature`, `ModelEntity`, `ModelDep`,
-`ModelHook`. The model interfaces document the fields sdkgen relies on
-and carry permissive index signatures for the dynamic aontu metadata.
+`SdkGenOptions`, `DepEntry`, `OptionDoc`, and the model interfaces
+`SdkModel`, `ModelKit`, `ModelTarget`, `ModelFeature`, `ModelEntity`,
+`ModelDep`, `ModelHook`. The model interfaces document the fields sdkgen
+relies on and carry permissive index signatures for the dynamic aontu
+metadata.
 See the [model schema](./model.md).
 
 ---

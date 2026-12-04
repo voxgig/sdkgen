@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
@@ -158,16 +159,36 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
   }
 
-  // A templated base URL takes each {name} from options.server. An empty value
-  // cannot make a working URL, so it fails construction, except in test mode,
-  // where it becomes test-<name>.
+  val testmode = true == Struct.getpath(opts, listOf("test", "active")) ||
+    true == Struct.getpath(opts, listOf("feature", "test", "active"))
+  val mainName = Struct.getpath(config, listOf("main", "name"))
+  val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
+
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its own variables' defaults.
+  var server = Helpers.toMapAny(opts["server"])
+  val given = options["server"]
+  if (given is String) {
+    val servers = (config["servers"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
+    val named = servers.firstOrNull { given == it["name"] }
+    if (named == null) {
+      val names = servers.mapNotNull { it["name"] as? String }
+      throw cleanWith(cleancfg, SdkError("server_unknown",
+        "$sdkname: no server is named '$given': the API declares " +
+          (if (names.isEmpty()) "none" else names.joinToString(", ")), ctx)) as SdkError
+    }
+    val givenBase = options["base"]
+    if (givenBase !is String || "" == givenBase) {
+      opts["base"] = named["url"]
+    }
+    server = Helpers.toMapAny(named["variables"])
+  }
+
+  // A templated base URL takes each {name} from the server variables. An empty
+  // value cannot make a working URL, so it fails construction, except in test
+  // mode, where it becomes test-<name>.
   val base = opts["base"]
   if (base is String && base.contains('{')) {
-    val testmode = true == Struct.getpath(opts, listOf("test", "active")) ||
-      true == Struct.getpath(opts, listOf("feature", "test", "active"))
-    val server = Helpers.toMapAny(opts["server"])
-    val mainName = Struct.getpath(config, listOf("main", "name"))
-    val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
     opts["base"] = SERVER_VAR.replace(base) { m ->
       val name = m.groupValues[1]
       val value = server?.get(name) as? String ?: ""
@@ -179,6 +200,34 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
             "'$base' - pass \"server\" to mapOf(\"$name\" to \"...\") in the SDK options", ctx)
       }
     }
+  }
+
+  // An active feature is one this SDK generates, or one an extend instance
+  // carries (station's adopt path): the constructor can add no other.
+  val generated = (Helpers.toMapAny(config["feature"])?.keys ?: setOf()).sorted()
+  val extended = (opts["extend"] as? List<*>)?.filterIsInstance<Feature>()?.map { it.name } ?: listOf()
+  val fmap = Helpers.toMapAny(opts["feature"]) ?: linkedMapOf()
+  val unknown = fmap.keys.sorted().firstOrNull { fname ->
+    true == Helpers.toMapAny(fmap[fname])?.get("active") &&
+      fname !in generated && fname !in extended
+  }
+  if (unknown != null) {
+    throw cleanWith(cleancfg, SdkError("feature_unknown",
+      "$sdkname: no feature is named '$unknown': the SDK generates " +
+        (if (generated.isEmpty()) "none" else generated.joinToString(", ")), ctx)) as SdkError
+  }
+
+  // Refused without the credential the API's scheme needs, unless auth is off,
+  // the client is in test mode, or the secrets feature supplies it later.
+  val missing = ((config["credential"] as? List<*>) ?: listOf<Any?>())
+    .filterIsInstance<String>()
+    .filter { val v = opts[it]; v !is String || "" == v }
+  if (missing.isNotEmpty() && !authSuppressed && !testmode &&
+    true != Struct.getpath(opts, listOf("feature", "secrets", "active"))) {
+    throw cleanWith(cleancfg, SdkError("auth_required",
+      "$sdkname: the API requires a credential: set the ${missing.joinToString(" and ")} option" +
+        (if (1 < missing.size) "s" else "") + ", or, for a client that calls only endpoints " +
+        "needing no credential, pass \"auth\" to null", ctx)) as SdkError
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and

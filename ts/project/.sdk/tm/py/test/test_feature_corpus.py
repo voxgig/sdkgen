@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 
 from projectname_sdk import ProjectNameSDK
+from projectname_sdk.config import shared_config
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -480,20 +481,19 @@ def _subset(actual, expect, path):
         "{}: got {!r}, want {!r}".format(path, actual, expect)
 
 
-# Whether the SDK built the feature at all. The activity record is the
-# wrong probe: most features create theirs on first use, so an idle client
-# has none and every section but the eager ones read as inert.
-def _present(client, name):
-    return any(getattr(f, "name", None) == name
-               for f in (getattr(client, "features", None) or []))
+# Whether this SDK was generated with the feature: a client switching on one
+# it was not is refused at construction.
+def _generated(name):
+    feature = shared_config().get("feature")
+    return isinstance(feature, dict) and feature.get(name) is not None
 
 
 def _record(client, name):
     return getattr(client, "_" + name, None)
 
 
-# The first feature a case composes that this SDK does not generate, probed
-# as a section's own feature is. Such a case is skipped rather than failed.
+# The first feature a case composes that this SDK does not generate. Such a
+# case is skipped rather than failed.
 def _missing_feature(kase, have):
     spec = kase.get("feature")
     if isinstance(spec, list):
@@ -506,7 +506,7 @@ def _missing_feature(kase, have):
         if not isinstance(name, str):
             continue
         if name not in have:
-            have[name] = _present(_client({"feature": [{"name": name, "active": True}]}), name)
+            have[name] = _generated(name)
         if not have[name]:
             return name
     return None
@@ -545,10 +545,7 @@ class TestFeatureCorpus:
             "corpus section feature.{} ran ZERO cases - a renamed section or "
             "an emptied fixture must fail loudly, not pass silently".format(name))
 
-        # Probed by ACTIVATING it: the feature defaults to inactive, so an
-        # idle client never builds it and its absence says nothing.
-        probe = _client({"feature": [{"name": name, "active": True}]})
-        if not _present(probe, name):
+        if not _generated(name):
             # The one line every runner prints for an inert section.
             print("feature.{}: inert (this SDK does not generate the feature)".format(name))
             pytest.skip("this SDK was generated without the {} feature".format(name))
@@ -665,6 +662,14 @@ class TestFeatureCorpus:
             except Exception as err:
                 msg = str(err)
                 failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+
+        # A section whose every case composes a feature this SDK does not
+        # generate is inert, as one naming such a feature is.
+        absent = [_missing_feature(c, have) for c in cases] if ran == 0 else []
+        if absent and all(f is not None for f in absent):
+            print("feature.{}: inert (every case needs a feature this SDK does not generate: {})".format(
+                name, ", ".join(sorted(set(absent)))))
+            pytest.skip("every {} case needs a feature this SDK was generated without".format(name))
 
         # Say how many ran. A partial run is legitimate (an SDK with one
         # operation skips the cases needing two) but it should be visible

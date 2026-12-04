@@ -2,6 +2,7 @@ package sdktest
 
 
 import (
+	"encoding/json"
 	"fmt"
 	neturl "net/url"
 	"sort"
@@ -286,9 +287,16 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 		"method":  ctx.Spec.Method,
 		"headers": ctx.Spec.Headers,
 	}
-	if ctx.Spec.Body != nil {
-		fetchdef["body"] = ctx.Spec.Body
+	switch body := ctx.Spec.Body.(type) {
+	case nil:
+	case map[string]any, []any:
+		// Serialised, as makeFetchDef serialises a structured body.
+		raw, _ := json.Marshal(body)
+		fetchdef["body"] = string(raw)
+	default:
+		fetchdef["body"] = body
 	}
+	ctx.Out["fetchdef"] = fetchdef
 
 	var response any
 	var fetchErr error

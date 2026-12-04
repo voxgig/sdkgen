@@ -237,16 +237,15 @@ object SecretsTestMain {
   }
 
   // Build the client and ADOPT the feature via `extend` ONLY when the
-  // generated config did not already install it - when this SDK was
-  // generated with `secrets` model-active the ordinary factory path builds
-  // the instance, and adding a second via extend would DOUBLE the feature:
-  // two transport wraps, two resolutions, and a token purchase the
-  // assertions could not account for. (go's withSecrets and py's
+  // generated config does not carry it - when this SDK was generated with
+  // `secrets` model-active the ordinary factory path builds the instance,
+  // and adding a second via extend would DOUBLE the feature: two transport
+  // wraps, two resolutions, and a token purchase the assertions could not
+  // account for. The config decides, not a trial client: one switching on a
+  // feature its config lacks is refused. (go's withSecrets and py's
   // _has_feature guard the same way.)
-  private def withSecrets(build: Boolean => ProjectNameSDK): ProjectNameSDK = {
-    val client = build(false)
-    if (null == secretsFeatureOf(client)) build(true) else client
-  }
+  private def withSecrets(build: Boolean => ProjectNameSDK): ProjectNameSDK =
+    build(!secretsInConfig())
 
   private def secretsClient(w: Wire, extra: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>

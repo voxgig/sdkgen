@@ -438,7 +438,7 @@ final class ${Name}CleanTest: XCTestCase {
       feature.entries["log"] = .map(vm(("active", .bool(true)), ("logger", .nat(logger))))
     }
     if hasFeature("debug") {
-      feature.entries["debug"] = .map(vm(("active", .bool(true)), ("onEntry", .nat(capture("debug")))))
+      feature.entries["debug"] = .map(vm(("active", .bool(true)), ("trace", .bool(true)), ("onEntry", .nat(capture("debug")))))
     }
     if hasFeature("audit") {
       feature.entries["audit"] = .map(vm(("active", .bool(true)), ("sink", .nat(capture("audit")))))
@@ -893,7 +893,10 @@ ${candidateLines}
       XCTAssertEqual(gp(failed.specVal, "body"), desc, carrier + ": the thrown spec")
       let explained = explains[carrier + "/ok/explain"] ?? VMap()
       XCTAssertEqual(gpath(explained, "spec", "body"), desc, carrier + ": the explain record")
-      XCTAssertEqual(gpath(explained, "fetchdef", "body"), desc,
+      // The explained fetch keeps the size of what was sent, never the body.
+      let fetched = explained.entries["fetchdef"]?.asMap
+      XCTAssertNil(fetched?.entries["body"], carrier + ": the explained fetch definition keeps the body")
+      XCTAssertEqual(fetched?.entries["bodySize"], .int(Int64(canaryContentBytes.count)),
         carrier + ": the explained fetch definition")
     }
   }

@@ -201,9 +201,12 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
     (match Hashtbl.find_opt ctx.c_out "request" with
      | Some (OResponse _) -> ()
      | _ ->
+       (* Serialised, as make_fetch_def serialises a structured body. *)
+       let body = match spec.sp_body with (Map _ | List _) as b -> Str (jsonify b) | b -> b in
        let fetchdef = jo [("url", Str spec.sp_url); ("method", Str spec.sp_method);
-                          ("headers", spec.sp_headers); ("body", spec.sp_body)] in
+                          ("headers", spec.sp_headers); ("body", body)] in
        (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
+       scratch_set ctx "fetchdef" fetchdef;
        let (f, e) = (cu ctx).u_fetcher ctx spec.sp_url fetchdef in
        response := f; fetch_err := e);
     let resp_val = !response in

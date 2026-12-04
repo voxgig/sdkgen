@@ -859,6 +859,53 @@ static void test_metrics_inactive_records_nothing(void) {
 }
 
 // =============================================================================
+// sensitive names: clean masks a value by the name of its field, and an
+// operation or an actor is no field, so a name holding a sensitive word
+// reaches the sink in full.
+// =============================================================================
+
+static void test_sensitive_names_metrics_sink_gets_each_such_operation(void) {
+  if (!fh_present("metrics")) return;
+  voxgig_value* seen = v_list();
+  Feature* f = feature_metrics_new();
+  FhFeat feats[] = {{f, cmap(1, "sink", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o1; memset(&o1, 0, sizeof(o1)); o1.entity = "api_key_scope"; o1.op = "list";
+  fh_op(&h, o1);
+  FhOpSpec o2; memset(&o2, 0, sizeof(o2)); o2.entity = "token"; o2.op = "load";
+  fh_op(&h, o2);
+  CHECK_INT_EQ((int)voxgig_list_len(voxgig_as_list(seen)), 2, "sensitive names metrics: 2 sink calls");
+  voxgig_value* last = voxgig_getelem(seen, v_int(1), v_undef());
+  voxgig_value* ops = getp(last, "ops");
+  CHECK_INT_EQ(to_int(getp(getp(ops, "api_key_scope.list"), "count")), 1,
+               "sensitive names metrics: api_key_scope.list count 1");
+  CHECK_INT_EQ(to_int(getp(getp(ops, "token.load"), "count")), 1,
+               "sensitive names metrics: token.load count 1");
+  CHECK_INT_EQ(to_int(getp(getp(last, "total"), "count")), 2, "sensitive names metrics: total 2");
+}
+
+static void test_sensitive_names_cost_sink_gets_each_such_actor_and_operation(void) {
+  if (!fh_present("cost")) return;
+  voxgig_value* sunk = v_list();
+  Feature* f = feature_cost_new();
+  FhFeat feats[] = {{f, cmap(2, "unit", v_num(1), "sink", vfn(collect_fn, sunk))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.entity = "api_key_scope"; o.op = "list";
+  o.ctrl = cmap(1, "actor", v_str("token-bot"));
+  fh_op(&h, o);
+  voxgig_value* r0 = voxgig_getelem(sunk, v_int(0), v_undef());
+  CHECK_STR_EQ(get_str(r0, "entity"), "api_key_scope", "sensitive names cost: entity");
+  CHECK_STR_EQ(get_str(r0, "actor"), "token-bot", "sensitive names cost: actor");
+  voxgig_value* t = feature_track(f);
+  voxgig_value* op = getp(getp(t, "ops"), "api_key_scope.list");
+  CHECK_INT_EQ(to_int(getp(op, "calls")), 1, "sensitive names cost: op calls 1");
+  CHECK_INT_EQ(to_int(getp(op, "amount")), 1, "sensitive names cost: op amount 1");
+  voxgig_value* actor = getp(getp(t, "actors"), "token-bot");
+  CHECK_INT_EQ(to_int(getp(actor, "calls")), 1, "sensitive names cost: actor calls 1");
+  CHECK_INT_EQ(to_int(getp(actor, "amount")), 1, "sensitive names cost: actor amount 1");
+}
+
+// =============================================================================
 // telemetry
 // =============================================================================
 
@@ -985,6 +1032,71 @@ static void test_debug_inactive_records_nothing(void) {
   FhHarness h = fh_make(NULL, feats, 1);
   fh_op(&h, op_load());
   CHECK_INT_EQ(fh_track_int(f, "entries"), 0, "debug inactive: no entries");
+}
+
+static void test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef(void) {
+  if (!fh_present("debug")) return;
+  voxgig_value* plain = v_list();
+  Feature* off = feature_debug_new();
+  FhFeat offs[] = {{off, cmap(1, "onEntry", vfn(collect_fn, plain))}};
+  FhHarness hoff = fh_make(NULL, offs, 1);
+  fh_op(&hoff, op_load());
+  voxgig_value* e0 = voxgig_getelem(plain, v_int(0), v_undef());
+  CHECK(v_is_noval(getp(e0, "trace")), "debug trace: off by default");
+
+  voxgig_value* seen = v_list();
+  Feature* f = feature_debug_new();
+  FhFeat feats[] = {{f, cmap(2, "trace", v_bool(true), "onEntry", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "create";
+  o.reqdata = cmap(1, "name", v_str("w1"));
+  o.query = cmap(1, "q", v_str("x"));
+  o.body = cmap(1, "name", v_str("w1"));
+  o.headers = cmap(2, "authorization", v_str("Bearer secret"), "x-plain", v_str("kept"));
+  fh_op(&h, o);
+  voxgig_value* trace = getp(voxgig_getelem(seen, v_int(0), v_undef()), "trace");
+  voxgig_value* context = getp(trace, "context");
+  voxgig_value* spec = getp(trace, "spec");
+  voxgig_value* fetchdef = getp(trace, "fetchdef");
+  CHECK_STR_EQ(get_str(context, "op"), "create", "debug trace: context op");
+  CHECK(v_eq(getp(context, "reqdata"), clist(1, v_str("name"))), "debug trace: reqdata key names");
+  CHECK_STR_EQ(get_str(spec, "method"), "POST", "debug trace: spec method");
+  CHECK_STR_EQ(get_str(getp(spec, "query"), "q"), "x", "debug trace: spec query");
+  CHECK_STR_EQ(get_str(getp(spec, "body"), "name"), "w1", "debug trace: spec body");
+  CHECK_STR_EQ(get_str(getp(spec, "headers"), "authorization"), "[redacted]",
+               "debug trace: spec headers redacted");
+  CHECK_STR_EQ(get_str(fetchdef, "method"), "POST", "debug trace: fetchdef method");
+  const char* url = get_str(fetchdef, "url");
+  CHECK(url && strstr(url, "q=x"), "debug trace: fetchdef url");
+  CHECK_STR_EQ(get_str(getp(fetchdef, "headers"), "x-plain"), "kept", "debug trace: fetchdef headers");
+}
+
+// The buffered entry and the onEntry argument are one cleaned value.
+static void test_debug_trace_keeps_the_body_size_never_a_sensitive_field(void) {
+  if (!fh_present("debug")) return;
+  const char* field = "CANARY-PW-j4k8m2n6p0";
+  voxgig_value* seen = v_list();
+  voxgig_value* calls = NULL;
+  Fetcher* server = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_debug_new();
+  FhFeat feats[] = {{f, cmap(2, "trace", v_bool(true), "onEntry", vfn(collect_fn, seen))}};
+  FhHarness h = fh_make(server, feats, 1);
+  FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "create";
+  o.reqdata = cmap(2, "name", v_str("w1"), "password", v_str(field));
+  o.body = cmap(2, "name", v_str("w1"), "password", v_str(field));
+  fh_op(&h, o);
+  voxgig_value* sent = getp(rec_fetchdef(calls, 0), "body");
+  CHECK(voxgig_is_string(sent) && strstr(voxgig_as_string(sent), field),
+        "debug trace: the transport was handed the field");
+  char* text = voxgig_jsonify(seen, NULL);
+  CHECK(text && strstr(text, "fetchdef") && !strstr(text, field),
+        "debug trace: a field under a sensitive name never leaves");
+  free(text);
+  voxgig_value* fetchdef = getp(getp(voxgig_getelem(seen, v_int(0), v_undef()), "trace"), "fetchdef");
+  int64_t size = -1;
+  CHECK(get_i64(fetchdef, "bodySize", &size) && voxgig_is_string(sent) &&
+        size == (int64_t)voxgig_string_len(sent), "debug trace: the size of the body sent");
+  CHECK(v_is_noval(getp(fetchdef, "body")), "debug trace: no body in the fetch definition");
 }
 
 // =============================================================================
@@ -1816,6 +1928,8 @@ int main(void) {
   RUN(test_metrics_counts_ok_and_err_per_op);
   RUN(test_metrics_injected_clock);
   RUN(test_metrics_inactive_records_nothing);
+  RUN(test_sensitive_names_metrics_sink_gets_each_such_operation);
+  RUN(test_sensitive_names_cost_sink_gets_each_such_actor_and_operation);
   // telemetry
   RUN(test_telemetry_opens_spans_and_propagates_headers);
   RUN(test_telemetry_records_failed_span);
@@ -1826,6 +1940,8 @@ int main(void) {
   RUN(test_debug_captures_failures);
   RUN(test_debug_injected_clock_and_custom_redact);
   RUN(test_debug_inactive_records_nothing);
+  RUN(test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef);
+  RUN(test_debug_trace_keeps_the_body_size_never_a_sensitive_field);
   // audit
   RUN(test_audit_one_record_per_op_sink_actor);
   RUN(test_audit_default_actor_anonymous);

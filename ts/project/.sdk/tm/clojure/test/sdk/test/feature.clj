@@ -146,10 +146,13 @@
         (core/feature-hook ctx "PreRequest")
         (let [url (build-url spec)]
           (core/oset! spec :url url)
+          ;; The body serialised, as make-fetch-def serialises a structured body.
           (let [fetchdef (vs/jm "url" url "method" (core/oget spec :method)
-                                "headers" (core/oget spec :headers) "body" (core/oget spec :body))
+                                "headers" (core/oget spec :headers)
+                                "body" (let [b (core/oget spec :body)] (if (vs/isnode b) (vs/jsonify b) b)))
                 _ (when-let [signal (core/oget (core/oget ctx :ctrl) :signal)]
                     (.put ^java.util.Map fetchdef "signal" signal))
+                _ (core/out-set! ctx "fetchdef" fetchdef)
                 [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
             (core/oset! ctx :response (when (vs/ismap fetched) (core/make-response fetched)))
             (core/feature-hook ctx "PreResponse")
@@ -640,6 +643,32 @@
                       (t/is-eq (mget (mget m "total") "totalMs") 10 "totalMs")
                       (t/is-eq (mget (mget m "total") "maxMs") 10 "maxMs")))))
 
+    ;; ---- sensitive names ----
+    ;; clean masks a value by the name of its field, and an operation or an
+    ;; actor is no field: a name holding a sensitive word reaches the sink in full.
+    (check "sensitive names metrics: the sink gets the counters of each such operation" "metrics"
+           (fn [] (let [seen (atom [])
+                        h (make-harness [(fspec "metrics" "sink" (fn [m] (swap! seen conj m)))])]
+                    (h-op h :entity "api_key_scope" :opname "list")
+                    (h-op h :entity "token")
+                    (t/is-eq (count @seen) 2 "one sink call per operation")
+                    (let [last-seen (nth @seen 1)
+                          ops (mget last-seen "ops")]
+                      (t/is-eq (mget (mget ops "api_key_scope.list") "count") 1 "api_key_scope.list")
+                      (t/is-eq (mget (mget ops "token.load") "count") 1 "token.load")
+                      (t/is-eq (mget (mget last-seen "total") "count") 2 "total")))))
+    (check "sensitive names cost: the sink gets each such actor and operation" "cost"
+           (fn [] (let [sunk (atom [])
+                        h (make-harness [(fspec "cost" "unit" 1 "sink" (fn [r] (swap! sunk conj r)))])]
+                    (h-op h :entity "api_key_scope" :opname "list" :ctrl (vs/jm "actor" "token-bot"))
+                    (t/is-eq (mget (nth @sunk 0) "entity") "api_key_scope" "sink entity")
+                    (t/is-eq (mget (nth @sunk 0) "actor") "token-bot" "sink actor")
+                    (let [cost (h-track h "_cost")]
+                      (t/is-eq (mget (mget (mget cost "ops") "api_key_scope.list") "calls") 1 "op calls")
+                      (t/is-eq (mget (mget (mget cost "ops") "api_key_scope.list") "amount") 1 "op amount")
+                      (t/is-eq (mget (mget (mget cost "actors") "token-bot") "calls") 1 "actor calls")
+                      (t/is-eq (mget (mget (mget cost "actors") "token-bot") "amount") 1 "actor amount")))))
+
     ;; ---- telemetry ----
     (check "telemetry-spans-and-headers" "telemetry"
            (fn [] (let [[server calls] (recording-server nil)
@@ -692,6 +721,44 @@
                     (let [entry (vs/getelem (mget (h-track h "_debug") "entries") 0)]
                       (t/is-eq (mget (mget entry "headers") "x-secret") "[redacted]" "redacted")
                       (t/is-eq (mget (mget entry "headers") "x-ok") "show" "shown")))))
+    (check "debug-trace-context-spec-fetchdef" "debug"
+           (fn [] (let [off (make-harness [(fspec "debug")])]
+                    (h-op off)
+                    (t/is-eq (mget (vs/getelem (mget (h-track off "_debug") "entries") 0) "trace") nil
+                             "trace off by default"))
+             (let [h (make-harness [(fspec "debug" "trace" true)])]
+               (h-op h :opname "create" :reqdata (vs/jm "name" "w1") :query (vs/jm "q" "x")
+                     :body (vs/jm "name" "w1")
+                     :headers (vs/jm "authorization" "Bearer secret" "x-plain" "kept"))
+               (let [trace (mget (vs/getelem (mget (h-track h "_debug") "entries") 0) "trace")
+                     context (mget trace "context") spec (mget trace "spec") fetchdef (mget trace "fetchdef")]
+                 (t/is-eq (mget context "op") "create" "context op")
+                 (t/is-eq (vec (mget context "reqdata")) ["name"] "reqdata key names")
+                 (t/is-eq (mget spec "method") "POST" "spec method")
+                 (t/is-eq (mget (mget spec "query") "q") "x" "spec query")
+                 (t/is-eq (mget (mget spec "body") "name") "w1" "spec body")
+                 (t/is-eq (mget (mget spec "headers") "authorization") "[redacted]" "spec headers redacted")
+                 (t/is-eq (mget fetchdef "method") "POST" "fetchdef method")
+                 (t/is-eq (boolean (re-find #"q=x" (str (mget fetchdef "url")))) true "fetchdef url")
+                 (t/is-eq (mget (mget fetchdef "headers") "x-plain") "kept" "fetchdef headers")))))
+    (check "debug-trace-body-size-never-a-sensitive-field" "debug"
+           (fn [] (let [field "CANARY-PW-j4k8m2n6p0"
+                        seen (atom [])
+                        [server calls] (recording-server nil)
+                        h (make-harness [(fspec "debug" "trace" true "onEntry" (fn [e] (swap! seen conj e)))]
+                                        :server server)
+                        data (vs/jm "name" "w1" "password" field)]
+                    (h-op h :opname "create" :reqdata data :body data)
+                    (let [sent (mget (mget (first @calls) "fetchdef") "body")
+                          entries (mget (h-track h "_debug") "entries")
+                          fetchdef (mget (mget (vs/getelem entries 0) "trace") "fetchdef")]
+                      (t/is-true (and (string? sent) (str/includes? sent field)) "the transport was handed the field")
+                      (doseq [out [entries @seen]]
+                        (let [text (pr-str out)]
+                          (t/is-true (str/includes? text "fetchdef") "the trace was rendered")
+                          (t/is-true (not (str/includes? text field)) "a field under a sensitive name never leaves")))
+                      (t/is-eq (mget fetchdef "bodySize") (count sent) "the size of the body sent")
+                      (t/is-eq (mget fetchdef "body") nil "no body in the fetch definition")))))
 
     ;; ---- audit ----
     (check "audit-one-record-per-op" "audit"

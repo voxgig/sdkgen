@@ -861,6 +861,21 @@
 (defmethod print-method ::context [ctx ^java.io.Writer w]
   (.write w (str "#sdk/context " (vs/jsonify (ctx->data ctx) (vs/jm "indent" 0)))))
 
+;; The body is serialised here, where clean cannot mask a field by its name,
+;; so only its size is kept; explain.spec.body holds the payload. A record
+;; cleaned before has no body left, and keeps the size it was given.
+(defn- sent-fetchdef [cleaned live]
+  (let [fetchdef (java.util.LinkedHashMap.)
+        body (mget live "body")
+        size (cond (string? body) (count body)
+                   (bytes? body) (alength ^bytes body)
+                   :else (mget live "bodySize"))]
+    (doseq [k ["url" "method" "headers"]]
+      (when (.containsKey ^java.util.Map cleaned k)
+        (.put fetchdef k (.get ^java.util.Map cleaned k))))
+    (when (some? size) (.put fetchdef "bodySize" size))
+    fetchdef))
+
 ;; The explain map is the CALLER's, so it is cleaned in place: what they hold
 ;; after the call is the cleaned record. With clean off its result is the live
 ;; result atom, which the prune leaves alone.
@@ -868,6 +883,9 @@
   (when-let [ex (oget (oget ctx :ctrl) :explain)]
     (let [cleaned (ucall ctx :clean ex)]
       (when (and (vs/ismap ex) (vs/ismap cleaned) (not (identical? cleaned ex)))
+        (let [live (mget ex "fetchdef") copied (mget cleaned "fetchdef")]
+          (when (and (instance? java.util.Map live) (instance? java.util.Map copied))
+            (.put ^java.util.Map cleaned "fetchdef" (sent-fetchdef copied live))))
         (.clear ^java.util.Map ex)
         (.putAll ^java.util.Map ex ^java.util.Map cleaned))
       (let [er (mget ex "result")] (when (vs/ismap er) (vs/delprop er "err"))))))
@@ -1077,8 +1095,17 @@
         ak (when am (vs/getprop am key))]
     (if (string? ak) ak "")))
 
+;; The client's params option for a parameter, under the model's name for it,
+;; else the API's.
+(defn param-default
+  ([ctx name] (param-default ctx name nil))
+  ([ctx name orig]
+   (let [params (vs/getprop (oget ctx :options) "params")
+         v (vs/getprop params name)]
+     (if (and (nil? v) (string? orig) (seq orig)) (vs/getprop params orig) v))))
+
 ;; The value the call or its entity gives a point's parameter, under its name
-;; or the point's alias for it.
+;; or the point's alias for it, else the client's default for a declared one.
 (defn param-value [ctx point key]
   (let [akey (param-alias point key)
         reqmatch (oget ctx :reqmatch)
@@ -1092,7 +1119,59 @@
     (when (and (nil? @v) (seq akey))
       (reset! v (vs/getprop reqdata akey))
       (when (nil? @v) (reset! v (vs/getprop data akey))))
+    (when (nil? @v)
+      (let [args (when point (vs/getprop point "args"))
+            pl (when (vs/ismap args) (vs/getprop args "params"))
+            pd (when (vs/islist pl)
+                 (some (fn [pd] (when (and (vs/ismap pd) (= key (vs/getprop pd "name"))) pd)) (vec pl)))]
+        (when pd (reset! v (param-default ctx key (vs/getprop pd "orig"))))))
     @v))
+
+;; A model-names table beside the config it came from.
+(defonce ^:private model-names-memo (atom nil))
+
+;; The model's names for each name the API gives a path parameter, sorted,
+;; from every point the config declares. Derived once per config.
+(defn- model-names [config]
+  (let [[known names] @model-names-memo]
+    (if (and (some? config) (identical? known config))
+      names
+      (let [vals-of (fn [v] (if (vs/ismap v) (vec (.values ^java.util.Map v)) []))
+            items-of (fn [v] (if (vs/islist v) (vec v) []))
+            found (reduce
+                   (fn [acc pd]
+                     (let [n (vs/getprop pd "name") o (vs/getprop pd "orig")]
+                       (if (and (string? n) (seq n) (string? o) (seq o))
+                         (update acc o (fnil conj (sorted-set)) n)
+                         acc)))
+                   {}
+                   (for [entity (vals-of (vs/getprop config "entity"))
+                         op (vals-of (vs/getprop entity "op"))
+                         point (items-of (vs/getprop op "points"))
+                         pd (items-of (vs/getprop (vs/getprop point "args") "params"))]
+                     pd))
+            table (into {} (map (fn [[o named]] [o (vec named)])) found)]
+        (when (some? config) (reset! model-names-memo [config table]))
+        table))))
+
+;; The client's params option for a placeholder of a direct call's path, which
+;; has no point to name its parameter: under the first model name the API's
+;; name stands for, in sorted order, that the option holds, else the API's.
+(defn- direct-default [ctx name]
+  (let [found (some (fn [model] (let [v (param-default ctx model)] (when (some? v) [v])))
+                    (get (model-names (oget ctx :config)) name))]
+    (if found (first found) (param-default ctx name))))
+
+;; A direct call's path parameters: the call's own, and the client's params
+;; option for each other placeholder its path names.
+(defn direct-params [ctx path params]
+  (let [out (vs/jm)]
+    (when (vs/ismap params) (.putAll ^java.util.Map out ^java.util.Map params))
+    (doseq [[_ name] (re-seq #"\{([^{}/]+)\}" (if (string? path) path ""))]
+      (when (nil? (vs/getprop out name))
+        (let [v (direct-default ctx name)]
+          (when (some? v) (.put ^java.util.Map out name v)))))
+    out))
 
 (defn u-param [ctx paramdef]
   (let [point (oget ctx :point)
@@ -1179,10 +1258,12 @@
       (let [k (vs/getprop item 0) v (vs/getprop item 1)]
         (when (and (some? v) (string? k) (not= "$action" k) (not (contains? pset k)))
           (.put ^java.util.Map out (get wire k k) v))))
-    ;; A create or update passes its query arguments in its data.
-    (doseq [[name orig v] (call-args ctx "query")]
-      (when (and (some? v) (not (contains? pset name)))
-        (.put ^java.util.Map out orig v)))
+    ;; A create or update passes its query arguments in its data, and the
+    ;; client's params option gives one the call does not.
+    (doseq [[name orig given] (call-args ctx "query")]
+      (when-not (contains? pset name)
+        (let [v (if (and (nil? given) (nil? (vs/getprop out orig))) (param-default ctx name orig) given)]
+          (when (some? v) (.put ^java.util.Map out orig v)))))
     out))
 
 ;; The [original canonical] name pairs of a request transform that maps each
@@ -1820,6 +1901,8 @@
                 (do (oset! response :err err) (oset! ctx :response response) (oset! spec :step "postrequest") [response nil])
                 (do
                   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "fetchdef" fetchdef))
+                  ;; What the transport is handed, for the hooks after this step.
+                  (out-set! ctx "fetchdef" fetchdef)
                   (oset! spec :step "prerequest")
                   (let [url (or (vs/getprop fetchdef "url") "")
                         signal (oget (oget ctx :ctrl) :signal)
@@ -2209,25 +2292,44 @@
           opts (if (vs/ismap validated) validated (vs/jm))
           ;; Restore the suppression the optspec default would otherwise erase.
           _ (when auth-suppressed (.put ^java.util.Map opts "auth" nil))
+          testmode (or (true? (vs/getpath opts "test.active"))
+                       (true? (vs/getpath opts "feature.test.active")))
+          sdkname (let [n (vs/getpath config "main.name")]
+                    (if (and (string? n) (seq n)) n "SDK"))
+          ;; A server named by the caller gives the base URL, unless the caller
+          ;; gave one, and its own variables' defaults.
+          wanted (vs/getprop options "server")
+          server (if (string? wanted)
+                   (let [servers (vs/getprop config "servers")
+                         declared (filter #(and (vs/ismap %) (string? (vs/getprop % "name")))
+                                          (if (vs/islist servers) (seq servers) []))
+                         named (first (filter #(= wanted (vs/getprop % "name")) declared))]
+                     (when (nil? named)
+                       (sdk-throw (ctx-error ctx "server_unknown"
+                                    (u-clean cleanctx
+                                             (str sdkname ": no server is named '" wanted
+                                                  "': the API declares "
+                                                  (if (seq declared)
+                                                    (str/join ", " (map #(vs/getprop % "name") declared))
+                                                    "none"))))))
+                     (let [given-base (vs/getprop options "base")]
+                       (when-not (and (string? given-base) (seq given-base))
+                         (vs/setprop opts "base" (vs/getprop named "url"))))
+                     (let [v (vs/getprop named "variables")] (if (vs/ismap v) v (vs/jm))))
+                   (let [v (vs/getprop opts "server")] (if (vs/ismap v) v (vs/jm))))
           ;; Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-          ;; Every placeholder must resolve to a non-empty value: from
-          ;; options["server"] (user), else the config default. A placeholder
-          ;; that resolves to "" is a construction ERROR in live mode - the URL
-          ;; cannot work - but in test mode substitutes the deterministic value
-          ;; "test-<name>" so offline tests need no configuration.
+          ;; Every placeholder must resolve to a non-empty value: from the
+          ;; server variables. A placeholder that resolves to "" is a
+          ;; construction ERROR in live mode - the URL cannot work - but in test
+          ;; mode substitutes the deterministic value "test-<name>" so offline
+          ;; tests need no configuration.
           ;;
           ;; Accepting `server` in the option spec without this is a trap: the
           ;; option validates and is then ignored, so a templated URL still
           ;; reaches the wire with a literal {name} in it.
           base (vs/getprop opts "base")
           _ (when (and (string? base) (.contains ^String base "{"))
-              (let [testmode (or (true? (vs/getpath opts "test.active"))
-                                 (true? (vs/getpath opts "feature.test.active")))
-                    server (let [s (vs/getprop opts "server")]
-                             (if (vs/ismap s) s (vs/jm)))
-                    sdkname (let [n (vs/getpath config "main.name")]
-                              (if (and (string? n) (seq n)) n "SDK"))
-                    resolved (str/replace
+              (let [resolved (str/replace
                                base #"\{([A-Za-z0-9_]+)\}"
                                (fn [[_ name]]
                                  (let [v (vs/getprop server name)
@@ -2241,7 +2343,43 @@
                                                    "' is required: the API base URL is '" base
                                                    "' - pass {\"server\" {\"" name "\" \"...\"}}"
                                                    " in the SDK options")))))))]
-                (vs/setprop opts "base" resolved)))]
+                (vs/setprop opts "base" resolved)))
+          ;; An active feature is one this SDK generates, or one an extend atom
+          ;; carries: the constructor can add no other.
+          _ (let [cfgf (vs/getprop config "feature")
+                  generated (vec (sort (map str (if (vs/ismap cfgf) (or (vs/keysof cfgf) []) []))))
+                  ext (vs/getprop opts "extend")
+                  known (into (set generated)
+                              (keep #(when (instance? clojure.lang.Atom %) (:name @%))
+                                    (if (vs/islist ext) (vec ext) [])))
+                  fmap (vs/getprop opts "feature")
+                  unknown (first (filter #(and (true? (vs/getprop (vs/getprop fmap %) "active"))
+                                               (not (contains? known %)))
+                                         (sort (map str (if (vs/ismap fmap) (or (vs/keysof fmap) []) [])))))]
+              (when unknown
+                (sdk-throw (ctx-error ctx "feature_unknown"
+                             (u-clean cleanctx
+                                      (str sdkname ": no feature is named '" unknown
+                                           "': the SDK generates "
+                                           (if (seq generated) (str/join ", " generated) "none")))))))
+          ;; Refused without the credential the API's scheme needs, unless auth
+          ;; is off, the client is in test mode, or the secrets feature supplies
+          ;; it later.
+          missing (let [cred (vs/getprop config "credential")]
+                    (vec (filter (fn [cname]
+                                   (and (string? cname)
+                                        (let [v (vs/getprop opts cname)]
+                                          (not (and (string? v) (seq v))))))
+                                 (if (vs/islist cred) (seq cred) []))))
+          _ (when (and (seq missing) (not auth-suppressed) (not testmode)
+                       (not (true? (vs/getpath opts "feature.secrets.active"))))
+              (sdk-throw (ctx-error ctx "auth_required"
+                           (u-clean cleanctx
+                                    (str sdkname ": the API requires a credential: set the "
+                                         (str/join " and " missing) " option"
+                                         (if (> (count missing) 1) "s" "")
+                                         ", or, for a client that calls only endpoints needing"
+                                         " no credential, pass {\"auth\" nil}")))))]
       (when sys-fetch
         (when (not (vs/ismap (vs/getprop opts "system"))) (.put ^java.util.Map opts "system" (vs/jm)))
         (.put ^java.util.Map (vs/getprop opts "system") "fetch" sys-fetch))

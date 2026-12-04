@@ -65,6 +65,11 @@ function featureOptionSpec(feat: any): Record<string, any> {
 // target must not validate against — or document — a feature it has no
 // implementation for. Without a name every active feature is included.
 function optionSpec(model: any, targetname?: string): Record<string, any> {
+  return checkedSpec(targetname, assembledOptionSpec(model, targetname))
+}
+
+
+function assembledOptionSpec(model: any, targetname?: string): Record<string, any> {
   const base = getModelPath(model, `main.${KIT}.optspec`,
     { required: false, only_active: false }) || {}
 
@@ -87,7 +92,7 @@ function optionSpec(model: any, targetname?: string): Record<string, any> {
 
   spec.feature = feature
 
-  return checkedSpec(targetname, spec)
+  return spec
 }
 
 
@@ -115,6 +120,7 @@ function entitySpecMap(model: any, targetname?: string): Record<string, any> | n
 
 export {
   optionSpec,
+  assembledOptionSpec,
   featureOptionSpec,
   entitySpecMap,
 }

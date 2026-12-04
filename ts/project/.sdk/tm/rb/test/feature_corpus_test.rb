@@ -431,11 +431,11 @@ class FeatureCorpusTest < Minitest::Test
     assert_equal expect, actual, path
   end
 
-  # Whether the SDK built the feature at all. The activity record is the
-  # wrong probe: most features create theirs on first use, so an idle
-  # client has none and every section but the eager ones read as inert.
-  def present?(client, name)
-    (client.features || []).any? { |f| f.respond_to?(:name) && f.name == name }
+  # Whether this SDK was generated with the feature: a client switching on
+  # one it was not is refused at construction.
+  def generated?(name)
+    f = ProjectNameConfig.shared_config["feature"]
+    f.is_a?(Hash) && !f[name].nil?
   end
 
   def record(client, name)
@@ -449,9 +449,8 @@ class FeatureCorpusTest < Minitest::Test
     client.instance_variable_get(:"@_#{name}")
   end
 
-  # The first feature a case composes that this SDK does not generate,
-  # probed as a section's own feature is. Such a case is skipped rather than
-  # failed.
+  # The first feature a case composes that this SDK does not generate. Such
+  # a case is skipped rather than failed.
   def missing_feature(kase, have)
     spec = kase["feature"]
     names = if spec.is_a?(Array)
@@ -464,10 +463,7 @@ class FeatureCorpusTest < Minitest::Test
     names.each do |name|
       next unless name.is_a?(String)
 
-      unless have.key?(name)
-        probe = build_client({ "feature" => [{ "name" => name, "active" => true }] })
-        have[name] = present?(probe, name)
-      end
+      have[name] = generated?(name) unless have.key?(name)
       return name unless have[name]
     end
     nil
@@ -506,10 +502,7 @@ class FeatureCorpusTest < Minitest::Test
                    "corpus section feature.#{name} ran ZERO cases - a renamed " \
                    "section or an emptied fixture must fail loudly"
 
-      # Probed by ACTIVATING it: the feature defaults to inactive, so an idle
-      # client never builds it and its absence says nothing.
-      probe = build_client({ "feature" => [{ "name" => name, "active" => true }] })
-      unless present?(probe, name)
+      unless generated?(name)
         # The one line every runner prints for an inert section.
         puts "feature.#{name}: inert (this SDK does not generate the feature)"
         next
@@ -617,6 +610,15 @@ class FeatureCorpusTest < Minitest::Test
         rescue Minitest::Assertion, StandardError => e
           failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
         end
+      end
+
+      # A section whose every case composes a feature this SDK does not
+      # generate is inert, as one naming such a feature is.
+      absent = ran.zero? ? cases.map { |c| missing_feature(c, have) } : []
+      if !absent.empty? && absent.none?(&:nil?)
+        puts "feature.#{name}: inert (every case needs a feature this SDK does not generate: " \
+             "#{absent.uniq.sort.join(', ')})"
+        next
       end
 
       # Say how many ran. A partial run is legitimate (an SDK with one

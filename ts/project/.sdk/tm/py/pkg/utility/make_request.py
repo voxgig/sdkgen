@@ -35,6 +35,9 @@ def make_request_util(ctx):
     if ctx.ctrl.explain is not None:
         ctx.ctrl.explain["fetchdef"] = fetchdef
 
+    # What the transport is handed, for the hooks after this step.
+    ctx.out["fetchdef"] = fetchdef
+
     spec.step = "prerequest"
 
     url = fetchdef.get("url", "")

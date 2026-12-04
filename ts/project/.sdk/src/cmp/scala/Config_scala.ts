@@ -87,11 +87,14 @@ const Config = cmp(async function Config(props: any) {
 
   const entityConfig = configDef.entity
 
+  // The servers a caller names, and the options a client is refused without.
   const config = {
     main: { name: model.const.Name },
     feature: featureConfig,
     options,
     entity: entityConfig,
+    ...(null == configDef.servers ? {} : { servers: configDef.servers }),
+    ...(null == configDef.credential ? {} : { credential: configDef.credential }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {

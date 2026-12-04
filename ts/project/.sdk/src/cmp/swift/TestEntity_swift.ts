@@ -40,11 +40,11 @@ final class ${entity.Name}EntityTest: XCTestCase {
       Content(`
   func testStream() async throws {
     // Seed two records (under the test feature's entity key) and activate
-    // the streaming feature.
+    // the streaming feature where this SDK generates it.
     let fixtures = vm(("entity", .map(vm(("${entity.name}", .map(vm(
       ("s1", .map(vm(("id", .string("s1"))))),
       ("s2", .map(vm(("id", .string("s2"))))))))))))
-    let sdkopts = vm(
+    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : vm(
       ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true)))))))))
     let sdk = ${Name}SDK.testSDK(fixtures, sdkopts)
     let ent = sdk.${entity.Name}()

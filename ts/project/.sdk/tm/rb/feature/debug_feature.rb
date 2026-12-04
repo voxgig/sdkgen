@@ -1,13 +1,9 @@
 # ProjectName SDK debug feature
 #
-# Request/response capture for debugging. Records a bounded ring buffer of
-# per-operation traces - method, URL, redacted headers, response status and
-# timing. The SDK's own clean rules (clean.keys and every registered secret
-# value) apply to the whole entry, and the "redact" option ADDS header names
-# on top of them. An optional
-# "onEntry" callback receives each finished entry (e.g. to stream to a
-# console). "max" caps the buffer (default 100). The clock is injectable
-# ("now", ms) for deterministic tests.
+# Request/response capture for debugging: a bounded ring buffer ("max") of
+# per-operation traces, cleaned whole, with header names in "redact" masked
+# on top. With "trace" on, each entry also holds the context, the spec and
+# the fetch definition, by step. "onEntry" receives each finished entry.
 
 require_relative 'base_feature'
 
@@ -36,30 +32,36 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
     end
   end
 
+  # A trace opens the entry with the call, so a call that stops before its
+  # request is recorded too.
+  def PrePoint(ctx)
+    return unless @active && @options["trace"] == true
+    _open(ctx)["trace"]["context"] = _context(ctx)
+  end
+
   def PreRequest(ctx)
     return unless @active
     spec = ctx.spec
-    url = nil
-    method = nil
-    headers = nil
+    entry = _open(ctx)
     if spec
-      url = spec.url.to_s.empty? ? spec.path : spec.url
-      method = spec.method
-      headers = spec.headers
+      entry["url"] = spec.url.to_s.empty? ? spec.path : spec.url
+      entry["method"] = spec.method
     end
-    entry = {
-      "op" => "#{ctx.op ? ctx.op.entity : '_'}.#{ctx.op ? ctx.op.name : '_'}",
-      "correlationId" => ctx.id,
-      "method" => method,
-      "url" => url,
-      "headers" => _redact(ctx, headers),
-      "start" => _now,
-      "status" => nil,
-      "ok" => nil,
-      "durationMs" => nil,
-      "error" => nil,
-    }
-    @entries[ctx] = entry
+    entry["headers"] = _redact(ctx, spec ? spec.headers : nil)
+
+    # Copied now: a later hook adds to the live spec.
+    trace = entry["trace"]
+    if trace && spec
+      trace["spec"] = {
+        "method" => spec.method,
+        "url" => spec.url.to_s.empty? ? nil : spec.url,
+        "path" => spec.path,
+        "params" => (spec.params || {}).dup,
+        "query" => (spec.query || {}).dup,
+        "headers" => entry["headers"],
+        "body" => spec.body,
+      }
+    end
   end
 
   def PreResponse(ctx)
@@ -72,6 +74,23 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
       if (entry["url"].nil? || entry["url"].to_s.empty?) && ctx.spec
         entry["url"] = ctx.spec.url
       end
+    end
+
+    # The body is serialised here, where clean cannot mask a field by its
+    # name, so only its size is kept; trace.spec.body holds the payload.
+    trace = entry["trace"]
+    fetchdef = ctx.out.is_a?(Hash) ? ctx.out["fetchdef"] : nil
+    if trace && fetchdef.is_a?(Hash)
+      sent = {
+        "url" => fetchdef["url"],
+        "method" => fetchdef["method"],
+        "headers" => _redact(ctx, fetchdef["headers"]),
+      }
+      body = fetchdef["body"]
+      if body.is_a?(String)
+        sent["bodySize"] = body.encoding == Encoding::BINARY ? body.bytesize : body.length
+      end
+      trace["fetchdef"] = sent
     end
   end
 
@@ -87,6 +106,38 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
       entry["error"] = ctx.ctrl.err.to_s
     end
     _finish(ctx, false)
+  end
+
+  def _open(ctx)
+    entry = @entries[ctx]
+    return entry unless entry.nil?
+    entry = {
+      "op" => "#{ctx.op ? ctx.op.entity : '_'}.#{ctx.op ? ctx.op.name : '_'}",
+      "correlationId" => ctx.id,
+      "method" => nil,
+      "url" => nil,
+      "headers" => nil,
+      "start" => _now,
+      "status" => nil,
+      "ok" => nil,
+      "durationMs" => nil,
+      "error" => nil,
+    }
+    entry["trace"] = {} if @options["trace"] == true
+    @entries[ctx] = entry
+  end
+
+  # Names, never values: bounded whatever the call carries.
+  def _context(ctx)
+    keys = ->(val) { val.is_a?(Hash) ? val.keys.map(&:to_s).sort : [] }
+    {
+      "op" => ctx.op ? ctx.op.name : nil,
+      "entity" => ctx.op ? ctx.op.entity : nil,
+      "match" => keys.call(ctx.match),
+      "data" => keys.call(ctx.data),
+      "reqmatch" => keys.call(ctx.reqmatch),
+      "reqdata" => keys.call(ctx.reqdata),
+    }
   end
 
   def _finish(ctx, ok)

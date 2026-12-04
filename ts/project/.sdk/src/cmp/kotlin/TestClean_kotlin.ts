@@ -374,7 +374,7 @@ class CleanTest {
       feature["log"] = linkedMapOf<String, Any?>("active" to true, "logger" to logger)
     }
     if (fhHasFeature("debug")) {
-      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "onEntry" to capture("debug"))
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "onEntry" to capture("debug"))
     }
     if (fhHasFeature("audit")) {
       feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to capture("audit"))
@@ -836,7 +836,11 @@ class CleanTest {
       val explained = explains[carrier + "/ok/explain"]
       assertNotNull(explained, carrier + ": the explain record")
       assertEquals(desc, body(explained!!["spec"]), carrier + ": the explain record")
-      assertEquals(desc, body(explained["fetchdef"]), carrier + ": the explained fetch")
+      // The explained fetch keeps the size of what was sent, never the body.
+      val fetched = Helpers.toMapAny(explained["fetchdef"])
+      assertNotNull(fetched, carrier + ": the explained fetch")
+      assertTrue(!fetched!!.containsKey("body"), carrier + ": the explained fetch keeps the body")
+      assertEquals(contentBytes.size, fetched["bodySize"], carrier + ": the explained fetch")
     }
 
     // By type, wherever it sits and whatever the operation: a stream is

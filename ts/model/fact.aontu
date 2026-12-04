@@ -90,6 +90,9 @@ main: kit: derive: auth: {
   in: match(maybe($.main.kit.info.security.in), "", "header", lower(maybe($.main.kit.info.security.in)))
   name: match(maybe($.main.kit.info.security.name), "", "Authorization", maybe($.main.kit.info.security.name))
   prefix: match(maybe($.main.kit.info.security.prefix), false, "Bearer", maybe($.main.kit.info.security.prefix))
+  static: match(maybe($.main.kit.info.security.type), "",
+    match(maybe($.main.kit.config.auth.active), true, true, false),
+    match(lower(maybe($.main.kit.info.security.type)), "http", true, "basic", true, "apikey", true, false))
 }
 
 main: kit: fact: auth: {
@@ -107,6 +110,22 @@ main: kit: fact: auth: {
   secret: match(maybe($.main.kit.fact.auth.basic), true,
     match(maybe($.main.kit.fact.auth.in), "header",
       match(maybe($.main.kit.fact.auth.suppressed), false, true, false), false), false)
+  # The options construction is refused without; the API sets a cookie itself.
+  credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
+    match(maybe($.main.kit.fact.auth.in), "cookie", [],
+      match(maybe($.main.kit.derive.auth.static), false, [],
+        match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))))
+}
+
+# A credential and its placement are listed only where the client takes it.
+main: kit: fact: optdoc: {
+  apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  secret: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
+  auth: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  'auth.basic': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  'auth.in': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  'auth.name': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  'auth.prefix': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
 }
 
 # An out-of-tree target that declares no sdkrel has it derived at generate.
@@ -135,6 +154,15 @@ server: variables: &: {
     used: match(maybe(.word), true, maybe(.url), false)
     required: match(maybe(..default), "", maybe(.used), false)
     env: $.main.kit.fact.env.prefix + "_SERVER_" + upper(key(2))
+  }
+}
+
+# The project's name, else the description as a token, else the index.
+servers: &: {
+  fact: {
+    token: match(maybe(..description), "", "",
+      rep(rep(lower(maybe(..description)), "[^a-z0-9]+", "_"), "^_+|_+$", ""))
+    name: match(maybe(..name), "", match(maybe(.token), "", key(2), maybe(.token)), maybe(..name))
   }
 }
 

@@ -82,9 +82,16 @@ class ProjectNameMetricsFeature(ProjectNameBaseFeature):
         sink = self.options.get("sink")
         if callable(sink):
             try:
-                sink(ctx.utility.clean(ctx, metrics))
+                sink(self._counters(ctx, metrics))
             except Exception:
                 pass
+
+    # Each bucket is cleaned on its own, so a sensitive word in an operation
+    # name cannot mask the counters filed under it.
+    def _counters(self, ctx, metrics):
+        clean = ctx.utility.clean
+        ops = {name: clean(ctx, bucket) for name, bucket in metrics["ops"].items()}
+        return {"total": clean(ctx, metrics["total"]), "ops": ops}
 
     def _bump(self, bucket, ok, dur):
         bucket["count"] += 1

@@ -581,6 +581,22 @@ let clean_exn (ctx : ctx) (e : exn) : exn =
       let cleaned = clean_string cfg text in
       if cleaned = text then e else Failure cleaned
 
+(* The body is serialised here, where clean cannot mask a field by its name,
+ * so only its size is kept; explain.spec.body holds the payload. A record
+ * cleaned before has no body left, and keeps the size it was given. *)
+let sent_fetchdef (cleaned : value) (live : value) : value =
+  let fetchdef = jo [] in
+  List.iter (fun key ->
+      match getp cleaned key with
+      | Noval -> ()
+      | v -> setp fetchdef key v)
+    ["url"; "method"; "headers"];
+  (match getp live "body", getp live "bodySize" with
+   | Str b, _ -> setp fetchdef "bodySize" (vint_of (String.length b))
+   | _, Noval -> ()
+   | _, size -> setp fetchdef "bodySize" size);
+  fetchdef
+
 (* The explain map is the CALLER's, so it is cleaned in place: what they hold
  * after the call is the cleaned record. An omap is a mutable record, so its
  * entries are replaced under the value the caller still references. Its
@@ -590,7 +606,11 @@ let clean_explain (ctx : ctx) : unit =
   match ctx.c_ctrl.ctrl_explain with
   | Map m as ex ->
     (match (cu ctx).u_clean ctx ex with
-     | Map cm when cm != m -> m.entries <- cm.entries
+     | Map cm as cleaned when cm != m ->
+       (match getp ex "fetchdef", getp cleaned "fetchdef" with
+        | (Map _ as live), (Map _ as copied) -> setp cleaned "fetchdef" (sent_fetchdef copied live)
+        | _ -> ());
+       m.entries <- cm.entries
      | _ -> ());
     (match getp ex "result" with Map _ as r -> ignore (delprop r (Str "err")) | _ -> ())
   | _ -> ()
@@ -899,8 +919,16 @@ let param_alias (point : value) (key : string) : string =
   | Map _ as alias -> (match getp alias key with Str s -> s | _ -> "")
   | _ -> ""
 
+(* The client's params option for a parameter, under the model's name for it,
+   else the API's. *)
+let param_default (ctx : ctx) (name : string) (orig : string) : value =
+  let params = getp ctx.c_options "params" in
+  match getp params name with
+  | Noval when orig <> "" -> getp params orig
+  | v -> v
+
 (* The value the call or its entity gives a point's parameter, under its name
-   or the point's alias for it. *)
+   or the point's alias for it, else the client's default for a declared one. *)
 let param_value (ctx : ctx) (point : value) (key : string) : value =
   let akey = param_alias point key in
   let v = ref (getp ctx.c_reqmatch key) in
@@ -911,6 +939,14 @@ let param_value (ctx : ctx) (point : value) (key : string) : value =
   if is_noval !v && akey <> "" then begin
     v := getp ctx.c_reqdata akey;
     if is_noval !v then v := getp ctx.c_data akey
+  end;
+  if is_noval !v then begin
+    match getp (getp point "args") "params" with
+    | List r ->
+      (match List.find_opt (fun pd -> match getp pd "name" with Str n -> n = key | _ -> false) !r with
+       | Some pd -> v := param_default ctx key (match getp pd "orig" with Str o -> o | _ -> "")
+       | None -> ())
+    | _ -> ()
   end;
   !v
 
@@ -998,11 +1034,15 @@ let prepare_query_util (ctx : ctx) : value =
       if not (is_noval v) && k <> "$action" && not (contains_param k) then
         setp out (wire_name k) v)
     (keysof reqmatch);
-  (* A create or update passes its query arguments in its data. *)
-  List.iter (fun (name, orig, v) ->
-      match v with
-      | Noval | Null -> ()
-      | v -> if not (contains_param name) then setp out orig v)
+  (* A create or update passes its query arguments in its data, and the
+   * client's params option gives one the call does not. *)
+  List.iter (fun (name, orig, given) ->
+      if not (contains_param name) then begin
+        let v = match given, getp out orig with
+          | (Noval | Null), (Noval | Null) -> param_default ctx name orig
+          | _ -> given in
+        match v with Noval | Null -> () | v -> setp out orig v
+      end)
     (call_args ctx "query");
   out
 
@@ -1485,6 +1525,66 @@ let placeholders (s : string) : string list =
   in
   scan 0 []
 
+(* A model-names table beside the config it came from. *)
+let model_names_memo : (omap * (string * string list) list) option ref = ref None
+
+(* The model's names for each name the API gives a path parameter, sorted,
+   from every point the config declares. Derived once per config. *)
+let model_names (config : value) : (string * string list) list =
+  match config, !model_names_memo with
+  | Map m, Some (known, names) when known == m -> names
+  | _ ->
+    let values v = match v with Map m -> List.map snd m.entries | _ -> [] in
+    let items v = match v with List r -> !r | _ -> [] in
+    let found = Hashtbl.create 16 in
+    List.iter (fun entity ->
+        List.iter (fun op ->
+            List.iter (fun point ->
+                List.iter (fun pd ->
+                    match getp pd "name", getp pd "orig" with
+                    | Str name, Str orig when name <> "" && orig <> "" ->
+                      Hashtbl.replace found orig
+                        (name :: Option.value (Hashtbl.find_opt found orig) ~default:[])
+                    | _ -> ())
+                  (items (getp (getp point "args") "params")))
+              (items (getp op "points")))
+          (values (getp entity "op")))
+      (values (getp config "entity"));
+    let names =
+      Hashtbl.fold (fun orig named acc -> (orig, List.sort_uniq compare named) :: acc) found [] in
+    (match config with Map m -> model_names_memo := Some (m, names) | _ -> ());
+    names
+
+(* The client's params option for a placeholder of a direct call's path, which
+   has no point to name its parameter: under the first model name the API's
+   name stands for, in sorted order, that the option holds, else the API's. *)
+let direct_default (ctx : ctx) (name : string) : value =
+  let models = Option.value (List.assoc_opt name (model_names ctx.c_config)) ~default:[] in
+  let held model =
+    match param_default ctx model "" with Noval | Null -> None | v -> Some v in
+  match List.find_map held models with
+  | Some v -> v
+  | None -> param_default ctx name ""
+
+(* A direct call's path parameters: the call's own, and the client's params
+   option for each other placeholder its path names. It follows placeholders,
+   which it reads, rather than param_default. *)
+let direct_params (ctx : ctx) (path : string) (params : value) : value =
+  let out = empty_map () in
+  (match params with
+   | Map _ -> List.iter (fun k -> setp out k (getp params k)) (keysof params)
+   | _ -> ());
+  List.iter (fun ph ->
+      let name = String.sub ph 1 (String.length ph - 2) in
+      match getp out name with
+      | Noval | Null ->
+        (match direct_default ctx name with
+         | Noval | Null -> ()
+         | v -> setp out name v)
+      | _ -> ())
+    (placeholders path);
+  out
+
 (* The path parameters of a point that neither the call nor the entity gives
    a value for, looked up as param_util looks them up. *)
 let unfilled_params (ctx : ctx) (point : value) : string list =
@@ -1826,6 +1926,8 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (Some !response, None)
         | (fetchdef, None) ->
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
+          (* What the transport is handed, for the hooks after this step. *)
+          scratch_set ctx "fetchdef" fetchdef;
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
           let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in
@@ -2141,25 +2243,53 @@ let make_options_util (ctx : ctx) : value =
   let opts = match validated with Map _ as m -> m | _ -> empty_map () in
   (* Restore the suppression the optspec default would otherwise erase. *)
   let () = if auth_suppressed then setp opts "auth" Null in
+  let is_true v = match v with Bool b -> b | _ -> false in
+  let testmode =
+    is_true (getpath_s opts "test.active")
+    || is_true (getpath_s opts "feature.test.active") in
+  let sdkname =
+    match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
+  let refuse code msg =
+    let msg = match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg in
+    raise (Sdk_error_exc (ctx_make_error ctx code msg)) in
+  (* A server named by the caller gives the base URL, unless the caller gave
+     one, and its own variables' defaults. *)
+  let server =
+    match getp options "server" with
+    | Str wanted ->
+      let name_of sv = match getp sv "name" with Str n -> n | _ -> "" in
+      let declared =
+        match getp config "servers" with
+        | List r ->
+          List.filter (fun sv -> match sv, getp sv "name" with
+              | Map _, Str _ -> true
+              | _ -> false) !r
+        | _ -> [] in
+      (match List.find_opt (fun sv -> name_of sv = wanted) declared with
+       | None ->
+         refuse "server_unknown"
+           (sdkname ^ ": no server is named '" ^ wanted ^ "': the API declares "
+            ^ (match declared with
+                | [] -> "none"
+                | _ -> String.concat ", " (List.map name_of declared)))
+       | Some named ->
+         (match getp options "base" with
+          | Str b when b <> "" -> ()
+          | _ -> setp opts "base" (getp named "url"));
+         (match getp named "variables" with Map _ as m -> m | _ -> empty_map ()))
+    | _ -> (match getp opts "server" with Map _ as m -> m | _ -> empty_map ()) in
   (* Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-     Every placeholder must resolve to a non-empty value: from options.server
-     (user), else the Config default. A placeholder that resolves to "" is a
-     construction ERROR in live mode - the URL cannot work - but in test mode
-     substitutes the deterministic value "test-<name>" so offline tests need no
-     configuration. The SDK constructor has no error return, so a missing
-     required variable RAISES: construction-time misconfiguration.
+     Every placeholder must resolve to a non-empty value: from the server
+     variables. A placeholder that resolves to "" is a construction ERROR in
+     live mode - the URL cannot work - but in test mode substitutes the
+     deterministic value "test-<name>" so offline tests need no configuration.
+     The SDK constructor has no error return, so a missing required variable
+     RAISES: construction-time misconfiguration.
 
      Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and `}`;
      anything else is literal text, so a stray brace is left alone. *)
   (match getp opts "base" with
    | Str base when String.contains base '{' ->
-     let is_true v = match v with Bool b -> b | _ -> false in
-     let testmode =
-       is_true (getpath_s opts "test.active")
-       || is_true (getpath_s opts "feature.test.active") in
-     let server = match getp opts "server" with Map _ as m -> m | _ -> empty_map () in
-     let sdkname =
-       match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
      let namechar c =
        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
        || (c >= '0' && c <= '9') || c = '_' in
@@ -2192,6 +2322,41 @@ let make_options_util (ctx : ctx) : value =
      done;
      setp opts "base" (Str (Buffer.contents buf))
    | _ -> ());
+  (* An active feature is one this SDK generates. The options are pure data,
+     so no extend instance can carry another. *)
+  let generated =
+    match getp config "feature" with
+    | Map _ as m -> List.sort compare (keysof m)
+    | _ -> [] in
+  (match getp opts "feature" with
+   | Map _ as fmap ->
+     (match List.find_opt (fun fname ->
+          is_true (getp (getp fmap fname) "active") && not (List.mem fname generated))
+          (List.sort compare (keysof fmap)) with
+      | Some fname ->
+        refuse "feature_unknown"
+          (sdkname ^ ": no feature is named '" ^ fname ^ "': the SDK generates "
+           ^ (match generated with [] -> "none" | _ -> String.concat ", " generated))
+      | None -> ())
+   | _ -> ());
+  (* Refused without the credential the API's scheme needs, unless auth is
+     off, the client is in test mode, or the secrets feature supplies it later. *)
+  let missing =
+    match getp config "credential" with
+    | List r ->
+      List.filter_map (fun c -> match c with
+          | Str name ->
+            (match getp opts name with Str v when v <> "" -> None | _ -> Some name)
+          | _ -> None) !r
+    | _ -> [] in
+  (if missing <> [] && not auth_suppressed && not testmode
+      && not (is_true (getpath_s opts "feature.secrets.active")) then
+     refuse "auth_required"
+       (sdkname ^ ": the API requires a credential: set the "
+        ^ String.concat " and " missing ^ " option"
+        ^ (if List.length missing > 1 then "s" else "")
+        ^ ", or, for a client that calls only endpoints needing no credential, "
+        ^ "pass (\"auth\", Null)"));
   (if not (is_noval sys_fetch) then
      match getp opts "system" with
      | Map _ as sys -> setp sys "fetch" sys_fetch

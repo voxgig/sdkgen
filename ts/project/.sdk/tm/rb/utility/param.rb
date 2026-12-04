@@ -29,7 +29,7 @@ module ProjectNameUtilities
   end
 
   # The value the call or its entity gives a point's parameter, under its name
-  # or the point's alias for it.
+  # or the point's alias for it, else the client's default for a declared one.
   def self.param_value(ctx, point, key)
     akey = param_alias(point, key)
 
@@ -44,7 +44,79 @@ module ProjectNameUtilities
       val = ProjectNameStruct.getprop(ctx.data, akey) if val.nil?
     end
 
+    if val.nil? && point
+      pl = ProjectNameStruct.getpath(point, "args.params")
+      pd = pl.is_a?(Array) ? pl.find { |p| key == ProjectNameStruct.getprop(p, "name") } : nil
+      val = param_default(ctx, key, ProjectNameStruct.getprop(pd, "orig")) if pd
+    end
+
     val
+  end
+
+  # The client's params option for a parameter, under the model's name for it,
+  # else the API's.
+  def self.param_default(ctx, name, orig = nil)
+    params = ProjectNameStruct.getprop(ctx.options, "params")
+
+    val = ProjectNameStruct.getprop(params, name)
+    val = ProjectNameStruct.getprop(params, orig) if val.nil? && orig.is_a?(String) && !orig.empty?
+
+    val
+  end
+
+  # The model's names for each name the API gives a path parameter, sorted,
+  # from every point the config declares. Derived once per config.
+  def self.model_names(config)
+    memo = @model_names_memo
+    return memo[1] if !config.nil? && memo && memo[0].equal?(config)
+
+    found = {}
+    entities = ProjectNameStruct.getprop(config, "entity")
+    (entities.is_a?(Hash) ? entities.values : []).each do |entity|
+      ops = ProjectNameStruct.getprop(entity, "op")
+      (ops.is_a?(Hash) ? ops.values : []).each do |op|
+        points = ProjectNameStruct.getprop(op, "points")
+        (points.is_a?(Array) ? points : []).each do |point|
+          pl = ProjectNameStruct.getpath(point, "args.params")
+          (pl.is_a?(Array) ? pl : []).each do |pd|
+            name = ProjectNameStruct.getprop(pd, "name")
+            orig = ProjectNameStruct.getprop(pd, "orig")
+            next unless name.is_a?(String) && !name.empty? && orig.is_a?(String) && !orig.empty?
+            (found[orig] ||= {})[name] = true
+          end
+        end
+      end
+    end
+
+    names = found.transform_values { |named| named.keys.sort }
+    @model_names_memo = [config, names].freeze
+    names
+  end
+
+  # The client's params option for a placeholder of a direct call's path,
+  # which has no point to name its parameter: under the first model name the
+  # API's name stands for, in sorted order, that the option holds, else the
+  # API's.
+  def self.direct_default(ctx, name)
+    (model_names(ctx.config)[name] || []).each do |model|
+      val = param_default(ctx, model)
+      return val unless val.nil?
+    end
+    param_default(ctx, name)
+  end
+
+  # A direct call's path parameters: the call's own, and the client's params
+  # option for each other placeholder its path names.
+  def self.direct_params(ctx, path, params)
+    out = (params || {}).dup
+
+    path.to_s.scan(/\{([^{}\/]+)\}/).each do |(name)|
+      next unless out[name].nil?
+      val = direct_default(ctx, name)
+      out[name] = val unless val.nil?
+    end
+
+    out
   end
 
   # The arguments a point declares in one location, query or header, each

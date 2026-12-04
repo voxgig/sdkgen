@@ -493,19 +493,54 @@ object MakeOptions {
       else { val sm = new LinkedHashMap[String, Object](); sm.put("fetch", sysFetch); opts.put("system", sm) }
     }
 
-    // A templated base URL takes each {name} from options.server. An empty
-    // value cannot make a working URL, so it fails construction, except in
-    // test mode, where it becomes test-<name>.
+    val testmode =
+      java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("test", "active")) ||
+        java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("feature", "test", "active"))
+    val sdkname = Struct.getpath(config, java.util.List.of("main", "name")) match {
+      case s: String if s.nonEmpty => s
+      case _ => "SDK"
+    }
+    val refuse = (code: String, msg: String) =>
+      new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
+
+    // A server named by the caller gives the base URL, unless the caller gave
+    // one, and its own variables' defaults.
+    var server = Helpers.toMapAny(opts.get("server"))
+    options.get("server") match {
+      case wanted: String =>
+        val names = new ArrayList[String]()
+        var named: JMap[String, Object] = null
+        config.get("servers") match {
+          case list: JList[_] =>
+            val it = list.iterator()
+            while (it.hasNext) {
+              val sm = Helpers.toMapAny(it.next())
+              if (sm != null) sm.get("name") match {
+                case n: String =>
+                  names.add(n)
+                  if (named == null && wanted == n) named = sm
+                case _ =>
+              }
+            }
+          case _ =>
+        }
+        if (named == null) {
+          throw refuse("server_unknown", sdkname + ": no server is named '" + wanted +
+            "': the API declares " + (if (names.isEmpty) "none" else String.join(", ", names)))
+        }
+        options.get("base") match {
+          case b: String if b.nonEmpty =>
+          case _ => opts.put("base", named.get("url"))
+        }
+        server = Helpers.toMapAny(named.get("variables"))
+      case _ =>
+    }
+
+    // A templated base URL takes each {name} from the server variables. An
+    // empty value cannot make a working URL, so it fails construction, except
+    // in test mode, where it becomes test-<name>.
     opts.get("base") match {
       case base: String if base.contains("{") =>
-        val testmode =
-          java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("test", "active")) ||
-            java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("feature", "test", "active"))
-        val server = Helpers.toMapAny(opts.get("server"))
-        val sdkname = Struct.getpath(config, java.util.List.of("main", "name")) match {
-          case s: String if s.nonEmpty => s
-          case _ => "SDK"
-        }
         val resolved = SERVER_VAR.replaceAllIn(base, (m: scala.util.matching.Regex.Match) => {
           val name = m.group(1)
           val value = (if (server == null) null else server.get(name)) match {
@@ -523,6 +558,62 @@ object MakeOptions {
         })
         opts.put("base", resolved)
       case _ =>
+    }
+
+    // An active feature is one this SDK generates, or one an extend instance
+    // carries (station's adopt path): the constructor can add no other.
+    {
+      val generated = new ArrayList[String]()
+      val cfgFeature = Helpers.toMapAny(config.get("feature"))
+      if (cfgFeature != null) generated.addAll(cfgFeature.keySet())
+      java.util.Collections.sort(generated)
+      val known = new java.util.HashSet[String](generated)
+      opts.get("extend") match {
+        case ext: JList[_] =>
+          val eit = ext.iterator()
+          while (eit.hasNext) eit.next() match { case f: Feature => known.add(f.getName()); case _ => }
+        case _ =>
+      }
+      val fmap = Helpers.toMapAny(opts.get("feature"))
+      if (fmap != null) {
+        val fnames = new ArrayList[String](fmap.keySet())
+        java.util.Collections.sort(fnames)
+        val fit = fnames.iterator()
+        while (fit.hasNext) {
+          val fname = fit.next()
+          val fopts = Helpers.toMapAny(fmap.get(fname))
+          if (fopts != null && java.lang.Boolean.TRUE == fopts.get("active") && !known.contains(fname)) {
+            throw refuse("feature_unknown", sdkname + ": no feature is named '" + fname +
+              "': the SDK generates " + (if (generated.isEmpty) "none" else String.join(", ", generated)))
+          }
+        }
+      }
+    }
+
+    // Refused without the credential the API's scheme needs, unless auth is
+    // off, the client is in test mode, or the secrets feature supplies it later.
+    val missing = new ArrayList[String]()
+    config.get("credential") match {
+      case list: JList[_] =>
+        val it = list.iterator()
+        while (it.hasNext) {
+          it.next() match {
+            case n: String =>
+              opts.get(n) match {
+                case v: String if v.nonEmpty =>
+                case _ => missing.add(n)
+              }
+            case _ =>
+          }
+        }
+      case _ =>
+    }
+    if (!missing.isEmpty && !authSuppressed && !testmode &&
+        java.lang.Boolean.TRUE != Struct.getpath(opts, java.util.List.of("feature", "secrets", "active"))) {
+      throw refuse("auth_required", sdkname + ": the API requires a credential: set the " +
+        String.join(" and ", missing) + " option" + (if (missing.size > 1) "s" else "") +
+        ", or, for a client that calls only endpoints needing no credential, pass " +
+        "options.put(\"auth\", null)")
     }
 
     // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -712,6 +803,9 @@ object MakeRequest {
     }
 
     if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("fetchdef", fetchdef)
+
+    // What the transport is handed, for the hooks after this step.
+    ctx.out.put("fetchdef", fetchdef)
 
     spec.step = "prerequest"
 

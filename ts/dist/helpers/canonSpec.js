@@ -16,12 +16,12 @@ exports.validateSeeds = validateSeeds;
 const jostraca_1 = require("jostraca");
 const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
-// Backtick-wrapped, the way the model and struct both write an injection.
-// Built rather than written literally so the backticks cannot be lost to an
-// editor, a copy-paste, or a template literal.
-const BT = String.fromCharCode(96);
+// Backtick-wrapped, as the model and struct write an injection. Built per
+// call, not written literally: no editor can lose the backticks, and a module
+// reaching this one through an import cycle calls it before any constant exists.
 function sentinel(name) {
-    return BT + '$' + name + BT;
+    const bt = String.fromCharCode(96);
+    return bt + '$' + name + bt;
 }
 const S_NOF = sentinel('NOF');
 const S_ONE = sentinel('ONE');

@@ -269,6 +269,7 @@ ${exampleIds.map(([key, ex]) => `        if getp(&idmap, "${key}").is_noval() {
     });
 
     let client = ${model.const.Name}SDK::new(jo(vec![
+        ("auth", Value::Null),
         ("base", Value::str("http://localhost:8080")),
         ("system", jo(vec![("fetch", mock_fetch)])),
     ]))

@@ -2,7 +2,9 @@ package sdktest
 
 
 import (
+	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 
 	sdk "GOMODULE"
@@ -278,6 +280,42 @@ func TestPipelineMakeRequest(t *testing.T) {
 			t.Error("expected explain.fetchdef recorded")
 		}
 	})
+
+	t.Run("cleaned-explain-keeps-the-body-size-never-a-sensitive-field", func(t *testing.T) {
+		field := "CANARY-PW-j4k8m2n6p0"
+		sent := ""
+		utility := utilWith(func(_ *sdk.Context, _ string, fetchdef map[string]any) (any, error) {
+			sent, _ = fetchdef["body"].(string)
+			return fhResponse(200, nil, nil), nil
+		})
+		ctx := plCtx(client, utility, map[string]any{"explain": map[string]any{}})
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://h", "path": "a", "method": "POST", "headers": map[string]any{}, "step": "s",
+			"body": map[string]any{"password": field, "title": "t"},
+		})
+		if _, err := utility.MakeRequest(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		ctx.Ctrl.Explain["spec"] = ctx.Spec
+		ctx.Result.Ok = true
+		if _, err := utility.Done(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(sent, field) {
+			t.Fatalf("the transport was not handed the field: %q", sent)
+		}
+		record, err := json.Marshal(ctx.Ctrl.Explain)
+		if err != nil || strings.Contains(string(record), field) || !strings.Contains(string(record), "fetchdef") {
+			t.Errorf("the explain record carries the field: %s (%v)", record, err)
+		}
+		fetchdef, _ := ctx.Ctrl.Explain["fetchdef"].(map[string]any)
+		if _, has := fetchdef["body"]; has {
+			t.Errorf("the explain record keeps the body: %v", fetchdef)
+		}
+		if fetchdef["bodySize"] != len(sent) || fetchdef["method"] != "POST" {
+			t.Errorf("expected bodySize %d and POST, got %v", len(sent), fetchdef)
+		}
+	})
 }
 
 func TestPipelineDoneMakeError(t *testing.T) {
@@ -480,6 +518,7 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
+	// The config declares each feature named here: makeOptions refuses any other.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
@@ -487,7 +526,9 @@ func TestPipelineFeatureOrder(t *testing.T) {
 			"utility": utility,
 		}, client.GetRootCtx())
 		ctx.Options = map[string]any{"feature": feature}
-		ctx.Config = map[string]any{"options": map[string]any{}}
+		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
+			"cache": map[string]any{}, "metrics": map[string]any{},
+			"retry": map[string]any{}, "test": map[string]any{}}}
 		opts, err := utility.MakeOptions(ctx)
 		if err != nil {
 			t.Fatal(err)

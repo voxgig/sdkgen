@@ -310,16 +310,20 @@ defmodule ProjectName.FeatureHarness do
 
       {response, fetch_err} =
         if response == nil do
+          body = S.getprop(spec, "body")
+
+          # Serialised, as make_fetch_def serialises a structured body.
           fetchdef =
             S.jm([
               "url", S.getprop(spec, "url"),
               "method", S.getprop(spec, "method"),
               "headers", S.getprop(spec, "headers"),
-              "body", S.getprop(spec, "body")
+              "body", if(S.isnode(body), do: S.jsonify(body), else: body)
             ])
 
           signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
           if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
+          S.setprop(S.getprop(ctx, "out"), "fetchdef", fetchdef)
           S.getprop(h.utility, "fetcher").(ctx, S.getprop(fetchdef, "url"), fetchdef)
         else
           {response, nil}

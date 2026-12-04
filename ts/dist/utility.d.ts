@@ -15,7 +15,7 @@ declare function requirePath(ctx$: any, path: string, flags?: {
 declare class SdkGenError extends Error {
     constructor(...args: any[]);
 }
-export { resolvePath, loadOptional, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, resolveAuthScheme, credentialPlacement, isAuthSuppressed, resolveAuthExchange, isHttpBasicAuth, SdkGenError, CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr, configReprSetting, configDefinition, clean, rawStringLiteral, };
+export { resolvePath, loadOptional, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, resolveAuthScheme, credentialPlacement, isAuthSuppressed, resolveAuthExchange, isHttpBasicAuth, SdkGenError, CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr, configReprSetting, configDefinition, configOptions, clean, rawStringLiteral, };
 declare const CONFIG_DATA_THRESHOLD: number;
 declare const CONFIG_REPR_VALUES: string[];
 declare function isConfigData(configJson: string, repr?: string): boolean;
@@ -23,6 +23,7 @@ declare function configRepr(configJson: string, repr?: string): string;
 declare function configReprSetting(model: any): string;
 declare function clean(o: any, dropDefaults?: boolean): any;
 declare function rawStringLiteral(s: string): string;
+declare function configOptions(model: any): any;
 declare function configDefinition(model: any, targetname?: string): {
     def: any;
     json: string;

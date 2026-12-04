@@ -5,6 +5,7 @@ from projectname_sdk.core.utility_type import ProjectNameUtility
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.prepare_method import allowed
+from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.media import header_value, is_binary_response
 from projectname_sdk.core.binary import BinarySource, binary
@@ -167,9 +168,7 @@ class ProjectNameSDK:
                 'Method "' + method +
                 '" not allowed by SDK option allow.method value: "' + str(allow_method) + '"')
 
-        params = helpers.to_map(vs.getprop(fetchargs, "params"))
-        if params is None:
-            params = {}
+        params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
         query = helpers.to_map(vs.getprop(fetchargs, "query"))
         if query is None:
             query = {}

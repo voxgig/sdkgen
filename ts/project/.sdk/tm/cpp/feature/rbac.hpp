@@ -10,6 +10,7 @@
 #include <string>
 
 #include "../core/types.hpp"
+#include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -64,7 +65,7 @@ private:
     Value rules = fopt::foptMap(options, "rules");
     if (!rules.is_map()) return false;
 
-    for (const std::string& key : opKeys(ctx)) {
+    for (const std::string& key : util::opKeys(ctx)) {
       Value r = getp(rules, key);
       if (r.is_string()) {
         out = r.as_string();
@@ -78,7 +79,7 @@ private:
     track(ctx, required, false);
     std::string opname = "?";
     if (ctx->op) opname = ctx->op->name;
-    std::string action = opAction(ctx);
+    std::string action = util::opAction(ctx);
     if (!action.empty()) opname += ":" + action;
     auto err = ctx->makeError("rbac_denied",
         "Permission \"" + required + "\" required for operation \"" + opname + "\"");
@@ -95,7 +96,7 @@ private:
     map_put(rec, "required", Value(required));
     map_put(rec, "allowed", Value(wasAllowed));
     map_put(rec, "op", Value(opname));
-    std::string action = opAction(ctx);
+    std::string action = util::opAction(ctx);
     if (!action.empty()) map_put(rec, "action", Value(action));
     last = ctx->utility->clean(ctx, rec);
   }

@@ -154,7 +154,7 @@ defmodule ProjectName do
                 H.str_or(allow_method, "") <> "\"")
     end
 
-    params = H.or_(H.to_map(S.getprop(fetchargs, "params")), S.jm([]))
+    params = Utility.direct_params(ctx, path, H.to_map(S.getprop(fetchargs, "params")))
     query = H.or_(H.to_map(S.getprop(fetchargs, "query")), S.jm([]))
 
     headers = Utility.prepare_headers(ctx)

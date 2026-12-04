@@ -484,7 +484,7 @@ sub make_sdk {
   $feature{log} = { 'active' => 1,
     'logger' => sub { push @$sinks, { 'name' => 'log', 'text' => "$_[0]" }; return } }
     if has_feature('log');
-  $feature{debug} = { 'active' => 1, 'onEntry' => $capture->('debug') } if has_feature('debug');
+  $feature{debug} = { 'active' => 1, 'trace' => 1, 'onEntry' => $capture->('debug') } if has_feature('debug');
   $feature{audit} = { 'active' => 1, 'sink' => $capture->('audit') } if has_feature('audit');
   $feature{telemetry} = { 'active' => 1, 'exporter' => $capture->('telemetry') }
     if has_feature('telemetry');
@@ -947,8 +947,10 @@ SKIP: {
     is_deeply($failed->{spec}{body}, $desc, "$cname: the thrown spec describes the body");
     my $explained = $explains{"$cname/ok/explain"} || {};
     is_deeply($explained->{spec}{body}, $desc, "$cname: the explain record describes the body");
-    is_deeply($explained->{fetchdef}{body}, $desc,
-      "$cname: the explained fetch definition describes the body");
+    # The explained fetch keeps the size of what was sent, never the body.
+    my $fetched = $explained->{fetchdef} || {};
+    ok(!exists $fetched->{body}, "$cname: the explained fetch definition keeps no body");
+    is($fetched->{bodySize}, length($CONTENT), "$cname: the explained fetch definition keeps its size");
 
     # The body lifted out of the request data holds what the caller gave: a
     # filehandle is a stream there, and an equal string is the body wherever

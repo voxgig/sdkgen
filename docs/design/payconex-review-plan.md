@@ -251,6 +251,12 @@ D18. PayConex's scheme is the first instance and the corpus's test vector,
 taken from the vendor's published documentation. The note is put to the
 maintainer before any target is written, since it adds model surface.
 
+The note is `docs/design/payconex-hmac.md`. Its four questions were ruled
+on 2026-12-03: an `hmac` feature placed innermost; the scheme declared in
+the project's apidef guide and recorded by apidef in both ports; the
+scheme chosen by `auth.scheme` with a per-server default; and a plain-data
+time and nonce seam honoured in test mode only.
+
 ### WP5. README language (#365)
 
 Measure first: generate every bundled target and scan the Error handling

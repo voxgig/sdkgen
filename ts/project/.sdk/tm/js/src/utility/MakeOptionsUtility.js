@@ -120,6 +120,28 @@ function makeOptions(ctx) {
     opts.auth = null
   }
 
+  const testmode = true === opts.test.active ||
+    true === (opts.feature && opts.feature.test && opts.feature.test.active)
+  const sdkname = config?.main?.name || 'SDK'
+  const given = options || {}
+
+  // A server named by the caller gives the base URL, unless the caller gave
+  // one, and its own variables' defaults.
+  let server = opts.server
+  if ('string' === typeof given.server) {
+    const servers = Array.isArray(config.servers) ? config.servers : []
+    const named = servers.find((s) => given.server === s.name)
+    if (null == named) {
+      throw clean(cleanctx, ctx.error('server_unknown', sdkname + ": no server is named '" +
+        given.server + "': the API declares " +
+        (0 === servers.length ? 'none' : servers.map((s) => s.name).join(', '))))
+    }
+    if ('string' !== typeof given.base || '' === given.base) {
+      opts.base = named.url
+    }
+    server = named.variables
+  }
+
   // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
   // Every placeholder must resolve to a non-empty value: from
   // options.server (user), else the Config default. A placeholder that
@@ -127,19 +149,17 @@ function makeOptions(ctx) {
   // work — but in test mode substitutes the deterministic value
   // `test-<name>` so offline tests need no configuration.
   if ('string' === typeof opts.base && opts.base.includes('{')) {
-    const testmode = true === opts.test.active ||
-      true === (opts.feature && opts.feature.test && opts.feature.test.active)
-    const server = opts.server || {}
+    const vars = null != server && 'object' === typeof server ? server : {}
     opts.base = opts.base.replace(/\{([A-Za-z0-9_]+)\}/g,
       (_m, name) => {
-        let val = server[name]
+        let val = vars[name]
         val = 'string' === typeof val ? val : ''
         if ('' === val) {
           if (testmode) {
             return 'test-' + name
           }
           throw new Error(
-            (config?.main?.name || 'SDK') + ": the server variable '" + name +
+            sdkname + ": the server variable '" + name +
             "' is required: the API base URL is '" + opts.base +
             "' — pass { server: { " + name + ": '...' } } in the SDK options")
         }
@@ -147,9 +167,32 @@ function makeOptions(ctx) {
       })
   }
 
-  // Resolve the feature add-order: an explicit array order (above) wins, and
-  // the names it leaves out follow it test-first, then sorted, so the outcome
-  // is deterministic and `test` is the base transport of a map.
+  // An active feature is one this SDK generates or an extend instance carries.
+  const generated = Object.keys(config.feature || {}).sort()
+  const extended = (Array.isArray(opts.extend) ? opts.extend : []).map((f) => f?.name)
+  const fmap = null != opts.feature && 'object' === typeof opts.feature ? opts.feature : {}
+  const unknown = Object.keys(fmap).sort().find((fname) =>
+    true === fmap[fname]?.active && !generated.includes(fname) && !extended.includes(fname))
+  if (null != unknown) {
+    throw clean(cleanctx, ctx.error('feature_unknown', sdkname + ": no feature is named '" +
+      unknown + "': the SDK generates " + (0 === generated.length ? 'none' : generated.join(', '))))
+  }
+
+  // Refused without the credential the API's scheme needs, unless auth is off,
+  // the client is in test mode, or the secrets feature supplies it later.
+  const credential = Array.isArray(config.credential) ? config.credential : []
+  const missing = credential.filter((name) =>
+    'string' !== typeof opts[name] || '' === opts[name])
+  if (0 < missing.length && !authsuppressed && !testmode &&
+    true !== (opts.feature && opts.feature.secrets && opts.feature.secrets.active)) {
+    throw clean(cleanctx, ctx.error('auth_required', sdkname +
+      ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
+      (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
+      'needing no credential, pass auth: null'))
+  }
+
+  // Names an explicit array order leaves out follow it test-first, then sorted,
+  // so the outcome is deterministic and `test` is the base transport of a map.
   {
     let names = Object.keys(opts.feature || {})
       .filter((n) => !featureorder.includes(n)).sort()

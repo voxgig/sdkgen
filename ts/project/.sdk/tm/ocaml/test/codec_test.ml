@@ -361,7 +361,8 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
 let () =
   let port = listen () in
   let base = "http://127.0.0.1:" ^ string_of_int port in
-  let client () = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)])]) in
+  let client () = Sdk_client.make (jo [("base", Str base); ("auth", Null);
+                                           ("system", jo [("fetch", fetch port)])]) in
   let all = cases client in
   let ran = ref 0 and failed = ref 0 in
   if all = [] then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";

@@ -82,16 +82,25 @@ voxgig_value* prepare_query_util(Context* ctx) {
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   voxgig_value* qargs = call_args(ctx, "query");
   voxgig_list* ql = voxgig_as_list(qargs);
   for (size_t i = 0; i < ql->len; i++) {
     voxgig_list* arg = voxgig_as_list(ql->items[i]);
     const char* name = voxgig_as_string(arg->items[0]);
+    const char* wire = voxgig_as_string(arg->items[1]);
     voxgig_value* val = arg->items[2];
-    if (!v_is_noval(val) && !v_is_null(val) && !params_contains(params, name) &&
-        !args_params_contains(aparams, name) && !routed_elsewhere(aheader, acookie, fields, aquery, name)) {
-      setp(out, voxgig_as_string(arg->items[1]), v_share(val));
+    if (params_contains(params, name) || args_params_contains(aparams, name) ||
+        routed_elsewhere(aheader, acookie, fields, aquery, name)) {
+      continue;
+    }
+    voxgig_value* have = getp(out, wire);
+    if ((v_is_noval(val) || v_is_null(val)) && (v_is_noval(have) || v_is_null(have))) {
+      val = param_default(ctx, name, wire);
+    }
+    if (!v_is_noval(val) && !v_is_null(val)) {
+      setp(out, wire, v_share(val));
     }
   }
   voxgig_release(qargs);

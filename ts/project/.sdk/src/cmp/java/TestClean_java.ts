@@ -41,6 +41,7 @@ function render(jp: string, sdk: string, auth: {
   return `package ${jp}.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -546,7 +547,7 @@ public class CleanTest {
       feature.put("log", jm("active", true));
     }
     if (hasFeature("debug")) {
-      feature.put("debug", jm("active", true, "onEntry", new Capture(sinks, "debug")));
+      feature.put("debug", jm("active", true, "trace", true, "onEntry", new Capture(sinks, "debug")));
     }
     if (hasFeature("audit")) {
       feature.put("audit", jm("active", true, "sink", new Capture(sinks, "audit")));
@@ -1136,7 +1137,10 @@ public class CleanTest {
       Map<String, Object> explained = explains.get(carrier + "/ok/explain");
       assertNotNull(explained, carrier + ": the explain record");
       assertEquals(desc, body(explained.get("spec")), carrier + ": the explain record");
-      assertEquals(desc, body(explained.get("fetchdef")), carrier + ": the explained fetch");
+      // The explained fetch keeps the size of what was sent, never the body.
+      Map<String, Object> fetched = Helpers.toMapAny(explained.get("fetchdef"));
+      assertFalse(fetched.containsKey("body"), carrier + ": the explained fetch keeps the body");
+      assertEquals(CONTENT_BYTES.length, fetched.get("bodySize"), carrier + ": the explained fetch");
     }
 
     // By type, wherever it sits and whatever the operation: a stream is

@@ -320,6 +320,7 @@ describe("secrets", function()
     it("an inactive feature wraps nothing and resolves nothing", function()
       local w = make_wire()
       local client = sdk.new({
+        auth = false,
         base = "http://secrets.test/api",
         system = { fetch = w.fetch },
         feature = { secrets = { active = false, providers = { memory("CHAIN00") } } },

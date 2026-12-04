@@ -348,6 +348,7 @@ describe('PrimaryUtility', async () => {
   test('resbody-empty', async () => {
     const read = async (res) => {
       const reqClient = new SDK({
+        auth: null,
         base: 'http://localhost:8080',
         system: { fetch: async () => res },
       })
@@ -378,6 +379,7 @@ describe('PrimaryUtility', async () => {
       body: 'present',
     })
     const reqClient = new SDK({
+      auth: null,
       // Concrete base: a live construction must satisfy any server variables
       // a templated base URL declares; a literal base sidesteps the requirement.
       base: 'http://localhost:8080',
@@ -562,6 +564,7 @@ describe('PrimaryUtility', async () => {
   test('fetcher-live', async () => {
     const calls = []
     const liveClient = new SDK({
+      auth: null,
       base: 'http://localhost:8080',
       system: {
         fetch: async (url, init) => {
@@ -584,6 +587,7 @@ describe('PrimaryUtility', async () => {
 
   test('fetcher-blocked-test-mode', async () => {
     const blockedClient = new SDK({
+      auth: null,
       base: 'http://localhost:8080',
       system: { fetch: async () => ({}) }
     })
@@ -602,7 +606,7 @@ describe('PrimaryUtility', async () => {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   test('fetcher-getonly-guard', async () => {
-    const liveClient = new SDK({ base: 'http://127.0.0.1:9' })
+    const liveClient = new SDK({ base: 'http://127.0.0.1:9', auth: null })
     const liveUtility = liveClient.utility()
     const ctx = liveUtility.makeContext({ opname: 'create' }, liveClient._rootctx)
     ctx.client = liveClient
@@ -644,7 +648,7 @@ describe('PrimaryUtility', async () => {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
     const base = 'http://127.0.0.1:' + server.address().port
     try {
-      const liveClient = new SDK({ base })
+      const liveClient = new SDK({ base, auth: null })
       const liveUtility = liveClient.utility()
       const ctx = liveUtility.makeContext({ opname: 'load' }, liveClient._rootctx)
       ctx.client = liveClient

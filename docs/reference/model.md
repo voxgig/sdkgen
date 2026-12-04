@@ -217,6 +217,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.version` | The port's own release version. Every manifest emitter used to hardcode `0.0.1`, so a project that had published `0.0.2` got its manifest reset on the next run. |
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
+| `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
 A project extends a target's CODE the same way — by registering a
@@ -811,18 +812,19 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token or an API key), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic needs both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
+| `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
 | `allow.method`, `allow.op` | Comma-separated allow-lists. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. An `allow.op` entry may be any [operation key](features.md#operation-keys): `<op>`, `<entity>.<op>`, `<entity>.<op>:<action>` or `*`. |
 | `entity` | Per-entity overrides. |
 | `extend` | Feature instances supplied at construction. |
 | `utility`, `system.fetch` | Platform seams. |
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
-| `server` | Values for a templated base URL. |
+| `server` | The name of a server the API declares, whose URL becomes the base, or values for a templated base URL. A named server's own variables keep their defaults. A `base` option wins over a name, and an unknown name is refused with `server_unknown`, listing the names. |
 | `maxBuffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
@@ -856,6 +858,63 @@ A target's `provides: { schema: true }` tag is a narrower claim, and not the
 one this section describes: it says the target can also run the `validate`
 feature, which needs a per-target implementation on top of the module.
 
+## `main.kit.optdoc`
+
+What each client option means, for the options table in every SDK target's
+`REFERENCE.md`. An entry is keyed by the option's dotted path in the option
+spec: `apikey`, `'auth.prefix'`, `'clean.mask'`.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `desc` | string | `''` | One line of meaning, printed in the table's Description cell. |
+| `credential` | boolean | `false` | The option holds a credential. Its default is never printed: the cell reads `none`. |
+
+This block is the one place an option's meaning is written. A project that
+adds an option to `main.kit.optspec` can describe it here in its own model.
+An option with no entry still has its row, with an empty description, and
+`ts/test/optiondocs.test.ts` pins that. A base entry is concrete, so a project
+that writes other text for it fails to unify.
+
+### The client options table
+
+Each SDK target's `REFERENCE.md` has a `## Client options` section, before its
+features section, written by `ReadmeRefOptions`. Nothing in it is written by
+hand.
+
+The rows are the options of the spec the SDK validates against, which is
+`main.kit.optspec` with the `feature` map each target's spec adds, in name
+order. A key that is a struct directive, or one wrapped in double underscores
+such as `__derived__`, is never a row.
+
+A map that declares each of its keys, such as `auth` or `clean`, is a block,
+and each of its members is a row of its own, named by its dotted path:
+`auth.prefix`. A block with an `optdoc` entry, such as `auth`, is also a row
+ahead of its members, with their defaults as its own; its description is
+where to say what the block as a whole takes, such as `auth: null`. A map
+whose keys the caller chooses is one row of type `map`. Such a map declares
+`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
+`feature` do.
+
+A type is printed as `struct.validate` names it, as the feature reference
+prints one: a concrete default names its kind (`string`, `number`,
+`boolean`), a sentinel names itself (`any`), and a union lists its members
+(`number | nil`). The words are the same in every target, as the option
+names are.
+
+A default is what the client starts from: the value the generated config's
+`options` holds, else the spec's own. A map's default is its entries from
+both, leaving out any entry that is itself empty, and `none` when no entry is
+left. A credential's cell reads `none` whatever the model holds, and a
+block's default leaves out its credential members.
+
+`apikey` and the `auth` block are listed only where the client takes a
+credential, and `secret` only where it sends one, by rules in
+`ts/model/fact.aontu` over the auth facts. The targets whose options are a
+closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave out `extend`
+and `utility`, since that union holds no feature instance or function.
+`ts/test/generate.test.ts` checks the table in every SDK target's
+`REFERENCE.md`.
+
 ## `main.kit.info` (from apidef)
 
 The spec's metadata. The README components read their wording through
@@ -865,6 +924,14 @@ The spec's metadata. The README components read their wording through
 `entity → description`). `info.auth` set to `false` marks the API as
 needing no authentication, and its SDK carries no credential code unless
 `config.auth.active` is `true`.
+
+Each server in `info.servers` has a name that a client passes as the `server`
+option. It is the `name` the project gives the server, else the server's
+`description` in lower case with each run of characters other than letters
+and digits as one `_`, trimmed of `_` at either end, else its position from
+`0`. A name an earlier server already holds takes the lowest suffix `_2`,
+`_3` and so on that no server holds. Each target's `REFERENCE.md` lists the
+names where the API declares more than one server.
 
 ## `main.kit.config` (from apidef)
 

@@ -320,7 +320,7 @@ private:
     Value headers = getp(res, "headers");
     if (!headers.is_map()) return true;
     for (const auto& kv : *headers.as_map()) {
-      if (util::mediaLower(kv.first) != "content-type" || !kv.second.is_string()) continue;
+      if (lowerOf(kv.first) != "content-type" || !kv.second.is_string()) continue;
       return std::string::npos == kv.second.as_string().find_first_not_of(" \t") ||
              util::isJsonMedia(kv.second);
     }

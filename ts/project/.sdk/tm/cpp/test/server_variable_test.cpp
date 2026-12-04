@@ -17,7 +17,8 @@ static void a_missing_or_empty_value_fails_construction() {
   for (const Value& server : {vmap(), vmap({{"zzvar", Value("")}})}) {
     SdkErrorPtr err;
     try {
-      std::make_shared<ProjectNameSDK>(vmap({{"base", Value(BASE)}, {"server", server}}));
+      std::make_shared<ProjectNameSDK>(vmap({{"base", Value(BASE)}, {"server", server},
+                                              {"auth", Value(nullptr)}}));
     } catch (const SdkErrorPtr& e) {
       err = e;
     }
@@ -32,7 +33,7 @@ static void a_missing_or_empty_value_fails_construction() {
 
 static void a_server_value_fills_the_base() {
   auto client = std::make_shared<ProjectNameSDK>(vmap({
-    {"base", Value(BASE)}, {"server", vmap({{"zzvar", Value("T1")}})},
+    {"base", Value(BASE)}, {"server", vmap({{"zzvar", Value("T1")}})}, {"auth", Value(nullptr)},
   }));
   ASSERT_EQ_VAL(baseOf(client), Value("https://api.example.test/botT1"), "a server value fills the base");
 }

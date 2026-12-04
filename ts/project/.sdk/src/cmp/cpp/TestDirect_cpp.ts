@@ -139,6 +139,7 @@ static ${entity.Name}DirectSetup ${evar}_direct_setup(const Value& mockres) {
   };
 
   Value opts = vmap({
+    {"auth", Value(nullptr)},
     {"base", Value("http://localhost:8080")},
     {"system", vmap({{"fetch", Value(mock_fetch)}})}
   });

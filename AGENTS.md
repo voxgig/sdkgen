@@ -54,6 +54,18 @@ unreleased Voxgig tools together. Link to the actual package root (for example,
 resolves the linked code. Use existing validator local-path options where
 available.
 
+A linked checkout resolves its own imports from its own `node_modules`, so a
+symlinked `sdkgen/ts` brings that checkout's jostraca, aontu, apidef and
+struct into play beside the project's copies. TypeScript cannot name a type
+that comes from the second copy: in a dry run of a regeneration, `npm run
+generate` failed with 638 × TS2883 (`The inferred type of 'Root' cannot be
+named without a reference to 'Component' from
+'@voxgig/sdkgen/node_modules/jostraca'`) until those packages in the
+checkout's `node_modules` were themselves symlinks to the project's copies.
+Link every package the checkout lists under `peerDependencies` that way,
+inside its ignored `node_modules`, and run `npm ci` in the checkout to
+restore it afterwards.
+
 Do not create or copy `.zip`, `.tgz`, or `npm pack` snapshots into SDK projects
 or ad hoc `vendor/` folders just to use local changes. Keep temporary links in
 ignored dependency directories; keep machine-specific paths and temporary
@@ -503,7 +515,7 @@ Rules:
 | Change the **generator core** (CLI, actions, neutral components, helpers) | `ts/src/…` | `cd ts && npm run build && npm test` |
 | Change the base model schema | `ts/model/sdkgen.aontu` (authoritative) | `make check-model build test` |
 | Add a **fact** generated text or code depends on | a rule in `ts/model/fact.aontu` | components read it with `fact(node, name)`; see [Facts are computed once](#facts-are-computed-once-in-the-model-templates-only-read-them) |
-| Add or retype an **SDK client option** | `main: kit: optspec` in `ts/model/sdkgen.aontu` | one place, not twenty: the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression |
+| Add or retype an **SDK client option** | `main: kit: optspec` in `ts/model/sdkgen.aontu` | one place, not twenty: the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. Its one line of meaning goes in `main: kit: optdoc` beside it: every REFERENCE's Client options table derives its rows from the spec and reads the meaning there, so a new option gets a row with no other change |
 | Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it) | the option spec, the README table and the REFERENCE table all derive from these two — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts` |
 | Add/remove a bundled target or feature | the trees above **and** `ts/project/sdkgen-package.json` | a guard test fails if the manifest and the directories disagree |
 | Change what an `add` writes | `ts/src/action/…` **and** `ts/src/action/doctor.ts` | a file add writes that doctor does not compare is a file the next add silently reverts; `remove` (`action/remove.ts`) plans from the same trees and refuses on doctor's findings, so it follows for free; the add must also pass its jostraca result to `recordCopies` (`action/copies.ts`), or doctor cannot tell its files outdated from edited |

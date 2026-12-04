@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, fact, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, fact, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -1088,7 +1088,8 @@ function validateTest(model: Model, entity: ModelEntity): string {
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1100,10 +1101,12 @@ function routeTest(model: Model, entity: ModelEntity): string {
 	t.Run("create-route", func(t *testing.T) {
 		client := sdk.TestSDK(nil, nil)
 		given := func() map[string]any { return map[string]any{${given}} }
+		dflt := sdk.TestSDK(nil, map[string]any{"params": given()})
 		for i, call := range []struct {
 			ent  core.${model.const.Name}EntityBase
 			data map[string]any
-		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()}} {
+		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()},
+			{dflt.${entity.Name}(nil), map[string]any{}}} {
 			explain := map[string]any{}
 			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
 				t.Fatalf("create %d: %v", i, err)
@@ -1114,6 +1117,34 @@ function routeTest(model: Model, entity: ModelEntity): string {
 				if !strings.Contains(url, val) {
 					t.Fatalf("create %d: %q lacks %q", i, url, val)
 				}
+			}
+		}
+	})
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+	t.Run("direct-route", func(t *testing.T) {
+		dflt := sdk.TestSDK(nil, map[string]any{"params": map[string]any{${given}}})
+		fetchdef, err := dflt.Prepare(map[string]any{"path": ${JSON.stringify(path)}, "method": "GET"})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		url, _ := fetchdef["url"].(string)
+		for _, val := range []string{${shown}} {
+			if !strings.Contains(url, val) {
+				t.Fatalf("%q lacks %q", url, val)
 			}
 		}
 	})
