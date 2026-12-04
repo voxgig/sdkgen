@@ -26,6 +26,14 @@ describe('netsim', () => {
     equal(res.status, 503, 'simulated failure status is surfaced')
   })
 
+  test('the mock offers no text', async () => {
+    const plain: any = await ProjectNameSDK.test().direct({ path: '/ping' })
+    equal(plain.text, undefined, 'a test-mode result has no text')
+    const failed: any = await ProjectNameSDK.test({ net: { failTimes: 1, failStatus: 503 } })
+      .direct({ path: '/ping' })
+    equal(failed.text, undefined, 'a simulated failure has no text')
+  })
+
   test('latency simulation delays the request', async () => {
     const delay = 60
     const sdk = ProjectNameSDK.test({ net: { latency: delay } })

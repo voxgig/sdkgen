@@ -780,6 +780,100 @@ func TestSecretsExchange(t *testing.T) {
 		pairedIs(t, api[1].auth, "ACCESS02", "PASS01")
 	})
 
+	t.Run("a token past its expires_in is renewed before it is sent, and one in its life is not", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		exchangeClient := func(w *wire) *sdk.ProjectNameSDK {
+			return secretsClient(w, map[string]any{
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true},
+				}),
+			})
+		}
+		direct := func(client *sdk.ProjectNameSDK, path string) {
+			client.Direct(map[string]any{"path": path})
+		}
+
+		lasting := makewire()
+		lasting.expires = 3600
+		held := exchangeClient(lasting)
+		direct(held, "/one")
+		direct(held, "/two")
+		if 1 != len(lasting.token()) {
+			t.Fatalf("a token still in its life was rebought: %d purchases", len(lasting.token()))
+		}
+
+		w := makewire()
+		w.expires = 1
+		client := exchangeClient(w)
+		direct(client, "/one")
+		before := len(w.token())
+
+		time.Sleep(1100 * time.Millisecond)
+		direct(client, "/two")
+
+		renewed := len(w.token()) - before
+		if renewed <= 0 {
+			t.Fatalf("an expired token went out instead of a new one")
+		}
+		for _, call := range w.token() {
+			if !strings.Contains(call.body, "REFRESH01") {
+				t.Fatalf("every purchase spends the refresh token, got %q", call.body)
+			}
+		}
+		if 2 != len(w.api()) {
+			t.Fatalf("the renewal waited for a refusal: %d calls", len(w.api()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS0"+strconv.Itoa(len(w.token())))
+		fmt.Printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed)
+	})
+
+	t.Run("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		url := "https://auth.example.com/auth/token"
+		w := makewire()
+		client := secretsClient(w, map[string]any{
+			"feature": secretsOpts(map[string]any{
+				"name":     "refresh_token",
+				"exchange": map[string]any{"active": true, "url": url, "path": "not/here"},
+			}),
+		})
+		client.Direct(map[string]any{"path": "/thing"})
+
+		if 1 != len(w.token()) || url != w.token()[0].url {
+			t.Fatalf("expected one purchase at %s, got %v", url, w.token())
+		}
+		api := w.api()
+		if 1 != len(api) || !strings.HasPrefix(api[0].url, "http://secrets.test/api/") {
+			t.Fatalf("expected one API call on the base, got %v", api)
+		}
+		credentialIs(t, api[0].auth, "ACCESS01")
+
+		refused := 0
+		for _, bad := range []string{"auth/token", "/auth/token", "ftp://auth.example.com/token",
+			"https://", "auth.example.com/token", "http://?x"} {
+			_, err := sdk.NewProjectNameSDK(map[string]any{
+				"base":   "http://secrets.test/api",
+				"system": map[string]any{"fetch": makewire().fetch},
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true, "url": bad},
+				}),
+			})
+			if nil == err || !strings.Contains(err.Error(), "feature.secrets") ||
+				!strings.Contains(err.Error(), "url:"+bad) {
+				t.Fatalf("exchange.url %q was not refused at construction: %v", bad, err)
+			}
+			refused++
+		}
+		fmt.Printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+			len(w.token()), refused)
+	})
+
 	t.Run("auth nil buys no token at all", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")

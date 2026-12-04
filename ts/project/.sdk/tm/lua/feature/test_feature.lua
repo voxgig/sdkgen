@@ -8,6 +8,17 @@ TestFeature.__index = TestFeature
 setmetatable(TestFeature, { __index = BaseFeature })
 
 
+-- A chunk reader, not text: the mock offers no text.
+local function no_text_body()
+  local chunk = "not-used"
+  return function()
+    local out = chunk
+    chunk = nil
+    return out
+  end
+end
+
+
 function TestFeature.new()
   local self = setmetatable(BaseFeature.new(), TestFeature)
   self.version = "0.0.1"
@@ -131,7 +142,7 @@ function TestFeature:init(ctx, options)
         status = status,
         statusText = "OK",
         json = function() return payload end,
-        body = "not-used",
+        body = no_text_body(),
       }
       if type(extra) == "table" then
         for k, v in pairs(extra) do
@@ -301,7 +312,7 @@ function TestFeature:make_netsim(net, inner)
       return {
         status = status,
         statusText = "Simulated Failure",
-        body = "not-used",
+        body = no_text_body(),
         json = function() return nil end,
         headers = {},
       }, nil

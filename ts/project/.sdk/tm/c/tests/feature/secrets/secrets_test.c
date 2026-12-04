@@ -210,7 +210,8 @@ static bool credential_is(const char* header, const char* token) {
 // the feature's option map (active is forced true unless the map says
 // otherwise); `extra` entries are merged into the top-level options
 // (apikey, auth, ...).
-static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
+static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* extra,
+                               PNError** err) {
   voxgig_value* fopts = voxgig_is_map(secretsopts) ? secretsopts : v_map();
   if (v_is_noval(getp(fopts, "active"))) setp(fopts, "active", v_bool(true));
   voxgig_value* opts = cmap(3,
@@ -221,7 +222,11 @@ static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* ext
     voxgig_map* m = voxgig_as_map(extra);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  return projectname_sdk_new(opts, NULL);
+  return projectname_sdk_new(opts, err);
+}
+
+static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
+  return live_or(r, secretsopts, extra, NULL);
 }
 
 static voxgig_value* direct(ProjectNameSDK* sdk) {
@@ -707,6 +712,75 @@ static void t_exchange_retry_paired(void) {
   CHECK(paired_is(call_auth(r, 1, NULL), "ACCESS01", "PASS01"), "paired 401: the first attempt kept the secret");
   CHECK(paired_is(call_auth(r, 3, NULL), "ACCESS02", "PASS01"),
         "paired 401: a token bought on a refusal is placed as prepare_auth places it");
+}
+
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+static void t_exchange_renews_on_expiry(void) {
+  Rec* r = rec_new();
+  r->expires = 3600;
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "expiry: a token still in its life is not rebought");
+
+  r = rec_new();
+  r->expires = 1;
+  sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  int before = r->token;
+  sleep_ms(1100);
+  direct(sdk);
+  int renewed = r->token - before;
+  CHECK(0 < renewed, "expiry: an expired token went out instead of a new one");
+  for (int i = 0; i < r->api + r->token; i++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
+    if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
+    CHECK(NULL != strstr(call_body(r, i), "\"refresh_token\":\"REFRESH01\""),
+          "expiry: the renewal is bought with the refresh token");
+  }
+  CHECK_INT_EQ(r->api, 2, "expiry: the renewal waited for no refusal");
+  char want[32];
+  snprintf(want, sizeof(want), "ACCESS0%d", r->token);
+  CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
+        "expiry: the renewed token is sent");
+  printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+static void t_exchange_url(void) {
+  const char* url = "https://auth.example.com/auth/token";
+  Rec* r = rec_new();
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(),
+    cmap(2, "url", v_str(url), "path", v_str("not/here"))), v_map());
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "url: one token was bought");
+  CHECK_INT_EQ(r->api, 1, "url: one API call");
+  // calls: 0 token, 1 api
+  CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(0), voxgig_new_undef()), "url"), url,
+               "url: the purchase went to exchange.url");
+  const char* apiurl = get_str(voxgig_getelem(r->calls, v_int(1), voxgig_new_undef()), "url");
+  CHECK(NULL != apiurl && 0 == strncmp(apiurl, "http://api.test/", 16), "url: the API stays on the base");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "url: the token bought there is sent");
+
+  const char* bad[] = { "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+                        "auth.example.com/token", "http://?x" };
+  int refused = 0;
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    PNError* err = NULL;
+    ProjectNameSDK* built = live_or(rec_new(),
+      exchange_opts(refresh_store(), cmap(1, "url", v_str(bad[i]))), v_map(), &err);
+    const char* msg = (NULL != err && NULL != err->msg) ? err->msg : "";
+    char want[64];
+    snprintf(want, sizeof(want), "url:%s", bad[i]);
+    bool ok = NULL == built && NULL != strstr(msg, "feature.secrets") && NULL != strstr(msg, want);
+    if (!ok) fprintf(stderr, "exchange.url %s was not refused at construction: %s\n", bad[i], msg);
+    CHECK(ok, "url: construction refuses a url that is not absolute http(s)");
+    refused++;
+  }
+  printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+         r->token, refused);
 }
 
 static void t_exchange_retry_once_not_loop(void) {
@@ -1445,6 +1519,8 @@ int main(void) {
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
   RUN(t_exchange_retry_paired);
+  RUN(t_exchange_renews_on_expiry);
+  RUN(t_exchange_url);
   RUN(t_exchange_retry_once_not_loop);
   RUN(t_exchange_other_status_not_expiry);
   RUN(t_exchange_statuses_configurable);

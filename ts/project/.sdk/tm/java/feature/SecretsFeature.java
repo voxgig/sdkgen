@@ -133,6 +133,7 @@ public class SecretsFeature extends BaseFeature {
   private static final class SecretsExchange {
     String grant;
     String path;
+    String url;
     String method;
     String request;
     String response;
@@ -187,6 +188,7 @@ public class SecretsFeature extends BaseFeature {
       x.grant = GRANT_CLIENT.equals(FeatureOptions.foptStr(xopts, "grant", ""))
           ? GRANT_CLIENT : "refresh_token";
       x.path = FeatureOptions.foptStr(xopts, "path", "auth/token");
+      x.url = FeatureOptions.foptStr(xopts, "url", "");
       x.method = FeatureOptions.foptStr(xopts, "method", "POST");
       x.request = FeatureOptions.foptStr(xopts, "request", "refresh_token");
       x.response = FeatureOptions.foptStr(xopts, "response", "access_token");
@@ -297,8 +299,9 @@ public class SecretsFeature extends BaseFeature {
 
     // Wrap the transport: the fail-closed gate needs the seam whenever the
     // feature is active, and the exchange (when on) additionally needs to
-    // SEE responses - expiry is only ever discovered from one, and this is
-    // the one place a response can be seen and the request tried again.
+    // SEE responses - a spent token is only ever discovered from one, and
+    // this is the one place a response can be seen and the request tried
+    // again.
     //
     // Installed unconditionally, INCLUDING after a construction failure
     // above: this wrapper is the only reader of initerr.
@@ -752,8 +755,8 @@ public class SecretsFeature extends BaseFeature {
 
     Map<String, Object> opts = this.client.optionsMap();
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     Object baseRaw = opts.get("base");
     String base = baseRaw instanceof String ? (String) baseRaw : "";
     while (base.endsWith("/")) {
@@ -763,7 +766,7 @@ public class SecretsFeature extends BaseFeature {
     while (path.startsWith("/")) {
       path = path.substring(1);
     }
-    String url = base + "/" + path;
+    String url = x.url.isEmpty() ? base + "/" + path : x.url;
 
 
     // The body is SERIALISED, never concatenated: a refresh token (or a
@@ -833,11 +836,9 @@ public class SecretsFeature extends BaseFeature {
           "secrets: token exchange returned no '" + x.response + "' field from " + url);
     }
 
-    if (client) {
-      long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
-      synchronized (this.lock) {
-        this.renewat = renewal;
-      }
+    long renewal = expiry(((Map<String, Object>) body).get("expires_in"));
+    synchronized (this.lock) {
+      this.renewat = renewal;
     }
 
     return token;

@@ -30,6 +30,11 @@ use ProjectNameSDK;
   is($res->{status}, 503, 'simulated failure status is surfaced');
 }
 
+for my $opts (undef, { 'net' => { 'failTimes' => 1, 'failStatus' => 503 } }) {
+  my $res = ProjectNameSDK->test($opts, undef)->direct({ 'path' => '/ping' });
+  ok(!exists $res->{text}, 'a test-mode result has no text');
+}
+
 {
   my $sdk = ProjectNameSDK->test({ 'net' => { 'errorTimes' => 1 } }, undef);
   my $res = $sdk->direct({ 'path' => '/ping' });

@@ -141,10 +141,13 @@
           (do (answer (vs/getprop rs "media") (content op))
               (t/is-eq (vec (handle/bytes (handle-of entity ent action))) (vec (content op)) "the bytes read")
               (t/is-throws #(opfn ent reqmatch nil) "binary_sink_required" "the plain op is refused"))
-          (let [text (str "café " op)]
+          (let [text (str "café " op)
+                explain (vs/jm)]
             (answer (vs/getprop rs "media") (.getBytes text "UTF-8"))
-            (t/is-true (identical? (opfn ent reqmatch nil) ent) "load resolves to the entity")
-            (t/is-eq (vs/getprop ((:data-get ent)) "$body") text "the text read")))))))
+            (t/is-true (identical? (opfn ent reqmatch (vs/jm "explain" explain)) ent)
+                       "load resolves to the entity")
+            (t/is-eq (vs/getprop ((:data-get ent)) "$body") text "the text read")
+            (t/is-eq (vs/getprop (vs/getprop explain "result") "text") text "the result's text")))))))
 
 (defn- listen [net]
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]

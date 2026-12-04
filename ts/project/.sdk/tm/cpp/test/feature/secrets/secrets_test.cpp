@@ -688,6 +688,74 @@ static void t_exchange_retry_paired() {
             "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+static void t_exchange_renews_on_expiry() {
+  auto rec = std::make_shared<Rec>();
+  rec->expires = 3600;
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})));
+  direct(client);
+  direct(client);
+  ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not rebought");
+
+  rec = std::make_shared<Rec>();
+  rec->expires = 1;
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                       vmap({{"exchange", exchangeOn()}})));
+  direct(client);
+  int before = rec->token;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  direct(client);
+  int renewed = rec->token - before;
+  ASSERT_TRUE(0 < renewed, "expiry: an expired token went out instead of a new one");
+  for (size_t i = 0; i < rec->calls.size(); i++) {
+    if (!contains(rec->url(i), rec->tokenpath)) continue;
+    ASSERT_TRUE(contains(rec->body(i), "\"refresh_token\":\"REFRESH1\""),
+                "expiry: the renewal is bought with the refresh token: " + rec->body(i));
+  }
+  ASSERT_EQ(rec->api, 2, "expiry: the renewal waited for no refusal");
+  ASSERT_EQ(rec->auth(rec->calls.size() - 1),
+            expectAuth(client.get(), "ACCESS0" + std::to_string(rec->token)),
+            "expiry: the renewed token is sent");
+  std::printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+static void t_exchange_url() {
+  const std::string url = "https://auth.example.com/auth/token";
+  auto rec = std::make_shared<Rec>();
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+    vmap({{"exchange", exchangeOn(vmap({{"url", Value(url)},
+                                        {"path", Value(std::string("not/here"))}}))}})));
+  direct(client);
+  ASSERT_EQ(rec->token, 1, "url: one token was bought");
+  ASSERT_EQ(rec->api, 1, "url: one API call");
+  // calls: token, api
+  ASSERT_EQ(rec->url(0), url, "url: the purchase went to exchange.url");
+  ASSERT_TRUE(0 == rec->url(1).rfind("http://api.test/", 0),
+              "url: the API stays on the base: " + rec->url(1));
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "url: the token bought there is sent");
+
+  int refused = 0;
+  for (const std::string& bad : std::vector<std::string>{"auth/token", "/auth/token",
+         "ftp://auth.example.com/token", "https://", "auth.example.com/token", "http://?x"}) {
+    std::string message;
+    try {
+      liveClient(std::make_shared<Rec>(), secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+        vmap({{"exchange", exchangeOn(vmap({{"url", Value(bad)}}))}})));
+    } catch (const SdkErrorPtr& err) {
+      message = err->msg;
+    }
+    ASSERT_TRUE(contains(message, "feature.secrets") && contains(message, "url:" + bad),
+                "url: exchange.url " + bad + " was not refused at construction: " + message);
+    refused++;
+  }
+  std::printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+              rec->token, refused);
+}
+
 static void t_exchange_retry_once_not_loop() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 401, 401};
@@ -1388,6 +1456,8 @@ int main() {
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
   RUN(t_exchange_retry_paired);
+  RUN(t_exchange_renews_on_expiry);
+  RUN(t_exchange_url);
   RUN(t_exchange_retry_once_not_loop);
   RUN(t_exchange_other_status_not_expiry);
   RUN(t_exchange_statuses_configurable);

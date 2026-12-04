@@ -23,6 +23,11 @@ class TestNetsim:
         assert res["ok"] is False
         assert res["status"] == 503, "simulated failure status is surfaced"
 
+    def test_the_mock_offers_no_text(self):
+        for opts in (None, {"net": {"failTimes": 1, "failStatus": 503}}):
+            res = ProjectNameSDK.test(opts).direct({"path": "/ping"})
+            assert "text" not in res, "a test-mode result has no text"
+
     def test_error_times_simulation_yields_a_connection_error(self):
         sdk = ProjectNameSDK.test({"net": {"errorTimes": 1}})
         res = sdk.direct({"path": "/ping"})

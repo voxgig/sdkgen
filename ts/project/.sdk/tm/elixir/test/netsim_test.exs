@@ -55,4 +55,14 @@ defmodule ProjectName.NetsimTest do
     sdk = ProjectName.test()
     assert sdk != nil
   end
+
+  test "the mock offers no text" do
+    for sdk <- [
+          ProjectName.test(),
+          ProjectName.test(H.deep(%{"net" => %{"failTimes" => 1, "failStatus" => 503}}))
+        ] do
+      res = ProjectName.direct(sdk, H.deep(%{"path" => "/ping"}))
+      assert S.getprop(res, "text") == nil
+    end
+  end
 end

@@ -862,6 +862,77 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
     try paired_is(w.api()[1].auth, "ACCESS02", "PASS01");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+test "secrets exchange: a token past its expires_in is renewed before it is sent" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var w = Wire.new();
+    w.expires = 3600;
+    var client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+
+    w = Wire.new();
+    w.expires = 1;
+    client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    const before = w.token_calls();
+    h.sleep_ms(1100);
+    _ = direct_probe(client);
+    const renewed = w.token_calls() - before;
+    try testing.expect(0 < renewed);
+    for (w.calls.items) |c| {
+        if (!std.mem.endsWith(u8, c.url, "/auth/token")) continue;
+        try testing.expect(contains(c.body orelse "", "\"refresh_token\":\"REFRESH01\""));
+    }
+    try testing.expect(w.api().len == 2);
+    const want = try std.fmt.allocPrint(h.A(), "ACCESS0{d}", .{w.token_calls()});
+    try credential_is(w.api()[1].auth, want);
+    std.debug.print("\nsecrets: refresh grant renewed {d} token(s) on expiry\n", .{renewed});
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+test "secrets exchange: exchange.url is the token endpoint, and one not absolute http(s) is refused" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    const url = "https://auth.example.com/auth/token";
+    const w = Wire.new();
+    const client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{
+        .{ "url", h.vstr(url) },
+        .{ "path", h.vstr("not/here") },
+    })));
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+    for (w.calls.items) |c| {
+        if (std.mem.endsWith(u8, c.url, "/auth/token")) try testing.expectEqualStrings(url, c.url);
+    }
+    try testing.expect(w.api().len == 1);
+    try testing.expect(std.mem.startsWith(u8, w.api()[0].url, BASE ++ "/"));
+    try credential_is(w.api()[0].auth, "ACCESS01");
+
+    const bad = [_][]const u8{ "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://", "auth.example.com/token", "http://?x" };
+    var refused: usize = 0;
+    for (bad) |b| {
+        const opts = h.jo(&.{
+            .{ "base", h.vstr(BASE) },
+            .{ "system", h.jo(&.{.{ "fetch", Wire.new().fetch_fn() }}) },
+            .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "url", h.vstr(b) }})) }}) },
+        });
+        const msg: []const u8 = switch (sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()})) {
+            .ok => "",
+            .err => |e| e.msg,
+        };
+        const want = try std.fmt.allocPrint(h.A(), "url:{s}", .{b});
+        if (!contains(msg, "feature.secrets") or !contains(msg, want)) {
+            std.debug.print("\nexchange.url {s} was not refused at construction: {s}\n", .{ b, msg });
+            return error.TestUnexpectedResult;
+        }
+        refused += 1;
+    }
+    std.debug.print("\nsecrets: exchange.url bought {d} token(s) at its endpoint, and construction refused {d} url(s)\n", .{ w.token_calls(), refused });
+}
+
 test "secrets exchange: the retry happens once, not in a loop" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
