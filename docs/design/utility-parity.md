@@ -79,7 +79,16 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### go
 
-(pending)
+- (a) A struct, `core.ParamDef`, in `core/types.go` beside the other
+  records, with `Reqd bool` and `Example any`; `param` takes `*ParamDef`.
+- (b) The point stays a `map[string]any`. `core.ParamDefs(point)` is the
+  one conversion from `args.params` to `[]*ParamDef`; `prepareParams`,
+  `ParamValue`'s default and `modelNames` all read the params through it.
+- (c) The compiler is the checker: `Utility.Param` is typed
+  `func(*Context, *ParamDef) any`, and the go lanes build and vet it.
+- (d) `param` loses its `Typify` test for a string. `paramValue` is
+  exported as `ParamValue` (Go's casing for a name another package uses),
+  and the test feature calls `utility.ParamValue(ctx, ctx.Point, key)`.
 
 ### java
 
