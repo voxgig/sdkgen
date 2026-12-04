@@ -38,25 +38,53 @@ sub accessors {
   return \%out;
 }
 
-# A value for each path parameter a point names.
 # An upload session's append is its driver's, not a slot.
 sub is_session {
   my ($accessor) = @_;
   return $PROBE->$accessor()->can('resume') ? 1 : 0;
 }
 
+# What a call on a point must give: each path parameter, and each field its
+# selector requires.
 sub params {
   my ($point) = @_;
   my %out;
   for my $part (@{ $point->{parts} || [] }) {
     $out{$1} = 'p1' if defined $part && !ref $part && $part =~ /\A\{(.+)\}\z/;
   }
+  my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
   return \%out;
 }
 
 sub action_of {
   my ($point) = @_;
   return ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
+}
+
+# Whether a point moves a slot's bytes, as the generator defines a slot: a raw
+# binary load is a read; a raw binary update, patch or create a write, an
+# unnamed one only beside an unnamed read, and by the first of those
+# operations that writes it.
+sub is_slot {
+  my ($ops, $opname, $point) = @_;
+  my $raw = sub {
+    my ($side) = @_;
+    return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
+  };
+  my $name = action_of($point) // '';
+  return $raw->($point->{response}) if 'load' eq $opname;
+  return 0 unless $raw->($point->{body});
+  if ('' eq $name) {
+    return 0 unless grep { $raw->($_->{response}) && !defined action_of($_) }
+      @{ ($ops->{load} || {})->{points} || [] };
+  }
+  for my $writer (qw(update patch create)) {
+    for my $p (@{ ($ops->{$writer} || {})->{points} || [] }) {
+      return $writer eq $opname ? 1 : 0 if $raw->($p->{body}) && $name eq (action_of($p) // '');
+    }
+  }
+  return 0;
 }
 
 sub select_of {
@@ -235,8 +263,11 @@ sub cases {
           } };
         }
 
-        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '') && !is_session($accessor)) {
-          my $binary = truthy($rb->{binary});
+        my $binary = ref $rb eq 'HASH' && truthy($rb->{binary});
+        my $slot = $binary && is_slot($ops, $opname, $point);
+        # Beside no slot, an upload session's append is its driver's.
+        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')
+          && ($slot || !$binary || !is_session($accessor))) {
           push @out, { name => "$label sends a raw " . ($binary ? 'binary' : 'text') . ' body',
             run => sub {
             my $net = serve({ body => '{"id":"p1"}' });
@@ -244,7 +275,7 @@ sub cases {
             my $ent = $client->$accessor();
             $ent->data_set(params($point));
             $ent->match_set(params($point));
-            if ($binary) {
+            if ($slot) {
               my $got = $ent->binary($action)->put(
                 $client->binary->bytes(content($label), { type => $rb->{media} }));
               same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent),
@@ -252,8 +283,14 @@ sub cases {
               same($net->{arrived}->()->{body}, content($label), "$label: the bytes arrive");
             }
             else {
-              $ent->$opname({ %{ select_of($point) }, '$body' => "text \"$label\"\n" });
-              same($net->{arrived}->()->{body}, "text \"$label\"\n", "$label: the text arrives");
+              my $sent = $binary ? $client->binary->bytes(content($label), { type => $rb->{media} })
+                : "text \"$label\"\n";
+              my $got = $ent->$opname({ %{ params($point) }, %{ select_of($point) }, '$body' => $sent });
+              same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent),
+                "$label: the operation answers the entity");
+              my $arrived = $net->{arrived}->();
+              same($arrived->{body}, $binary ? content($label) : "text \"$label\"\n", "$label: the body arrives");
+              same($arrived->{headers}{'content-type'}, $rb->{media}, "$label: content type");
             }
           } };
         }
@@ -558,6 +595,27 @@ sub store_cases {
             same($store->{$ename}{p1}{$slot}{size}, length $bytes, "$ename: size");
           } };
         }
+        # A raw binary body that is no slot is the operation's own: in test
+        # mode the operation answers its record, and no bytes are kept.
+        if ('raw' eq ($rb->{kind} // '') && truthy($rb->{binary}) && !is_slot($ops, $opname, $point)
+          && !is_session($accessor)) {
+          push @out, { name => "$ename.$opname: a plain raw binary body answers a record offline", run => sub {
+            my $client = ProjectNameSDK->test({ entity => { $ename => { p1 => { %{ params($point) } } } } });
+            my $ent = $client->$accessor();
+            unless ('create' eq $opname) {
+              $ent->data_set(params($point));
+              $ent->match_set(params($point));
+            }
+            my $got = $ent->$opname({ %{ params($point) }, %{ select_of($point) },
+              '$body' => $client->binary->bytes(content("plain $opname"), { type => $rb->{media} }) });
+            same(Scalar::Util::refaddr($got), Scalar::Util::refaddr($ent), "$ename: the operation answers the entity");
+            my $record = $ent->data_get;
+            ok(defined $record->{id}, "$ename: the record has an id");
+            ok(Voxgig::Struct::jsonify($record) !~ /plain /, "$ename: the bytes stay out of the record");
+            my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} };
+            same($test->slots->{$ename} // {}, {}, "$ename: no bytes kept");
+          } };
+        }
         if ('multipart' eq ($rb->{kind} // '') && 'create' eq $opname) {
           for my $field (grep { truthy($_->{binary}) } @{ $rb->{fields} || [] }) {
             next unless $reads{ $field->{name} };
@@ -822,14 +880,12 @@ sub drain {
   my @slots;
   my $acc = accessors($PROBE);
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
-    next unless defined $acc->{$ename} && !is_session($acc->{$ename});
+    next unless defined $acc->{$ename};
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
     for my $opname (qw(load update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
-        my $read = 'load' eq $opname && ref $point->{response} eq 'HASH'
-          && 'raw' eq ($point->{response}{kind} // '') && truthy($point->{response}{binary});
-        my $write = 'load' ne $opname && ref $point->{body} eq 'HASH'
-          && 'raw' eq ($point->{body}{kind} // '') && truthy($point->{body}{binary});
+        my $read = 'load' eq $opname && is_slot($ops, $opname, $point);
+        my $write = 'load' ne $opname && is_slot($ops, $opname, $point);
         push @slots, { accessor => $acc->{$ename}, slot => action_of($point) // '', point => $point,
           way => ($read ? 'read' : 'write') } if $read || $write;
       }
@@ -958,9 +1014,17 @@ sub drain {
       'O8: a listed http host from https refused');
     ok($hop->('https://a.example.com/x', 'https://b.example.com/y', undef, 1),
       'O8: an upload to another https origin refused');
-  };
+  } if @slots;
 
   $_->{stop}->() for $api, $other;
+  my @lack = ((grep { 'read' eq $_->{way} } @slots) ? () : 'no read slot to follow',
+    (grep { 'write' eq $_->{way} } @slots) ? () : 'no write slot to refuse');
+  if (!@slots) {
+    note('binary: origins skipped, this SDK declares no binary slot');
+  }
+  elsif (@lack) {
+    note('binary: origins has ' . join(' and ', @lack));
+  }
   note("binary: origins refused $tally{refused} redirect(s), followed $tally{followed}, "
     . "leaked $tally{leaked} credential(s)");
 }
@@ -1038,7 +1102,7 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $acc = accessors($PROBE);
   my $read;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
-    next unless defined $acc->{$ename} && !is_session($acc->{$ename});
+    next unless defined $acc->{$ename};
     for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $read //= { accessor => $acc->{$ename}, point => $point }

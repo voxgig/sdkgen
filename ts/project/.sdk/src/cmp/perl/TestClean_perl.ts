@@ -599,11 +599,7 @@ sub binary_op {
         my $body = ref $point eq 'HASH' ? $point->{body} : undef;
         next unless ref $body eq 'HASH' && defined $body->{kind} && 'raw' eq $body->{kind}
           && ${Name}Helpers::is_true($body->{binary});
-        my %match;
-        my $params = ref $point->{args} eq 'HASH' ? $point->{args}{params} : undef;
-        for my $p (ref $params eq 'ARRAY' ? @$params : ()) {
-          $match{ $p->{name} } = 'p1' if ref $p eq 'HASH' && defined $p->{name} && !ref $p->{name};
-        }
+        my %match = %{ given($point) };
         my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
         $match{'$action'} = $action if defined $action;
         return { 'accessor' => $accessor, 'op' => $op, 'match' => \\%match, 'media' => $body->{media} };
@@ -611,6 +607,20 @@ sub binary_op {
     }
   }
   return undef;
+}
+
+# What a call on a point must give: each path parameter, and each field its
+# selector requires.
+sub given {
+  my ($point) = @_;
+  my %match;
+  my $params = ref $point->{args} eq 'HASH' ? $point->{args}{params} : undef;
+  for my $p (ref $params eq 'ARRAY' ? @$params : ()) {
+    $match{ $p->{name} } = 'p1' if ref $p eq 'HASH' && defined $p->{name} && !ref $p->{name};
+  }
+  my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  $match{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
+  return \\%match;
 }
 
 sub drive {
@@ -633,9 +643,10 @@ sub drive {
 }
 
 
-# Every slot this SDK has: a read is a load whose point answers raw bytes,
-# a write an operation whose point sends them, each with its point's path
-# parameters filled in.
+# Every slot this SDK has, as the generator defines one: a read is a load
+# whose point answers raw bytes; a write the first of update, patch and
+# create whose point sends them, an unnamed one only beside an unnamed read.
+# Each with what its point needs filled in.
 sub binary_slots {
   my $plain = construct({ 'apikey' => $CANARY{apikey} });
   my %found = accessors($plain);
@@ -645,30 +656,35 @@ sub binary_slots {
     return ref $part eq 'HASH' && 'raw' eq ($part->{kind} // '')
       && ${Name}Helpers::is_true($part->{binary}) ? 1 : 0;
   };
-  my (@out, %seen);
+  my $named = sub {
+    my ($point) = @_;
+    my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
+    return defined $action ? "$action" : '';
+  };
+  my @out;
   for my $entname (sort keys %found) {
-    # An upload session's append is a raw write on an entity with no handle.
-    my $accessor = $found{$entname};
-    my $made = eval { $plain->$accessor() };
-    next unless defined $made && $made->can('binary');
     my $ops = eval { $entities->{$entname}{op} };
-    for my $op (ref $ops eq 'HASH' ? sort keys %$ops : ()) {
-      my $points = ref $ops->{$op} eq 'HASH' ? $ops->{$op}{points} : undef;
-      for my $point (ref $points eq 'ARRAY' ? @$points : ()) {
-        next unless ref $point eq 'HASH';
-        my $way = 'load' eq $op ? ($raw->($point->{response}) ? 'read' : undef)
-          : ((grep { $_ eq $op } qw(create update patch)) && $raw->($point->{body}) ? 'write' : undef);
-        next unless defined $way;
-        my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
-        my $slot = defined $action ? "$action" : '';
-        next if $seen{"$entname/$slot/$way"}++;
-        my %match;
-        my $params = ref $point->{args} eq 'HASH' ? $point->{args}{params} : undef;
-        for my $p (ref $params eq 'ARRAY' ? @$params : ()) {
-          $match{ $p->{name} } = 'p1' if ref $p eq 'HASH' && defined $p->{name} && !ref $p->{name};
-        }
+    next unless ref $ops eq 'HASH';
+    my $points = sub {
+      my $list = ref $ops->{$_[0]} eq 'HASH' ? $ops->{$_[0]}{points} : undef;
+      return grep { ref $_ eq 'HASH' } (ref $list eq 'ARRAY' ? @$list : ());
+    };
+    my (%read, %write);
+    for my $point ($points->('load')) {
+      $read{ $named->($point) } //= $point if $raw->($point->{response});
+    }
+    for my $op (qw(update patch create)) {
+      for my $point ($points->($op)) {
+        my $slot = $named->($point);
+        $write{$slot} //= $point if $raw->($point->{body}) && ('' ne $slot || $read{''});
+      }
+    }
+    for my $way (qw(read write)) {
+      my $by = 'read' eq $way ? \\%read : \\%write;
+      for my $slot (sort keys %$by) {
+        my $point = $by->{$slot};
         push @out, { 'accessor' => $found{$entname}, 'slot' => $slot, 'way' => $way,
-          'match' => \\%match,
+          'match' => given($point),
           'media' => ('read' eq $way ? $point->{response}{media} : $point->{body}{media}) };
       }
     }
@@ -1177,6 +1193,10 @@ SKIP: {
 }
 
 # No capability URL leaves the SDK in any form.
+unless (@SLOTS) {
+  note('clean: capability skipped, this SDK declares no binary slot');
+  note('clean: capability swept 0 surface(s), 0 leak(s)');
+}
 SKIP: {
   skip 'no slot of this SDK moves bytes; nothing to sweep', 1 unless @SLOTS;
 

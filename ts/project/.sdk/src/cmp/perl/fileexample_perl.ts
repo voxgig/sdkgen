@@ -1,6 +1,6 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  canonScalarKey, entityClassName, entityCollection, fileMethods, entitySession,
+  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -8,6 +8,10 @@ import type { FileLang } from '@voxgig/sdkgen'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { perlStringLiteral } from './utility_perl'
+
+
+// The names the file examples declare beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 
 
 type Item = { name: string, code: string, value: any }
@@ -49,7 +53,7 @@ function hashLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = '$' + ent.name
+  const eVar = '$' + fileExampleVarName(ent.name, target.name, LOCALS)
   const accessor = '$client->' + ent.Name
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '->binary' + ('' === slot ? '' : '(' + perlStringLiteral(slot) + ')')

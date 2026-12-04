@@ -43,17 +43,24 @@ our @ISA = ('ProjectNameBaseFeature');
 my $SLOT_CHUNK = 65536;
 
 # What a point moves: bytes out of a slot, bytes into one, or a multipart body
-# whose binary fields each fill a slot.
+# whose binary fields each fill a slot. An unnamed raw write is a slot's only
+# beside an unnamed read among the entity's load points; else it is the
+# operation's own body, and its bytes are not kept.
 sub slot_kind {
-  my ($point, $opname) = @_;
+  my ($point, $opname, $loads) = @_;
   my $writes = grep { $_ eq $opname } qw(create update patch);
   my $res = ProjectNameHelpers::gp($point, 'response');
   my $body = ProjectNameHelpers::gp($point, 'body');
   my $true = sub { ProjectNameHelpers::is_true($_[0]) };
   return 'read' if 'load' eq $opname && 'raw' eq (ProjectNameHelpers::gp($res, 'kind') // '')
     && $true->(ProjectNameHelpers::gp($res, 'binary'));
-  return 'write' if $writes && 'raw' eq (ProjectNameHelpers::gp($body, 'kind') // '')
-    && $true->(ProjectNameHelpers::gp($body, 'binary'));
+  if ($writes && 'raw' eq (ProjectNameHelpers::gp($body, 'kind') // '')
+    && $true->(ProjectNameHelpers::gp($body, 'binary'))) {
+    my $named = sub { defined ProjectNameHelpers::gp(ProjectNameHelpers::gp($_[0], 'select'), '$action') };
+    return 'write' if $named->($point) || grep { !$named->($_) && 'read' eq (slot_kind($_, 'load') // '') }
+      (Voxgig::Struct::islist($loads) ? @$loads : ());
+    return undef;
+  }
   if ($writes && 'multipart' eq (ProjectNameHelpers::gp($body, 'kind') // '')) {
     my $fields = ProjectNameHelpers::gp($body, 'fields');
     return 'parts' if grep { $true->(ProjectNameHelpers::gp($_, 'binary')) }
@@ -305,7 +312,8 @@ sub init {
       $entity->{ $op->{entity} } = $entmap;
     }
 
-    my $slotkind = slot_kind($fctx->{point}, $op->{name});
+    my $slotkind = slot_kind($fctx->{point}, $op->{name},
+      ProjectNameHelpers::gpath($fctx->{config}, ['entity', $op->{entity}, 'op', 'load', 'points']));
     return $test_self->_slot_answer($fctx, $op, $entmap, $_fetchdef, $slotkind, $respond)
       if defined $slotkind && ('read' eq $slotkind || 'write' eq $slotkind);
 

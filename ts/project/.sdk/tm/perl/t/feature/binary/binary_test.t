@@ -56,12 +56,16 @@ sub accessors {
   return \%out;
 }
 
+# What a call on a point must give: each path parameter, and each field its
+# selector requires.
 sub params {
   my ($point) = @_;
   my %out;
   for my $part (@{ $point->{parts} || [] }) {
     $out{$1} = 'p1' if defined $part && !ref $part && $part =~ /\A\{(.+)\}\z/;
   }
+  my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  $out{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
   return \%out;
 }
 
@@ -75,16 +79,39 @@ sub url_of {
   return '/' . join('/', map { /\A\{/ ? 'p1' : $_ } @{ $point->{parts} || [] });
 }
 
-# The slots: an action's (or the entity's own) raw binary load, and its raw
-# binary upload by update, patch or create.
+# An entity's slots, as the generator defines them: a raw binary load is a
+# read; a raw binary update, patch or create a write, an unnamed one only
+# beside an unnamed read (else it is a session's append or a plain body).
+# Answers each slot name's reading and writing operation.
+sub entity_slots {
+  my ($ops) = @_;
+  my $raw = sub {
+    my ($side) = @_;
+    return ref $side eq 'HASH' && 'raw' eq ($side->{kind} // '') && $side->{binary} ? 1 : 0;
+  };
+  my %slots;
+  for my $point (@{ ($ops->{load} || {})->{points} || [] }) {
+    $slots{ action_of($point) // '' }{read} = 'load' if $raw->($point->{response});
+  }
+  for my $opname (qw(update patch create)) {
+    for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
+      my $name = action_of($point) // '';
+      next unless $raw->($point->{body}) && ('' ne $name || $slots{''});
+      $slots{$name}{write} //= $opname;
+    }
+  }
+  return \%slots;
+}
+
+# Each slot's points, and every multipart point with a binary field.
 sub slots {
   my $acc = accessors($PROBE);
   my $out = { read => [], write => [], multipart => [] };
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     my $accessor = $acc->{$ename};
-    # An upload session's append is its driver's, not a slot.
-    next unless defined $accessor && !$PROBE->$accessor()->can('resume');
+    next unless defined $accessor;
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
+    my $table = entity_slots($ops);
     for my $opname (sort keys %$ops) {
       for my $point (@{ $ops->{$opname}{points} || [] }) {
         my $slot = action_of($point) // '';
@@ -95,9 +122,8 @@ sub slots {
         push @{ $out->{read} }, $one
           if 'load' eq $opname && ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary};
         push @{ $out->{write} }, $one
-          if (grep { $_ eq $opname } qw(update patch create)) && ref $rb eq 'HASH'
-            && 'raw' eq ($rb->{kind} // '') && $rb->{binary}
-            && !grep { $_->{entity} eq $ename && $_->{slot} eq $slot } @{ $out->{write} };
+          if $opname eq ($table->{$slot}{write} // '') && ref $rb eq 'HASH'
+            && 'raw' eq ($rb->{kind} // '') && $rb->{binary};
         push @{ $out->{multipart} }, $one
           if (grep { $_ eq $opname } qw(create update patch)) && ref $rb eq 'HASH'
             && 'multipart' eq ($rb->{kind} // '') && grep { $_->{binary} } @{ $rb->{fields} || [] };
@@ -110,11 +136,17 @@ sub slots {
 my $FOUND = slots();
 
 # An SDK built with every feature need not declare a binary slot; the binary
-# lane requires the counted lines, so a skip there still fails it.
-unless (grep { @{ $FOUND->{$_} } } qw(read write multipart)) {
+# lane requires the counted lines, so a skip there still fails it. Without a
+# slot, an upload session is still driven.
+my $NOSLOT = !grep { @{ $FOUND->{$_} } } qw(read write multipart);
+if ($NOSLOT && !sessions()) {
   note('binary: skipped, this SDK declares no binary slot');
+  note("binary: ${_}ran 0 case(s), 0 failed") for ('', 'store ', 'resume ', 'session ', 'hardening ', 'transport ');
   plan skip_all => 'this SDK declares no binary slot';
 }
+# A block left out says why, with its counted line at zero.
+my $ANY = $NOSLOT ? 'this SDK declares no binary slot, only upload sessions' : undef;
+my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to read';
 
 sub client {
   my ($base, $opts, $sdkopts) = @_;
@@ -1088,6 +1120,7 @@ sub store_cases {
   return @out;
 }
 
+note("binary: store skipped, $READ") if $READ;
 my @STORE = store_cases();
 my ($sran, $sfailed) = (0, 0);
 for my $kase (@STORE) {
@@ -1118,7 +1151,7 @@ if ($^O eq 'MSWin32') {
 my ($PID, $BASE) = listen_once();
 my ($ran, $failed) = (0, 0);
 
-ok(0 < @CASES, 'this SDK has a binary slot to drive');
+ok(0 < @CASES, 'this SDK has a binary slot to drive') unless $NOSLOT;
 
 for my $kase (@CASES) {
   $ran++;
@@ -2231,7 +2264,8 @@ for my $block (['hardening', \&hardening_cases], ['transport', \&transport_cases
   my ($name, $make) = @$block;
   my @cases = $make->();
   my ($bran, $bfailed) = (0, 0);
-  ok(0 < @cases, "this SDK has a slot for the $name block");
+  ok(0 < @cases, "this SDK has a slot for the $name block") unless $NOSLOT;
+  note("binary: $name skipped, $ANY") if $ANY;
   for my $kase (@cases) {
     $bran++;
     set_fault();
@@ -2549,6 +2583,7 @@ sub resume_cases {
   }
   kill 'TERM', $rpid;
   waitpid($rpid, 0);
+  note("binary: resume skipped, $READ") if $READ;
   note("binary: resume ran $rran case(s), $rfailed failed");
 }
 
@@ -3433,6 +3468,7 @@ sub session_cases {
 
 {
   my @found = sessions();
+  note('binary: session skipped, this SDK declares no upload session') unless @found;
   my $hold = IO::Socket::INET->new(LocalAddr => 'localhost', LocalPort => 0, Listen => 1,
     Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
   my $other = 'http://localhost:' . $hold->sockport;
@@ -3463,6 +3499,7 @@ sub session_cases {
 kill 'TERM', $PID;
 waitpid($PID, 0);
 
+note("binary: skipped, $ANY") if $ANY;
 note("binary: ran $ran case(s), $failed failed");
 
 done_testing();
