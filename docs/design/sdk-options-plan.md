@@ -1,20 +1,22 @@
 # Plan: a standard set of SDK options
 
 Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
-ruled and revised 2026-12-03). Nothing here is implemented. Checked against
-sdkgen `main` at 7e9f6ac7 (4.58.0) and apidef `main` at 95a865c (8.37.1),
-and read beside sdkgen pull request #579, open at 0ddd61b3, which is the
+ruled and revised 2026-12-03 and 2026-12-04). Nothing here is implemented,
+and the maintainer reviews it before anything is. Checked against sdkgen
+`main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d (8.38.0), and
+read beside sdkgen pull request #579, open at 0ddd61b3, which is the
 PayConex review's second release and changes the options, and beside the
-HMAC work that follows it on a branch, at a7affc3d (section 3.7).
+HMAC work that follows it on a branch, at d2b05f12 (section 3.7).
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the thirteen rulings given on the draft, and sections 6 to 11 are
-written to them. The draft the rulings were given on is commit 06453bf7 of
-this file; decisions and packages are renumbered here.
+records the twenty-three rulings given on it, one of which replaces
+another, and sections 6 to 11 are written to them. The draft the first
+thirteen were given on is commit 06453bf7 of this file; decisions and
+packages are renumbered here.
 
 **Identifiers.** RQ names a requirement of the request, F a finding about
 what exists, R a ruling of the maintainer, D a decision this plan makes
@@ -64,11 +66,10 @@ in ts, and the plan removes them. The change is a gain in speed, not a
 cost.
 
 The first package (P1) is the generator's core alone and changes no
-generated source. Ruling R13 put it ahead of the PayConex review's second
-release, so that the options work would be written once. That release was
-built while the questions were open and is in review as #579, on today's
-declarations. Section 11 says what P1 takes over from it, and section 14
-puts the order back to the maintainer.
+generated source. The PayConex review's second release, in review as #579
+and built on today's declarations, merges first, and P1 then takes its
+options over as records (R14, section 11). The canonical names arrive in
+one breaking release, 5.0.0 (R15).
 
 ## 2. The request, as requirements
 
@@ -134,7 +135,7 @@ make-options step, schema module and option reads.
 | `extend` | any | at construction |
 | `utility` | map | at construction |
 | `system.fetch` | any | each request |
-| `test.active`, `test.entity` | boolean, open map | `test.active` at construction only (F4) |
+| `test.active`, `test.entity` | boolean, open map | `test.active` at construction only (F20); `test.entity` never (F4) |
 | `maxBuffer` | number or absent | each raw or binary read |
 | `clean.active`, `.keys`, `.values`, `.mask`, `.hint`, `.min` | boolean and strings | at construction, into the redaction registry |
 | `server.<variable>` | map of string | at construction, into `base` |
@@ -153,8 +154,9 @@ is in no declaration.
 
 ### 3.3 The feature options
 
-Twenty features declare 108 options between them. All features are off
-until switched on, so a default SDK has no timeout and no retry.
+Twenty features declare 109 options between them, `exchange.url` of the
+`secrets` feature having arrived in 4.59.0. All features are off until
+switched on, so a default SDK has no timeout and no retry.
 
 | Feature | Options |
 | --- | --- |
@@ -172,7 +174,7 @@ until switched on, so a default SDK has no timeout and no retry.
 | ratelimit | `rate`, `burst`, `now`, `sleep` |
 | rbac | `permissions`, `rules`, `deny` |
 | retry | `retries`, `minDelay`, `maxDelay`, `factor`, `statuses`, `jitter`, `sleep` |
-| secrets | `providers`, `name`, `cache`, `exchange.{active,grant,path,method,request,response,refresh,clientid,clientsecret,scope,statuses,retries,redirect}` |
+| secrets | `providers`, `name`, `cache`, `exchange.{active,grant,path,url,method,request,response,refresh,clientid,clientsecret,scope,statuses,retries,redirect}` |
 | streaming | `chunkDelay`, `chunkSize`, `ops`, `sleep` |
 | telemetry | `exporter`, `headers`, `idgen`, `now` |
 | test | `entity`, `net` |
@@ -192,6 +194,12 @@ and remember its order, lay each feature's model defaults under the
 caller's, apply `utility`, merge the config's defaults, validate against
 `OPTSPEC`, restore `auth: null` and the fetch function, substitute server
 variables into `base`, and resolve the feature order.
+
+Since 4.60.0 the validation prunes the spec first. It drops the optional
+entries the caller's options leave out, at the top level and in the
+feature map, and keeps one pruned copy per set of left-out names
+(`givenOptspec` in ts, which every target follows). That change measured
+a client built with no options at 0.65 ms in ts, down from 9.7 ms.
 
 - **F5.** Eighteen targets already read options through struct's `getprop`
   or `getpath`, with the key as a literal. ts and js mostly read
@@ -280,13 +288,14 @@ indicative and are for ts alone.
 Struct's `getpath` is built for injection and costs about seventy times
 a property read, so it cannot sit on the request path. It is cheap enough
 to run once per option when the client is built: the whole table costs a
-twelfth of what one request's copies cost today.
+twelfth of what one request's copies cost today, and under two percent of
+a construction since 4.60.0.
 
 ### 3.7 In review beside this plan
 
 The PayConex review's second release was built while this plan's questions
-were open. It is sdkgen pull request #579, open at 0ddd61b3 on 2026-12-03
-and not merged, and it works on today's declarations.
+were open. It is sdkgen pull request #579, open at 0ddd61b3 and not
+merged on 2026-12-04, and it works on today's declarations.
 
 - **F24.** `main.kit.optdoc` is a new block of the base model: a
   description and a `credential` flag for each client option, keyed by
@@ -303,7 +312,7 @@ and not merged, and it works on today's declarations.
   `main.kit.fact.auth.credential`: `apikey`, or `apikey` and `secret`.
   `auth: null`, test mode in either spelling and an active `secrets`
   feature are exempt.
-- **F27.** The `debug` feature gains a `trace` option, which makes 109
+- **F27.** The `debug` feature gains a `trace` option, which makes 110
   feature options.
 - **F28.** The pull request also carries the design note for HMAC signing,
   `docs/design/payconex-hmac.md`, with four rulings of 2026-12-03 for that
@@ -314,7 +323,7 @@ and not merged, and it works on today's declarations.
   fix the time and the nonce in test mode. Its credentials are today's
   pair: `apikey` is the key's id and `secret` the signing secret.
   That work has gone on since, on a branch that is not yet in review
-  (`claude/cplusplus-0-r4-base`, read at a7affc3d). The ts and js targets
+  (`claude/cplusplus-0-r4-base`, read at d2b05f12). The ts and js targets
   have the feature, whose one option is `active`. A fifth ruling refuses a
   `sha512` scheme at construction in the six targets whose vendored
   crypto has only SHA-256. And `auth.scheme` takes the name a scheme is
@@ -329,7 +338,7 @@ Beyond F3, F4, F9 to F13:
   `clean.keys`, `clean.values`) and two numbers are strings (`clean.hint`,
   `clean.min`).
 - **F18.** Three naming styles: joined lower case (`apikey`), camel case
-  (`maxBuffer`, and 28 of the 108 feature options), and dotted groups
+  (`maxBuffer`, and 28 of the 109 feature options), and dotted groups
   (`allow.op`).
 - **F19.** Units are implicit: `timeout.ms` names its unit, `retry.minDelay`
   and `cache.ttl` do not.
@@ -605,7 +614,9 @@ target keeps literal keys.
 ### 6.8 Credentials
 
 - **D23.** A scheme has a **kind** from a closed list, a kind has fixed
-  **slots**, and each slot is an option named for its role (R9).
+  **slots**, and each slot is an option named for its role (R9). By
+  ruling R17 the list below is also the one a caller names as
+  `auth.scheme`.
 
 | Kind | Slots | Options | Sent as |
 | --- | --- | --- | --- |
@@ -651,8 +662,8 @@ target keeps literal keys.
   first set by path. `main.kit.fact.auth.credential` is then computed from
   the records, so PayConex #565 keeps one rule.
 - **D29.** `auth.active`, default `true`, replaces `auth: null`.
-  `auth.basic` and `auth.in` are retired: the kind and the placement of a
-  scheme are facts of the model, and no caller's option.
+  `auth.basic` (R21) and `auth.in` are retired: the kind and the placement
+  of a scheme are facts of the model, and no caller's option.
 - **D30.** A scheme the definition cannot express is declared in the
   project's apidef guide, which apidef records in the model since 8.37.0.
   That is ruling H2 of the HMAC note. A project rebinds a slot in its
@@ -680,11 +691,11 @@ target keeps literal keys.
   binding, the apidef keys of D32, how `clean` treats each slot, and what
   the `secrets` feature asks its provider chain for once credentials have
   role names. It is written beside the HMAC note, since the two share
-  `auth.scheme`, the binding and the kinds. The HMAC work computes a
-  scheme's kind as `basic`, `key` or `hmac`, and a caller may give one as
-  `auth.scheme` (F28), so a kind's name is something a caller types. Its
-  `key` is D23's `apikey` and `bearer` together. The note settles one
-  list of kinds, and how `auth.scheme` names a set of several schemes.
+  `auth.scheme`, the binding and the kinds. A caller may give a kind as
+  `auth.scheme` (F28), so a kind's name is something a caller types, and
+  by ruling R17 the kinds are D23's: the HMAC work's `key` becomes
+  `apikey` or `bearer`. The note settles how `auth.scheme` names a set of
+  several schemes.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -719,6 +730,19 @@ layout writes `path`.
   From the canonical release it refuses to generate such a target at all,
   naming it and the release in which targets adopted the table. The two
   packs adopt before that release (P8).
+
+### 6.10 Test mode
+
+- **D40.** `test.active` switches the `test` feature on, as
+  `feature.test.active` does, so either switch puts a client in test
+  mode: the mock transport, a templated `base` built without its
+  variables, and with #579 no credential check. Today the top-level
+  option relaxes construction alone (F20), so a client built with it and
+  without the feature's switch still sends live requests, to a
+  placeholder host where `base` is templated. Ruling R21 kept the option
+  on a question that described it as switching test mode on, and this
+  decision makes that true. The review can choose today's narrower
+  meaning instead.
 
 ## 7. What stays as it is
 
@@ -767,8 +791,9 @@ those rulings, and section 14 lists the ones most worth a second look.
 8. **A role that recurs has one name.** `active` is the switch, `now` a
    clock, `sleep` a wait, `sink` a function that receives what a feature
    records, `ops` and `methods` the lists that select operations and HTTP
-   methods, `max` a bound on what is kept, and `headers` a map of header
-   names to values.
+   methods, `max` a bound on what a feature keeps, `limit` the group of
+   the client's own bounds (R19), and `headers` a map of header names to
+   values.
 9. **Durations are milliseconds and sizes are bytes**, unless an option's
    description says otherwise.
 10. **A key that meets the rules keeps its name.** A rename needs one of
@@ -785,7 +810,7 @@ Every option belongs to one of nine concerns, which is its record's
 | auth | How a credential is sent. | `auth.active`, `auth.scheme`, `auth.name`, `auth.prefix` |
 | endpoint | Where a request goes. | `base`, `server.name`, `server.variable`, `path.prefix`, `path.suffix` |
 | request | What every request carries. | `headers`, `params` |
-| transport | How a request is carried. | `system.fetch`, `system.now`, `system.nonce`, `tls.ca`, `tls.fingerprint`, `limit.buffer` |
+| transport | How a request is carried. | `system.fetch`, `system.now`, `system.nonce`, `tls.ca`, `tls.fingerprint`, `limit.buffer`, `test.active` |
 | policy | What the client will do at all. | `allow.method`, `allow.op` |
 | redaction | What is masked in everything emitted. | `clean.active`, `clean.keys`, `clean.values`, `clean.mask`, `clean.hint`, `clean.min` |
 | extension | What the caller supplies as code. | `feature` in its list form, `extend`, `utility` |
@@ -820,9 +845,10 @@ still sets it is told the new one (D8).
 | `system.now`, `system.nonce` | `` `$NUMBER` ``, `` `$STRING` `` | none | the same, when the HMAC release adds them, for test mode only (F28) |
 | `tls.ca`, `tls.fingerprint` | `` `$STRING` `` | `''` | the same |
 | `limit.buffer` | `` `$NUMBER` ``, in bytes | 16777216 | `maxBuffer` |
+| `test.active` | `` `$BOOLEAN` `` | `false` | the same key, which today relaxes construction alone (F20, D40) |
 | `allow.method`, `allow.op` | a list of `` `$STRING` `` | today's values, as lists | the same keys, as comma-separated strings |
 | `clean.active` | `` `$BOOLEAN` `` | `true` | the same |
-| `clean.keys`, `clean.values` | a list of `` `$STRING` `` | today's nine key names, and none | the same keys, as comma-separated strings |
+| `clean.keys`, `clean.values` | a list of `` `$STRING` `` | today's ten key names, and none | the same keys, as comma-separated strings |
 | `clean.mask` | `` `$STRING` `` | `'[redacted]'` | the same |
 | `clean.hint`, `clean.min` | `` `$INTEGER` `` | `0`, `4` | the same keys, as strings |
 | `feature` | a map by feature name, or a list that states order | none | the same |
@@ -834,7 +860,10 @@ of the `secrets` feature where it carries that feature (D26). One whose
 API declares a single API key has `apikey` alone, and one whose API
 declares Basic has `username` and `password`.
 
-Five options are retired.
+Rulings R16, R18, R19 and R20 settled `key.id` and `key.secret`,
+`path.prefix` and `path.suffix`, `limit.buffer`, and the split of `server`.
+
+Four options are retired, `auth.basic` by ruling R21.
 
 | Today | Why |
 | --- | --- |
@@ -842,19 +871,25 @@ Five options are retired.
 | `auth.in` | Read by nothing; the placement is fixed at generation (F4). |
 | `entity` | Read by nothing (F4). |
 | `test.entity` | Read by nothing; the `test` feature reads its own `entity` (F4). |
-| `test.active` | Does what `feature.test.active` already does (F20). |
 
 Each retirement waits on P6's check that no packaged target reads the
 option. `__derived__` leaves the map as well (D18): it was never declared.
 
+Ruling R21 keeps `test.active`. Today it relaxes construction and nothing
+more: a templated `base` is built without its variables, and with #579
+the credential check is skipped. Only `feature.test.active` puts a client
+in test mode, with the mock transport (F20). D40 makes `test.active`
+switch the `test` feature on as well.
+
 ### 8.4 The feature options
 
-Of the 108 options the twenty features declare, 34 change and 74 keep
-their names. Twenty-eight of the 34 are the camel-case names, which rule 1
-ends. The others are `retries` (rule 7), `latency` (rule 4) and the four
-credentials of the `secrets` feature. `feature.debug.trace`, which #579
-adds (F27), keeps its name, and so does the one option of the `hmac`
-feature, `active` (F28).
+Of the 109 options the twenty features declare, 34 change and 75 keep
+their names, and rulings R22 and R23 accept the table below as it stands.
+Twenty-eight of the 34 are the camel-case names, which rule 1 ends. The
+others are `retries` (rule 7), `latency` (rule 4) and the four
+credentials of the `secrets` feature. `feature.secrets.exchange.url`, new
+in 4.59.0, keeps its name. So do `feature.debug.trace`, which #579 adds
+(F27), and the one option of the `hmac` feature, `active` (F28).
 
 | Feature | Today | Canonical |
 | --- | --- | --- |
@@ -881,7 +916,7 @@ sets both. `feature.proxy.bypass` is a list, where `noProxy` also took a
 comma-separated string. The four `secrets` options leave the feature's
 map for the top level, since a credential is a client option (D31).
 
-The other 74 keep their names, among them `feature.timeout.ms`,
+The other 75 keep their names, among them `feature.timeout.ms`,
 `feature.cache.ttl` and every `active`, `now`, `sleep`, `sink`, `ops`,
 `methods` and `max`. The map a caller gives `feature.test.net` is not a
 declared option, and its keys take netsim's names with it.
@@ -919,8 +954,10 @@ and in no feature's code.
 ## 9. Rulings
 
 The draft of 2026-12-02 put its questions to the maintainer, who ruled on
-thirteen points on 2026-12-03. Two rulings were given in the maintainer's
-own words and are quoted. The others chose one of the answers offered.
+thirteen points on 2026-12-03. Ten more were put when the revised plan
+was reported, and ruled on 2026-12-04; R14 replaces R13. Two rulings were
+given in the maintainer's own words and are quoted. The others chose one
+of the answers offered.
 
 | | Question | Ruling |
 | --- | --- | --- |
@@ -936,7 +973,17 @@ own words and are quoted. The others chose one of the answers offered.
 | R10 | Does a timeout or a retry count get a top-level option? | No. Both stay feature options. |
 | R11 | Does an SDK read its credentials from the environment? | No. The `secrets` feature is the only route. |
 | R12 | How far do per-call options go? | `headers` on the call's control, and nothing else. |
-| R13 | Where does this meet the PayConex review's second release? | Records first: P1 lands before it, and that release is written on records and canonical names. |
+| R13 | Where does this meet the PayConex review's second release? | Records first: P1 lands before it. Replaced by R14. |
+| R14 | In which order do #579 and P1 land, now that #579 is built? | #579 merges as built, and P1 then takes its options over as records. |
+| R15 | What is the generator's release at S4 called? | A major: 5.0.0. |
+| R16 | What are the options of an HMAC scheme's key pair called? | `key.id` and `key.secret`, by role. |
+| R17 | What are the kinds a caller may give as `auth.scheme`? | The list of D23: `apikey`, `bearer`, `basic`, `client`, `refresh` and `hmac`. The HMAC work's `key` becomes `apikey` or `bearer`. |
+| R18 | Where do `prefix` and `suffix` live? | `path.prefix` and `path.suffix`. |
+| R19 | What is `maxBuffer` called? | `limit.buffer`, as this plan had it. The question recommended `buffer.max`. |
+| R20 | How is `server` split? | `server.name` and `server.variable`. |
+| R21 | Which of `auth.basic` and `test.active` are retired? | `auth.basic`. `test.active` stays. |
+| R22 | What is `feature.retry.retries` called? | `count`. |
+| R23 | Do the feature renames of section 8.4 stand? | Yes, `price` and `overrun`, `env` and `bypass`, and `latency.min` and `latency.max` among them. |
 
 What the rulings changed, against the draft:
 
@@ -958,20 +1005,32 @@ What the rulings changed, against the draft:
 - **R12** confirmed D21. With R3 it makes a call's `headers` the only
   thing that varies after a client is built.
 - **R13** put P1 ahead of the PayConex review's second release.
+- **R14** replaced R13: #579 merges as built, and P1 converts its options.
+- **R15** named the canonical release 5.0.0.
+- **R16 and R17** gave the HMAC work's names the shape of the rest: role
+  options for its key pair, and D23's kinds in place of its `key`.
+- **R18 to R20, R22 and R23** kept the names of section 8 as this plan
+  chose them, `limit.buffer` among them where `buffer.max` was offered.
+- **R21** kept `test.active`, which D40 makes a full switch of test mode.
 
-Two things said with the questions need correcting. The question on reach
-said that some 35 of the feature options are camel case: the count is 28,
-and 34 feature options change in all (section 8.4). The example shown
-with R5 carried a top-level `timeout`, which R10 then ruled out, so the
-set has none.
+Three things said with the questions need correcting. The question on
+reach said that some 35 of the feature options are camel case: the count
+is 28, and 34 feature options change in all (section 8.4). The example
+shown with R5 carried a top-level `timeout`, which R10 then ruled out, so
+the set has none. And the question behind R21 said that `test.active`
+switches test mode on, as `feature.test.active` does. It relaxes
+construction and does not switch the mock transport on (F20), and D40
+proposes that it should.
+
+The question on the feature renames was first answered with both "All
+stand" and every change it offered, so its three judgement calls were
+asked again, one by one. R23 records the second answer.
 
 R13 was asked on a premise that no longer held. The question described the
 PayConex review's second release as planned and not yet written. It had
 been opened for review minutes earlier as #579, built on today's
-declarations (section 3.7). The ruling's aim is that the options work is
-written once, and order alone can no longer deliver that. Section 11 sets
-out the two orders that remain, and section 14 puts the choice back to the
-maintainer.
+declarations (section 3.7). The question was put again with that stated,
+and R14 is the answer.
 
 ## 10. Work packages
 
@@ -992,25 +1051,25 @@ target whose toolchain is absent named as unverified in the pull request.
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
 - `clientOptions` reads the records, and `DOCUMENTED` goes.
-- Where #579 has merged, its options parts become records (section 3.7):
+- #579's options parts become records (section 3.7, R14):
   `main.kit.optdoc` is folded in (D2), `params` and the string form of
   `server` are records at today's keys, `main.kit.fact.auth.credential`
   is computed from the records, and its options table reads them.
 - Proof: the `OPTSPEC` of every bundled target, characterised before and
-  after, is the same text, and so is each REFERENCE's options table where
-  #579 has merged; `test/generate.test.ts` and the text guard pass with no
-  new pin.
+  after, is the same text, and so is each REFERENCE's options table;
+  `test/generate.test.ts` and the text guard pass with no new pin.
 - `docs/reference/model.md`, `docs/reference/api.md` and the agent
   guide's row on adding an option.
 
-No template or component of any target changes. Ruling R13 put this
-package ahead of the PayConex review's second release, and section 11 says
-where that stands.
+No template or component of any target changes. By ruling R14 this
+package starts once #579 has merged, and after the maintainer's review of
+this plan.
 
 ### P2. The boundary, in ts and js
 
 Make-options refuses an earlier path (D8), validates against the
-path-shaped spec, checks `required`, and builds the table. `options()`
+path-shaped spec with the pruning 4.60.0 added (section 3.4), checks
+`required`, and builds the table. `options()`
 returns the map. The generated `Schema` gains `OPTION`. Corpus sections
 `option.rename`, `option.was` and `option.required`, with the runner's
 translation of D36; a case that needs a moved option skips, by name, in
@@ -1045,11 +1104,12 @@ P4.
 
 ### P6. The canonical release
 
-The one breaking package. Nothing in it works alone, so it is one window.
+The one breaking package, released as 5.0.0 (R15). Nothing in it works
+alone, so it is one window.
 
 - **The models.** The transition paths are deleted and each old key is
   listed under `was` (D7). Each feature's canonical names become its
-  paths. `auth.active` replaces `auth: null` (D29). The five retirements
+  paths. `auth.active` replaces `auth: null` (D29). The four retirements
   of section 8.3, after the check that no packaged target reads them. The
   retyping of `allow`, `clean`, `extend`, `feature.netsim.latency` and
   `feature.proxy.bypass`. The map given to `feature.test.net` gains a
@@ -1058,7 +1118,8 @@ The one breaking package. Nothing in it works alone, so it is one window.
   retyped options. The role records of the three static kinds in
   `PrepareAuth` (D23, D26). A value of an earlier type, such as a
   comma-separated string where a list now stands, is refused with an
-  error that shows the new form.
+  error that shows the new form. `test.active` switches the `test`
+  feature on (D40).
 - **Everything that writes a key.** Templates, components, each target's
   tests, the generated README and REFERENCE, and this repository's
   reference pages.
@@ -1094,7 +1155,7 @@ The one breaking package. Nothing in it works alone, so it is one window.
   ids at P6, and the scaffold's model.
 - **The language pack and the infrastructure pack.** Their targets'
   make-options and reads, with `provides: { option: true }`, before P6
-  (D39).
+  (D39), and their `engines.sdkgen` ranges move to 5 at P6 (R15).
 - **station.** It constructs clients and names a secret per credential,
   so it reads the generated table.
 - **The two reference SDKs.** Regenerated at P6, and the customisation
@@ -1109,39 +1170,28 @@ The one breaking package. Nothing in it works alone, so it is one window.
 | S1 | P1 | minor; no generated source changes |
 | S2 | P2, P3, P5 | minor; a project's rename works in ts and js |
 | S3 | P4, and the packs' part of P8 | minor, one or more; a rename works in every target |
-| S4 | P6, with the rest of P8 | breaking; every key moves at once |
+| S4 | P6, with the rest of P8 | 5.0.0, breaking (R15); every key moves at once |
 | S5 | P7 | minor, after an apidef release |
 
-P1 is independent of everything else. P2 and P3 are one change in
-practice. P6 needs every target of P4 and both packs, since from that
-release a target that does not read through the table is refused (D39).
+P1 follows #579 (R14) and depends on nothing else. P2 and P3 are one
+change in practice. P6 needs every target of P4 and both packs, since
+from that release a target that does not read through the table is
+refused (D39).
 P7's design note and its apidef change can start beside P4; its work in
 the targets follows P6, because it is written on the role names.
 
 Each SDK regenerated at S4 changes the keys its callers type, so each
-takes a major version of its own. What the generator's release is called
-is the maintainer's to say (section 14).
+takes a major version of its own. The generator's release is 5.0.0 (R15).
 
 Where it meets other plans:
 
 - **The PayConex review's second release.** This plan is the
-  options-customisation design that plan's open point waits on. Ruling
-  R13 put S1 first, so that its options work would be written on records.
-  That release is already built on today's declarations and in review as
-  #579 (section 3.7), and the publication of that plan's first release
-  waits on its merge. Two orders remain.
-  1. **#579 merges as built, and P1 takes it over.** Its four options
-     parts become records in P1, with no generated change: #564's `params`
-     and #566's string form of `server` at today's keys, #565's refusal as
-     D28 for the three static kinds, and #568's table as the start of D34.
-     P6 then moves them with every other key.
-  2. **#579 waits for P1 and is rewritten on records.** That holds the
-     six issues it closes, and the npm release that carries that plan's
-     first two releases, behind P1, to save a conversion that is small
-     and mechanical.
-
-  This plan recommends the first. It departs from the letter of R13, so
-  section 14 puts it to the maintainer.
+  options-customisation design that plan's open point waits on. By ruling
+  R14, which replaces R13, #579 merges as built (section 3.7), and P1
+  then takes its four options parts over as records with no generated
+  change: #564's `params` and #566's string form of `server` at today's
+  keys, #565's refusal as D28 for the three static kinds, and #568's
+  table as the start of D34. P6 then moves them with every other key.
 - **The named server, #566.** The canonical set has it as `server.name`.
   It cannot stand beside a map of variables at `server`, where a variable
   may itself be called `name`, so the string form that #579 ships moves
@@ -1150,10 +1200,22 @@ Where it meets other plans:
   and written for ts and js on a branch (F28). It meets this plan in four
   places. Its scheme is D23's `hmac` kind, served by its feature as
   `client` is served by `secrets`. `auth.scheme` is the first rule of
-  D27. Its kinds are the start of D23's list under other names, which
-  the note of D33 settles. And it is written on today's keys, so its
-  credentials are `apikey` and `secret` until P6 gives them the role
-  names `key.id` and `key.secret`.
+  D27. Its kinds take D23's names (R17): its `key` becomes `apikey` or
+  `bearer`, by the scheme's type, before that work is ported beyond ts
+  and js, since a kind is a value a caller types. And it is written on
+  today's keys, so its credentials are `apikey` and `secret` until P6
+  gives them the role names `key.id` and `key.secret` (R16).
+- **Compatibility and migration.** An investigation merged on main on
+  2026-12-03 (`docs/design/compatibility-and-migration.md`) proposes an
+  `alias.option` record: a map from an old key to its new one, applied by
+  make-options before it validates. That is D8's `was` list in D8's
+  place, and the two differ only in what a match does. R7 refuses it,
+  with the new key in the error, and mapping it forward instead would be
+  a change to that one step. The investigation's rule that a major only
+  removes would have a minor add the canonical keys and the major remove
+  the old ones; R7, ruled before the investigation reached main, has the
+  canonical release do both. The migration page of P6 is the manifest of
+  old and new names that it asks an SDK's major to carry.
 - **File handling.** A transfer's options are per call already and are
   untouched.
 - **API versioning.** Its version option arrives as a record.
@@ -1213,32 +1275,26 @@ To be confirmed and filed, and fixed in P4 unless noted.
   does not have yet, as the standing rule requires.
 - **A second track adds options while this plan is in review.** #579 and
   the HMAC release add options on today's declarations (section 3.7).
-  Each addition is a record once P1 lands, and until then each is one more
-  key for P6 to move. The sooner P1 lands, the less is written twice.
+  #579's become records in P1 (R14). An option added after P1 is a record
+  from the start, and one added before it is one more key for P1 to
+  convert and P6 to move.
+- **Test mode changes meaning for one option.** Under D40 a client built
+  with `test.active` alone answers from the mock and not the network. P6
+  is a major, and the migration page says so.
 
 ## 14. Open points
 
-- **Review of this revision.** No implementation starts before it.
-- **The order against #579.** R13 ruled records first, on a question that
-  described that release as not yet written (section 9). Recommended:
-  merge #579 as built, and have P1 take its options over (section 11).
-- **The names.** The rulings set the rules and this plan chose the names
-  under them. The choices most worth a second look:
-  - `path.prefix` and `path.suffix` for `prefix` and `suffix`, which rule
-    3 moves off the top level;
-  - `limit.buffer` for `maxBuffer`, while `system.fetch` keeps its name
-    beside the `system.now` and `system.nonce` the HMAC note rules;
-  - `key.id` and `key.secret` for the pair the HMAC note calls `apikey`
-    and `secret`;
-  - the kinds a caller may give as `auth.scheme`, where D23 has `apikey`
-    and `bearer` and the HMAC work has `key` (D33);
-  - the split of `server` into `server.name` and `server.variable`;
-  - retiring `auth.basic`, and folding `test.active` into
-    `feature.test.active`;
-  - `count`, `price`, `overrun`, `bypass`, `env` and `sink` among the
-    feature options, and `latency` as two options;
-  - `feature.timeout.ms` keeping its name, since it meets the rules and
-    the alternatives stutter or say less.
+- **Review of this revision.** The maintainer reviews the plan before any
+  package starts, as ruled on 2026-12-04. The names no question asked
+  about stand under the rules of section 8.1 and are part of that review,
+  among them `system.fetch` keeping its name beside `system.now` and
+  `system.nonce`, and `feature.timeout.ms` keeping its own.
+- **What `test.active` does (D40).** The question behind R21 described it
+  as switching test mode on, which it does only in part today (F20). D40
+  proposes to make it a full switch; today's narrower meaning is the
+  alternative.
+- **The HMAC work takes D23's kinds (R17)** before it is ported beyond ts
+  and js. That work is on its own branch, outside this plan's packages.
 - **The binding of PayConex's two schemes.** Its Basic and HMAC schemes
   send one key pair. By default each kind takes its own role options, so
   its project binds both to one pair (D24). Whether the generator should
@@ -1247,9 +1303,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   strings today so that each target reads the same schema, as
   `docs/explanation/secret-redaction.md` says. P6 starts by finding which
   port needs that, before `allow` and `clean` are retyped.
-- **What the S4 release is called.** It breaks the option keys of every
-  generated SDK, so each regenerated SDK takes a major version. Whether
-  the generator's own version does is the maintainer's to say.
 - **The design note of D33**, before P7.
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
