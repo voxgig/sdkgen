@@ -1,0 +1,138 @@
+# Design note: utility parity and typed signatures (#558, #559)
+
+Status: **in progress** (2026-12-04). This is WP6 of
+`docs/design/payconex-review-plan.md`, release R5, worked under the plan's
+rulings D19 to D22. Section 1 records what the reference phase settled;
+section 2 is written per target before that target changes; section 3
+follows the file splits.
+
+## 1. The reference phase: ts and js
+
+- **D21.** `ParamDef` is a named record: `name`, `orig`, `type`, `kind`,
+  `reqd` and an optional `example`. ts declares it as an interface in
+  `tm/ts/src/types.ts`; js as a JSDoc typedef in `tm/js/src/types.js`.
+  `Point.args.params` is `ParamDef[]`, and `Point` declares `body` and
+  `response`, which it carried untyped. `Context.point` stays `any`, on
+  purpose: the point is read through the struct utilities.
+- **D22.** `param(ctx, paramdef)` takes the record and nothing else; the
+  run-time test for a bare name is gone. The test feature reads a value by
+  name through `paramValue(ctx, point, key)`, and the `param` stubs left
+  the generated harnesses and `ts/test/featureharness.ts`.
+  `ts/test/paramcall.test.ts` scans every target's templates and
+  components for a call of `param` with a string literal: ts and js are
+  clean, and each other target is PENDING with exactly the files that
+  still call it that way, so the list shrinks as a target moves.
+- **`spec.alias` stays.** `param` still writes the point's alias for the
+  name into `spec.alias` before it looks the value up. Nothing in ts or js
+  reads it, and the test mock passes without the write, but the shared
+  primary corpus pins it (mark 80). The corpus still passes names, so the
+  ts and js PrimaryUtility runners wrap a name into `{ name }`; moving the
+  corpus data belongs to create-sdkgen.
+- **#559.** The ts utilities declare `Context`, `Point`, `Spec`, `Result`,
+  `Response` and `StructUtility` in place of `any` in their signatures.
+  The clean functions take `Partial<Context>`, `makeFetchDef` returns a
+  record or an `Error`, and `prepare()` in `Main.fragment.ts` keeps
+  `Promise<any>` so its public type is unchanged. Every exported js
+  utility carries JSDoc `@param` and `@returns`, and a lane in
+  `ts/test/generatedcompile.test.ts` type-checks a generated js SDK with
+  `tsc --allowJs --checkJs --noEmit --strict` over five models, requiring
+  the `checkjs: N utility file(s), 0 error(s)` line and a planted error
+  to be reported.
+- The upgrade how-to carries "Upgrade to 4.62.0"; the version is
+  provisional until the release before it is cut.
+
+## 2. The ports
+
+Before a target changes, its entry here records four decisions:
+
+- (a) the form `ParamDef` takes in the language (D21): a struct, class,
+  interface, typed dict or dataclass, or a documented table shape where
+  the language has no record type;
+- (b) for a target whose point config loads as a `Value` tree, the one
+  place where `args.params` becomes that record;
+- (c) the typed-signature form (#559), and whether a checker runs it or it
+  is documentation (D20);
+- (d) what `param` loses and where the test feature's lookup by name
+  moved (D22).
+
+A target that cannot follow ts in one of these says why (ADR-007).
+
+### c
+
+(pending)
+
+### clojure
+
+(pending)
+
+### cpp
+
+(pending)
+
+### csharp
+
+(pending)
+
+### elixir
+
+(pending)
+
+### go
+
+(pending)
+
+### java
+
+(pending)
+
+### kotlin
+
+(pending)
+
+### lua
+
+(pending)
+
+### ocaml
+
+(pending)
+
+### perl
+
+(pending)
+
+### php
+
+(pending)
+
+### py
+
+(pending)
+
+### rb
+
+(pending)
+
+### rust
+
+(pending)
+
+### scala
+
+(pending)
+
+### swift
+
+(pending)
+
+### zig
+
+(pending)
+
+## 3. The file splits (#558)
+
+In order of distance from the reference: clojure, elixir, ocaml, zig,
+scala, swift, kotlin, then the three names java, lua and rust still group
+(`ts/test/utilitytree.test.ts` holds the measure, with a reason per
+target). Each split is its own pull request, run on its toolchain, and its
+D19 decision is recorded here as it is made.
