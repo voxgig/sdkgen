@@ -3426,6 +3426,11 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
                 if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
                 url = f.next;
                 def = nextdef;
+                // A signature covers one request, so a same-origin hop is
+                // signed afresh; a cross-origin hop has lost it with the
+                // credentials.
+                const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
+                if (!f.cross and signer != null) def = try signer.?.invoke(ctx, url, def);
                 hops += 1;
             },
         }

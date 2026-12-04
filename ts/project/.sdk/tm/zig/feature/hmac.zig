@@ -71,6 +71,7 @@ pub const HmacFeature = struct {
         const w = h.A().create(WrapCtx) catch unreachable;
         w.* = .{ .inner = util.fetcher, .format = format, .track = self.track };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
+        if (ctx.client) |client| client.hopSigner = .{ .ctx = @ptrCast(w), .call = signCall };
     }
     fn vdispatch(p: *anyopaque, name: []const u8, ctx: *Context) void {
         _ = p;
@@ -101,6 +102,10 @@ fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.
     const w: *WrapCtx = @ptrCast(@alignCast(p));
     const signed = try sign(w, ctx, url, fetchdef);
     return w.inner.invoke(ctx, url, signed);
+}
+
+fn signCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
+    return sign(@ptrCast(@alignCast(p)), ctx, url, fetchdef);
 }
 
 fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
