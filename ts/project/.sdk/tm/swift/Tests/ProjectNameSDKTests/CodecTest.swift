@@ -406,7 +406,7 @@ final class CodecTest: XCTestCase {
 
           if rbkind == "raw" && writes {
             out.append(Case(name: label + " refuses a bare stream past maxBuffer, read no further") { net in
-              let small = ProjectNameSDK(vm(("base", .string(net.base)), ("maxBuffer", .int(1024))))
+              let small = ProjectNameSDK(vm(("base", .string(net.base)), ("auth", .null), ("maxBuffer", .int(1024))))
               var pulled = 0
               let reader: () throws -> Data? = {
                 if 64 <= pulled {
@@ -940,6 +940,7 @@ final class CodecTest: XCTestCase {
       let options = vm(
         ("base", .string(api.base)),
         ("apikey", .string(CodecTest.originSecret)),
+        ("secret", .string(CodecTest.originSecret)),
         ("clean", .map(vm(("values", .string(CodecTest.originSecret))))),
         ("headers", .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
           ("x-want", .string(want))))))
@@ -1078,7 +1079,7 @@ final class CodecTest: XCTestCase {
     defer { wire.stop() }
 
     func handle(_ limits: VMap) -> CodecEntities.AnyHandle? {
-      let ent = read.make(ProjectNameSDK(vm(("base", .string(wire.base)),
+      let ent = read.make(ProjectNameSDK(vm(("base", .string(wire.base)), ("auth", .null),
         ("feature", .map(vm(("binary", .map(limits))))))))
       _ = ent.data(.map(CodecTest.params(read.point)))
       _ = ent.matchv(.map(CodecTest.params(read.point)))

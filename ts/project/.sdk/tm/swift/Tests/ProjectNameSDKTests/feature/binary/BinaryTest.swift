@@ -459,7 +459,8 @@ final class BinaryTest: XCTestCase {
     for (key, value) in opts?.entries ?? [:] {
       binary.entries[key] = value
     }
-    let options = vm(("base", .string(net.base)), ("feature", .map(vm(("binary", .map(binary))))))
+    let options = vm(("base", .string(net.base)), ("auth", .null),
+      ("feature", .map(vm(("binary", .map(binary))))))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
     }
