@@ -92,7 +92,16 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### java
 
-(pending)
+- (a) A record, `core/ParamDef.java`: `record ParamDef(String name,
+  String orig, String type, String kind, boolean reqd, Object example)`.
+- (b) The point stays a `Map`. `ParamDef.list(point)` is the one
+  conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) javac is the checker: `Utility.ParamFn` takes a `ParamDef`, and
+  the java lanes compile it.
+- (d) `param` loses its `typify` test for a string. `Param` and
+  `paramValue` become public, and the test feature calls
+  `Param.paramValue(ctx, ctx.point, key)`.
 
 ### kotlin
 

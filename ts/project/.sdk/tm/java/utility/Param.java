@@ -11,23 +11,15 @@ import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.utility.struct.Struct;
 
-final class Param {
+public final class Param {
 
   private Param() {}
 
-  static Object param(Context ctx, Object paramdef) {
-    int pt = Struct.typify(paramdef);
-
-    String key;
-    if (0 < (Struct.T_string & pt)) {
-      key = paramdef instanceof String ? (String) paramdef : "";
-    }
-    else {
-      Object k = Struct.getprop(paramdef, "name");
-      key = k instanceof String ? (String) k : "";
-    }
+  static Object param(Context ctx, ParamDef paramdef) {
+    String key = paramdef.name() == null ? "" : paramdef.name();
 
     String akey = alias(ctx.point, key);
     if (ctx.spec != null && !"".equals(akey)
@@ -56,8 +48,7 @@ final class Param {
   // The value the call or its entity gives a point's parameter, under its
   // name or the point's alias for it, else the client's default for a
   // declared one.
-  @SuppressWarnings("unchecked")
-  static Object paramValue(Context ctx, Map<String, Object> point, String key) {
+  public static Object paramValue(Context ctx, Map<String, Object> point, String key) {
     String akey = alias(point, key);
 
     Object val = Struct.getprop(ctx.reqmatch, key, null);
@@ -85,15 +76,11 @@ final class Param {
       }
     }
 
-    if (val == null && point != null) {
-      Object pl = Struct.getpath(point, List.of("args", "params"));
-      if (pl instanceof List) {
-        for (Object pd : (List<Object>) pl) {
-          if (key.equals(Struct.getprop(pd, "name", null))) {
-            Object orig = Struct.getprop(pd, "orig", null);
-            val = paramDefault(ctx, key, orig instanceof String ? (String) orig : null);
-            break;
-          }
+    if (val == null) {
+      for (ParamDef pd : ParamDef.list(point)) {
+        if (key.equals(pd.name())) {
+          val = paramDefault(ctx, key, pd.orig());
+          break;
         }
       }
     }
@@ -136,11 +123,9 @@ final class Param {
       for (Object op : ops instanceof Map ? ((Map<String, Object>) ops).values() : List.of()) {
         Object points = Struct.getprop(op, "points", null);
         for (Object point : points instanceof List ? (List<Object>) points : List.of()) {
-          Object pl = Struct.getpath(point, List.of("args", "params"));
-          for (Object pd : pl instanceof List ? (List<Object>) pl : List.of()) {
-            if (Struct.getprop(pd, "name", null) instanceof String name && !name.isEmpty() &&
-                Struct.getprop(pd, "orig", null) instanceof String orig && !orig.isEmpty()) {
-              found.computeIfAbsent(orig, k -> new TreeSet<>()).add(name);
+          for (ParamDef pd : ParamDef.list(Helpers.toMapAny(point))) {
+            if (pd.name() != null && !pd.name().isEmpty() && pd.orig() != null && !pd.orig().isEmpty()) {
+              found.computeIfAbsent(pd.orig(), k -> new TreeSet<>()).add(pd.name());
             }
           }
         }
