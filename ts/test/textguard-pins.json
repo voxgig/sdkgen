@@ -16,7 +16,7 @@
       "chain": "AgentGuideTop > AgentGuideTopLayout",
       "cause": "target",
       "reason": "Generic word: TypeScript is the language of the generator's components, not the ts target.",
-      "line": "  src/cmp/<lang>/  components \u2014 TypeScript that generates API-specific source",
+      "line": "  src/cmp/<lang>/  components — TypeScript that generates API-specific source",
       "variations": [
         "target-ts"
       ]
@@ -26,7 +26,7 @@
       "chain": "AgentGuide",
       "cause": "target",
       "reason": "Generic word: TypeScript is the language of the generator's components, not the ts target.",
-      "line": "| Components | `.sdk/src/cmp/c/` | the file's shape **depends on the API** (entities, constructor, README, tests) \u2014 TypeScript that walks the model |",
+      "line": "| Components | `.sdk/src/cmp/c/` | the file's shape **depends on the API** (entities, constructor, README, tests) — TypeScript that walks the model |",
       "variations": [
         "target-ts"
       ]
