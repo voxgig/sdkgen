@@ -5692,6 +5692,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'py',
     needs: 'python3 with pytest',
+    tests: 14,
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null

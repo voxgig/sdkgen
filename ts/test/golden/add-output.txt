@@ -1598,7 +1598,7 @@ tm/py/pkg/utility/done.py b2cc9923882d
 tm/py/pkg/utility/feature_add.py f85e86961cec
 tm/py/pkg/utility/feature_hook.py a77281b3d944
 tm/py/pkg/utility/feature_init.py 56df64ac9bd6
-tm/py/pkg/utility/fetcher.py 6c39f169705f
+tm/py/pkg/utility/fetcher.py d6f17f1161e0
 tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py a4b8d3d9fbef
@@ -1620,7 +1620,7 @@ tm/py/pkg/utility/prepare_params.py 76b7c4ce4770
 tm/py/pkg/utility/prepare_path.py 1a91e58bfbed
 tm/py/pkg/utility/prepare_query.py 9df3373c6e6d
 tm/py/pkg/utility/register.py 56fa9bdf80e8
-tm/py/pkg/utility/requests_fetch.py 21f6961027ad
+tm/py/pkg/utility/requests_fetch.py f6969979f894
 tm/py/pkg/utility/result_basic.py 1c73ca93f75e
 tm/py/pkg/utility/result_body.py 6674d5d60d49
 tm/py/pkg/utility/result_headers.py 682e8c1eb0b7
