@@ -271,8 +271,8 @@ defmodule ProjectName.BinarySession do
     end
   end
 
-  # A session URL on another origin is a capability, followed by no append
-  # unless its host is one the hosts option names.
+  # A session URL is a capability and no request follows it. One on another
+  # origin refuses the session unless the hosts option names its host.
   defp origins(ctx, st) do
     if st[:location] != nil and not reachable?(ctx, st[:origin], URI.parse(st[:location])) do
       raise Context.make_error(ctx, "binary_redirect_refused", "The upload session is on another origin, " <>

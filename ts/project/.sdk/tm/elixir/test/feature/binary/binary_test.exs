@@ -205,7 +205,8 @@ defmodule ProjectName.BinaryFeatureTest do
               ] ++
                 if("stream" in @plugins,
                   do: ["stream yields the file a chunk at a time", "stream fails on its last read when bytes are missing",
-                    "pipe writes into a function and a Collectable"],
+                    "pipe writes into a function and a Collectable",
+                    "pipe() lets go of a Collectable however it ends"],
                   else: ["stream and pipe name the stream plugin"]) ++
                 if("fs" in @plugins,
                   do: ["save writes the file whole, owner-only, and never over one", "save never writes through a link",
@@ -342,6 +343,12 @@ defmodule ProjectName.BinaryFeatureTest do
   defp file(url), do: for(i <- 0..(@size - 1), into: <<>>, do: <<rem(i * 7 + byte_size(url), 256)>>)
 
   defp arrivals(net), do: Agent.get(net, & &1.arrivals)
+
+  # Whether this OS process holds the file open, where /proc can say.
+  defp held?(path) do
+    fds = "/proc/self/fd"
+    File.dir?(fds) and Enum.any?(File.ls!(fds), &(File.read_link(Path.join(fds, &1)) == {:ok, Path.expand(path)}))
+  end
   defp fault(net, f, name \\ "take.bin"), do: Agent.update(net, &%{&1 | fault: f, name: name})
 
   # A transport that answers with the listener's headers and one byte fewer
@@ -516,6 +523,33 @@ defmodule ProjectName.BinaryFeatureTest do
     path = Path.join(tmpdir(), "piped.bin")
     BinaryHandle.pipe(h, File.stream!(path))
     assert File.read!(path) == file(slot.url)
+  end
+
+  defp run(:read, "pipe() lets go of a Collectable however it ends", slot, net, base) do
+    path = Path.join(tmpdir(), "kept.bin")
+    File.write!(path, "PRIOR")
+    {_, _, denied} = handle(client(base, [{"read", false}]), slot)
+    assert refused(fn -> BinaryHandle.pipe(denied, File.stream!(path)) end).code == "binary_denied"
+    {_, _, h} = handle(client(base), slot)
+
+    assert refused(fn -> BinaryHandle.pipe(h, File.stream!(path), range: [start: -1, length: 4]) end).code ==
+             "binary_range_invalid"
+
+    fault(net, "wrongtype")
+    assert refused(fn -> BinaryHandle.pipe(h, File.stream!(path)) end).code == "binary_type_unexpected"
+    assert File.read!(path) == "PRIOR"
+    refute held?(path)
+
+    if has("digest") do
+      fault(net, "corrupt")
+      assert refused(fn -> BinaryHandle.pipe(h, File.stream!(path)) end).code == "binary_digest_mismatch"
+      refute held?(path)
+    end
+
+    fault(net, nil)
+    BinaryHandle.pipe(h, File.stream!(path))
+    assert File.read!(path) == file(slot.url)
+    refute held?(path)
   end
 
   defp run(:read, "stream and pipe name the stream plugin", slot, _net, base) do
@@ -2740,7 +2774,10 @@ defmodule ProjectName.BinaryResumeTest do
                "a weak validator means no resume: one request, and the failure is final",
                "the attempts option bounds the loop"] ++
                 if("digest" in @plugins, do: ["the digest is verified over the whole resumed file"], else: []) ++
-                ["a kept partial resumes in another client from its token"] ++
+                ["a cut body of no declared length takes its length from the resume",
+                 "a resume of no declared length that stops short of the file is refused",
+                 "a resume of unknown total is held to its own range, and asked again",
+                 "a kept partial resumes in another client from its token"] ++
                 if("stream" in @plugins, do: ["stream() is not resumed: a cut stream fails once"], else: []) ++
                 ["offline: a cut in the store's answer is resumed to the whole file"] ++
                 if("digest" in @plugins, do: ["offline: a corrupt byte fails the digest, and nothing is kept"], else: []) ++
@@ -2798,7 +2835,9 @@ defmodule ProjectName.BinaryResumeTest do
 
   # ---- helpers ----------------------------------------------------------------
 
-  defp fresh, do: %{cuts: [], version: 1, weak: false, norange: false, lie: false, retag_after: nil}
+  defp fresh,
+    do: %{cuts: [], version: 1, weak: false, norange: false, lie: false, retag_after: nil, unsized: false,
+      short_range: 0, star_short: nil, nodigest: false}
 
   defp plan(over), do: Agent.update(Process.get(:plan), &%{&1 | plan: Map.merge(&1.plan, over)})
   defp gets, do: Agent.get(Process.get(:plan), & &1.gets)
@@ -2907,6 +2946,31 @@ defmodule ProjectName.BinaryResumeTest do
     dir = tmpdir()
     assert refused(fn -> BinaryHandle.save(h(client(base)), Path.join(dir, "r.bin")) end).code == "binary_truncated"
     assert File.ls!(dir) == []
+  end
+
+  defp run("a cut body of no declared length takes its length from the resume", base) do
+    plan(%{cuts: [1000], unsized: true})
+    file = Path.join(tmpdir(), "r.bin")
+    {seen, progress} = recorder()
+    BinaryHandle.save(h(client(base)), file, nil, progress: progress)
+    assert File.read!(file) == version(1)
+    assert Enum.at(gets(), 1)["range"] == "bytes=1000-"
+    assert List.last(Agent.get(seen, & &1))["total"] == @size
+  end
+
+  defp run("a resume of no declared length that stops short of the file is refused", base) do
+    plan(%{cuts: [1000], unsized: true, short_range: 100, nodigest: true})
+    dir = tmpdir()
+    assert refused(fn -> BinaryHandle.save(h(client(base)), Path.join(dir, "r.bin")) end).code == "binary_truncated"
+    assert File.ls!(dir) == []
+  end
+
+  defp run("a resume of unknown total is held to its own range, and asked again", base) do
+    plan(%{cuts: [1000], unsized: true, star_short: 2000, nodigest: true})
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(client(base)), file)
+    assert File.read!(file) == version(1)
+    assert Enum.map(tl(gets()), & &1["range"]) == ["bytes=1000-", "bytes=#{@size - 2000}-#{@size - 1}"]
   end
 
   defp run("a weak validator means no resume: one request, and the failure is final", base) do
@@ -3051,7 +3115,10 @@ defmodule ProjectName.BinaryResumeTest do
         p = st.plan
         p = if p.retag_after != nil and p.retag_after < length(gets), do: %{p | version: 2}, else: p
         {cut, rest} = if p.cuts == [], do: {nil, []}, else: {hd(p.cuts), tl(p.cuts)}
-        {Map.put(p, :cut, cut), %{st | gets: gets, plan: %{p | cuts: rest}}}
+        # A star answer is sent once, to the first request that asks a range.
+        star = if Map.has_key?(headers, "range"), do: p.star_short
+        kept = %{p | cuts: rest, star_short: if(star == nil, do: p.star_short)}
+        {p |> Map.put(:cut, cut) |> Map.put(:star, star), %{st | gets: gets, plan: kept}}
       end)
 
     body = version(p.version)
@@ -3065,28 +3132,39 @@ defmodule ProjectName.BinaryResumeTest do
       if honour or (p.lie and range != nil) do
         [_, a, b] = range
         start = String.to_integer(a)
-        stop = if b == "", do: @size - 1, else: String.to_integer(b)
-        {206, binary_part(body, start, stop - start + 1), [{"content-range", "bytes #{start}-#{stop}/#{@size}"}]}
+        stop = if(b == "", do: @size - 1, else: String.to_integer(b)) - p.short_range
+        part = binary_part(body, start, stop - start + 1)
+
+        if p.star == nil,
+          do: {206, part, [{"content-range", "bytes #{start}-#{stop}/#{@size}"}]},
+          else: {206, binary_part(part, 0, byte_size(part) - p.star), [{"content-range", "bytes #{start}-#{stop}/*"}]}
       else
         {200, body, []}
       end
 
-    digest = "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, body)) <> ":"
+    digest = if p.nodigest, do: [], else: [{"repr-digest", "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, body)) <> ":"}]
+    # An answer of no declared length is chunked, as a reset inside a body
+    # that only the close would end reads to :httpc as its end.
+    sized = p.star == nil and not (p.unsized and status == 200)
+    {framing, open, close} =
+      if sized,
+        do: {[{"content-length", "#{byte_size(part)}"}], "", ""},
+        else: {[{"transfer-encoding", "chunked"}], Integer.to_string(byte_size(part), 16) <> "\r\n", "\r\n0\r\n\r\n"}
 
     lines =
-      [{"content-type", media}, {"etag", tag}, {"accept-ranges", "bytes"}, {"repr-digest", digest},
-       {"content-length", "#{byte_size(part)}"}, {"connection", "close"}] ++ extra
+      [{"content-type", media}, {"etag", tag}, {"accept-ranges", "bytes"}] ++ digest ++ framing ++
+        [{"connection", "close"}] ++ extra
 
     :gen_tcp.send(sock, "HTTP/1.1 #{status} X\r\n" <> Enum.map_join(lines, "", fn {k, v} -> k <> ": " <> v <> "\r\n" end) <> "\r\n")
 
     if p.cut == nil do
-      :gen_tcp.send(sock, part)
+      :gen_tcp.send(sock, open <> part <> close)
       :gen_tcp.close(sock)
     else
       # :httpc holds body bytes that arrive with the headers until more
       # follow, so the bytes go apart, and the connection is then reset.
       Process.sleep(20)
-      :gen_tcp.send(sock, binary_part(part, 0, p.cut))
+      :gen_tcp.send(sock, open <> binary_part(part, 0, p.cut))
       Process.sleep(50)
       :inet.setopts(sock, linger: {true, 0})
       :gen_tcp.close(sock)

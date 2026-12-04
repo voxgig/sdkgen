@@ -20,14 +20,17 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
   defp strong?(etag), do: is_binary(etag) and Regex.match?(~r/^"[^"]*"\z/, String.trim(etag))
 
   # A partial answer that continues a partial file: the same strong
-  # validator, from the offset, to the end of the same total.
-  defp continues?(env, res, offset, total, etag) do
+  # validator, from the offset, to the end of the file. The file's length, or
+  # nil where it does not continue; one not yet known is the answer's.
+  defp continues(env, res, offset, total, etag) do
     headers = S.getprop(res, "headers")
     range = Transfer.content_range(env.header.(headers, "content-range"))
 
-    S.getprop(res, "status") == 206 and strong?(etag) and String.trim(env.header.(headers, "etag")) == etag and
-      range != nil and range.first == offset and
-      (total == nil or (range.total == total and range.last == total - 1))
+    if S.getprop(res, "status") == 206 and strong?(etag) and String.trim(env.header.(headers, "etag")) == etag and
+         range != nil and range.first == offset do
+      len = total || range.total || range.last + 1
+      if (total == nil or range.total == total) and range.last == len - 1, do: len
+    end
   end
 
   defp invalid(ctx, why),
@@ -115,7 +118,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
     headers = S.getprop(res, "headers")
 
     cond do
-      continues?(env, res, from["offset"], from["size"], from["etag"]) ->
+      continues(env, res, from["offset"], from["size"], from["etag"]) != nil ->
         s = %{s | offset: from["offset"], total: from["size"]}
         digest = if s.expect.coded == true, do: nil, else: env.offered_digest.(env.header.(headers, "repr-digest"))
 
@@ -334,11 +337,15 @@ defmodule ProjectName.Feature.Binary.Plugin.Resume do
 
       S.getprop(next, "status") == 206 ->
         s = %{s | res: next}
+        len = continues(s.env, next, s.offset, s.total, s.etag)
 
-        if not continues?(s.env, next, s.offset, s.total, s.etag) do
+        if len == nil do
           fail(s, Context.make_error(s.ctx, "binary_truncated", "The server answered a resume with a range " <>
             "other than the rest of the file."))
         end
+
+        s = %{s | total: len}
+        S.setprop(s.transfer, "total", len)
 
         try do
           Transfer.answered_file(s.ctx, S.getprop(next, "headers"), s.env.option.("identity") != false)

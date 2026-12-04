@@ -98,20 +98,25 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
       failed: failed}
   end
 
-  # Where pipe() writes: a function called per chunk, or a Collectable.
+  # Where pipe() writes: a function called per chunk, or a Collectable. A
+  # Collectable is taken at the first chunk or at the commit, so a pipe that
+  # fails before then leaves it untouched, and is let go however pipe() ends.
   def sink(ctx, target) do
     cond do
       is_function(target, 1) ->
         %{state: nil, write: fn st, chunk -> target.(chunk); st end, commit: fn _ -> :ok end, abort: fn _ -> :ok end}
 
       target != nil and not is_function(target) and Collectable.impl_for(target) != nil ->
-        {acc, collect} = Collectable.into(target)
+        taken = fn st -> st || Collectable.into(target) end
 
         %{
-          state: acc,
-          write: fn st, chunk -> collect.(st, {:cont, chunk}) end,
-          commit: fn st -> collect.(st, :done) end,
-          abort: fn st -> collect.(st, :halt) end
+          state: nil,
+          write: fn st, chunk -> {acc, collect} = taken.(st); {collect.(acc, {:cont, chunk}), collect} end,
+          commit: fn st -> {acc, collect} = taken.(st); collect.(acc, :done) end,
+          abort: fn
+            nil -> :ok
+            {acc, collect} -> collect.(acc, :halt)
+          end
         }
 
       true ->
