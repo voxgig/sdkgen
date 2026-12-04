@@ -790,6 +790,10 @@ class CleanTest extends TestCase
     {
         $feature = self::diagnostics($sinks);
         $feature['binary'] = ['active' => false, 'hosts' => $listed ? [self::CAP_HOST] : []];
+        // Live, a signing scheme is refused without its feature.
+        if (self::signs()) {
+            $feature['hmac'] = ['active' => true];
+        }
         $watcher = self::capture_feature($sinks);
         try {
             $sdk = new ${Name}SDK([

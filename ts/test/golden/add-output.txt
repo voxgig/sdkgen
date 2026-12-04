@@ -1511,7 +1511,7 @@ src/cmp/php/ReadmeTopHowto_php.ts af2e65c4f889
 src/cmp/php/ReadmeTopQuick_php.ts a1a62cedb477
 src/cmp/php/ReadmeTopTest_php.ts 4715112d63fa
 src/cmp/php/Schema_php.ts 247e70d3a652
-src/cmp/php/TestClean_php.ts b1a610548cf5
+src/cmp/php/TestClean_php.ts eabc4a001117
 src/cmp/php/TestDirect_php.ts 88ec83d68315
 src/cmp/php/TestEntity_php.ts 2d2904bff896
 src/cmp/php/Test_php.ts 4b04d7202c7a
