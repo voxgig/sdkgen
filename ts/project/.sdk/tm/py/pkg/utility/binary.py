@@ -1,23 +1,28 @@
 # ProjectName SDK utility: binary
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary import is_bytes, is_source, is_stream
 from projectname_sdk.utility.media import RAW_BODY
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
 MAXDEPTH = 32
 
 
 # The path of the first source in a value, or None.
-def _source_at(value, path, depth, seen):
+def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str | None:
     if value is None or MAXDEPTH <= depth or id(value) in seen:
         return None
     if is_source(value):
         return path
     if is_bytes(value) or is_stream(value) or isinstance(value, str):
         return None
+    entries: list[tuple[str, Any]]
     if isinstance(value, dict):
         entries = [(str(k), v) for k, v in value.items()]
     elif isinstance(value, (list, tuple)):
@@ -34,7 +39,7 @@ def _source_at(value, path, depth, seen):
 
 # The data keys whose values are file content: a multipart or form body's
 # binary fields, and the whole of a raw body.
-def binary_names(point):
+def binary_names(point: dict[str, Any] | None) -> list[str]:
     body = vs.getprop(point, "body")
     kind = vs.getprop(body, "kind")
     if "raw" == kind:
@@ -48,12 +53,12 @@ def binary_names(point):
 
 # Moves the values of binary fields out of the request data, before a hook,
 # a transform, validation or clean reads it. A source anywhere else is refused.
-def lift_sources(ctx):
+def lift_sources(ctx: ProjectNameContext) -> Exception | None:
     if getattr(ctx, "sources", None) is not None:
         return None
 
     names = binary_names(ctx.point)
-    lifted = {}
+    lifted: dict[str, Any] = {}
     reqdata = ctx.reqdata
 
     if isinstance(reqdata, dict) and any(name in reqdata for name in names):
@@ -76,7 +81,7 @@ def lift_sources(ctx):
 
 # A response the model declares to be bytes is read only through the entity's
 # binary handle, never into its data.
-def bytes_refused(ctx):
+def bytes_refused(ctx: ProjectNameContext) -> Exception | None:
     response = vs.getprop(ctx.point, "response")
     transfer = getattr(ctx.ctrl, "transfer", None) if ctx.ctrl is not None else None
     if "raw" != vs.getprop(response, "kind") or vs.getprop(response, "binary") is not True \

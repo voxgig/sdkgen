@@ -1,13 +1,17 @@
 # ProjectName SDK utility: make_error
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.core.operation import ProjectNameOperation
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.control import ProjectNameControl
 from projectname_sdk.core.error import ProjectNameError
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def make_error_util(ctx, err):
+
+def make_error_util(ctx: ProjectNameContext | None, err: Any) -> Any:
     if ctx is None:
         from projectname_sdk.core.context import ProjectNameContext
         ctx = ProjectNameContext({}, None)

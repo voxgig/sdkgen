@@ -55,18 +55,19 @@ function render(spec: AuthSpec): string {
   const head = `# ${spec.Name} SDK utility: prepare_auth
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 `
 
   // NO AUTH AT ALL - the auth fact says it is suppressed. The SDK gets a prepare_auth that is
   // honest about it rather than one that pops a header nobody set;
   // voxgig_struct is not imported, because nothing here reads an option.
   if (!spec.active) {
-    return head + `
+    return head + typed(spec) + `
 
 # This SDK is configured with authentication off, so there is no credential
 # to place. The function stays in the pipeline because make_spec calls it
 # unconditionally.
-def prepare_auth_util(ctx):
+def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("auth_no_spec",
@@ -87,6 +88,7 @@ function renderHeader(spec: AuthSpec, head: string): string {
   return head + (spec.basic ? `import base64
 ` : '') + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
 from ${spec.pkg}.utility.param import call_args
+` + typed(spec) + `
 
 HEADER_AUTH = ${pystr(headerName(spec.name))}
 OPTION_APIKEY = "apikey"
@@ -94,7 +96,7 @@ OPTION_APIKEY = "apikey"
 ` : '') + `NOT_FOUND = "__NOTFOUND__"
 
 ` + authName('HEADER_AUTH', true) + credentialFn(spec) + `
-def prepare_auth_util(ctx):
+def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("auth_no_spec",
@@ -212,13 +214,13 @@ function signedBlock(spec: AuthSpec, clear: string): string {
 
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-
+` + typed(spec) + `
 QUERY_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
 ` + authName('QUERY_AUTH', false) + credentialFn(spec) + `
-def prepare_auth_util(ctx):
+def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("auth_no_spec",
@@ -263,6 +265,7 @@ def prepare_auth_util(ctx):
 function renderCookie(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
 from ${spec.pkg}.utility.prepare_headers import cookie_keep
+` + typed(spec) + `
 
 COOKIE_HEADER = "cookie"
 COOKIE_AUTH = ${pystr(spec.name)}
@@ -270,7 +273,7 @@ OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
 ` + authName('COOKIE_AUTH', false) + credentialFn(spec) + `
-def _cookies_without_cred(headers, name):
+def _cookies_without_cred(headers: dict[str, Any], name: str) -> str:
     """The cookie header minus the named pair, every other cookie untouched."""
     existing = headers.get(COOKIE_HEADER)
     if not isinstance(existing, str) or existing == "":
@@ -279,7 +282,7 @@ def _cookies_without_cred(headers, name):
     return "; ".join(cookie_keep(existing, [name]))
 
 
-def _apply_cookie(headers, name, value):
+def _apply_cookie(headers: dict[str, Any], name: str, value: str | None) -> None:
     """Set (value) or remove (None) the named pair, leaving the rest in place.
 
     Splicing rather than assigning also makes this idempotent: a retried
@@ -298,7 +301,7 @@ def _apply_cookie(headers, name, value):
     headers[COOKIE_HEADER] = rest + "; " + pair if rest else pair
 
 
-def prepare_auth_util(ctx):
+def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("auth_no_spec",
@@ -339,11 +342,20 @@ def prepare_auth_util(ctx):
 }
 
 
+function typed(spec: AuthSpec): string {
+  return `
+if TYPE_CHECKING:
+    from ${spec.pkg}.core.context import ${spec.Name}Context
+    from ${spec.pkg}.core.spec import ${spec.Name}Spec
+`
+}
+
+
 // The client's `auth.name` option, when set, replaces the declared name; a
 // header name travels lower-cased.
 function authName(declared: string, header: boolean): string {
   return `
-def _auth_name(options):
+def _auth_name(options: dict[str, Any]) -> str:
     name = vs.getpath(options, "auth.name")
     if isinstance(name, str) and name != "":
         return ${header ? 'name.lower()' : 'name'}
@@ -361,7 +373,7 @@ function credentialRead(spec: AuthSpec): string {
 
 function credentialFn(spec: AuthSpec): string {
   return !spec.secrets ? '' : `
-def _credential(client, options):
+def _credential(client: Any, options: dict[str, Any]) -> Any:
     """What the secrets feature resolved or bought, else what the caller set."""
     secrets = getattr(client, "_secrets", None)
     held = None if secrets is None else secrets.credential()

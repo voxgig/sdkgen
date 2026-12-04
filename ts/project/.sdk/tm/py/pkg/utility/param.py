@@ -1,21 +1,18 @@
 # ProjectName SDK utility: param
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+    from projectname_sdk.core.param_def import ParamDef
 
-def param_util(ctx, paramdef):
-    pt = vs.typify(paramdef)
-    key = ""
 
-    if (vs.T_string & pt) > 0:
-        key = paramdef
-    else:
-        k = vs.getprop(paramdef, "name")
-        if isinstance(k, str):
-            key = k
+def param_util(ctx: ProjectNameContext, paramdef: ParamDef) -> Any:
+    key = paramdef["name"]
 
     akey = _param_alias(ctx.point, key)
     if ctx.spec is not None and akey != "" and \
@@ -25,7 +22,7 @@ def param_util(ctx, paramdef):
     return param_value(ctx, ctx.point, key)
 
 
-def _param_alias(point, key):
+def _param_alias(point: dict[str, Any] | None, key: str) -> str:
     # The name a point gives a parameter in the call, if it renames it.
     if point is not None:
         alias = to_map(vs.getprop(point, "alias"))
@@ -38,7 +35,7 @@ def _param_alias(point, key):
 
 # The value the call or its entity gives a point's parameter, under its name
 # or the point's alias for it, else the client's default for a declared one.
-def param_value(ctx, point, key):
+def param_value(ctx: ProjectNameContext, point: dict[str, Any] | None, key: str) -> Any:
     akey = _param_alias(point, key)
 
     val = vs.getprop(ctx.reqmatch, key)
@@ -72,7 +69,7 @@ def param_value(ctx, point, key):
 
 # The client's params option for a parameter, under the model's name for it,
 # else the API's.
-def param_default(ctx, name, orig=None):
+def param_default(ctx: ProjectNameContext, name: str, orig: str | None = None) -> Any:
     params = vs.getprop(ctx.options, "params")
 
     val = vs.getprop(params, name)
@@ -84,18 +81,18 @@ def param_default(ctx, name, orig=None):
 
 
 # A model-names table beside the config it came from.
-_model_names_memo = (None, {})
+_model_names_memo: tuple[dict[str, Any] | None, dict[str, list[str]]] = (None, {})
 
 
 # The model's names for each name the API gives a path parameter, sorted, from
 # every point the config declares. Derived once per config.
-def _model_names(config):
+def _model_names(config: dict[str, Any] | None) -> dict[str, list[str]]:
     global _model_names_memo
     memo = _model_names_memo
     if config is not None and memo[0] is config:
         return memo[1]
 
-    found = {}
+    found: dict[str, set[str]] = {}
     entities = vs.getprop(config, "entity")
     for entity in (entities.values() if isinstance(entities, dict) else []):
         ops = vs.getprop(entity, "op")
@@ -117,7 +114,7 @@ def _model_names(config):
 # The client's params option for a placeholder of a direct call's path, which
 # has no point to name its parameter: under the first model name the API's
 # name stands for, in sorted order, that the option holds, else the API's.
-def _direct_default(ctx, name):
+def _direct_default(ctx: ProjectNameContext, name: str) -> Any:
     for model in _model_names(ctx.config).get(name, []):
         val = param_default(ctx, model)
         if val is not None:
@@ -127,7 +124,8 @@ def _direct_default(ctx, name):
 
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
-def direct_params(ctx, path, params):
+def direct_params(ctx: ProjectNameContext, path: str,
+                  params: dict[str, Any] | None) -> dict[str, Any]:
     out = dict(params or {})
 
     for name in re.findall(r"\{([^{}/]+)\}", path if isinstance(path, str) else ""):
@@ -143,8 +141,8 @@ def direct_params(ctx, path, params):
 # the name it travels under and the value this call passes in its match or
 # else its data. Unlike a path parameter, the entity's stored match and data
 # never supply one.
-def call_args(ctx, kind):
-    out = []
+def call_args(ctx: ProjectNameContext, kind: str) -> list[tuple[str, str, Any]]:
+    out: list[tuple[str, str, Any]] = []
     defs = vs.getpath(ctx.point, "args." + kind) if ctx.point is not None else None
     if isinstance(defs, list):
         for ad in defs:

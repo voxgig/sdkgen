@@ -1,14 +1,18 @@
 # ProjectName SDK utility: make_spec
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.graphql import GRAPHQL_CONTENT_TYPE
 from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.media import chosen_media, declared_media
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def make_spec_util(ctx):
+
+def make_spec_util(ctx: ProjectNameContext) -> tuple[ProjectNameSpec | None, Any]:
     pre = ctx.out.get("spec")
     if pre is not None:
         # A feature hook may short-circuit with an error (see make_point).
@@ -36,7 +40,7 @@ def make_spec_util(ctx):
     if isinstance(s, str):
         suffix = s
 
-    parts = []
+    parts: list[Any] = []
     if point is not None:
         pt = vs.getprop(point, "parts")
         if isinstance(pt, list):

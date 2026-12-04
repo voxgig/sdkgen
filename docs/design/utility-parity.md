@@ -107,7 +107,12 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### py
 
-(pending)
+(a) A `TypedDict` in `pkg/core/param_def.py`; a `types.py` would shadow the
+standard library's. (b) The config is dict literals, so each `args.params`
+entry already is one; nothing converts. (c) Type hints on every `pkg/utility`
+function and the core records they read, checked by `mypy --strict` in a
+`generatedcompile` lane. (d) `param` loses its string branch; the test feature
+calls `param_value(ctx, ctx.point, key)`; the harness's `param` stub goes.
 
 ### rb
 

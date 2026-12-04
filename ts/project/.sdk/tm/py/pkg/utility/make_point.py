@@ -1,6 +1,7 @@
 # ProjectName SDK utility: make_point
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
@@ -10,16 +11,19 @@ from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.op_key import op_action, op_keys
 from projectname_sdk.utility.binary import bytes_refused, lift_sources
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
 
 _PATH_PARAM = re.compile(r"\{([^{}/]+)\}")
 
 
-def _parts_len(point):
+def _parts_len(point: dict[str, Any]) -> int:
     parts = vs.getprop(point, "parts")
     return len(parts) if isinstance(parts, list) else 0
 
 
-def _terminal_param(point):
+def _terminal_param(point: dict[str, Any]) -> bool:
     # A record route ends in the record's identifier (/boards/{id}); a
     # cross-reference that also returns the entity ends in the
     # relationship's name (/posts/{id}/author).
@@ -29,7 +33,7 @@ def _terminal_param(point):
     return str(parts[-1]).startswith("{")
 
 
-def _own_point(points):
+def _own_point(points: list[dict[str, Any]]) -> dict[str, Any]:
     # The entity's OWN route: a terminal parameter first, then the fewest
     # path segments. Ties keep the earlier point, so the model's sorted-key
     # order decides. The same rule runs at generation time, in
@@ -46,10 +50,10 @@ def _own_point(points):
     return best
 
 
-def _unfilled(ctx, point):
+def _unfilled(ctx: ProjectNameContext, point: dict[str, Any]) -> list[str]:
     # The path parameters of a point that neither the call nor the entity
     # gives a value for, looked up as prepare_params looks them up.
-    missing = []
+    missing: list[str] = []
     parts = vs.getprop(point, "parts")
     for part in (parts if isinstance(parts, list) else []):
         found = _PATH_PARAM.fullmatch(str(part))
@@ -60,8 +64,8 @@ def _unfilled(ctx, point):
 
 # The fields the points' select.exist lists that neither the call nor the
 # entity holds, each named once.
-def _absent(reqselector, selector, points):
-    missing = []
+def _absent(reqselector: Any, selector: Any, points: list[dict[str, Any]]) -> list[str]:
+    missing: list[str] = []
     for cand in points:
         exist = vs.getprop(vs.getprop(cand, "select"), "exist")
         for key in (exist if isinstance(exist, list) else []):
@@ -74,7 +78,7 @@ def _absent(reqselector, selector, points):
 
 # Once the point is known, a body of bytes it answers is refused and the
 # sources its binary fields carry are lifted out of the data.
-def make_point_util(ctx):
+def make_point_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
     point, err = _select_point(ctx)
     if err is not None:
         return None, err
@@ -84,7 +88,7 @@ def make_point_util(ctx):
     return point, None
 
 
-def _select_point(ctx):
+def _select_point(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Any]:
     pre = ctx.out.get("point")
     if pre is not None:
         # A feature hook (e.g. rbac) short-circuits endpoint resolution by
