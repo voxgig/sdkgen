@@ -60,8 +60,8 @@ defmodule ProjectName.Codec.Raw do
     end
   end
 
-  # Text into the record under `$body`; bytes only into a binary handle's
-  # read, never into the record.
+  # Text into the record under `$body`, and as the result's text; bytes only
+  # into a binary handle's read, never into the record.
   def read(ctx) do
     response = S.getprop(ctx, "response")
     result = S.getprop(ctx, "result")
@@ -79,7 +79,10 @@ defmodule ProjectName.Codec.Raw do
       end
     else
       case read_bounded(ctx, response, max, "response_too_large") do
-        {:ok, bytes} -> S.setprop(result, "body", S.jm(["$body", ProjectName.Utility.lossy_text(bytes)]))
+        {:ok, bytes} ->
+          text = ProjectName.Utility.lossy_text(bytes)
+          S.setprop(result, "body", S.jm(["$body", text]))
+          S.setprop(result, "text", text)
         {:error, err} -> S.setprop(result, "err", err)
       end
     end

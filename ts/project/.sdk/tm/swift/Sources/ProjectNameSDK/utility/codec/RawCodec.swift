@@ -53,8 +53,8 @@ func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: St
   return bytes
 }
 
-// A raw success body: text into the record under `$body`; bytes only into a
-// binary handle's read, never into the record.
+// A raw success body: text into the record under `$body`, and as the result's
+// text; bytes only into a binary handle's read, never into the record.
 func readRawUtil(_ ctx: Context) throws {
   guard let result = ctx.result else { return }
   let transfer = ctx.ctrl.transfer
@@ -77,4 +77,5 @@ func readRawUtil(_ ctx: Context) throws {
   let body = VMap()
   body.entries[rawBodyKey] = .string(text)
   result.body = .map(body)
+  result.text = text
 }

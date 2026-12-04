@@ -65,7 +65,7 @@ jobs:
     # Room for the whole suite on a slow runner, about twice its usual time.
     # The build workflow sets no limit on the same suite, so nothing warns as
     # the suite grows.
-    timeout-minutes: 210
+    timeout-minutes: 180
 
     # Deliberately NOT contents: write — see the header. This job runs
     # dependency lifecycle scripts.

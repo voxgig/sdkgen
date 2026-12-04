@@ -23,8 +23,9 @@ async function resultBody(ctx) {
     if (null != response && 'raw' === ctx.point?.response?.kind && 'function' === typeof raw &&
       null == result.err && null == response.err && result.status < 400) {
       await raw(ctx)
+      return result
     }
-    else if (response && response.json && null != response.body) {
+    if (response && response.json && null != response.body) {
       try {
         const json = await response.json()
         result.body = json
@@ -45,9 +46,18 @@ async function resultBody(ctx) {
         })
       }
     }
+    if (null != response && noBody(result.status, response.headers)) {
+      result.text = ''
+    }
   }
 
   return result
+}
+
+
+// A response that has no body: a 204, a 304, or a zero content-length.
+function noBody(status, headers) {
+  return 204 === status || 304 === status || '0' === headerValue(headers, 'content-length')
 }
 
 
@@ -131,6 +141,7 @@ function preview(ctx, text) {
 
 
 module.exports = {
+  noBody,
   resultBody,
   unreadableBody,
 }

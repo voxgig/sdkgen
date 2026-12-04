@@ -873,6 +873,64 @@ describe("secrets", function()
       assert_credential(w.api()[2].auth, "ACCESS02", "PASS01")
     end)
 
+    it("a token past its expires_in is renewed before it is sent, and one in its life is not",
+      function()
+      local w = make_wire({ expires = 3600 })
+      local client = exchange_client(w)
+      client:direct({ path = "/one" })
+      client:direct({ path = "/two" })
+      assert.are.equal(1, #w.token(), "a token still in its life was rebought")
+
+      w = make_wire({ expires = 1 })
+      client = exchange_client(w)
+      client:direct({ path = "/one" })
+      local before = #w.token()
+      local ok, socket = pcall(require, "socket")
+      if ok and type(socket.sleep) == "function" then
+        socket.sleep(1.1)
+      else
+        local target = os.clock() + 1.1
+        while os.clock() < target do end
+      end
+      client:direct({ path = "/two" })
+      local renewed = #w.token() - before
+      assert.is_true(renewed > 0, "an expired token went out instead of a new one")
+      for _, t in ipairs(w.token()) do
+        assert.is_truthy(t.body:find('"refresh_token":"REFRESH01"', 1, true), tostring(t.body))
+      end
+      assert.are.equal(2, #w.api(), "the renewal waited for a refusal")
+      assert_credential(w.api()[2].auth, "ACCESS0" .. #w.token())
+      print("\nsecrets: refresh grant renewed " .. renewed .. " token(s) on expiry")
+    end)
+
+    it("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)",
+      function()
+      local url = "https://auth.example.com/auth/token"
+      local w = make_wire()
+      local client = exchange_client(w, { exchange = { active = true, url = url, path = "not/here" } })
+      local res = client:direct({ path = "/thing" })
+      assert.is_true(res.ok, tostring(res.err))
+
+      assert.are.equal(1, #w.token())
+      assert.are.equal(url, w.token()[1].url)
+      assert.are.equal(1, #w.api())
+      assert.are.equal(1, w.api()[1].url:find("http://secrets.test/api/", 1, true), w.api()[1].url)
+      assert_credential(w.api()[1].auth, "ACCESS01")
+
+      local refused = 0
+      for _, bad in ipairs({ "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+        "auth.example.com/token", "http://?x" }) do
+        local ok, err = pcall(exchange_client, make_wire(), { exchange = { active = true, url = bad } })
+        local message = ok and "" or tostring(err)
+        assert.is_truthy(message:find("feature.secrets", 1, true) and message:find("url:" .. bad, 1, true),
+          "exchange.url " .. bad .. " was not refused at construction: " .. message)
+        refused = refused + 1
+      end
+
+      print("\nsecrets: exchange.url bought " .. #w.token() ..
+        " token(s) at its endpoint, and construction refused " .. refused .. " url(s)")
+    end)
+
     it("a second refusal surfaces rather than spinning", function()
       local w = make_wire({ apistatus = { 401 } })
       local client = exchange_client(w)

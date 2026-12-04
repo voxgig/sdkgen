@@ -190,6 +190,7 @@ public class SecretsFeature : BaseFeature
             {
                 Client = GrantClient == FoptStr(xopts, "grant", "refresh_token"),
                 Path = FoptStr(xopts, "path", "auth/token"),
+                Url = FoptStr(xopts, "url", ""),
                 Method = FoptStr(xopts, "method", "POST"),
                 Request = FoptStr(xopts, "request", "refresh_token"),
                 Response = FoptStr(xopts, "response", "access_token"),
@@ -871,10 +872,10 @@ public class SecretsFeature : BaseFeature
 
         var options = _client!.OptionsMap();
 
-        // The token endpoint is RELATIVE to the base, which already carries
-        // whatever account or tenant segment the server URL declares.
+        // Without exchange.url the token endpoint is RELATIVE to the base, which
+        // already carries whatever account or tenant segment the server URL declares.
         var basev = (StructUtils.GetProp(options, "base") as string ?? "").TrimEnd('/');
-        var url = basev + "/" + x.Path.TrimStart('/');
+        var url = "" != x.Url ? x.Url : basev + "/" + x.Path.TrimStart('/');
 
         // The body is SERIALISED, never concatenated: a refresh token (or a
         // configured request-field name) carrying a quote, backslash or
@@ -953,13 +954,10 @@ public class SecretsFeature : BaseFeature
 
         Register(token);
 
-        if (x.Client)
+        var renewal = Expiry(BodyField(payload, "expires_in"));
+        lock (_mu)
         {
-            var renewal = Expiry(BodyField(payload, "expires_in"));
-            lock (_mu)
-            {
-                _renewat = renewal;
-            }
+            _renewat = renewal;
         }
 
         return token;
@@ -1119,6 +1117,7 @@ internal sealed class SecretsExchange
 {
     public bool Client;
     public string Path = "auth/token";
+    public string Url = "";
     public string Method = "POST";
     public string Request = "refresh_token";
     public string Response = "access_token";

@@ -675,6 +675,89 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def exchange_sdk(stub):
+                return secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": {"active": True},
+                    }},
+                })
+
+            lasting = StubFetch(expires=3600)
+            held = exchange_sdk(lasting)
+            held.direct({"path": "/one"})
+            held.direct({"path": "/two"})
+            self.assertEqual(1, len(lasting.token()), "a token still in its life was rebought")
+
+            stub = StubFetch(expires=1)
+            sdk = exchange_sdk(stub)
+            sdk.direct({"path": "/one"})
+            before = len(stub.token())
+
+            time.sleep(1.1)
+            sdk.direct({"path": "/two"})
+
+            renewed = len(stub.token()) - before
+            self.assertGreater(renewed, 0, "an expired token went out instead of a new one")
+            for call in stub.token():
+                self.assertIn("REFRESH01", str(call["body"]))
+            self.assertEqual(2, len(stub.api()), "the renewal waited for a refusal")
+            self.assertEqual(credential("ACCESS0%d" % len(stub.token())),
+                             stub.api()[1]["headers"].get(CREDHEADER))
+            print("secrets: refresh grant renewed %d token(s) on expiry" % renewed)
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def test_exchange_url_is_the_token_endpoint_and_a_relative_one_is_refused(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            def exchange_sdk(stub, exchange):
+                return secrets_sdk({
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": dict({"active": True}, **exchange),
+                    }},
+                })
+
+            url = "https://auth.example.com/auth/token"
+            stub = StubFetch()
+            exchange_sdk(stub, {"url": url, "path": "not/here"}).direct({"path": "/thing"})
+
+            self.assertEqual([url], [c["url"] for c in stub.token()])
+            self.assertEqual(1, len(stub.api()))
+            self.assertTrue(stub.api()[0]["url"].startswith("http://exchange.test/api/"),
+                            "the API left the base: " + stub.api()[0]["url"])
+            self.assertEqual(credential("ACCESS01"), stub.api()[0]["headers"].get(CREDHEADER))
+
+            refused = 0
+            for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token",
+                        "https://", "auth.example.com/token", "http://?x"]:
+                message = ""
+                try:
+                    exchange_sdk(StubFetch(), {"url": bad})
+                except Exception as err:
+                    message = str(err)
+                self.assertTrue("feature.secrets" in message and ("url:" + bad) in message,
+                                "exchange.url %r was not refused at construction: %s"
+                                % (bad, message))
+                refused += 1
+
+            print("secrets: exchange.url bought %d token(s) at its endpoint, and "
+                  "construction refused %d url(s)" % (len(stub.token()), refused))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
         # options_map() returns what the caller set, and the clean
         # registry, not the options, masks every token bought.

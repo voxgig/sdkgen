@@ -1,5 +1,6 @@
 package JAVAPACKAGE.feature;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -170,7 +171,7 @@ public class NetsimFeature extends BaseFeature {
     out.put("status", status);
     out.put("statusText", "OK");
     out.put("json", (Supplier<Object>) () -> data);
-    out.put("body", "not-used");
+    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8));
     out.put("headers", new LinkedHashMap<String, Object>());
     if (extra != null) {
       out.putAll(extra);

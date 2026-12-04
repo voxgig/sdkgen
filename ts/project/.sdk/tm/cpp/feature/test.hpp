@@ -136,7 +136,8 @@ private:
     map_put(out, "status", Value(status));
     map_put(out, "statusText", Value("OK"));
     map_put(out, "json", json_thunk(envelope(ctx, data)));
-    map_put(out, "body", Value("not-used"));
+    // Chunks, not text: the mock offers no text.
+    map_put(out, "body", vlist({ Value("not-used") }));
     if (extra.is_map()) {
       for (const auto& kv : *extra.as_map()) map_put(out, kv.first, kv.second);
     }
@@ -258,7 +259,7 @@ private:
         Value out = vmap();
         map_put(out, "status", Value(status));
         map_put(out, "statusText", Value("Simulated Failure"));
-        map_put(out, "body", Value("not-used"));
+        map_put(out, "body", vlist({ Value("not-used") }));
         map_put(out, "json", json_thunk(Value(nullptr)));
         map_put(out, "headers", vmap());
         return out;

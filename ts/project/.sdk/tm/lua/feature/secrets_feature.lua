@@ -273,6 +273,7 @@ function SecretsFeature:init(ctx, options)
     self._exchange = {
       grant = xopts["grant"] == GRANT_CLIENT and GRANT_CLIENT or "refresh_token",
       path = optstr(xopts, "path", "auth/token"),
+      url = optstr(xopts, "url", ""),
       method = optstr(xopts, "method", "POST"),
       request = optstr(xopts, "request", "refresh_token"),
       response = optstr(xopts, "response", "access_token"),
@@ -735,14 +736,17 @@ function SecretsFeature:_buy_once()
 
   local options = self.client:options_map()
 
-  -- The token endpoint is RELATIVE to the base, which already carries
-  -- whatever account or tenant segment the server URL declares.
+  -- Without exchange.url the token endpoint is RELATIVE to the base, which
+  -- already carries whatever account or tenant segment the server URL declares.
   local base = vs.getprop(options, "base")
   if type(base) ~= "string" then
     base = ""
   end
   base = base:gsub("/+$", "")
   local url = base .. "/" .. (x.path:gsub("^/+", ""))
+  if x.url ~= "" then
+    url = x.url
+  end
 
   -- The SDK's own transport, beneath every feature's wrapper: it holds the
   -- test feature's block and the GET-only guard, and the wrapped one would
@@ -816,10 +820,7 @@ function SecretsFeature:_buy_once()
   end
 
   self:_register(token)
-
-  if client then
-    self._renewat = expiry(body["expires_in"])
-  end
+  self._renewat = expiry(body["expires_in"])
 
   return token, nil
 end
