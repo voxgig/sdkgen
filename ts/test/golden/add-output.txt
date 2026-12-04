@@ -161,7 +161,7 @@ src/cmp/clojure/ReadmeTopQuick_clojure.ts 880dd500df49
 src/cmp/clojure/ReadmeTopTest_clojure.ts c8a67a18a323
 src/cmp/clojure/Schema_clojure.ts 11c266eef3e0
 src/cmp/clojure/TestClean_clojure.ts f8210196bc7b
-src/cmp/clojure/TestDirect_clojure.ts 1aaaa89e8684
+src/cmp/clojure/TestDirect_clojure.ts ae1200383b27
 src/cmp/clojure/TestEntity_clojure.ts 9d5860060f5f
 src/cmp/clojure/Test_clojure.ts 56abfa732719
 src/cmp/clojure/featureextra_clojure.ts 9327232c64f7
@@ -962,7 +962,7 @@ tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js d7cdb5afd64f
-tm/js/src/utility/MakeOptionsUtility.js 5a736b63c4d8
+tm/js/src/utility/MakeOptionsUtility.js 9544da450052
 tm/js/src/utility/MakePointUtility.js 4438cee380ed
 tm/js/src/utility/MakeRequestUtility.js 56a7c234f5c1
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
@@ -2287,7 +2287,7 @@ tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts 20302589e2e9
-tm/ts/src/utility/MakeOptionsUtility.ts f43e8db76e5a
+tm/ts/src/utility/MakeOptionsUtility.ts fe1ec40912b6
 tm/ts/src/utility/MakePointUtility.ts d302d108ee47
 tm/ts/src/utility/MakeRequestUtility.ts 2f7d85dcb115
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1

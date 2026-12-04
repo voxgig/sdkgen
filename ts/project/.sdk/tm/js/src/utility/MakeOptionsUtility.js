@@ -219,9 +219,8 @@ function makeOptions(ctx) {
     }
   }
 
-  // Resolve the feature add-order: an explicit array order (above) wins, and
-  // the names it leaves out follow it test-first, then sorted, so the outcome
-  // is deterministic and `test` is the base transport of a map.
+  // Names an explicit array order leaves out follow it test-first, then sorted,
+  // so the outcome is deterministic and `test` is the base transport of a map.
   {
     let names = Object.keys(opts.feature || {})
       .filter((n) => !featureorder.includes(n)).sort()
