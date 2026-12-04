@@ -310,7 +310,7 @@ src/cmp/cpp/ReadmeTopHowto_cpp.ts 9cdee1d9066d
 src/cmp/cpp/ReadmeTopQuick_cpp.ts 294a896da7a1
 src/cmp/cpp/ReadmeTopTest_cpp.ts 6634fb44d472
 src/cmp/cpp/Schema_cpp.ts 8148c50576cd
-src/cmp/cpp/TestClean_cpp.ts 631234d4e083
+src/cmp/cpp/TestClean_cpp.ts 7e12017e45b2
 src/cmp/cpp/TestDirect_cpp.ts a8c30b67fe91
 src/cmp/cpp/TestEntity_cpp.ts 4da718fcc405
 src/cmp/cpp/Test_cpp.ts a9b085808534
