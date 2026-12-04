@@ -17,6 +17,9 @@ day, or on demand:
 gh workflow run nightly.yml --ref main
 ```
 
+The schedule also runs the suite on macOS, which a dispatch skips unless you
+add `-f macos=true`.
+
 Every guard runs **before** anything is written, because a release cannot be
 taken back: npm never allows republishing a version. It refuses unless `V` is
 a semver, `gh` is present, you are on `main` with a clean tree, not behind
