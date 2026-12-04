@@ -18664,7 +18664,7 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
 
 // The targets whose suites take any shape. Another joins as its suites are
 // ported; the others were written to the lanes' model alone.
-const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
 
