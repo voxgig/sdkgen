@@ -112,7 +112,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     "status": status,
                     "statusText": "OK",
                     "json": lambda: payload,
-                    "body": "not-used",
+                    # Bytes, not text: the mock offers no text.
+                    "body": b"not-used",
                 }
                 if isinstance(extra, dict):
                     for k, v in extra.items():
@@ -250,7 +251,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return {
                     "status": status,
                     "statusText": "Simulated Failure",
-                    "body": "not-used",
+                    "body": b"not-used",
                     "json": lambda: None,
                     "headers": {},
                 }, None

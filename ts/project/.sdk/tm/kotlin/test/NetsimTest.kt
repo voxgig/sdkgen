@@ -47,4 +47,16 @@ class NetsimTest {
     val client = ProjectNameSDK.testSDK()
     assertNotNull(client, "expected a client")
   }
+
+  @Test
+  fun mockOffersNoText() {
+    val clients = listOf(
+      ProjectNameSDK.testSDK(),
+      ProjectNameSDK.testSDK(fhMap("net", fhMap("failTimes", 1, "failStatus", 503)), null),
+    )
+    for (client in clients) {
+      val res = client.direct(fhMap("path", "/ping"))
+      assertTrue(!res.containsKey("text"), "a test-mode result has no text: $res")
+    }
+  }
 }

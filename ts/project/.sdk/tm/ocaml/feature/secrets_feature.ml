@@ -81,6 +81,7 @@ open Sdk_features
 type xchg = {
   xclient : bool;
   xpath : string;
+  xurl : string;
   xmethod : string;
   xrequest : string;
   xresponse : string;
@@ -361,7 +362,7 @@ let make ?(plugins : Defs.definition list = [])
     | None -> begin
       let opts = live_options () in
       let base = trim_slashes_right (match getp opts "base" with Str s -> s | _ -> "") in
-      let url = base ^ "/" ^ trim_slashes_left x.xpath in
+      let url = if "" <> x.xurl then x.xurl else base ^ "/" ^ trim_slashes_left x.xpath in
       let (headers, body) =
         if x.xclient then begin
           (* RFC 6749 section 2.3.1: each half form-encoded before the pair is joined. *)
@@ -423,7 +424,7 @@ let make ?(plugins : Defs.definition list = [])
                   | b -> b in
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
-                  if x.xclient then renewat := expiry (getp body "expires_in");
+                  renewat := expiry (getp body "expires_in");
                   Ok t
                 | _ -> Error ("secrets: token exchange returned no '" ^ x.xresponse
                               ^ "' field from " ^ url)
@@ -596,6 +597,7 @@ let make ?(plugins : Defs.definition list = [])
              Some {
                xclient = getp xopts "grant" = Str grant_client;
                xpath = opt_str xopts "path" ~default:"auth/token";
+               xurl = opt_str xopts "url" ~default:"";
                xmethod = opt_str xopts "method" ~default:"POST";
                xrequest = opt_str xopts "request" ~default:"refresh_token";
                xresponse = opt_str xopts "response" ~default:"access_token";

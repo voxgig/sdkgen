@@ -539,7 +539,7 @@ describe('makeUrl', () => {
 
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/make_url.c', 'char* make_url_util('],
-    clojure: ['clojure/src/sdk/core.clj', '(defn u-make-url '],
+    clojure: ['clojure/src/sdk/core.clj', '(defn u-make-url'],
     cpp: ['cpp/utility/make_url.cpp', 'std::string makeUrl('],
     csharp: ['csharp/utility/MakeUrl.cs', 'MakeUrlUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/utility.ex', 'def make_url_impl('],

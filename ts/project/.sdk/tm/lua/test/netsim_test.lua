@@ -25,6 +25,13 @@ describe("netsim", function()
     assert.are.equal(503, res.status, "simulated failure status is surfaced")
   end)
 
+  it("the mock offers no text", function()
+    for _, opts in ipairs({ {}, { net = { failTimes = 1, failStatus = 503 } } }) do
+      local res = sdk.test(opts, nil):direct({ path = "/ping" })
+      assert.is_nil(res.text, "a test-mode result has no text")
+    end
+  end)
+
   it("latency simulation delays the request", function()
     local delay = 60
     local client = sdk.test({ net = { latency = delay } }, nil)

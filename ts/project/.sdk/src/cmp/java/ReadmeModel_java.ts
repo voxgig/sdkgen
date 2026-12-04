@@ -102,7 +102,7 @@ The \`direct()\` escape hatch never raises — it returns a result
 | \`text\` | \`String\` | Response body as received, before parsing. |
 
 \`text\` is empty when the response has no body, and absent when the body is
-bytes rather than text.
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`false\` and \`err\` contains the error value.
 
 `)

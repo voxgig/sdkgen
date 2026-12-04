@@ -23,6 +23,17 @@ local function to_int(v)
 end
 
 
+-- A chunk reader, not text: the synthesized response offers no text.
+local function no_text_body()
+  local chunk = "not-used"
+  return function()
+    local out = chunk
+    chunk = nil
+    return out
+  end
+end
+
+
 function NetsimFeature.new()
   local self = setmetatable(BaseFeature.new(), NetsimFeature)
   self.version = "0.0.1"
@@ -190,7 +201,7 @@ function NetsimFeature:_respond(status, data, extra)
     status = status,
     statusText = "OK",
     json = function() return data end,
-    body = "not-used",
+    body = no_text_body(),
     headers = {},
   }
   if type(extra) == "table" then
