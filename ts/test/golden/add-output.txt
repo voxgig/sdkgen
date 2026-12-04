@@ -464,7 +464,7 @@ src/cmp/csharp/ReadmeTopQuick_csharp.ts 3a39d8b4f645
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1719680896a3
 src/cmp/csharp/Schema_csharp.ts a898466bc43d
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
-src/cmp/csharp/TestClean_csharp.ts 049d02d0ba59
+src/cmp/csharp/TestClean_csharp.ts a9ee0afff067
 src/cmp/csharp/TestDirect_csharp.ts bd339ab6b1fa
 src/cmp/csharp/TestEntity_csharp.ts ea9b5ece706d
 src/cmp/csharp/Test_csharp.ts 881ebab279a4

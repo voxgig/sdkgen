@@ -1444,6 +1444,11 @@ ${candidateLines}
             ["active"] = false,
             ["hosts"] = listed ? new List<object?> { CapHost } : new List<object?>(),
         };
+        // Live, a signing scheme is refused without its feature.
+        if (Signs.Value)
+        {
+            feature["hmac"] = new Dictionary<string, object?> { ["active"] = true };
+        }
         var clean = new Dictionary<string, object?> { ["values"] = CanaryValue };
         foreach (var kv in cleanopts ?? new Dictionary<string, object?>())
         {
