@@ -180,7 +180,7 @@ class TransferTest {
   }
 
   private fun client(binary: Map<String, Any?>?): ProjectNameSDK {
-    val opts = map("base", apibase, "clean", map("values", secret))
+    val opts = map("base", apibase, "auth", null, "clean", map("values", secret))
     if (binary != null) {
       opts["feature"] = map("binary", binary)
     }
@@ -580,7 +580,7 @@ class TransferTest {
   // and still bounds a record request.
   @Test
   fun theTimeoutFeatureLeavesATransferToItsLimits() {
-    val client = ProjectNameSDK(map("base", apibase, "feature", map(
+    val client = ProjectNameSDK(map("base", apibase, "auth", null, "feature", map(
       "timeout", map("active", true, "ms", 50), "binary", map("idle", 600))))
     Assumptions.assumeTrue(client.features.any { "timeout" == it.name },
       "the timeout feature is not in this SDK")

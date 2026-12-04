@@ -169,7 +169,8 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
   private fun client(opts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    return ProjectNameSDK(linkedMapOf("base" to listen(), "feature" to linkedMapOf("binary" to binary)))
+    return ProjectNameSDK(linkedMapOf("base" to listen(), "auth" to null,
+      "feature" to linkedMapOf("binary" to binary)))
   }
 
   private fun partials(dir: Path): List<String> = t.listing(dir).filter { it.endsWith(".part") }

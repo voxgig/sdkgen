@@ -151,7 +151,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
   private fun at(base: String, opts: Map<String, Any?>, sdkopts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = LinkedHashMap(sdkopts)
+    val options = linkedMapOf<String, Any?>("auth" to null)
+    options.putAll(sdkopts)
     options["base"] = base
     val features = linkedMapOf<String, Any?>()
     (sdkopts["feature"] as? Map<String, Any?>)?.let { features.putAll(it) }

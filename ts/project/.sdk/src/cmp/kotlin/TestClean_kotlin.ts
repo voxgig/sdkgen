@@ -831,6 +831,7 @@ class CleanTest {
     return ${SDK}(linkedMapOf<String, Any?>(
       "base" to "https://api.example.test",
       "apikey" to canaryApikey,
+      "secret" to canarySecret,
       "feature" to feature,
       "extend" to mutableListOf<Any?>(CaptureFeature(sinks)),
       "clean" to clean))

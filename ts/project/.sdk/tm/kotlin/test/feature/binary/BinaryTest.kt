@@ -102,7 +102,8 @@ class BinaryTest {
     ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = LinkedHashMap(sdkopts)
+    val options = linkedMapOf<String, Any?>("auth" to null)
+    options.putAll(sdkopts)
     options["base"] = if ("" == base) "http://127.0.0.1:1" else base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)
     return ProjectNameSDK(options)

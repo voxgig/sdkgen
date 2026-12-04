@@ -290,7 +290,7 @@ class CodecTest {
 
           if ("raw" == rbkind && writes.contains(opname)) {
             out.add(Case("$label refuses a bare stream past maxBuffer, read no further") { _ ->
-              val small = ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "maxBuffer" to 1024))
+              val small = ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "auth" to null, "maxBuffer" to 1024))
               var pulled = 0
               val stream = object : java.io.InputStream() {
                 override fun read(): Int = -1
@@ -687,6 +687,7 @@ class CodecTest {
             val client = ProjectNameSDK(linkedMapOf<String, Any?>(
               "base" to "http://127.0.0.1:" + api!!.address.port,
               "apikey" to secret,
+              "secret" to secret,
               "clean" to mapOf("values" to secret),
               "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
                 "x-want" to (if (read) rs["media"] else "application/json"))))
@@ -900,7 +901,7 @@ class CodecTest {
       linkedMapOf<String, Any?>("status" to status, "statusText" to "OK", "headers" to headers,
         "body" to body)
     }
-    val client = ProjectNameSDK(linkedMapOf<String, Any?>("base" to "http://api.test",
+    val client = ProjectNameSDK(linkedMapOf<String, Any?>("base" to "http://api.test", "auth" to null,
       "system" to linkedMapOf<String, Any?>("fetch" to fetch)))
     val ent = accessors()[accessor]!!.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
     ent.data(params(read!!))
