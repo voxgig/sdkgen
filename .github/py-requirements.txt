@@ -1,2 +1,4 @@
-# The test runner the generated py SDKs' lanes need in CI.
+# What the generated py SDKs' lanes need in CI: the test runner, and pandas,
+# which the py-data target's package and suite import.
 pytest==9.1.1
+pandas==3.0.5
