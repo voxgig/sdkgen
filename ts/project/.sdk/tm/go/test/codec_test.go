@@ -407,7 +407,8 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 								}
 							} else {
 								net.answerWith(mtype, []byte("café "+label))
-								got, err := ent.Load(codecArgs(point, nil), nil)
+								explain := map[string]any{}
+								got, err := ent.Load(codecArgs(point, nil), map[string]any{"explain": explain})
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -417,6 +418,10 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 								data, _ := ent.Data().(map[string]any)
 								if "café "+label != data["$body"] {
 									t.Fatalf("data %#v", data)
+								}
+								result, _ := explain["result"].(map[string]any)
+								if "café "+label != result["text"] {
+									t.Fatalf("result %#v", result)
 								}
 							}
 						},

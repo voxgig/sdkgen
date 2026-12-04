@@ -10,7 +10,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_json, get_str, getp, jo, json_thunk, setp};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
-use crate::utility::media::is_json_media;
+use crate::utility::media::{bytes_value, is_json_media};
 use crate::utility::voxgigstruct::Value;
 
 pub struct CacheSnapshot {
@@ -18,6 +18,7 @@ pub struct CacheSnapshot {
     status_text: String,
     data: Value,
     headers: Value,
+    text: Option<String>,
 }
 
 pub struct CacheEntry {
@@ -291,11 +292,16 @@ fn snapshot(res: &Value) -> CacheSnapshot {
         status_text: get_str(res, "statusText").unwrap_or_default(),
         data: call_json(&getp(res, "json")),
         headers,
+        text: match getp(res, "body") {
+            Value::Str(text) => Some(text),
+            _ => None,
+        },
     }
 }
 
 // replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer.
+// re-readable for every consumer. Its body is the text the transport read, or
+// bytes when it read none, so a replay offers no text the original did not.
 fn replay(snap: &CacheSnapshot) -> Value {
     let headers = Value::empty_map();
     if let Value::Map(hm) = &snap.headers {
@@ -306,7 +312,13 @@ fn replay(snap: &CacheSnapshot) -> Value {
     jo(vec![
         ("status", Value::Num(snap.status as f64)),
         ("statusText", Value::str(snap.status_text.clone())),
-        ("body", Value::str("not-used")),
+        (
+            "body",
+            match &snap.text {
+                Some(text) => Value::str(text.clone()),
+                None => bytes_value(b"not-used"),
+            },
+        ),
         ("json", json_thunk(snap.data.clone())),
         ("headers", headers),
     ])

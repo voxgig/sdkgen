@@ -44,6 +44,21 @@ func TestNetsim(t *testing.T) {
 		}
 	})
 
+	t.Run("mock-offers-no-text", func(t *testing.T) {
+		for _, opts := range []map[string]any{
+			nil,
+			{"net": map[string]any{"failTimes": 1, "failStatus": 503}},
+		} {
+			res, err := sdk.TestSDK(opts, nil).Direct(map[string]any{"path": "/ping"})
+			if err != nil {
+				t.Fatalf("Direct itself should not error: %v", err)
+			}
+			if text, has := res["text"]; has {
+				t.Errorf("a test-mode result has no text, got %q", text)
+			}
+		}
+	})
+
 	t.Run("latency-simulation-delays-request", func(t *testing.T) {
 		delay := 60
 		client := sdk.TestSDK(map[string]any{

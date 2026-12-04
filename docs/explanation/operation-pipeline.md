@@ -76,15 +76,26 @@ before anything is sent.
 Every target reads the response body as text, keeps that text on the
 result as `text`, and parses `body` from it, so the body is read once and
 the payload is there verbatim: key order, number spelling, and escapes as
-the server sent them. A call reaches the result through its control's
-`explain` record (`explain.result`), and a failed call through the
-error's `result`, which is a cleaned copy: a credential in the text is
-masked there, and a body of bytes is described rather than copied. A
-transport that offers no text, such as the `test` feature's mock, leaves
-`text` unset.
+the server sent them. A response with no body, such as a `204`, a `304`,
+or a zero `content-length`, has the empty string as its `text`, as a
+`direct()` result has. An endpoint whose response is raw text keeps that
+text twice: in the record under `$body`, and as `text`. A call reaches
+the result through its control's `explain` record (`explain.result`), and
+a failed call through the error's `result`. Both are cleaned copies:
+cleaning masks a credential in the text and describes a body of bytes
+rather than copying it. A transport that offers no text, such as the
+`test` feature's mock, leaves `text` unset in every target. A raw text
+endpoint is the one exception: its codec reads the body itself, so even
+in test mode its `text` is the text it keeps under `$body`.
 
-**Migration.** Before this release the result held the parsed `body`
-alone; `text` is new, and nothing that read `body` changes.
+**Migration.** Before this release, `ts` and `js` left `text` unset for
+a response with no body, and in every other target a result in test
+mode took the placeholder body the mock answered with, `not-used`, as
+its `text`. No target set `text` for a raw text response, and the
+cleaned copy of a result in `kotlin` and `scala` left it out. A
+`direct()` result in test mode now has no `text` either. The parsed
+`body` and `$body` do not change. The `text` field arrived in 4.53.0.
+Before that, the result held the parsed `body` alone.
 
 ## An error a caller's fetcher raises
 

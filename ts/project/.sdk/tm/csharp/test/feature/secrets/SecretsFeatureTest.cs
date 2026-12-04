@@ -1490,6 +1490,100 @@ public class SecretsFeatureTest
         }
     }
 
+    // The refresh grant renews a token past its expires_in before it is sent,
+    // as the client grant does, and keeps one still in its life.
+    [Fact]
+    public void ATokenPastItsExpiresInIsRenewedBeforeItIsSent()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var w = new Wire { Expires = 3600 };
+            var client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
+            Assert.True(1 == w.Token().Count, "a token still in its life was rebought");
+
+            w = new Wire { Expires = 1 };
+            client = SecretsClient(w, new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
+            var before = w.Token().Count;
+            Thread.Sleep(1100);
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
+            var renewed = w.Token().Count - before;
+            Assert.True(0 < renewed, "an expired token went out instead of a new one");
+            foreach (var call in w.Token())
+            {
+                Assert.Contains("REFRESH01", call.Body);
+            }
+            Assert.True(2 == w.Api().Count, "the renewal waited for a refusal");
+            CredentialIs(w.Api()[1].Auth, "ACCESS0" + w.Token().Count);
+            Console.WriteLine("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
+    // exchange.url is the token endpoint and path is not read, and a client
+    // cannot be built with a url that is not absolute http(s).
+    [Fact]
+    public void TheExchangeUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var url = "https://auth.example.com/auth/token";
+            var w = new Wire();
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
+                {
+                    ["url"] = url,
+                    ["path"] = "not/here",
+                }),
+            });
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+            Assert.Equal(new List<string> { url }, w.Token().Select(c => c.Url).ToList());
+            Assert.True(1 == w.Api().Count, "expected one API call, got " + w.Api().Count);
+            Assert.StartsWith(SecretsBase + "/", w.Api()[0].Url);
+            CredentialIs(w.Api()[0].Auth, "ACCESS01");
+
+            var refused = 0;
+            foreach (var bad in new[] { "auth/token", "/auth/token", "ftp://auth.example.com/token",
+                "https://", "auth.example.com/token", "http://?x" })
+            {
+                var message = "";
+                try
+                {
+                    SecretsClient(new Wire(), new Dictionary<string, object?>
+                    {
+                        ["feature"] = ExchangeOpts(new Dictionary<string, object?> { ["url"] = bad }),
+                    });
+                }
+                catch (Exception err)
+                {
+                    message = err.Message;
+                }
+                Assert.True(message.Contains("feature.secrets") && message.Contains("url:" + bad),
+                    "exchange.url " + bad + " was not refused at construction: " + message);
+                refused++;
+            }
+            Console.WriteLine("secrets: exchange.url bought " + w.Token().Count +
+                " token(s) at its endpoint, and construction refused " + refused + " url(s)");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     [Fact]
     public void AnExplicitExchangeRefreshWinsOverTheChain()
     {

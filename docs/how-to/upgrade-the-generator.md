@@ -193,6 +193,10 @@ Look for each place the application makes a client, and each component or
 template the project keeps in `.sdk` that makes one, and pass the
 credential or say there is none. `ts/test/construction.test.ts` pins the
 refusal and the three exemptions.
+A README's quick start constructs the client in its first step, so run it
+with the variables set. In C++ the refusal is an exception the steps do not
+catch, and the program ends on it.
+
 
 ### Choose a server by name
 
@@ -252,6 +256,10 @@ The C SDK already linked `libsdk.a`. Its Makefile gains the same `lib`
 target, which builds the library without running the tests, and its README's
 compile line puts the SDK root on the quote path, so a program written from
 the README's examples compiles as shown.
+The SDK's own `make test` builds the library before its test binaries, so
+it takes longer than the header-only build did; allow for that in a CI
+budget.
+
 
 ### Let the upgrade clear leftover files
 
@@ -321,6 +329,10 @@ section. It now prints `feature.<name>: inert (every case needs a feature
 this SDK does not generate: <features>)` and skips it, so an SDK generated
 with `timeout` and without `netsim` passes its own suite. Running no case
 for any other reason still fails.
+A section for a feature the SDK does not generate at all prints
+`feature.<name>: inert (this SDK does not generate the feature)` instead,
+and skips the same way.
+
 
 ### Name only a feature the SDK generates
 
@@ -332,6 +344,9 @@ the features the SDK does generate; a feature an `extend` instance carries
 counts as generated. An application that names a feature its SDK was
 generated without either adds the feature to the project's model and
 regenerates, or removes the entry.
+The language pack's dart, haskell and lean SDKs, at 0.3.0, do not refuse
+such an entry yet.
+
 
 ### Read every operation's counters from the metrics sink
 

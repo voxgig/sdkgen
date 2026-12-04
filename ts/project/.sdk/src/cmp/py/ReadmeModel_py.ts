@@ -102,7 +102,7 @@ you branch on via \`result["ok"]\`:
 | \`text\` | \`str\` | Response body as received, before parsing. |
 
 \`text\` is empty when the response has no body, and absent when the body is
-bytes rather than text.
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`False\` and \`err\` contains the error value.
 
 `)

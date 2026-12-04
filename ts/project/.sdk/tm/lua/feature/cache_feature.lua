@@ -18,6 +18,17 @@ setmetatable(CacheFeature, { __index = BaseFeature })
 local UNSTORED = { ["no-store"] = true, ["private"] = true, ["no-cache"] = true }
 
 
+-- A chunk reader, not text, for a replay of a response that offered none.
+local function no_text_body()
+  local chunk = "not-used"
+  return function()
+    local out = chunk
+    chunk = nil
+    return out
+  end
+end
+
+
 local function rotl(x, b)
   return (x << b) | (x >> (64 - b))
 end
@@ -351,6 +362,7 @@ function CacheFeature:_snapshot(res)
     statusText = res["statusText"],
     data = data,
     headers = headers,
+    text = type(res["body"]) == "string" and res["body"] or nil,
   }
 end
 
@@ -365,7 +377,7 @@ function CacheFeature:_replay(snapshot)
   return {
     status = snapshot.status,
     statusText = snapshot.statusText,
-    body = "not-used",
+    body = snapshot.text or no_text_body(),
     json = function() return snapshot.data end,
     headers = headers,
   }

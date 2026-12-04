@@ -1142,4 +1142,18 @@ class PipelineTest extends TestCase
         ProjectNameResultBody::call($ctx);
         $this->assertNull($ctx->result->body);
     }
+
+    public function test_result_body_parses_a_body_php_reads_as_false(): void
+    {
+        $ctx = self::ctx([
+            'response' => new ProjectNameResponse([
+                'json' => function () { return 0; },
+                'body' => '0',
+            ]),
+            'result' => new ProjectNameResult([]),
+        ]);
+        ProjectNameResultBody::call($ctx);
+        $this->assertSame(0, $ctx->result->body);
+        $this->assertSame('0', $ctx->result->text);
+    }
 }

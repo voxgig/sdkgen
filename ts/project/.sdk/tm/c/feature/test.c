@@ -105,9 +105,10 @@ static voxgig_value* envelope(Context* ctx, voxgig_value* data) {
 }
 
 // respond builds a transport-shaped response the result pipeline understands.
+// Its body is chunks, not text: the mock offers no text.
 static voxgig_value* respond(Context* ctx, int64_t status, voxgig_value* data) {
   return cmap(4, "status", v_num((double)status), "statusText", v_str("OK"), "json",
-              json_thunk(envelope(ctx, data)), "body", v_str("not-used"));
+              json_thunk(envelope(ctx, data)), "body", clist(1, v_str("not-used")));
 }
 
 static bool held(voxgig_value* src, const char* key) {
@@ -462,7 +463,7 @@ static voxgig_value* test_netsim_fn(Fetcher* self, Context* ctx, const char* url
     }
     int64_t status = fopt_int(net, "failStatus", 503);
     return cmap(5, "status", v_num((double)status), "statusText",
-                v_str("Simulated Failure"), "body", v_str("not-used"), "json",
+                v_str("Simulated Failure"), "body", clist(1, v_str("not-used")), "json",
                 json_thunk(v_undef()), "headers", v_map());
   }
   if (fwait(net, fetchdef, test_pick_latency(net))) {

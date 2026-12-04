@@ -488,4 +488,12 @@ let () =
       ctx.c_response <- Some (new_response (jo [("status", Num 200.); ("json", json_thunk (jo [("a", Num 1.)]))]));
       ctx.c_result <- Some (new_result (empty_map ()));
       cl.cl_utility.u_result_body ctx;
-      check "body none" (is_noval (match ctx.c_result with Some r -> r.rt_body | None -> Noval)))
+      check "body none" (is_noval (match ctx.c_result with Some r -> r.rt_body | None -> Noval)));
+
+  test "test_mode.mock_offers_no_text" (fun () ->
+      List.iter (fun cl ->
+          let res = Sdk_client.direct cl (jo [("path", Str "/ping")]) in
+          check "no text" (is_noval (getp res "text")))
+        [Sdk_client.test ();
+         Sdk_client.test_with
+           (jo [("net", jo [("failTimes", Num 1.); ("failStatus", Num 503.)])]) Noval])
