@@ -122,6 +122,7 @@ my $pass_through = sub {
 
 # The request data read the way the transform reads it, as a copy holding each
 # field of a flat transform under its canonical name only.
+# (HashRef|undef $point, HashRef $data) -> HashRef
 sub canonical_request {
   my ($point, $data) = @_;
   my $transform = $point ? ProjectNameHelpers::to_map(ProjectNameHelpers::gp($point, 'transform')) : undef;
@@ -133,6 +134,7 @@ sub canonical_request {
   return \%out;
 }
 
+# (ProjectNameContext $ctx) -> Any
 $REGISTRY{transform_request} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};

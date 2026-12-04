@@ -6,6 +6,7 @@ import random
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.param import param_value
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -171,7 +172,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
 
             elif op.name == "create":
                 test_self.build_args(fctx, op, fctx.reqdata)
-                eid = fctx.utility.param(fctx, "id")
+                eid = param_value(fctx, fctx.point, "id")
                 if eid is None:
                     eid = "%04x%04x%04x%04x" % (
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
@@ -328,7 +329,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             is_reqd = not vs.isempty(selected)
 
             if is_id or is_reqd:
-                v = ctx.utility.param(ctx, key)
+                v = param_value(ctx, ctx.point, key)
                 ka = None
                 if op.alias is not None:
                     ka = vs.getprop(op.alias, key)

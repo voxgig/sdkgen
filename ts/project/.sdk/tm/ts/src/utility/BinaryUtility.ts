@@ -1,4 +1,4 @@
-import { Context } from '../types'
+import { Context, Point } from '../types'
 
 import { RAW_BODY, isStream } from './MediaUtility'
 
@@ -114,7 +114,7 @@ function sourceAt(value: any, path: string, depth: number, seen: any[]): string 
 
 // The data keys whose values are file content: a multipart or form body's
 // binary fields, and the whole of a raw body.
-function binaryNames(point: any): string[] {
+function binaryNames(point: Point | undefined): string[] {
   const body = point?.body
   if ('raw' === body?.kind) {
     return [RAW_BODY]
@@ -197,7 +197,7 @@ function itemText(value: any): string {
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
 // field's `join`; an absent or null value sends nothing.
-function bodyItems(body: any, data: any, lifted: Record<string, any>): BodyItem[] {
+function bodyItems(body: Record<string, any> | undefined, data: any, lifted: Record<string, any>): BodyItem[] {
   const fields: any[] = (Array.isArray(body?.fields) ? body.fields : [])
     .filter((field: any) => 'string' === typeof field?.name)
   const declared = fields.map((field: any) => field.name)

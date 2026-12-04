@@ -13221,6 +13221,15 @@ const PROBE_LANES: ProbeLane[] = [
     seam: () => !probeOk(mediaLua()!, ['-e', 'require "socket.http"']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.lua', probe.source.lua)
+      // The secrets feature sends through a compiled helper the generated
+      // Makefile builds, so an SDK carrying the feature is built first.
+      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const make = toolchain('make')
+      if (null != make && Fs.existsSync(native + '.mk') &&
+        !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
+        const built = run(make, ['build'], sdkroot)
+        if (!built.ok) return built
+      }
       return run(mediaLua()!, [probe.name + '_probe.lua'], sdkroot, env)
     },
   },
@@ -13575,19 +13584,23 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: lua's needs luasocket, c's and
-// the vendored client cpp and ocaml fall back to POSIX sockets, and that
-// client the OpenSSL headers.
+// cannot supply: lua's needs luasocket and its compiled secrets helper (make,
+// a C compiler, the OpenSSL headers); c's and the vendored client cpp and
+// ocaml fall back to POSIX sockets, and that client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
   if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
     return 'the default transport needs POSIX sockets, which windows lacks'
   }
   if ('lua' === target) {
     const lua = mediaLua()
-    return null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])
-      ? 'needs lua with luasocket to send the exchange' : null
+    if (null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])) {
+      return 'needs lua with luasocket to send the exchange'
+    }
+    if (null == toolchain('make') || null == authProbeCc()) {
+      return 'needs make and a C compiler to build the secrets transport helper'
+    }
   }
-  if ('cpp' === target || 'ocaml' === target) {
+  if ('cpp' === target || 'ocaml' === target || 'lua' === target) {
     const cc = 'cpp' === target ? cleanCxx() : authProbeCc()
     if (null == cc) return null
     const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ssl-'))
@@ -13595,7 +13608,9 @@ function liveExchangeUnready(target: string): string | null {
       const probe = Path.join(dir, 'cpp' === target ? 'ssl.cpp' : 'ssl.c')
       Fs.writeFileSync(probe, '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
       const hdr = run(cc, ['-fsyntax-only', probe], dir)
-      return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
+      return hdr.ok ? null : 'lua' === target
+        ? 'the secrets transport helper needs the OpenSSL development headers'
+        : 'the vendored client needs the OpenSSL development headers'
     }
     finally {
       removeTree(dir)
@@ -14578,6 +14593,169 @@ const CODEC_LANES: CodecLane[] = [
       : { bin: toolchain('sh')!, args: ['-c', './test/codec_test.out'] },
   },
 ]
+
+
+// The js utilities' JSDoc, checked by tsc. The vendored struct port and the
+// non-utility sources tsc reaches through a require are not held to it.
+const CHECKJS_LINE = /^checkjs: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const CHECKJS_VENDORED = ['src/utility/StructUtility.js']
+
+const CHECKJS_PROBE = 'src/utility/CheckProbe.js'
+
+const CHECKJS_MODELS: [string, string | undefined][] = [
+  ['auth off', undefined],
+  ...AUTH_MODELS.filter((m) => ['cookie', 'header', 'query'].includes(m.name))
+    .map((m): [string, string] => ['auth ' + m.name, m.extra]),
+  ['body codecs', CODEC_MODEL],
+]
+
+
+function checkJs(sdkroot: string): { line: string, errors: string[], probed: boolean } {
+  const files = listFiles(Path.join(sdkroot, 'src', 'utility'), '.js')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !CHECKJS_VENDORED.includes(file))
+    .sort()
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  Fs.writeFileSync(Path.join(sdkroot, CHECKJS_PROBE),
+    "/** @typedef {InstanceType<typeof import('../types').Context>} Context */\n" +
+    '/**\n * @param {Context} ctx\n * @returns {string}\n */\n' +
+    'function probe(ctx) {\n  return ctx.nosuchfield\n}\n\nmodule.exports = { probe }\n')
+
+  const ran = run(process.execPath, [TSC, '--allowJs', '--checkJs', '--noEmit', '--strict',
+    '--target', 'es2022', '--module', 'commonjs', '--types', 'node', ...files, CHECKJS_PROBE],
+  sdkroot)
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^src\/.*\(\d+,\d+\): error TS\d+/.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + '(')))
+  const probed = diagnostics.some((line) =>
+    line.startsWith(CHECKJS_PROBE + '(') && line.includes("'nosuchfield'"))
+
+  return { line: 'checkjs: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the js utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-checkjs-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra] of CHECKJS_MODELS) {
+    test('js: ' + name + ': the utilities pass tsc --checkJs', async () => {
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('js', sdkroot, extra)
+      linkDeps(sdkroot)
+
+      const checked = checkJs(sdkroot)
+      console.log(checked.line)
+
+      ok(checked.probed, 'js: tsc did not report the probe; the check ran on nothing')
+      const line = checked.line.match(CHECKJS_LINE)
+      ok(null != line && 0 < Number(line[1]), 'js: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'js: the utilities fail tsc --checkJs:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
+// The py utilities' type hints, checked by mypy in strict mode. The vendored
+// struct port is skipped, and the modules mypy reaches through an import are
+// checked without reporting, as the js lane reaches the non-utility sources.
+const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const MYPY_PROBE = 'check_probe.py'
+
+const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
+  ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
+  ['auth basic', BASIC_TEMPLATED, undefined],
+  ['secrets', undefined, ['test', 'secrets']],
+  ['hmac', PAYCONEX_MODEL, ['test', 'hmac']],
+]
+
+
+function mypyCommand(): { bin: string, args: string[] } | null {
+  const mypy = toolchain('mypy')
+  if (null != mypy) return { bin: mypy, args: [] }
+  const py = toolchain('python3') || toolchain('python')
+  if (null != py && probeOk(py, ['-m', 'mypy', '--version'])) return { bin: py, args: ['-m', 'mypy'] }
+  return null
+}
+
+
+function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
+  { line: string, errors: string[], probed: boolean } {
+  const pkg = Fs.readdirSync(sdkroot).find((name) =>
+    name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
+  const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
+  const ctxclass = context.match(/^class (\w+Context)\b/m)![1]
+
+  const files = listFiles(Path.join(sdkroot, pkg, 'utility'), '.py')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !file.includes('/voxgig_struct/'))
+    .sort()
+
+  Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
+    '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
+    '[mypy-' + pkg + '.utility.voxgig_struct.*]\nfollow_imports = skip\n')
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  const probe = pkg + '/utility/' + MYPY_PROBE
+  Fs.writeFileSync(Path.join(sdkroot, probe),
+    'from __future__ import annotations\n\n' +
+    'from ' + pkg + '.core.context import ' + ctxclass + '\n\n\n' +
+    'def probe(ctx: ' + ctxclass + ') -> str:\n    return ctx.nosuchfield\n')
+
+  const ran = run(mypy.bin, [...mypy.args, '--config-file', 'mypy.ini', '--no-error-summary',
+    ...files, probe], sdkroot, pythonEnv())
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^[\w/]+\.py:\d+: error: /.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
+  const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
+
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the py utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-mypy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra, features] of MYPY_MODELS) {
+    test('py: ' + name + ': the utilities pass mypy --strict', async (t) => {
+      const mypy = mypyCommand()
+      if (null == mypy) return t.skip('mypy is not installed')
+
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('py', sdkroot, extra, features)
+
+      const checked = mypyCheck(sdkroot, mypy)
+      console.log(checked.line)
+
+      ok(checked.probed, 'py: mypy did not report the probe; the check ran on nothing')
+      const line = checked.line.match(MYPY_LINE)
+      ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
 
 
 describe('the body codecs run from a generated SDK', () => {

@@ -4,38 +4,28 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::helpers::{get_str, getp, setp, to_map};
+use crate::core::types::ParamDef;
 use crate::utility::make_url::placeholders;
-use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::value::VMap;
 use crate::utility::voxgigstruct::Value;
 
-pub fn param_util(ctx: &Rc<Context>, paramdef: &Value) -> Value {
+pub fn param_util(ctx: &Rc<Context>, paramdef: &ParamDef) -> Value {
     let point = ctx.point.borrow().clone();
     let spec = ctx.spec.borrow().clone();
 
-    let pt = vs::typify(paramdef);
-
-    let key = if 0 != ((vs::T_STRING as i64) & pt) {
-        match paramdef {
-            Value::Str(s) => s.clone(),
-            _ => String::new(),
-        }
-    } else {
-        get_str(paramdef, "name").unwrap_or_default()
-    };
-
-    let akey = param_alias(&point, &key);
+    let key = &paramdef.name;
+    let akey = param_alias(&point, key);
     if !akey.is_empty()
-        && getp(&ctx.reqmatch.borrow().clone(), &key).is_noval()
-        && getp(&ctx.mtch.borrow().clone(), &key).is_noval()
+        && getp(&ctx.reqmatch.borrow().clone(), key).is_noval()
+        && getp(&ctx.mtch.borrow().clone(), key).is_noval()
     {
         if let Some(sp) = &spec {
             let alias = sp.borrow().alias.clone();
-            crate::core::helpers::setp(&alias, &akey, Value::str(key.clone()));
+            setp(&alias, &akey, Value::str(key.clone()));
         }
     }
 
-    param_value(ctx, &point, &key)
+    param_value(ctx, &point, key)
 }
 
 // The name a point gives a parameter in the call, if it renames it.

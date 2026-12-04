@@ -1,8 +1,8 @@
 
-import { Context } from '../types'
+import { Context, Result } from '../types'
 
 
-function resultBasic(ctx: Context) {
+function resultBasic(ctx: Context): Result | undefined {
   const utility = ctx.utility
   const struct = utility.struct
   const getprop = struct.getprop

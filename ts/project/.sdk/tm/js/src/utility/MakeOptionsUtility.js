@@ -3,7 +3,14 @@ const { OPTSPEC } = require('../Schema')
 
 const { clean, cleanAdd, cleanAddSensitive, makeCleanConfig, splitvalues } = require('./CleanUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
 
+
+/**
+ * @param {Context} ctx
+ * @returns {Record<string, any>}
+ */
 function makeOptions(ctx) {
   const utility = ctx.utility
   const options = ctx.options
@@ -42,7 +49,7 @@ function makeOptions(ctx) {
   const given = options || {}
 
   // An absent block is left out, or merge would erase the defaults.
-  const layer = (b) => null != b && 'object' === typeof b && !Array.isArray(b) ? b : {}
+  const layer = (/** @type {any} */ b) => null != b && 'object' === typeof b && !Array.isArray(b) ? b : {}
   const cleancfg = makeCleanConfig(merge([{}, OPTSPEC.clean,
     struct.clone(layer(cfgopts.clean)), layer(opts.clean)]))
   const cleanctx = { cleancfg }
@@ -57,8 +64,10 @@ function makeOptions(ctx) {
   // array to a map (so merge/validate/init are unchanged) and remember the
   // explicit order; a map defaults to test-first so the `test` mock transport
   // is installed as the base of the transport wrapper chain.
+  /** @type {string[]} */
   let featureorder = []
   if (Array.isArray(opts.feature)) {
+    /** @type {Record<string, any>} */
     const fmap = {}
     for (const entry of opts.feature) {
       if (null != entry && null != entry.name) {
@@ -135,6 +144,7 @@ function makeOptions(ctx) {
   // one, and its own variables' defaults.
   let server = opts.server
   if ('string' === typeof given.server) {
+    /** @type {any[]} */
     const servers = Array.isArray(config.servers) ? config.servers : []
     const named = servers.find((s) => given.server === s.name)
     if (null == named) {
@@ -157,7 +167,7 @@ function makeOptions(ctx) {
   if ('string' === typeof opts.base && opts.base.includes('{')) {
     const vars = null != server && 'object' === typeof server ? server : {}
     opts.base = opts.base.replace(/\{([A-Za-z0-9_]+)\}/g,
-      (_m, name) => {
+      (/** @type {string} */ _m, /** @type {string} */ name) => {
         let val = vars[name]
         val = 'string' === typeof val ? val : ''
         if ('' === val) {
@@ -175,7 +185,7 @@ function makeOptions(ctx) {
 
   // An active feature is one this SDK generates or an extend instance carries.
   const generated = Object.keys(config.feature || {}).sort()
-  const extended = (Array.isArray(opts.extend) ? opts.extend : []).map((f) => f?.name)
+  const extended = (Array.isArray(opts.extend) ? opts.extend : []).map((/** @type {any} */ f) => f?.name)
   const fmap = null != opts.feature && 'object' === typeof opts.feature ? opts.feature : {}
   const unknown = Object.keys(fmap).sort().find((fname) =>
     true === fmap[fname]?.active && !generated.includes(fname) && !extended.includes(fname))
@@ -186,6 +196,7 @@ function makeOptions(ctx) {
 
   // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
+  /** @type {string[]} */
   const credential = Array.isArray(scheme?.credential) ? scheme.credential :
     Array.isArray(config.credential) ? config.credential : []
   const missing = credential.filter((name) =>
@@ -246,12 +257,21 @@ function makeOptions(ctx) {
 
 // The caller's scheme, else the named server's, else the default server's
 // where the caller gave no base, else the primary.
+/**
+ * @param {Context} ctx
+ * @param {Partial<Context>} cleanctx
+ * @param {Record<string, any>} config
+ * @param {Record<string, any>} given
+ * @param {string} sdkname
+ * @returns {Record<string, any> | undefined}
+ */
 function authScheme(ctx, cleanctx, config, given, sdkname) {
   const schemes = Array.isArray(config.schemes) ? config.schemes : []
   if (null === given.auth || 0 === schemes.length) {
     return undefined
   }
 
+  /** @type {any[]} */
   const servers = Array.isArray(config.servers) ? config.servers : []
   const server = 'string' === typeof given.server ?
     servers.find((s) => given.server === s.name) :
@@ -278,7 +298,7 @@ function authScheme(ctx, cleanctx, config, given, sdkname) {
   }
 
   // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-  const where = (s) => s?.auth?.in || 'header'
+  const where = (/** @type {any} */ s) => s?.auth?.in || 'header'
   if ('hmac' !== found.kind && where(found) !== where({ auth: config.options?.auth })) {
     throw clean(cleanctx, ctx.error('scheme_placement', sdkname + ": the auth scheme '" + name +
       "' sends its credential in the " + where(found) + ', and this client places one in the ' +
@@ -291,8 +311,14 @@ function authScheme(ctx, cleanctx, config, given, sdkname) {
 
 // The model's options for a feature sit beneath the caller's, key by key: a
 // key the caller sets replaces the default whole, so a list is never merged.
+/**
+ * @param {StructUtility} struct
+ * @param {any} cfgfeature
+ * @param {any} feature
+ * @returns {Record<string, any>}
+ */
 function featureDefaults(struct, cfgfeature, feature) {
-  const isMap = (b) => null != b && 'object' === typeof b && !Array.isArray(b)
+  const isMap = (/** @type {any} */ b) => null != b && 'object' === typeof b && !Array.isArray(b)
   if (null != feature && !isMap(feature)) {
     return feature
   }
@@ -313,6 +339,12 @@ function featureDefaults(struct, cfgfeature, feature) {
 // validating their alternatives is the bulk of a client's construction.
 const GIVEN_OPTSPEC = new Map()
 
+/**
+ * @param {StructUtility} struct
+ * @param {Record<string, any>} optspec
+ * @param {Record<string, any>} opts
+ * @returns {Record<string, any>}
+ */
 function givenOptspec(struct, optspec, opts) {
   const top = unusedOptional(struct, optspec, opts)
   const named = unusedOptional(struct, struct.getprop(optspec, 'feature'),
@@ -333,6 +365,12 @@ function givenOptspec(struct, optspec, opts) {
 
 // An absent value gives no keys. A map spec left with no named key validates
 // as open, unless its `$CHILD` names every given key anyway.
+/**
+ * @param {StructUtility} struct
+ * @param {any} spec
+ * @param {any} given
+ * @returns {string[]}
+ */
 function unusedOptional(struct, spec, given) {
   given = null == given ? {} : given
   if (!struct.ismap(spec) || !struct.ismap(given)) {
@@ -340,13 +378,18 @@ function unusedOptional(struct, spec, given) {
   }
   const names = struct.keysof(given)
   const keys = struct.keysof(spec)
-  const drop = keys.filter((key) => !key.includes('$') && !names.includes(key) &&
+  const drop = keys.filter((/** @type {string} */ key) => !key.includes('$') && !names.includes(key) &&
     optionalEntry(struct, struct.getprop(spec, key)))
-  const named = keys.some((key) => !key.includes('$') && !drop.includes(key))
+  const named = keys.some((/** @type {string} */ key) => !key.includes('$') && !drop.includes(key))
   return named || struct.haskey(spec, '`$CHILD`') ? drop : []
 }
 
 // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+/**
+ * @param {StructUtility} struct
+ * @param {any} spec
+ * @returns {boolean}
+ */
 function optionalEntry(struct, spec) {
   const count = struct.getelem(spec, 1)
   return struct.islist(spec) && '`$NOF`' === struct.getelem(spec, 0) &&
@@ -355,7 +398,12 @@ function optionalEntry(struct, spec) {
 }
 
 // Registration skips entity blocks, and rbac's rules, keyed by entity and op names.
+/**
+ * @param {Record<string, any>} opts
+ * @returns {Record<string, any>}
+ */
 function settings(opts) {
+  /** @type {(b: any, name?: string) => any} */
   const plain = (b, name) => null != b && 'object' === typeof b && !Array.isArray(b)
     ? { ...b, entity: undefined, ...('rbac' === name ? { rules: undefined } : {}) } : b
   const feature = Array.isArray(opts.feature) ? opts.feature.map((b) => plain(b, b?.name))

@@ -2,6 +2,8 @@
 require_relative 'struct/voxgig_struct'
 require_relative 'param'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   PrepareQuery = ->(ctx) {
     point = ctx.point
     reqmatch = ctx.reqmatch || {}

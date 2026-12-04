@@ -21,6 +21,7 @@ end
 -- In place: the caller may hold the record, and a stream copies only its
 -- ctrl. With clean off explain.result is the live result make_error reads,
 -- so err is pruned from a copy of it.
+---@param ctx ProjectNameContext
 local function clean_explain_util(ctx)
   local explain = ctx.ctrl.explain
   if type(explain) ~= "table" then

@@ -18,16 +18,13 @@ Value prepareParams(CtxPtr ctx) {
   if (!params.is_list()) params = vlist();
 
   Value out = vmap();
-  for (const auto& pd : *params.as_list()) {
+  for (const auto& pv : *params.as_list()) {
+    Value pdm = Helpers::toMapAny(pv);
+    if (!pdm.is_map()) continue;
+    ParamDef pd = ParamDef::fromValue(pdm);
     Value val = utility->param(ctx, pd);
-    if (!is_nullish(val)) {
-      Value pdm = Helpers::toMapAny(pd);
-      if (pdm.is_map()) {
-        Value name = getp(pdm, "name");
-        if (name.is_string() && !name.as_string().empty()) {
-          map_put(out, name.as_string(), val);
-        }
-      }
+    if (!is_nullish(val) && !pd.name.empty()) {
+      map_put(out, pd.name, val);
     }
   }
   return out;

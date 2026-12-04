@@ -14,6 +14,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> (ProjectNameResult|undef, ProjectNameError|undef)
 $REGISTRY{make_result} = sub {
   my ($ctx) = @_;
   return ($ctx->{out}{result}, undef) if $ctx->{out}{result};

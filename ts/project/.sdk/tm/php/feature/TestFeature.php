@@ -275,7 +275,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, null);
 
             } elseif ($op->name === 'create') {
-                $id = ProjectNameParam::call($fctx, 'id');
+                $id = ProjectNameParam::value($fctx, $fctx->point, 'id');
                 if ($id === null || $id === '__UNDEFINED__') {
                     $id = sprintf('%04x%04x%04x%04x',
                         random_int(0, 0xFFFF), random_int(0, 0xFFFF),
@@ -487,7 +487,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $is_id = ($k === 'id');
             $in_reqd = in_array($k, $reqd_names, true);
             if ($is_id || $in_reqd) {
-                $v = ProjectNameParam::call($ctx, $k);
+                $v = ProjectNameParam::value($ctx, $ctx->point, (string)$k);
                 $ka = \Voxgig\Struct\Struct::getprop($alias, $k);
 
                 $qor = [[$k => $v]];

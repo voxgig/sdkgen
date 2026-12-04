@@ -1,5 +1,10 @@
 const { RAW_BODY, isStream } = require('./MediaUtility')
 
+/** @typedef {{ name: string, field: any, value: any, binary: boolean }} BodyItem */
+/** @typedef {{ name?: string, type?: string }} SourceOptions */
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Point>} Point */
+
 
 const MAXDEPTH = 32
 
@@ -12,6 +17,10 @@ class BinarySource {
   name
   type
 
+  /**
+   * @param {Uint8Array | Blob} data
+   * @param {SourceOptions} [opts]
+   */
   constructor(data, opts = {}) {
     this.data = data
     if ('string' === typeof opts.name) {
@@ -23,11 +32,13 @@ class BinarySource {
   }
 
   get size() {
-    return isBlob(this.data) ? this.data.size : this.data.byteLength
+    return isBlob(this.data) ? /** @type {Blob} */ (this.data).size :
+      /** @type {Uint8Array} */ (this.data).byteLength
   }
 
   // A source serialised anywhere is described, never copied.
   toJSON() {
+    /** @type {Record<string, any>} */
     const desc = { binary$: 'bytes', size: this.size }
     if (null != this.type) {
       desc.type = this.type
@@ -37,16 +48,28 @@ class BinarySource {
 }
 
 
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isBlob(value) {
   return 'undefined' !== typeof Blob && value instanceof Blob
 }
 
 
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isBytes(value) {
   return value instanceof ArrayBuffer || ArrayBuffer.isView(value)
 }
 
 
+/**
+ * @param {any} value
+ * @returns {Uint8Array}
+ */
 function toBytes(value) {
   if (value instanceof Uint8Array) {
     return value
@@ -63,6 +86,11 @@ function toBytes(value) {
 
 // The one source core builds: bytes, a Blob or File, or a string's UTF-8.
 const binary = {
+  /**
+   * @param {any} data
+   * @param {SourceOptions} [opts]
+   * @returns {BinarySource}
+   */
   bytes(data, opts = {}) {
     if (isBlob(data)) {
       const named = 'string' === typeof data.name ? data.name : undefined
@@ -76,12 +104,23 @@ const binary = {
 }
 
 
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isSource(value) {
   return value instanceof BinarySource || isBlob(value)
 }
 
 
 // The path of the first source in a value, or undefined.
+/**
+ * @param {any} value
+ * @param {string} path
+ * @param {number} depth
+ * @param {any[]} seen
+ * @returns {string | undefined}
+ */
 function sourceAt(value, path, depth, seen) {
   if (null == value || 'object' !== typeof value || MAXDEPTH <= depth || seen.includes(value)) {
     return undefined
@@ -105,6 +144,10 @@ function sourceAt(value, path, depth, seen) {
 
 // The data keys whose values are file content: a multipart or form body's
 // binary fields, and the whole of a raw body.
+/**
+ * @param {Point | undefined} point
+ * @returns {string[]}
+ */
 function binaryNames(point) {
   const body = point?.body
   if ('raw' === body?.kind) {
@@ -112,8 +155,8 @@ function binaryNames(point) {
   }
   if ('multipart' === body?.kind || 'form' === body?.kind) {
     return (Array.isArray(body.fields) ? body.fields : [])
-      .filter((field) => true === field?.binary && 'string' === typeof field.name)
-      .map((field) => field.name)
+      .filter((/** @type {any} */ field) => true === field?.binary && 'string' === typeof field.name)
+      .map((/** @type {any} */ field) => field.name)
   }
   return []
 }
@@ -121,12 +164,17 @@ function binaryNames(point) {
 
 // Moves the values of binary fields out of the request data, before a hook,
 // a transform, validation or clean reads it. A source anywhere else is refused.
+/**
+ * @param {Context} ctx
+ * @returns {Error | undefined}
+ */
 function liftSources(ctx) {
   if (null != ctx.sources) {
     return undefined
   }
 
   const names = binaryNames(ctx.point)
+  /** @type {Record<string, any>} */
   const lifted = {}
   let reqdata = ctx.reqdata
 
@@ -155,6 +203,10 @@ function liftSources(ctx) {
 
 // A response the model declares to be bytes is read only through the entity's
 // binary handle, never into its data.
+/**
+ * @param {Context} ctx
+ * @returns {Error | undefined}
+ */
 function bytesRefused(ctx) {
   const response = ctx.point?.response
   if ('raw' !== response?.kind || true !== response.binary || null != ctx.ctrl?.transfer) {
@@ -169,6 +221,10 @@ function bytesRefused(ctx) {
 
 
 // A plain value as the text of a form pair or a multipart part.
+/**
+ * @param {any} value
+ * @returns {string}
+ */
 function itemText(value) {
   return 'string' === typeof value ? value :
     'number' === typeof value || 'boolean' === typeof value || 'bigint' === typeof value ?
@@ -180,12 +236,19 @@ function itemText(value) {
 // model declares, in its order, then any other key of the data, in code point
 // order. An array repeats its field per item, or is one value joined by the
 // field's `join`; an absent or null value sends nothing.
+/**
+ * @param {Record<string, any> | undefined} body
+ * @param {any} data
+ * @param {Record<string, any>} lifted
+ * @returns {BodyItem[]}
+ */
 function bodyItems(body, data, lifted) {
+  /** @type {any[]} */
   const fields = (Array.isArray(body?.fields) ? body.fields : [])
     .filter((field) => 'string' === typeof field?.name)
   const declared = fields.map((field) => field.name)
   const plain = null != data && 'object' === typeof data && !Array.isArray(data) ? data : {}
-  const has = (map, key) => Object.prototype.hasOwnProperty.call(map, key)
+  const has = (/** @type {any} */ map, /** @type {string} */ key) => Object.prototype.hasOwnProperty.call(map, key)
 
   const names = [
     ...declared.filter((name) => has(plain, name) || has(lifted, name)),

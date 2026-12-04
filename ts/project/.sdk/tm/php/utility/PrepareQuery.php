@@ -7,6 +7,10 @@ require_once __DIR__ . '/Param.php';
 
 class ProjectNamePrepareQuery
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $point = $ctx->point;

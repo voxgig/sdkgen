@@ -1,5 +1,7 @@
 # ProjectName SDK utility: result_basic
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameResult, nil]
   ResultBasic = ->(ctx) {
     response = ctx.response
     result = ctx.result

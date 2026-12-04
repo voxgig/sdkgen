@@ -9,6 +9,8 @@ local M = {}
 local DEFAULT_MAX = 16777216
 
 
+---@param ctx ProjectNameContext
+---@return integer
 function M.max_buffer(ctx)
   for _, from in ipairs({ ctx.options or {}, schema.OPTSPEC or {} }) do
     local val = vs.getprop(from, "maxBuffer")
@@ -31,6 +33,12 @@ end
 -- byte is read, else by the count as it arrives. A body is a string, or a
 -- function answering the next chunk and nil at the end.
 -- Answers (bytes, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param response ProjectNameResponse?
+---@param max integer
+---@param code string
+---@return string?
+---@return ProjectNameError?
 function M.read_bounded(ctx, response, max, code)
   local body = response.body
   local length = string.match(media.header_value(response.headers, "content-length"), "^%s*(%d+)%s*$")
@@ -71,6 +79,8 @@ end
 -- A raw success body: text into the record under `$body`, and as the result's
 -- text; bytes only into a binary handle's read, never into the record. Answers
 -- an error, else nil.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.read_raw(ctx)
   local response = ctx.response
   local result = ctx.result

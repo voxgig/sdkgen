@@ -872,7 +872,8 @@ runsection('operator', sub {
 # === param ===
 
 runsection('param', sub {
-  my ($view, $paramdef) = @_;
+  my ($view, $name) = @_;
+  my $paramdef = defined $name && !ref $name ? { name => $name } : $name;
   return $utility->{param}->(ProjectNameOmni::livectx($view), $paramdef);
 });
 

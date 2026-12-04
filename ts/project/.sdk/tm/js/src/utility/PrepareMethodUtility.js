@@ -1,10 +1,16 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
+/**
+ * @param {Context} ctx
+ * @returns {string}
+ */
 function prepareMethod(ctx) {
   const op = ctx.op
   const opname = op.name
 
   let key = opname
 
+  /** @type {Record<string, any>} */
   const methodMap = {
     create: 'POST',
     update: 'PUT',
@@ -28,6 +34,11 @@ function prepareMethod(ctx) {
 
 
 // Whether a comma-separated allow option names the item: whole names, any case.
+/**
+ * @param {any} list
+ * @param {any} item
+ * @returns {boolean}
+ */
 function allowed(list, item) {
   const want = 'string' === typeof item ? item.toUpperCase() : ''
   return '' !== want && 'string' === typeof list &&

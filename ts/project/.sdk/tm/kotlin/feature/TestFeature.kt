@@ -8,6 +8,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.paramValue
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -188,7 +189,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       }
       "create" -> {
         buildArgs(ctx, op, ctx.reqdata)
-        var id = ctx.utility!!.param(ctx, "id")
+        var id = paramValue(ctx, ctx.point, "id")
         if (id == null) {
           val r = ThreadLocalRandom.current()
           id = String.format(
@@ -354,7 +355,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       val isReqd = !Struct.isempty(selected)
 
       if (isId || isReqd) {
-        val v = ctx.utility!!.param(ctx, key)
+        val v = paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
         val qor = Struct.jt(Struct.jm(key, v))

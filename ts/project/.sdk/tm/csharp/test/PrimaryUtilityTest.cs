@@ -1085,7 +1085,8 @@ public class PrimaryUtilityTest
             }
 
             var ctx = OmniResolver.OmniCtx(args[0], GetClient(), GetUtil());
-            var paramdef = args[1];
+            // The corpus names the parameter; param takes its record.
+            var paramdef = args[1] is string name ? new ParamDef(name) : ParamDef.Of(args[1]) ?? new ParamDef(null);
 
             var result = GetUtil().Param(ctx, paramdef);
 

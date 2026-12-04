@@ -74,6 +74,7 @@ sub _unfilled {
 
 # Once the point is known, a body of bytes it answers is refused and the
 # sources its binary fields carry are lifted out of the data.
+# (ProjectNameContext $ctx) -> (HashRef|undef, ProjectNameError|undef)
 $REGISTRY{make_point} = sub {
   my ($ctx) = @_;
   my ($point, $err) = _select_point($ctx);

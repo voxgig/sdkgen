@@ -3,6 +3,9 @@
 local Response = require("core.response")
 local Result = require("core.result")
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResponse?
+---@return ProjectNameError?
 local function make_request_util(ctx)
   if ctx.out["request"] ~= nil then
     return ctx.out["request"], nil

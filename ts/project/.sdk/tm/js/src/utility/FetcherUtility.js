@@ -1,6 +1,9 @@
 
 const { isStream } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Response>} Response */
+
 
 // Outside a browser a request without an agent carries the project's
 // (main.kit.http.useragent): browser-shaped unless the model says otherwise,
@@ -8,6 +11,10 @@ const { isStream } = require('./MediaUtility')
 const DEFAULT_USER_AGENT = 'PROJECTUSERAGENT'
 
 
+/**
+ * @param {Record<string, any>} fetchdef
+ * @returns {any}
+ */
 function defaultUserAgent(fetchdef) {
   if (null == globalThis.process?.versions?.node) {
     return
@@ -27,6 +34,12 @@ const GETONLY_ENV = 'VOXGIG_GETONLY_GUARD'
 
 // A GET-only live run refuses any other method before it is sent. The error
 // names the path alone: the query can carry a credential.
+/**
+ * @param {Context} ctx
+ * @param {string} fullurl
+ * @param {Record<string, any>} fetchdef
+ * @returns {any}
+ */
 function getOnlyRefusal(ctx, fullurl, fetchdef) {
   const method = String(fetchdef.method || 'GET').toUpperCase()
   if ('TRUE' !== globalThis.process?.env?.[GETONLY_ENV] || 'GET' === method) {
@@ -44,6 +57,10 @@ const REDIRECT_MAX = 5
 const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'proxy-authorization']
 
 
+/**
+ * @param {string} url
+ * @returns {string}
+ */
 function originOf(url) {
   try {
     return new URL(url).origin
@@ -55,6 +72,12 @@ function originOf(url) {
 
 
 // What another origin is not sent: a secret, by its name or by its value.
+/**
+ * @param {Context} ctx
+ * @param {string} name
+ * @param {any} value
+ * @returns {boolean}
+ */
 function isCredential(ctx, name, value) {
   return CREDENTIAL_HEADERS.includes(name.toLowerCase()) ||
     true === ctx.utility.cleanSecret?.(ctx, name, value)
@@ -64,8 +87,16 @@ function isCredential(ctx, name, value) {
 // The platform sends a custom header, and a 307's body, wherever a redirect
 // points. Followed here instead: each hop passes the GET-only guard; past
 // REDIRECT_MAX hops, or where a body would change origin, the 3xx answers.
+/**
+ * @param {Context} ctx
+ * @param {any} fetch
+ * @param {string} fullurl
+ * @param {Record<string, any>} fetchdef
+ * @returns {Promise<any>}
+ */
 async function followRedirects(ctx, fetch, fullurl, fetchdef) {
   let url = fullurl
+  /** @type {Record<string, any>} */
   let def = { ...fetchdef, redirect: 'manual' }
 
   for (let hops = 0; ; hops++) {
@@ -94,6 +125,7 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
       return res
     }
 
+    /** @type {Record<string, any>} */
     const headers = {}
     for (const name of Object.keys(def.headers || {})) {
       const dropped = (toget && /^content-/i.test(name)) ||
@@ -103,6 +135,7 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
       }
     }
 
+    /** @type {Record<string, any>} */
     const nextdef = { ...def, method: toget ? 'GET' : method, headers }
     if (null == body) {
       delete nextdef.body
@@ -135,6 +168,10 @@ async function followRedirects(ctx, fetch, fullurl, fetchdef) {
 
 // The `tls` option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
 // as the authority. Empty is unset; a pin that is not one is an error.
+/**
+ * @param {Record<string, any>} options
+ * @returns {{ pin: string, ca: string } | string | undefined}
+ */
 function tlsTrust(options) {
   const fingerprint = 'string' === typeof options.tls?.fingerprint ? options.tls.fingerprint.trim() : ''
   const ca = 'string' === typeof options.tls?.ca ? options.tls.ca.trim() : ''
@@ -153,6 +190,10 @@ function tlsTrust(options) {
 // `tls` is sent by node:https over a socket verified here first: the pinned
 // certificate stands in for the trust store, its name and dates are still
 // checked, and the request is written only once the socket has passed.
+/**
+ * @param {{ pin: string, ca: string }} trust
+ * @returns {any}
+ */
 function tlsFetch(trust) {
   const builtin = globalThis.process.getBuiltinModule
   const tls = builtin('node:tls')
@@ -161,6 +202,11 @@ function tlsFetch(trust) {
   const zlib = builtin('node:zlib')
   const { Readable } = builtin('node:stream')
 
+  /**
+   * @param {any} socket
+   * @param {string} host
+   * @returns {Error | undefined}
+   */
   function verified(socket, host) {
     const cert = socket.getPeerCertificate()
     if (null == cert?.raw) {
@@ -179,6 +225,11 @@ function tlsFetch(trust) {
     return tls.checkServerIdentity(host, cert)
   }
 
+  /**
+   * @param {URL} url
+   * @param {any} signal
+   * @returns {Promise<any>}
+   */
   function connect(url, signal) {
     const host = url.hostname.replace(/^\[|\]$/g, '')
     return new Promise((resolve, reject) => {
@@ -208,6 +259,10 @@ function tlsFetch(trust) {
     })
   }
 
+  /**
+   * @param {Record<string, any>} def
+   * @returns {Promise<{ data?: any, type?: string }>}
+   */
   async function body(def) {
     const raw = def.body
     if (null == raw || 'string' === typeof raw || ArrayBuffer.isView(raw)) {
@@ -223,7 +278,7 @@ function tlsFetch(trust) {
     return { data: new Uint8Array(await framed.arrayBuffer()), type: framed.headers.get('content-type') || undefined }
   }
 
-  return async function (fullurl, def) {
+  return async function (/** @type {string} */ fullurl, /** @type {Record<string, any>} */ def) {
     const url = new URL(fullurl)
     if ('https:' !== url.protocol) {
       return globalThis.fetch(fullurl, def)
@@ -247,7 +302,7 @@ function tlsFetch(trust) {
         // No agent, or one of its own would open (and verify) another socket.
         createConnection: () => socket,
         signal: def.signal,
-      }, (res) => {
+      }, (/** @type {any} */ res) => {
         const encoding = String(res.headers['content-encoding'] || '').toLowerCase().trim()
         const decoder = 'gzip' === encoding || 'x-gzip' === encoding ? zlib.createGunzip() :
           'deflate' === encoding ? zlib.createInflate() : 'br' === encoding ? zlib.createBrotliDecompress() : null
@@ -257,7 +312,7 @@ function tlsFetch(trust) {
         for (let i = 0; i < res.rawHeaders.length; i += 2) {
           out.append(res.rawHeaders[i], res.rawHeaders[i + 1])
         }
-        const response = new globalThis.Response(empty ? null : Readable.toWeb(stream),
+        const response = new globalThis.Response(empty ? null : /** @type {any} */ (Readable.toWeb(stream)),
           { status: res.statusCode, statusText: res.statusMessage, headers: out })
         Object.defineProperty(response, 'url', { value: fullurl })
         resolve(response)
@@ -275,6 +330,12 @@ function tlsFetch(trust) {
 
 
 // Make HTTP call using library. Replace this utility for mocking etc.
+/**
+ * @param {Context} ctx
+ * @param {string} fullurl
+ * @param {Record<string, any>} fetchdef
+ * @returns {Promise<Response | Error>}
+ */
 async function fetcher(ctx, fullurl, fetchdef) {
 
   if ('live' !== ctx.client._mode) {

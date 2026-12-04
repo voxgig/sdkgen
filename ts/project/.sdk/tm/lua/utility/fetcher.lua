@@ -396,6 +396,11 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
 end
 
 
+---@param ctx ProjectNameContext
+---@param fullurl string
+---@param fetchdef table
+---@return table?
+---@return ProjectNameError?
 local function fetcher_util(ctx, fullurl, fetchdef)
   if ctx.client.mode ~= "live" then
     return nil, ctx:make_error("fetch_mode_block",

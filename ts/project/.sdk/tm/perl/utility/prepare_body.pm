@@ -66,6 +66,7 @@ my $encode_body = sub {
   return $encoded->{body};
 };
 
+# (ProjectNameContext $ctx) -> Any
 $REGISTRY{prepare_body} = sub {
   my ($ctx) = @_;
   if ('data' eq $ctx->{op}{input}) {

@@ -44,7 +44,9 @@ require_relative 'struct/voxgig_struct'
 ${'cookie' === spec.where ? "require_relative 'prepare_headers'\n" : ''}${'header' === spec.where && spec.active ? "require_relative 'param'\n" : ''}module ${spec.Name}Utilities
 `
 
-  const guard = `  PrepareAuth = ->(ctx) {
+  const guard = `  # @param ctx [${spec.Name}Context]
+  # @return [Array(${spec.Name}Spec, nil), Array(nil, ${spec.Name}Error)]
+  PrepareAuth = ->(ctx) {
     spec = ctx.spec
     return nil, ctx.make_error("auth_no_spec", "Expected context spec property to be defined.") unless spec
 `

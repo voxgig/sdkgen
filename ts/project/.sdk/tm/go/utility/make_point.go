@@ -58,7 +58,7 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 		if nil == found {
 			continue
 		}
-		if nil == paramValue(ctx, point, found[1]) {
+		if nil == ParamValue(ctx, point, found[1]) {
 			missing = append(missing, found[1])
 		}
 	}

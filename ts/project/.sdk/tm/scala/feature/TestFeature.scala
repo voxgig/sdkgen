@@ -5,6 +5,7 @@ import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, SdkClient}
+import SCALAPACKAGE.utility.Param
 import SCALAPACKAGE.utility.struct.Struct
 
 // In-memory mock transport for offline testing. Serves entity fixtures
@@ -178,7 +179,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       respond(ctx, 200, null, null)
     } else if ("create" == op.name) {
       buildArgs(ctx, op, ctx.reqdata)
-      var id = ctx.utility.param(ctx, "id")
+      var id = Param.paramValue(ctx, ctx.point, "id")
       if (id == null) {
         val r = ThreadLocalRandom.current()
         id = String.format("%04x%04x%04x%04x",
@@ -337,7 +338,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val isReqd = !Struct.isempty(selected)
 
       if (isId || isReqd) {
-        val v = ctx.utility.param(ctx, key)
+        val v = Param.paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
         val qor = Struct.jt(Struct.jm(key, v))

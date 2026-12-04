@@ -11,6 +11,10 @@ require_once __DIR__ . '/../core/Spec.php';
 
 class ProjectNameMakeSpec
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: ?ProjectNameSpec, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         if (isset($ctx->out['spec'])) {

@@ -225,7 +225,7 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
                    !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
 
     if (is_id || is_reqd) {
-      voxgig_value* v = param_util(ctx, v_str(key));
+      voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
       voxgig_value* qor = clist(1, cmap(1, key, v));
@@ -354,7 +354,7 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
 
   if (strcmp(opname, "create") == 0) {
     (void)build_args(ctx, ctx->reqdata);
-    voxgig_value* id = param_util(ctx, v_str("id"));
+    voxgig_value* id = param_value(ctx, ctx->point, "id");
     if (v_is_noval(id) || v_is_null(id)) {
       int64_t r0 = rand_int(0x10000);
       int64_t r1 = rand_int(0x10000);

@@ -1,5 +1,7 @@
 -- ProjectName SDK utility: result_basic
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResult?
 local function result_basic_util(ctx)
   local response = ctx.response
   local result = ctx.result

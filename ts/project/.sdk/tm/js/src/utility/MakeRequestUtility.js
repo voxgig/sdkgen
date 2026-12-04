@@ -3,6 +3,13 @@ const { Response } = require('../Response')
 const { Result } = require('../Result')
 const { isStream, readStream } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Response>} Response */
+
+/**
+ * @param {Context} ctx
+ * @returns {Promise<Response | Error>}
+ */
 async function makeRequest(ctx) {
   // PreRequest feature hook has already provided a result.
   if (ctx.out.request) {
@@ -74,6 +81,11 @@ async function makeRequest(ctx) {
 
 // A request that failed once its signal aborted failed because of it, whatever
 // the transport rejected with.
+/**
+ * @param {Context} ctx
+ * @param {any} err
+ * @returns {any}
+ */
 function abortError(ctx, err) {
   const signal = ctx.ctrl?.signal
   if (true !== signal?.aborted) {

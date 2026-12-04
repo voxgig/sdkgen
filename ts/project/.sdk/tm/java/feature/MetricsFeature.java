@@ -7,6 +7,7 @@ import java.util.function.Consumer;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
+import JAVAPACKAGE.utility.OpKey;
 
 // Statistics capture. Records per-operation counters and latency for every
 // call: totals plus a breakdown keyed by `<entity>.<op>`, or
@@ -94,7 +95,7 @@ public class MetricsFeature extends BaseFeature {
       dur = 0;
     }
 
-    String key = Helpers.opFileKey(ctx);
+    String key = OpKey.opFileKey(ctx);
 
     MetricsBucket op = this.ops.get(key);
     if (op == null) {

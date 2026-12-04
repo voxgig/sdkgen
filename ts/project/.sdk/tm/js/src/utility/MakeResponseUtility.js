@@ -1,5 +1,12 @@
 const { abortError } = require('./MakeRequestUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Response>} Response */
+
+/**
+ * @param {Context} ctx
+ * @returns {Promise<Response | Error>}
+ */
 async function makeResponse(ctx) {
   // PreResponse feature hook has already provided a result.
   if (ctx.out.response) {

@@ -707,7 +707,10 @@ class PrimaryUtilityTest < Minitest::Test
   # === param ===
 
   def test_param_basic
-    runsection("param", ->(ctx, name = nil) { @utility.param.call(ctx, name) })
+    # The corpus names the parameter; param takes its record.
+    runsection("param", ->(ctx, name = nil) {
+      @utility.param.call(ctx, name.is_a?(String) ? { "name" => name } : name)
+    })
   end
 
 

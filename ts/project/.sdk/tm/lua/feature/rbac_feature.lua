@@ -15,7 +15,7 @@
 -- returns it as the operation error before any endpoint work happens.
 
 local BaseFeature = require("feature.base_feature")
-local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 
 local RbacFeature = {}
 RbacFeature.__index = RbacFeature
@@ -77,7 +77,7 @@ end
 
 function RbacFeature:_required(ctx)
   local rules = self.options["rules"] or {}
-  for _, key in ipairs(helpers.op_keys(ctx)) do
+  for _, key in ipairs(op_key.op_keys(ctx)) do
     if rules[key] ~= nil then
       return rules[key]
     end
@@ -92,7 +92,7 @@ function RbacFeature:_reject(ctx, required)
   if ctx.op ~= nil and type(ctx.op.name) == "string" and ctx.op.name ~= "" then
     opname = ctx.op.name
   end
-  local action = helpers.op_action(ctx)
+  local action = op_key.op_action(ctx)
   if action ~= nil then
     opname = opname .. ":" .. action
   end
@@ -118,7 +118,7 @@ function RbacFeature:_track(ctx, required, allowed)
     required = required,
     allowed = allowed,
     op = ctx.op ~= nil and ctx.op.name or nil,
-    action = helpers.op_action(ctx),
+    action = op_key.op_action(ctx),
   })
 end
 

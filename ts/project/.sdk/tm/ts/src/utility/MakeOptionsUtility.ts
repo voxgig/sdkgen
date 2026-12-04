@@ -1,11 +1,13 @@
 
 import { Context } from '../types'
+
+import type { StructUtility } from './StructUtility'
 import { OPTSPEC } from '../Schema'
 
 import { clean, cleanAdd, cleanAddSensitive, makeCleanConfig, splitvalues } from './CleanUtility'
 
 
-function makeOptions(ctx: Context) {
+function makeOptions(ctx: Context): Record<string, any> {
   const utility = ctx.utility
   const options = ctx.options
   const struct = utility.struct
@@ -28,7 +30,7 @@ function makeOptions(ctx: Context) {
   const layer = (b: any) => null != b && 'object' === typeof b && !Array.isArray(b) ? b : {}
   const cleancfg = makeCleanConfig(merge([{}, (OPTSPEC as any).clean,
     struct.clone(layer(cfgopts.clean)), layer(opts.clean)]))
-  const cleanctx: any = { cleancfg }
+  const cleanctx: Partial<Context> = { cleancfg }
   cleanAddSensitive(cleanctx, settings(opts))
   for (const raw of [...splitvalues(cfgopts.clean?.values), ...splitvalues(opts.clean?.values)]) {
     cleanAdd(cleanctx, raw)
@@ -194,7 +196,10 @@ function makeOptions(ctx: Context) {
 
 // The caller's scheme, else the named server's, else the default server's
 // where the caller gave no base, else the primary.
-function authScheme(ctx: Context, cleanctx: any, config: any, given: any, sdkname: string): any {
+function authScheme(
+  ctx: Context, cleanctx: Partial<Context>, config: Record<string, any>, given: Record<string, any>,
+  sdkname: string,
+): Record<string, any> | undefined {
   const schemes: any[] = Array.isArray(config.schemes) ? config.schemes : []
   if (null === given.auth || 0 === schemes.length) {
     return undefined
@@ -239,7 +244,7 @@ function authScheme(ctx: Context, cleanctx: any, config: any, given: any, sdknam
 
 // The model's options for a feature sit beneath the caller's, key by key: a
 // key the caller sets replaces the default whole, so a list is never merged.
-function featureDefaults(struct: any, cfgfeature: any, feature: any): any {
+function featureDefaults(struct: StructUtility, cfgfeature: any, feature: any): Record<string, any> {
   const isMap = (b: any) => null != b && 'object' === typeof b && !Array.isArray(b)
   if (null != feature && !isMap(feature)) {
     return feature
@@ -307,7 +312,7 @@ function optionalEntry(struct: any, spec: any): boolean {
 
 
 // Registration skips entity blocks, and rbac's rules, keyed by entity and op names.
-function settings(opts: any): any {
+function settings(opts: Record<string, any>): Record<string, any> {
   const plain = (b: any, name?: string) => null != b && 'object' === typeof b && !Array.isArray(b)
     ? { ...b, entity: undefined, ...('rbac' === name ? { rules: undefined } : {}) } : b
   const feature = Array.isArray(opts.feature) ? opts.feature.map((b: any) => plain(b, b?.name))

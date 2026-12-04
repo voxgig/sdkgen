@@ -45,9 +45,17 @@ function render(spec: {
 
   if (!spec.active) {
     return `
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
+
+
 // This SDK is configured with authentication off, so there is no credential
 // to place. The function stays in the pipeline because makeSpec calls it
 // unconditionally.
+/**
+ * @param {Context} ctx
+ * @returns {Spec | Error}
+ */
 function prepareAuth(ctx) {
   const spec = ctx.spec
 
@@ -65,6 +73,9 @@ module.exports = {
   }
 
   const preamble = `
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
+
 const CRED_name = '${jsstr(spec.name)}'
 ${'header' === spec.where ? `
 const { callArgs } = require('./ParamUtility')
@@ -80,11 +91,19 @@ const NOTFOUND = '__NOTFOUND__'
 
 
 // The client's \`auth.name\` option, when set, replaces the name the API declares.
+/**
+ * @param {unknown} name
+ * @returns {string}
+ */
 function credName(name) {
   return 'string' === typeof name && '' !== name ? ${caseFold(spec.where, 'name')} : CRED_name
 }
 
 
+/**
+ * @param {Context} ctx
+ * @returns {Spec | Error}
+ */
 function prepareAuth(ctx) {
   const utility = ctx.utility
 
@@ -243,6 +262,12 @@ function cookieHelper(where: string): string {
   }
 
   return `
+  /**
+   * @param {Record<string, any>} headers
+   * @param {string} name
+   * @param {any} value
+   * @returns {void}
+   */
   function cookieSet(headers, name, value) {
     const existing = getprop(headers, COOKIE_header, '')
     const kept = 'string' === typeof existing ? cookieKeep(existing, [name]) : []

@@ -2,6 +2,8 @@
 
 local vs = require("utility.struct.struct")
 
+---@param ctx ProjectNameContext
+---@return table<string, any>
 local function prepare_params_util(ctx)
   local utility = ctx.utility
   local point = ctx.point
@@ -19,13 +21,11 @@ local function prepare_params_util(ctx)
 
   local out = {}
   for _, pd in ipairs(params) do
-    local val = utility.param(ctx, pd)
-    if val ~= nil then
-      if type(pd) == "table" then
-        local name = vs.getprop(pd, "name")
-        if type(name) == "string" and name ~= "" then
-          out[name] = val
-        end
+    local name = type(pd) == "table" and vs.getprop(pd, "name") or nil
+    if type(name) == "string" and name ~= "" then
+      local val = utility.param(ctx, pd)
+      if val ~= nil then
+        out[name] = val
       end
     end
   end
