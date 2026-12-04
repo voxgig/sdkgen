@@ -4,9 +4,11 @@ Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
 ruled and revised 2026-12-03 and 2026-12-04). Nothing here is implemented,
 and the maintainer reviews it before anything is. Checked against sdkgen
 `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d (8.38.0), and
-read beside sdkgen pull request #579, open at 0ddd61b3, which is the
-PayConex review's second release and changes the options, and beside the
-HMAC work that follows it on a branch, at d2b05f12 (section 3.7).
+read beside sdkgen pull request #579 at 0ddd61b3, which is the PayConex
+review's second release and changes the options, and beside the HMAC
+work that follows it, in review as #596 and read at 191db509 (section
+3.7). #579 merged as built on 2026-12-04, and sdkgen `main` was read
+again at ef62c08d: F29 and F30 record what reached it beside #579.
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
@@ -66,8 +68,8 @@ in ts, and the plan removes them. The change is a gain in speed, not a
 cost.
 
 The first package (P1) is the generator's core alone and changes no
-generated source. The PayConex review's second release, in review as #579
-and built on today's declarations, merges first, and P1 then takes its
+generated source. The PayConex review's second release, #579, built on
+today's declarations, merged first, on 2026-12-04, and P1 takes its
 options over as records (R14, section 11). The canonical names arrive in
 one breaking release, 5.0.0 (R15).
 
@@ -291,11 +293,13 @@ to run once per option when the client is built: the whole table costs a
 twelfth of what one request's copies cost today, and under two percent of
 a construction since 4.60.0.
 
-### 3.7 In review beside this plan
+### 3.7 Built beside this plan
 
 The PayConex review's second release was built while this plan's questions
-were open. It is sdkgen pull request #579, open at 0ddd61b3 and not
-merged on 2026-12-04, and it works on today's declarations.
+were open. It is sdkgen pull request #579, which works on today's
+declarations and merged as built at 0ddd61b3 on 2026-12-04, carried to
+`main` by #595, the PayConex review's fix round. These facts amend
+sections 3.1 to 3.6, which describe `main` at 3b14ad14.
 
 - **F24.** `main.kit.optdoc` is a new block of the base model: a
   description and a `credential` flag for each client option, keyed by
@@ -322,13 +326,30 @@ merged on 2026-12-04, and it works on today's declarations.
   named server. Two plain-data options, `system.now` and `system.nonce`,
   fix the time and the nonce in test mode. Its credentials are today's
   pair: `apikey` is the key's id and `secret` the signing secret.
-  That work has gone on since, on a branch that is not yet in review
-  (`claude/cplusplus-0-r4-base`, read at d2b05f12). The ts and js targets
-  have the feature, whose one option is `active`. A fifth ruling refuses a
-  `sha512` scheme at construction in the six targets whose vendored
-  crypto has only SHA-256. And `auth.scheme` takes the name a scheme is
-  declared under, or a kind that only one scheme has. A scheme's kind is
-  a fact computed there, and it is `basic`, `key` or `hmac`.
+  That work has gone on since and is in review as #596, opened on
+  2026-12-04 and read at 191db509, which holds d2b05f12. It carries the
+  feature to every bundled target, and the feature's one option is
+  `active`. A fifth ruling refuses a `sha512` scheme at construction, with
+  `hmac_digest`, in the six targets whose vendored crypto has only
+  SHA-256: rust, c, cpp, swift, ocaml and lua. And `auth.scheme` takes the
+  name a scheme is declared under, or a kind that only one scheme has. A
+  scheme's kind is a fact computed there, and it is `basic`, `key` or
+  `hmac`, in every target.
+- **F29.** #595, the fix round that carried #579 to `main`, also carried
+  the answer to issue #587. In every bundled target the constructor
+  refuses a feature switched on with `feature.<name>.active` that the SDK
+  does not generate and no `extend` instance carries, with
+  `feature_unknown` and the features it does generate
+  (`tm/ts/src/utility/MakeOptionsUtility.ts`). It reads `feature` and
+  `extend`, whose keys the canonical set keeps (section 8.3), so P6 moves
+  nothing in it, and like every other read of an option it goes through
+  the accessor in P3 and P4.
+- **F30.** #595 also gives the `auth` block a row of its own in F24's
+  table. A block is a row only where `main.kit.optdoc` names it, and it
+  now names `auth`, listed where the API takes an API key
+  (`main.kit.fact.optdoc.auth.listed`). P1, whose proof is the same table
+  before and after, therefore carries a description for a block as well
+  as for each option in it.
 
 ## 4. What is accidental
 
@@ -1062,8 +1083,8 @@ target whose toolchain is absent named as unverified in the pull request.
   guide's row on adding an option.
 
 No template or component of any target changes. By ruling R14 this
-package starts once #579 has merged, and after the maintainer's review of
-this plan.
+package follows #579, which merged on 2026-12-04, so it starts after the
+maintainer's review of this plan.
 
 ### P2. The boundary, in ts and js
 
@@ -1187,8 +1208,8 @@ Where it meets other plans:
 
 - **The PayConex review's second release.** This plan is the
   options-customisation design that plan's open point waits on. By ruling
-  R14, which replaces R13, #579 merges as built (section 3.7), and P1
-  then takes its four options parts over as records with no generated
+  R14, which replaces R13, #579 merged as built (section 3.7), and P1
+  takes its four options parts over as records with no generated
   change: #564's `params` and #566's string form of `server` at today's
   keys, #565's refusal as D28 for the three static kinds, and #568's
   table as the start of D34. P6 then moves them with every other key.
@@ -1197,14 +1218,15 @@ Where it meets other plans:
   may itself be called `name`, so the string form that #579 ships moves
   at P6 with the rest.
 - **HMAC, the PayConex review's fourth release.** Ruled in its own note
-  and written for ts and js on a branch (F28). It meets this plan in four
-  places. Its scheme is D23's `hmac` kind, served by its feature as
+  and in review as #596, in every target (F28). It meets this plan in
+  four places. Its scheme is D23's `hmac` kind, served by its feature as
   `client` is served by `secrets`. `auth.scheme` is the first rule of
   D27. Its kinds take D23's names (R17): its `key` becomes `apikey` or
-  `bearer`, by the scheme's type, before that work is ported beyond ts
-  and js, since a kind is a value a caller types. And it is written on
-  today's keys, so its credentials are `apikey` and `secret` until P6
-  gives them the role names `key.id` and `key.secret` (R16).
+  `bearer`, by the scheme's type, since a kind is a value a caller types.
+  #596 still spells it `key` in every target, so the rename lands in #596
+  before it merges or in P6 (section 14). And it is written on today's
+  keys, so its credentials are `apikey` and `secret` until P6 gives them
+  the role names `key.id` and `key.secret` (R16).
 - **Compatibility and migration.** An investigation merged on main on
   2026-12-03 (`docs/design/compatibility-and-migration.md`) proposes an
   `alias.option` record: a map from an old key to its new one, applied by
@@ -1273,9 +1295,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   after P6, and the migration page says so.
 - **The fleet.** A generated runner skips a corpus section its project
   does not have yet, as the standing rule requires.
-- **A second track adds options while this plan is in review.** #579 and
-  the HMAC release add options on today's declarations (section 3.7).
-  #579's become records in P1 (R14). An option added after P1 is a record
+- **A second track adds options while this plan is in review.** #579,
+  now merged, and the HMAC release, in review as #596, add options on
+  today's declarations, and #595 added a refusal (section 3.7). #579's
+  become records in P1 (R14). An option added after P1 is a record
   from the start, and one added before it is one more key for P1 to
   convert and P6 to move.
 - **Test mode changes meaning for one option.** Under D40 a client built
@@ -1293,8 +1316,12 @@ To be confirmed and filed, and fixed in P4 unless noted.
   as switching test mode on, which it does only in part today (F20). D40
   proposes to make it a full switch; today's narrower meaning is the
   alternative.
-- **The HMAC work takes D23's kinds (R17)** before it is ported beyond ts
-  and js. That work is on its own branch, outside this plan's packages.
+- **Where R17's kinds land.** The HMAC work is in review as #596 and is
+  ported to every target with the kinds `basic`, `key` and `hmac`, ahead
+  of R17's rename of `key` to `apikey` or `bearer`. The rename lands
+  either in #596 before it merges or in P6, the breaking release, which
+  then refuses the old kind as D8 refuses an old key. That work is
+  outside this plan's packages.
 - **The binding of PayConex's two schemes.** Its Basic and HMAC schemes
   send one key pair. By default each kind takes its own role options, so
   its project binds both to one pair (D24). Whether the generator should
