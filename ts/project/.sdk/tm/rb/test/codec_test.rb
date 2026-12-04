@@ -248,7 +248,7 @@ class ProjectNameCodecTest < Minitest::Test
 
           if rb["kind"] == "raw" && writes
             out << ["#{label} refuses a bare stream past maxBuffer, read no further", lambda do |t, _client|
-              small = ProjectNameSDK.new({ "base" => listener, "maxBuffer" => 1024 })
+              small = ProjectNameSDK.new({ "base" => listener, "auth" => nil, "maxBuffer" => 1024 })
               pulled = 0
               stream = Enumerator.new { |y| 64.times { pulled += 1; y << ("\0" * 512).b } }
               ent = small.public_send(accessor)
@@ -558,7 +558,7 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     define_method(name) do
       @@arrived.clear
       want = s["way"] == "read" ? s["point"]["response"]["media"] : "application/json"
-      client = ProjectNameSDK.new({ "base" => self.class.bases, "apikey" => SECRET,
+      client = ProjectNameSDK.new({ "base" => self.class.bases, "apikey" => SECRET, "secret" => SECRET,
         "clean" => { "values" => SECRET },
         "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } })
       ent = client.public_send(s["accessor"])
@@ -614,7 +614,7 @@ class ProjectNameCodecCoreReadTest < Minitest::Test
       res[body.is_a?(String) ? "body" : "stream"] = body
       [res, nil]
     end
-    client = ProjectNameSDK.new({ "base" => "http://api.test", "system" => { "fetch" => fetch } })
+    client = ProjectNameSDK.new({ "base" => "http://api.test", "auth" => nil, "system" => { "fetch" => fetch } })
     ent = client.public_send(READ["accessor"])
     ent.data_set(C.params(READ["point"]))
     ent.match_set(C.params(READ["point"]))

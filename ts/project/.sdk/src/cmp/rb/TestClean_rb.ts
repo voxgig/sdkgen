@@ -933,6 +933,7 @@ class ${Name}CleanTest < Minitest::Test
     ${Name}SDK.new({
       "base" => "https://api.example.test",
       "apikey" => CANARY["apikey"],
+      "secret" => CANARY["secret"],
       "feature" => diagnostics(sinks).merge(
         "binary" => { "active" => false, "hosts" => listed ? [CAP_HOST] : [] }),
       "extend" => [CaptureFeature.new(sinks)],
