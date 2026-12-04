@@ -858,6 +858,7 @@ let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : va
   let feature = diagnostics sinks in
   setp feature "binary" (jo [("active", Bool false);
                              ("hosts", ja (if listed then [Str cap_host] else []))]);
+  if signs () then setp feature "hmac" (jo [("active", Bool true)]);
   let clean = jo [("values", Str (canary_of "value"))] in
   List.iter (fun (k, v) -> setp clean k v) cleanopts;
   let client = Sdk_client.make (jo [
