@@ -8,7 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -243,7 +246,7 @@ func direct(t *testing.T, client *sdk.ProjectNameSDK, method string, body any) m
 var signedRe = regexp.MustCompile(`nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"`)
 
 // What crypto/hmac signs for a request the transport received, in the vendor's format.
-func verify(t *testing.T, req request) string {
+func verify(t *testing.T, req request, secret string) string {
 	t.Helper()
 	header, _ := req.headers["authorization"].(string)
 	m := signedRe.FindStringSubmatch(header)
@@ -258,12 +261,73 @@ func verify(t *testing.T, req request) string {
 	at, _ := url.Parse(req.url)
 	signed := req.method + " " + at.EscapedPath() + "\n" + m[1] + "\n" + m[2] + "\n\n" +
 		hex.EncodeToString(sum[:])
-	mac := hmac.New(sha256.New, []byte(vendor.secret))
+	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(signed))
 	if want := hex.EncodeToString(mac.Sum(nil)); want != m[3] {
 		t.Errorf("signature %s, want %s", m[3], want)
 	}
 	return m[1]
+}
+
+// The client signing with the format given in place of its API's.
+func signingAs(client *sdk.ProjectNameSDK, format map[string]any) *sdk.ProjectNameSDK {
+	for _, f := range client.Features {
+		if hf, ok := f.(*feat.HmacFeature); ok {
+			hf.Format = format
+		}
+	}
+	return client
+}
+
+// The vendor's format, with the entries given in place of its own.
+func vendorWith(entries map[string]any) map[string]any {
+	format := map[string]any{}
+	for k, v := range vendorFormat {
+		format[k] = v
+	}
+	for k, v := range entries {
+		format[k] = v
+	}
+	return format
+}
+
+// A local server recording each request, and a live client of it that signs
+// in the vendor's format.
+func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) (
+	*httptest.Server, *wire, *sdk.ProjectNameSDK) {
+	t.Helper()
+	w := &wire{}
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		headers := map[string]any{}
+		for name := range r.Header {
+			headers[strings.ToLower(name)] = r.Header.Get(name)
+		}
+		w.mu.Lock()
+		w.sent = append(w.sent, request{url: "http://" + r.Host + r.URL.RequestURI(),
+			method: r.Method, headers: headers, body: string(body)})
+		w.mu.Unlock()
+		handle(rw, r)
+	}))
+	t.Cleanup(server.Close)
+	name, _ := scheme["name"].(string)
+	client, err := sdk.NewProjectNameSDK(map[string]any{
+		"test":   map[string]any{"active": false},
+		"apikey": vendor.apikey, "secret": vendor.secret,
+		"base": server.URL, "prefix": "", "suffix": "",
+		"auth":    map[string]any{"scheme": name},
+		"feature": map[string]any{"hmac": map[string]any{"active": true}},
+	})
+	if err != nil {
+		t.Fatalf("the client could not be built: %v", err)
+	}
+	return server, w, signingAs(client, vendorFormat)
+}
+
+func answer(rw http.ResponseWriter) {
+	rw.Header().Set("content-type", "application/json")
+	rw.WriteHeader(200)
+	_, _ = rw.Write([]byte(`{"id":"i1"}`))
 }
 
 type entityOp struct {
@@ -396,6 +460,105 @@ func TestHmacPrimitiveRFC4231Case2(t *testing.T) {
 	}
 }
 
+func TestHmacRedirectSameOriginSignedAfresh(t *testing.T) {
+	noScheme(t)
+	_, w, client := liveServer(t, func(rw http.ResponseWriter, r *http.Request) {
+		if "/first" == r.URL.Path {
+			rw.Header().Set("location", "/second")
+			rw.WriteHeader(307)
+			return
+		}
+		answer(rw)
+	})
+	res, err := client.Direct(map[string]any{"method": "GET", "path": "/first"})
+	if err != nil || true != res["ok"] {
+		t.Fatalf("not ok: %v %v", err, res["err"])
+	}
+	paths := []string{}
+	for _, req := range w.sent {
+		at, _ := url.Parse(req.url)
+		paths = append(paths, at.Path)
+	}
+	if !reflect.DeepEqual(paths, []string{"/first", "/second"}) {
+		t.Fatalf("paths %v", paths)
+	}
+	if verify(t, w.sent[0], vendor.secret) == verify(t, w.sent[1], vendor.secret) {
+		t.Error("one nonce per request")
+	}
+	if got := record(client); got != [2]int{2, 0} {
+		t.Errorf("record %v", got)
+	}
+}
+
+// net/http adds no Content-Type of its own, so an untyped body is signed and
+// sent untyped.
+func TestHmacUntypedBodySignedWithTypeSent(t *testing.T) {
+	noScheme(t)
+	_, w, client := liveServer(t, func(rw http.ResponseWriter, r *http.Request) { answer(rw) })
+	signingAs(client, vendorWith(map[string]any{
+		"sign": []any{"", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", ""},
+	}))
+	// The request reaches the signer untyped, whatever this SDK's default headers say.
+	utility := client.GetRootCtx().Utility
+	signing := utility.Fetcher
+	utility.Fetcher = func(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		def := map[string]any{}
+		for k, v := range fetchdef {
+			def[k] = v
+		}
+		headers := map[string]any{}
+		for k, v := range core.ToMapAny(fetchdef["headers"]) {
+			if !strings.EqualFold("content-type", k) {
+				headers[k] = v
+			}
+		}
+		def["headers"] = headers
+		return signing(ctx, fullurl, def)
+	}
+	res, err := client.Direct(map[string]any{"method": "POST", "path": vendor.path, "body": posted.body})
+	if err != nil || true != res["ok"] {
+		t.Fatalf("not ok: %v %v", err, res["err"])
+	}
+	sent := w.sent[0]
+	if sent.body != posted.body {
+		t.Errorf("body %v", sent.body)
+	}
+	ctype, _ := sent.headers["content-type"].(string)
+	if "" != ctype {
+		t.Errorf("sent as %q, which net/http does not add", ctype)
+	}
+	header, _ := sent.headers["authorization"].(string)
+	m := signedRe.FindStringSubmatch(header)
+	if nil == m {
+		t.Fatalf("no signature in %q", header)
+	}
+	mac := hmac.New(sha256.New, []byte(vendor.secret))
+	mac.Write([]byte("POST " + vendor.path + "\n" + ctype + "\n" + m[1] + "\n" + m[2]))
+	if want := hex.EncodeToString(mac.Sum(nil)); want != m[3] {
+		t.Errorf("signed a type other than %q", ctype)
+	}
+}
+
+func TestHmacHexKeySignsAsItsBytes(t *testing.T) {
+	noScheme(t)
+	headers := []any{}
+	for _, pair := range [][2]string{{rfc4231case2.key, "utf8"}, {"4a656665", "hex"}} {
+		client, w := must(t, over{secret: str(pair[0])})
+		signingAs(client, vendorWith(map[string]any{"decode": pair[1]}))
+		if res := direct(t, client, "GET", nil); true != res["ok"] {
+			t.Fatalf("%s: not ok: %v", pair[1], res["err"])
+		}
+		if got := record(client); got != [2]int{1, 0} {
+			t.Errorf("%s: record %v", pair[1], got)
+		}
+		verify(t, w.sent[0], rfc4231case2.key)
+		headers = append(headers, w.sent[0].headers["authorization"])
+	}
+	if headers[0] != headers[1] {
+		t.Errorf("%v != %v", headers[0], headers[1])
+	}
+}
+
 func TestHmacRetrySignedAfresh(t *testing.T) {
 	noScheme(t)
 	without(t, "retry")
@@ -415,7 +578,7 @@ func TestHmacRetrySignedAfresh(t *testing.T) {
 		if w.sent[0].headers[header] == w.sent[1].headers[header] {
 			t.Error("one signature per attempt")
 		}
-		if jsonText(scheme["hmac"]) == jsonText(vendorFormat) && verify(t, w.sent[0]) == verify(t, w.sent[1]) {
+		if jsonText(scheme["hmac"]) == jsonText(vendorFormat) && verify(t, w.sent[0], vendor.secret) == verify(t, w.sent[1], vendor.secret) {
 			t.Error("one nonce per attempt")
 		}
 		if got := record(client); got != [2]int{2, 0} {

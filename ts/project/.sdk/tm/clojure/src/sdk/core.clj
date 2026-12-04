@@ -2666,21 +2666,28 @@
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
-;; the 3xx is the answer.
+;; the 3xx is the answer. A signature covers one request, so a same-origin hop
+;; is signed afresh; a cross-origin hop has already lost the signature with
+;; the credentials.
 (defn- follow-redirects [ctx fullurl fetchdef trust]
   (let [manual (= "manual" (vs/getprop fetchdef "redirect"))
-        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})]
+        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
+        signer (some-> (oget ctx :client) :signer deref)]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
       (let [[res err :as answer] (default-http-fetch url fdef trust)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
                                           (next-hop ctx url fdef res))
-            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
+            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
+            signed (when (and hop (nil? refused) signer
+                              (= (origin-of (URI/create next-url)) (origin-of (URI/create url))))
+                     (signer ctx next-url next-def))]
         (cond
           (nil? hop) answer
           refused [nil refused]
-          :else (recur next-url next-def (inc hops)))))))
+          (vector? signed) signed
+          :else (recur next-url (or signed next-def) (inc hops)))))))
 
 (defn u-fetcher [ctx fullurl fetchdef]
   (let [client (oget ctx :client)]

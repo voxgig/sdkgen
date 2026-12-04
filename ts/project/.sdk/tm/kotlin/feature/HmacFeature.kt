@@ -24,7 +24,8 @@ import KOTLINPACKAGE.utility.struct.Struct
 class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
 
   private var client: SdkClient? = null
-  private var format: Map<String, Any?>? = null
+  // Public, so a suite can sign as another format.
+  var format: Map<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._hmac record).
   var signed = 0
@@ -50,6 +51,9 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility!!.fetcher
     ctx.utility!!.fetcher = { ctx2, url, fetchdef -> inner(ctx2, url, sign(ctx2, url, fetchdef)) }
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    ctx.client?.signer = { ctx2, url, fetchdef -> sign(ctx2, url, fetchdef) }
   }
 
   @Suppress("UNCHECKED_CAST")

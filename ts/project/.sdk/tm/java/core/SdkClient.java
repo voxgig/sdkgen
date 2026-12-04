@@ -23,6 +23,13 @@ public abstract class SdkClient {
   // Builds the file sources a binary field or a raw body takes.
   public final Binary binary = new Binary();
 
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  public interface Signer {
+    Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef);
+  }
+
+  public Signer signer;
+
   protected Map<String, Object> options;
   protected Utility utility;
   protected Context rootctx;

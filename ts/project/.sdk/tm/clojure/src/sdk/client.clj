@@ -31,7 +31,9 @@
         client (with-meta
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
-                  :root-ctx (atom nil) :utility utility}
+                  :root-ctx (atom nil) :utility utility
+                  ;; Signs a redirect hop the transport follows; set by a signing feature.
+                  :signer (atom nil)}
                  {:type ::client})
         rootctx (core/make-context
                  (vs/jm "client" client "utility" utility "config" cfg "options" options "shared" (vs/jm)) nil)

@@ -20,6 +20,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   // Builds the file sources a binary field or a raw body takes.
   val binary: Binary = Binary()
 
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  var signer: ((Context, String, MutableMap<String, Any?>) -> MutableMap<String, Any?>)? = null
+
   protected val util: Utility = Utility()
   protected var options: MutableMap<String, Any?> = linkedMapOf()
   protected val rootctx: Context

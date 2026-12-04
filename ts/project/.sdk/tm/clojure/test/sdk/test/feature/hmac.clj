@@ -128,8 +128,47 @@
   (let [err (vs/getprop res "err")]
     (t/is-true (true? (vs/getprop res "ok")) (str "the call failed: " (when err (core/err-msg err))))))
 
+;; The client signing with the format given in place of its API's.
+(defn- signing-as [sdk fmt]
+  (swap! (hmac-of sdk) assoc :format fmt)
+  sdk)
+
+;; A local server recording each request, and a live client of it signing in
+;; the vendor's format; `body` is called with both.
+(defn- serving [answer body]
+  (let [seen (atom [])
+        http (com.sun.net.httpserver.HttpServer/create (java.net.InetSocketAddress. "127.0.0.1" 0) 0)
+        base (str "http://127.0.0.1:" (.getPort (.getAddress http)))]
+    (.createContext http "/"
+                    (reify com.sun.net.httpserver.HttpHandler
+                      (handle [_ ex]
+                        (let [hs (.getRequestHeaders ex)]
+                          (swap! seen conj {:url (str base (.getRequestURI ex))
+                                            :method (.getRequestMethod ex)
+                                            :headers (into {} (map (fn [k] [(str/lower-case k) (.getFirst hs k)])
+                                                                   (.keySet hs)))
+                                            :body (String. (.readAllBytes (.getRequestBody ex)) "UTF-8")}))
+                        (answer ex)
+                        (.close ex))))
+    (.start http)
+    (try
+      (let [sdk (client/make-sdk
+                 (vs/jm "test" (vs/jm "active" false)
+                        "apikey" APIKEY "secret" SECRET
+                        "base" base "prefix" "" "suffix" ""
+                        "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
+                        "feature" (hmac-on)))]
+        (body (signing-as sdk VENDOR-FORMAT) seen))
+      (finally (.stop http 0)))))
+
+(defn- answer-ok [^com.sun.net.httpserver.HttpExchange ex]
+  (let [out (.getBytes "{\"id\":\"i1\"}" "UTF-8")]
+    (.set (.getResponseHeaders ex) "content-type" "application/json")
+    (.sendResponseHeaders ex 200 (alength out))
+    (with-open [o (.getResponseBody ex)] (.write o out))))
+
 ;; What javax.crypto signs for a request the transport received, in the vendor's format.
-(defn- verify [req]
+(defn- verify [req & [secret]]
   (let [[_ nonce timestamp response]
         (re-find #"nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\""
                  (str (get (:headers req) "authorization")))
@@ -137,7 +176,7 @@
         signed (str (:method req) " " (.getRawPath (java.net.URI. ^String (:url req))) "\n" nonce "\n"
                     timestamp "\n\n" (hex (features/hmac-digest "sha256" body)))
         mac (javax.crypto.Mac/getInstance "HmacSHA256")]
-    (.init mac (javax.crypto.spec.SecretKeySpec. (.getBytes ^String SECRET "UTF-8") "HmacSHA256"))
+    (.init mac (javax.crypto.spec.SecretKeySpec. (.getBytes ^String (or secret SECRET) "UTF-8") "HmacSHA256"))
     (t/is-eq response (hex (.doFinal mac (.getBytes signed "UTF-8"))) "signature")
     nonce))
 
@@ -178,6 +217,67 @@
         (t/is-eq (hex (features/hmac-mac digest (.getBytes "Jefe" "UTF-8")
                                          (.getBytes "what do ya want for nothing?" "UTF-8")))
                  expected digest)))]
+
+   ["a redirect on the same origin is signed afresh for its own path"
+    (fn []
+      (scheme!)
+      (serving (fn [^com.sun.net.httpserver.HttpExchange ex]
+                 (if (= "/first" (.getPath (.getRequestURI ex)))
+                   (do (.set (.getResponseHeaders ex) "location" "/second")
+                       (.sendResponseHeaders ex 307 -1))
+                   (answer-ok ex)))
+               (fn [sdk seen]
+                 (ok! (client/direct sdk (vs/jm "method" "GET" "path" "/first")))
+                 (t/is-eq (mapv #(.getPath (java.net.URI. ^String (:url %))) @seen) ["/first" "/second"]
+                          "each path requested")
+                 (t/is-true (not= (verify (first @seen)) (verify (second @seen))) "one nonce per request")
+                 (t/is-eq (counts sdk) [2 0] "signed twice"))))]
+
+   ;; java.net.http adds no Content-Type of its own, so an untyped body is
+   ;; signed and sent untyped.
+   ["an untyped body is signed with the type it is sent with"
+    (fn []
+      (scheme!)
+      (serving answer-ok
+               (fn [sdk seen]
+                 (signing-as sdk (assoc VENDOR-FORMAT "sign" ["" "method" " " "path" "\n" "contenttype" "\n"
+                                                              "nonce" "\n" "timestamp" ""]))
+                 ;; The request reaches the signer untyped, whatever this SDK's default headers say.
+                 (let [utility (core/client-utility sdk)
+                       signing (core/oget utility :fetcher)]
+                   (core/oset! utility :fetcher
+                               (fn [ctx url fd]
+                                 (let [headers (vs/jm)
+                                       out (java.util.LinkedHashMap. ^java.util.Map fd)]
+                                   (doseq [[k v] (vs/getprop fd "headers")]
+                                     (when-not (= "content-type" (str/lower-case (str k)))
+                                       (.put ^java.util.Map headers k v)))
+                                   (.put out "headers" headers)
+                                   (signing ctx url out)))))
+                 (ok! (client/direct sdk (vs/jm "method" "POST" "path" PATH "body" POSTED-BODY)))
+                 (let [sent (first @seen)
+                       [_ nonce timestamp response]
+                       (re-find #"nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\""
+                                (str (get (:headers sent) "authorization")))]
+                   (t/is-eq (:body sent) POSTED-BODY "the body as sent")
+                   (t/is-nil (get (:headers sent) "content-type") "sent untyped")
+                   (t/is-eq response
+                            (hex (features/hmac-mac "sha256" (.getBytes ^String SECRET "UTF-8")
+                                                    (.getBytes (str "POST " PATH "\n\n" nonce "\n" timestamp)
+                                                               "UTF-8")))
+                            "signed untyped")))))]
+
+   ["a hex key signs as the bytes it spells"
+    (fn []
+      (scheme!)
+      (let [headers (for [[secret decode] [["Jefe" "utf8"] ["4a656665" "hex"]]]
+                      (let [[sdk sent] (make-client :secret secret)]
+                        (signing-as sdk (assoc VENDOR-FORMAT "decode" decode))
+                        (ok! (direct sdk "GET"))
+                        (t/is-eq (counts sdk) [1 0] (str "signed once, " decode))
+                        (verify (first @sent) "Jefe")
+                        (get (:headers (first @sent)) "authorization")))]
+        (t/is-eq (first (doall headers)) (second headers) "one signature for both")))]
 
    ["a retry is signed afresh, wherever hmac is activated"
     (fn []

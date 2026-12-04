@@ -5679,6 +5679,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'go',
     needs: 'go',
+    tests: 14,
     command: () => {
       const go = toolchain('go')
       return null == go ? null
@@ -5746,6 +5747,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'java',
     needs: 'java and maven',
+    tests: 14,
     command: () => maven(['-Dtest=HmacFeatureTest']),
     tally: (out) => {
       const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
@@ -5803,10 +5805,11 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 
 // The same suite in each port that has no node runner: built and run by the
 // target's own toolchain, every test counted, none skipped.
-const HMAC_PORT_LANES: FeatureSuiteLane[] = [
+const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
+    tests: 14,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,
@@ -5816,6 +5819,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'csharp',
     runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    tests: 14,
     needs: 'dotnet',
     prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
     command: () => {
@@ -5834,6 +5838,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    tests: 14,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')
@@ -5845,6 +5850,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
+    tests: 14,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
@@ -6007,9 +6013,10 @@ describe('the shipped hmac suite runs in each port', () => {
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
         (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
-      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      strictEqual(lane.passed(seen), tests,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+      t.diagnostic(lane.target + ': hmac suite passed ' + tests + ' of ' + tests)
     })
   }
 })
