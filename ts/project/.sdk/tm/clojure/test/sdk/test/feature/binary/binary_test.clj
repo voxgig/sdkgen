@@ -1724,31 +1724,42 @@
           (future
             (try
               (when-let [req (read-head (.getInputStream ^java.net.Socket s))]
-                (let [[status headers body cut]
+                (let [[status headers body cut sized]
                       (locking lock
                         (let [n (count (swap! gets conj req))
                               _ (when (and (:retag-after @plan) (< (:retag-after @plan) n)) (swap! plan assoc :version 2))
-                              {:keys [cuts weak norange lie] v :version} @plan
+                              {:keys [cuts weak norange lie unsized short-range star-short nodigest] v :version} @plan
                               _ (swap! plan update :cuts #(vec (rest %)))
                               body (version v)
                               tag (str (when weak "W/") "\"r" v "\"")
                               rng (re-matches #"bytes=(\d+)-(\d*)" (str (get req "range")))
                               if-range (get req "if-range")
                               honour (and rng (not norange) (or (nil? if-range) (= if-range tag)))
-                              base [["content-type" media] ["etag" tag] ["accept-ranges" "bytes"]
-                                    ["repr-digest" (sha "sha-256" body)]]]
-                          (if (or honour (and lie rng))
+                              partial? (or honour (and lie rng))
+                              ;; A star answer is sent once.
+                              star (when partial? star-short)
+                              _ (when star (swap! plan assoc :star-short nil))
+                              base (cond-> [["content-type" media] ["etag" tag] ["accept-ranges" "bytes"]]
+                                     (not nodigest) (conj ["repr-digest" (sha "sha-256" body)]))]
+                          (if partial?
                             (let [a (Long/parseLong (nth rng 1))
-                                  b (if (= "" (nth rng 2)) (dec SIZE) (Long/parseLong (nth rng 2)))]
-                              [206 (conj base ["content-range" (str "bytes " a "-" b "/" SIZE)])
-                               (java.util.Arrays/copyOfRange body (int a) (int (inc b))) (first cuts)])
-                            [200 base body (first cuts)])))
-                      o (.getOutputStream ^java.net.Socket s)]
+                                  b (- (if (= "" (nth rng 2)) (dec SIZE) (Long/parseLong (nth rng 2))) (or short-range 0))
+                                  part (java.util.Arrays/copyOfRange body (int a) (int (inc b)))]
+                              [206 (conj base ["content-range" (str "bytes " a "-" b "/" (if star "*" SIZE))])
+                               (if star (java.util.Arrays/copyOf part (int (- (alength part) star))) part)
+                               (first cuts) (nil? star)])
+                            [200 base body (first cuts) (not unsized)])))
+                      o (.getOutputStream ^java.net.Socket s)
+                      ;; An answer of no declared length is chunked, so a cut
+                      ;; inside it is not read as its end.
+                      open (if sized "" (str (Integer/toHexString (alength ^bytes body)) "\r\n"))]
                   (.write o (.getBytes (str "HTTP/1.1 " status (if (= 206 status) " Partial Content" " OK") "\r\n"
                                             (apply str (for [[k v] headers] (str k ": " v "\r\n")))
-                                            "content-length: " (alength ^bytes body) "\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+                                            (if sized (str "content-length: " (alength ^bytes body)) "transfer-encoding: chunked")
+                                            "\r\nconnection: close\r\n\r\n" open) "ISO-8859-1"))
                   (if (nil? cut)
-                    (.write o ^bytes body)
+                    (do (.write o ^bytes body)
+                        (when-not sized (.write o (.getBytes "\r\n0\r\n\r\n" "ISO-8859-1"))))
                     (do (.write o ^bytes body 0 (int (min cut (alength ^bytes body))))
                         (.flush o)
                         (Thread/sleep 20)))
@@ -1817,6 +1828,28 @@
              (let [d (htmp)]
                (t/is-eq (:code (refused #(handle-save (h (client)) (file-in d)))) "binary_truncated" "code")
                (t/is-eq (ls d) [] "files")))]
+          ["a cut body of no declared length takes its length from the resume"
+           (fn []
+             (swap! plan assoc :cuts [1000] :unsized true)
+             (let [f (file-in (htmp)) seen (atom [])]
+               (handle-save (h (client)) f nil {"progress" #(swap! seen conj %)})
+               (t/is-true (same? (read-file f) (version 1)) "the file")
+               (t/is-eq (range-of 1) "bytes=1000-" "range")
+               (t/is-eq (get (last @seen) "total") SIZE "total")))]
+          ["a resume of no declared length that stops short of the file is refused"
+           (fn []
+             (swap! plan assoc :cuts [1000] :unsized true :short-range 100 :nodigest true)
+             (let [d (htmp)]
+               (t/is-eq (:code (refused #(handle-save (h (client)) (file-in d)))) "binary_truncated" "code")
+               (t/is-eq (ls d) [] "files")))]
+          ["a resume of unknown total is held to its own range, and asked again"
+           (fn []
+             (swap! plan assoc :cuts [1000] :unsized true :star-short 2000 :nodigest true)
+             (let [f (file-in (htmp))]
+               (handle-save (h (client)) f)
+               (t/is-true (same? (read-file f) (version 1)) "the file")
+               (t/is-eq (mapv range-of (range 1 (count @gets))) ["bytes=1000-" (str "bytes=" (- SIZE 2000) "-" (dec SIZE))]
+                        "ranges")))]
           ["a weak validator means no resume: one request, and the failure is final"
            (fn []
              (swap! plan assoc :cuts [1000] :weak true)
@@ -1920,7 +1953,8 @@
 (defn- run-resume-cases [rec has found]
   (let [plan (atom {})
         gets (atom [])
-        fresh {:cuts [] :version 1 :weak false :norange false :lie false :retag-after nil}
+        fresh {:cuts [] :version 1 :weak false :norange false :lie false :retag-after nil :unsized false
+               :short-range 0 :star-short nil :nodigest false}
         ss (resume-listener (or (:media (first (:read found))) "application/octet-stream") plan gets)
         cases (resume-cases has found plan gets (str "http://127.0.0.1:" (.getLocalPort ^java.net.ServerSocket ss)))
         ran (atom 0) failed (atom 0)]
