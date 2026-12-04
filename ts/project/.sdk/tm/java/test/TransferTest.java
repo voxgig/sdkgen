@@ -208,7 +208,7 @@ public class TransferTest {
   }
 
   private static ProjectNameSDK client(Map<String, Object> binary) {
-    Map<String, Object> opts = map("base", apibase, "clean", map("values", SECRET));
+    Map<String, Object> opts = map("base", apibase, "auth", null, "clean", map("values", SECRET));
     if (binary != null) {
       opts.put("feature", map("binary", binary));
     }
@@ -668,7 +668,7 @@ public class TransferTest {
   // and still bounds a record request.
   @Test
   public void theTimeoutFeatureLeavesATransferToItsLimits() {
-    Map<String, Object> opts = map("base", apibase, "feature", map(
+    Map<String, Object> opts = map("base", apibase, "auth", null, "feature", map(
         "timeout", map("active", true, "ms", 50), "binary", map("idle", 600)));
     ProjectNameSDK client = new ProjectNameSDK(opts);
     org.junit.jupiter.api.Assumptions.assumeTrue(client.features.stream()

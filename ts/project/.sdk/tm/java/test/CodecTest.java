@@ -391,6 +391,7 @@ public class CodecTest {
                 (client) -> {
                   Map<String, Object> opts = new LinkedHashMap<>();
                   opts.put("base", base);
+                  opts.put("auth", null);
                   opts.put("maxBuffer", 1024);
                   ProjectNameSDK small = new ProjectNameSDK(opts);
                   int[] pulled = {0};
@@ -906,6 +907,7 @@ public class CodecTest {
                 Map<String, Object> opts = new LinkedHashMap<>();
                 opts.put("base", apibase);
                 opts.put("apikey", SECRET);
+                opts.put("secret", SECRET);
                 opts.put("clean", Map.of("values", SECRET));
                 opts.put("headers", headers);
                 ProjectNameSDK client = new ProjectNameSDK(opts);
@@ -1146,6 +1148,7 @@ public class CodecTest {
     };
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", "http://api.test");
+    opts.put("auth", null);
     opts.put("system", new LinkedHashMap<>(Map.of("fetch", fetch)));
     ProjectNameSDK client = new ProjectNameSDK(opts);
     SdkEntity ent = (SdkEntity) accessors().get(accessor).invoke(client, new Object[] {null});

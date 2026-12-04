@@ -114,7 +114,9 @@ public class BinaryTest {
   static ProjectNameSDK client(Map<String, Object> opts, Map<String, Object> sdkopts) {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
-    Map<String, Object> options = new LinkedHashMap<>(sdkopts);
+    Map<String, Object> options = new LinkedHashMap<>();
+    options.put("auth", null);
+    options.putAll(sdkopts);
     options.put("base", "".equals(base) ? "http://127.0.0.1:1" : base);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
     return new ProjectNameSDK(options);

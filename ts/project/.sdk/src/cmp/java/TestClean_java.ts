@@ -1219,6 +1219,7 @@ public class CleanTest {
     return new ${sdk}(jm(
         "base", "https://api.example.test",
         "apikey", CANARY_APIKEY,
+        "secret", CANARY_SECRET,
         "feature", feature,
         "extend", extend,
         "clean", clean));

@@ -191,6 +191,7 @@ final class BinaryResume {
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("base", listen());
+    options.put("auth", null);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
     return new ProjectNameSDK(options);
   }

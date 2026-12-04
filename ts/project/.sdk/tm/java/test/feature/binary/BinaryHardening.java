@@ -191,7 +191,9 @@ final class BinaryHardening {
       Map<String, Object> sdkopts) {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
-    Map<String, Object> options = new LinkedHashMap<>(sdkopts);
+    Map<String, Object> options = new LinkedHashMap<>();
+    options.put("auth", null);
+    options.putAll(sdkopts);
     options.put("base", base);
     Map<String, Object> features = new LinkedHashMap<>();
     Object given = sdkopts.get("feature");
