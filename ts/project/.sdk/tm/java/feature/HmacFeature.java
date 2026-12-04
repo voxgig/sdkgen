@@ -37,7 +37,8 @@ public class HmacFeature extends BaseFeature {
       DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
   private SdkClient client;
-  private Map<String, Object> format;
+  // Public, so a suite can sign as another format.
+  public Map<String, Object> format;
 
   public int signed = 0;
   public int refused = 0;
@@ -69,6 +70,9 @@ public class HmacFeature extends BaseFeature {
 
     final Utility.FetcherFn inner = ctx.utility.fetcher;
     ctx.utility.fetcher = (fctx, url, fetchdef) -> inner.fetch(fctx, url, sign(fctx, url, fetchdef));
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    this.client.signer = this::sign;
   }
 
   private Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef) {
