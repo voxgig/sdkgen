@@ -1533,7 +1533,7 @@ def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():
     base = "http://127.0.0.1:" + str(server.server_address[1])
     # An idle limit well above the trickle's pace, so a loaded machine cannot
     # read a slow tick as a stall.
-    client = ProjectNameSDK({"base": base, "feature": {
+    client = ProjectNameSDK({"base": base, "auth": None, "feature": {
         "timeout": {"active": True, "ms": 50}, "binary": {"idle": 400}}})
 
     def fetch(path, transfer):
