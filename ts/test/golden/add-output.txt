@@ -669,7 +669,7 @@ src/cmp/go/ReadmeTopHowto_go.ts 020fa0331574
 src/cmp/go/ReadmeTopQuick_go.ts e63baebb5f50
 src/cmp/go/ReadmeTopTest_go.ts 91b120dc85f3
 src/cmp/go/Schema_go.ts c6b7e375dbfc
-src/cmp/go/TestClean_go.ts 20aca4052c3e
+src/cmp/go/TestClean_go.ts 1ab62a38eafe
 src/cmp/go/TestDirect_go.ts c01f1cd0b3fa
 src/cmp/go/TestEntity_go.ts a115c7804a5d
 src/cmp/go/Test_go.ts 836686c64aee
@@ -701,7 +701,7 @@ tm/go/core/types.go c6a061ffe42f
 tm/go/core/utility_type.go 0961a0332e59
 tm/go/feature/base_feature.go e32000612074
 tm/go/feature/feature_options.go fc05f13bb467
-tm/go/feature/test_feature.go 5a56a8f85b4c
+tm/go/feature/test_feature.go d3d56857ce9a
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc

@@ -610,7 +610,8 @@ func tagged(stored *storedSlot) *storedSlot {
 }
 
 // The whole request body as bytes, copied: the caller keeps its own buffer.
-func bodyBytes(body any) ([]byte, error) {
+// Not bodyBytes: hmac_feature.go shares the package.
+func requestBytes(body any) ([]byte, error) {
 	switch b := body.(type) {
 	case nil:
 		return []byte{}, nil
@@ -766,7 +767,7 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 	f.slotsMu.Unlock()
 
 	if "write" == way {
-		data, err := bodyBytes(fetchdef["body"])
+		data, err := requestBytes(fetchdef["body"])
 		if nil != err {
 			return respond(400, nil, map[string]any{"statusText": "Bad Request"})
 		}
@@ -832,7 +833,7 @@ var partTypeRe = regexp.MustCompile(`(?im)^content-type:\s*([^\r\n]*)$`)
 func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetchdef map[string]any,
 	answer map[string]any) map[string]any {
 	binary := binaryFields(ctx.Point)
-	data, err := bodyBytes(fetchdef["body"])
+	data, err := requestBytes(fetchdef["body"])
 	m := boundaryRe.FindStringSubmatch(core.HeaderValue(fetchdef["headers"], "content-type"))
 	if nil != err || nil == m {
 		return map[string]any{"status": 400, "statusText": "Bad Request", "headers": map[string]any{}}

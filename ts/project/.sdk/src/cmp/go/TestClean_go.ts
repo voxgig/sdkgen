@@ -1550,6 +1550,10 @@ func cleanCapabilitySdk(sinks *[]cleanSink, listed bool, cleanopts map[string]an
 		hosts = append(hosts, cleanCapHost)
 	}
 	opts["feature"].(map[string]any)["binary"] = map[string]any{"active": false, "hosts": hosts}
+	// Live, a signing scheme is refused without its feature.
+	if cleanSigns {
+		opts["feature"].(map[string]any)["hmac"] = map[string]any{"active": true}
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			panic(cleanHarnessError{r})
