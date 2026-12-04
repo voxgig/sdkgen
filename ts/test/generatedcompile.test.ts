@@ -8069,7 +8069,7 @@ const CLEAN_LANES: CleanLane[] = [
 // One sweep: the SDK generated from `model`, its shipped sweep run, and each
 // line it prints required.
 async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
-  features: string[], label: string) {
+  features: string[], label: string): Promise<string | undefined> {
   const files = await generateTo(lane.target, sdkroot, model, features)
 
   ok(null != files[lane.runner],
@@ -8139,6 +8139,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
   strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+  return ran.out
 }
 
 
@@ -18107,6 +18108,50 @@ const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
 
+// What a suite prints for a block it leaves out, in the reference's words.
+const LEFT_OUT_LINES = [
+  'binary: skipped, this SDK declares no binary slot',
+  'binary: skipped, this SDK declares no binary slot, only upload sessions',
+  'binary: store skipped, this SDK declares no binary slot to read',
+  'binary: resume skipped, this SDK declares no binary slot to read',
+  'binary: session skipped, this SDK declares no upload session',
+  'binary: hardening skipped, this SDK declares no binary slot, only upload sessions',
+  'binary: transport skipped, this SDK declares no binary slot, only upload sessions',
+  'binary: origins skipped, this SDK declares no binary slot',
+  'binary: origins has no read slot to follow',
+  'binary: origins has no write slot to refuse',
+  'clean: capability skipped, this SDK declares no binary slot',
+]
+
+// The lines a suite prints that say how much it ran, and one per case.
+const TALLY_LINES = [
+  /^(binary|codec|clean): ([a-z]+ ){0,2}ran \d+ case\(s\), \d+ failed$/,
+  /^clean: ((content|response|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
+  /^binary: origins refused \d+ redirect\(s\), followed \d+, leaked \d+ credential\(s\)$/,
+  /^(binary|codec|clean): (ok|FAILED) \S.*$/,
+]
+
+// Lines a target prints, beyond the reference's, for a reason of its
+// platform: target -> line -> reason.
+const PLATFORM_LINES: Record<string, Record<string, string>> = {}
+
+// Every line of a suite's run that begins `binary: `, `codec: ` or `clean: `,
+// logged; any that is no tally must be the reference's words for what was
+// left out, or a platform line of its target.
+function heldToWords(t: any, target: string, out: string): void {
+  const strange: string[] = []
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^#\s*/, '')
+    if (!/^(binary|codec|clean): /.test(line)) continue
+    t.diagnostic(line)
+    if (TALLY_LINES.some((re) => re.test(line)) || LEFT_OUT_LINES.includes(line) ||
+      null != PLATFORM_LINES[target]?.[line]) continue
+    strange.push(line)
+  }
+  deepStrictEqual(strange, [], 'the ' + target + ' suite said what it left out in words ' +
+    'that are not the reference\'s')
+}
+
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
@@ -18165,6 +18210,7 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        heldToWords(t, lane.target, ran.out)
         // A suite whose client could not be built would say the API has no slot.
         ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
           ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
@@ -18200,8 +18246,8 @@ describe('a generated suite passes whatever its API holds', () => {
         const line = ran.out.match(CODEC_LINE)
         ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
           tail(ran.out))
-        t.diagnostic(line![0])
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+        heldToWords(t, lane.target, ran.out)
       })
     }
 
@@ -18214,8 +18260,9 @@ describe('a generated suite passes whatever its API holds', () => {
         // to send, with the binary feature and its plugins shipped.
         const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
           shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
-        await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+        const out = await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
           [...CLEAN_FEATURES, 'binary'], shape.key)
+        if (null != out) heldToWords(t, lane.target, out)
       })
     }
   }
