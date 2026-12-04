@@ -1971,8 +1971,8 @@ The signature's header is masked by name in everything the SDK emits, as a
 credential header is.
 
 **Redirects.** Where the SDK follows a redirect itself, as `ts` and `js` do
-outside a browser, a hop on the same origin is signed afresh: its own
-method, path, and body, with a fresh nonce and timestamp. A hop to another
+outside a browser, a hop on the same origin is signed again, with a new
+nonce and timestamp, over its own method, path, and body. A hop to another
 origin goes unsigned, since it goes without every credential. A browser
 follows a redirect without showing it to the SDK, so there a hop is sent
 with the signature of the request that drew it, and an API that verifies
