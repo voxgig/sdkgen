@@ -114,11 +114,6 @@ FORCE:
 %.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP) $(FLAGS_CHANGED)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# A payload object includes the runtime headers too (a feature's kinds.cpp
-# wires its plugins), so it is rebuilt when they change.
-$(FEATURE_OBJS): $(SDK_HDRS)
-
-libsdkfeature.a: $(FEATURE_OBJS)
 # `ar r` REPLACES a member by basename on an archive it finds and KEEPS every
 # other one, so a stale member from a removed source would outlive it; one
 # cold `ar rcs` keeps exactly the current members (upstream sekreto's own

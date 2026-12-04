@@ -11,6 +11,7 @@
 #include "../core/types.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 

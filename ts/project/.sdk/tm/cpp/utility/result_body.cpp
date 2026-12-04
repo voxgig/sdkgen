@@ -4,6 +4,7 @@
 #include <string>
 
 #include "media.hpp"
+#include "transfer.hpp"
 #include "../core/sdk.hpp"
 
 namespace sdk {
@@ -46,6 +47,26 @@ std::string preview(CtxPtr ctx, const Value& text) {
   return end < flat.size() ? flat.substr(0, end) + "..." : flat;
 }
 
+constexpr std::size_t ERROR_BODY_MAX = 65536;
+
+void errorPreview(CtxPtr ctx, const ResponsePtr& response) {
+  std::string text;
+  try {
+    while (text.size() < ERROR_BODY_MAX) {
+      std::string chunk = response->readChunk(ctx);
+      if (chunk.empty()) break;
+      text += chunk;
+    }
+  } catch (const SdkErrorPtr&) {
+  }
+  if (ERROR_BODY_MAX < text.size()) text.resize(ERROR_BODY_MAX);
+  response->cancelBody();
+  response->body = Value(text);
+  Value parsed = vs::parse_json(text);
+  if (parsed.is_null() && "null" != trimmed(text)) parsed = Value::undef();
+  response->jsonFunc = [parsed]() { return parsed; };
+}
+
 }  // namespace
 
 ResultPtr resultBody(CtxPtr ctx) {
@@ -57,6 +78,12 @@ ResultPtr resultBody(CtxPtr ctx) {
         !response->err && result->status < 400) {
       ctx->utility->codec.raw(ctx);
       return result;
+    }
+    // An error answer to a file point is read to a bound for its preview;
+    // the rest is let go.
+    if (response && isRawResponse(ctx->point) && is_true(getp(getp(ctx->point, "response"), "binary")) &&
+        400 <= result->status && response->stream.is_injector()) {
+      errorPreview(ctx, response);
     }
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();

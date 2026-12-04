@@ -41,7 +41,7 @@ inline SdkErrorPtr notBase64(const CtxPtr& ctx, const std::string& algorithm) {
 }
 
 inline std::string header(const Value& headers, const std::string& name) {
-  return util::trimmed(headerValue(headers, name));
+  return util::trimmed(util::headerValue(headers, name));
 }
 
 // Only a strong validator names one version of a file.
@@ -156,7 +156,7 @@ struct Run {
     partDigest.reset();
     partHash.reset();
     if (!util::contentCoding(answer->headers).empty() || !env.digest) return;
-    std::optional<BinaryOffered> offered = env.offeredDigest(headerValue(answer->headers, "content-digest"));
+    std::optional<BinaryOffered> offered = env.offeredDigest(util::headerValue(answer->headers, "content-digest"));
     if (offered && offered->invalid) fail(notBase64(ctx, offered->algorithm));
     partDigest = offered;
     partHash = hasher(offered);
@@ -330,7 +330,7 @@ inline void receive(const BinaryResumeEnv& env, const CtxPtr& ctx, const Respons
     if (continues(response, from->offset, from->size, from->etag)) {
       r.offset = from->offset;
       r.total = from->size;
-      r.digest = expect.coded ? std::nullopt : env.offeredDigest(headerValue(response->headers, "repr-digest"));
+      r.digest = expect.coded ? std::nullopt : env.offeredDigest(util::headerValue(response->headers, "repr-digest"));
       if (r.digest && r.digest->invalid) r.fail(notBase64(ctx, r.digest->algorithm));
       if (!env.digest) r.digest.reset();
       // Only a digest of the whole file can stand for it.

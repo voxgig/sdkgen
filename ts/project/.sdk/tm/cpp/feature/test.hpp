@@ -17,6 +17,7 @@
 #include "base.hpp"
 #include "options.hpp"
 #include "../utility/sha2.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -268,11 +269,11 @@ private:
 
   // The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), or 0.
   static int precondition(StoredSlot* s, const Value& headers, bool read) {
-    std::string ifMatch = trim(headerValue(headers, "if-match"));
+    std::string ifMatch = trim(util::headerValue(headers, "if-match"));
     if (!ifMatch.empty() && (nullptr == s || ("*" != ifMatch && !etagIn(ifMatch, s->etag, false)))) {
       return 412;
     }
-    std::string ifNone = trim(headerValue(headers, "if-none-match"));
+    std::string ifNone = trim(util::headerValue(headers, "if-none-match"));
     if (!ifNone.empty() && nullptr != s && ("*" == ifNone || etagIn(ifNone, s->etag, true))) {
       return read ? 304 : 412;
     }
@@ -428,11 +429,11 @@ private:
       if (0 != precondition(stored, headers, false)) {
         return respond(ctx, 412, Value(nullptr), extra1("statusText", Value("Precondition Failed")));
       }
-      if (!digestHolds(headerValue(headers, "repr-digest"), data)) {
+      if (!digestHolds(util::headerValue(headers, "repr-digest"), data)) {
         return respond(ctx, 400, Value(nullptr), extra1("statusText", Value("Digest Mismatch")));
       }
       StoredSlot& s = tagged(put(ctx->op->entity, id, slot, data,
-        trim(headerValue(headers, "content-type")), false));
+        trim(util::headerValue(headers, "content-type")), false));
       explainSlot(ctx, s);
       return respond(ctx, 200, Struct::clone(ent), extra1("headers", vmap({{"etag", Value(s.etag)}})));
     }
@@ -444,10 +445,10 @@ private:
     if (412 == failed) return bytesAnswer(412, "Precondition Failed", vmap(), nullptr);
     if (304 == failed) return bytesAnswer(304, "Not Modified", vmap({{"etag", Value(stored->etag)}}), nullptr);
 
-    std::string ifRange = trim(headerValue(headers, "if-range"));
+    std::string ifRange = trim(util::headerValue(headers, "if-range"));
     size_t start = 0, end = 0;
     int ranged = ifRange.empty() || ifRange == stored->etag
-      ? rangeOf(headerValue(headers, "range"), stored->data.size(), start, end) : 0;
+      ? rangeOf(util::headerValue(headers, "range"), stored->data.size(), start, end) : 0;
     std::string total = std::to_string(stored->data.size());
     if (ranged < 0) {
       return bytesAnswer(416, "Range Not Satisfiable", vmap({{"content-range", Value("bytes */" + total)}}),
@@ -470,7 +471,7 @@ private:
   // A multipart write fills a slot per binary field, named for the field: a
   // list field keeps its last part.
   bool partsStored(CtxPtr ctx, const std::string& id, const Value& fetchdef) {
-    std::string type = headerValue(getp(fetchdef, "headers"), "content-type");
+    std::string type = util::headerValue(getp(fetchdef, "headers"), "content-type");
     size_t b = type.find("boundary=");
     if (std::string::npos == b) return false;
     b += 9;

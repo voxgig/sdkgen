@@ -1289,7 +1289,7 @@ Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std
     b.is_string() ? b.as_string() : "", getp(ctx->ctrl->explain, "test") };
 }
 
-std::string hdr(const Mocked& m, const std::string& name) { return headerValue(m.headers, name); }
+std::string hdr(const Mocked& m, const std::string& name) { return util::headerValue(m.headers, name); }
 
 // The mock's own table: one read slot seeded "0123456789", text/plain.
 void mockTable(const Slot& s) {
@@ -2531,7 +2531,7 @@ bool exists(const std::string& path) {
 }
 
 std::string asked(int call, const std::string& name) {
-  return headerValue(getp(CALL_DEF[static_cast<std::size_t>(call)], "headers"), name);
+  return util::headerValue(getp(CALL_DEF[static_cast<std::size_t>(call)], "headers"), name);
 }
 
 const std::size_t RSIZE = 20000;
@@ -2847,7 +2847,7 @@ void h26Token() {
   Scratch s;
   auto h = readHandle(scripted([](int call, const std::string&, const Value& def) {
     if (0 == call) return cutAt(7000);
-    if (!headerValue(getp(def, "headers"), "range").empty()) return restFrom(7000);
+    if (!util::headerValue(getp(def, "headers"), "range").empty()) return restFrom(7000);
     return answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
       { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
   }, vmap({ { "attempts", Value(1) } })));
@@ -2878,7 +2878,7 @@ void h23Resumed() {
       return res;
     }
     long start = 0;
-    std::sscanf(headerValue(getp(def, "headers"), "range").c_str(), "bytes=%ld-", &start);
+    std::sscanf(util::headerValue(getp(def, "headers"), "range").c_str(), "bytes=%ld-", &start);
     map_put(head, "content-range", Value("bytes " + std::to_string(start) + "-" +
       std::to_string(DECLARED - 1) + "/" + std::to_string(DECLARED)));
     map_put(head, "content-length", Value(std::to_string(DECLARED - static_cast<std::size_t>(start))));
@@ -2935,8 +2935,8 @@ Value resumeListener(int call, const std::string&, const Value& def) {
   std::string body = versionOf(RPLAN.version);
   Value h = vmap({ { "content-type", Value(READ0->media) }, { "etag", Value(rtag(RPLAN.version)) },
     { "accept-ranges", Value("bytes") }, { "repr-digest", Value(digestField(0, body)) } });
-  std::string range = headerValue(getp(def, "headers"), "range");
-  std::string ifRange = headerValue(getp(def, "headers"), "if-range");
+  std::string range = util::headerValue(getp(def, "headers"), "range");
+  std::string ifRange = util::headerValue(getp(def, "headers"), "if-range");
   long a = -1, b = -1;
   int got = std::sscanf(range.c_str(), "bytes=%ld-%ld", &a, &b);
   if (1 == got) b = static_cast<long>(SIZE) - 1;
