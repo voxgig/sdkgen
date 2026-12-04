@@ -33,14 +33,17 @@ function strong(etag: any): boolean {
 
 
 // A partial answer that continues a partial file: the same strong
-// validator, from the offset, to the end of the same total.
+// validator, from the offset, to the end of the file. The file's length, or
+// undefined where it does not continue; one not yet known is the answer's.
 function continues(env: any, res: any, offset: number, total: number | undefined,
-  etag: string): boolean {
+  etag: string): number | undefined {
   const range = contentRange(env.headerValue(res?.headers, 'content-range'))
-  return 206 === res?.status && strong(etag) &&
-    env.headerValue(res.headers, 'etag').trim() === etag &&
-    null != range && range.first === offset &&
-    (null == total || (range.total === total && range.last === total - 1))
+  if (206 !== res?.status || !strong(etag) || env.headerValue(res.headers, 'etag').trim() !== etag ||
+    null == range || range.first !== offset) {
+    return undefined
+  }
+  const end = total ?? range.total ?? range.last + 1
+  return (null == total || range.total === total) && range.last === end - 1 ? end : undefined
 }
 
 
@@ -152,7 +155,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   // A token's partial takes only its continuation, or a whole file where a
   // restart is allowed; anything else leaves it as it was.
   if (null != from) {
-    if (continues(env, res, from.offset, from.size, from.etag)) {
+    if (null != continues(env, res, from.offset, from.size, from.etag)) {
       offset = from.offset
       total = from.size
       digest = true === expect.coded ? undefined :
@@ -279,12 +282,15 @@ async function receive(feature: any, env: any, ctx: any, response: any,
       }
 
       if (206 === next.status) {
-        if (!continues(env, next, offset, total, etag)) {
+        const end = continues(env, next, offset, total, etag)
+        if (null == end) {
           res = next
           await fail(ctx.error('binary_truncated', 'The server answered a resume with a range ' +
             'other than the rest of the file.'))
         }
         res = next
+        total = end
+        transfer.total = total
         try {
           answeredFile(ctx, next.headers, false !== opts.identity)
         }

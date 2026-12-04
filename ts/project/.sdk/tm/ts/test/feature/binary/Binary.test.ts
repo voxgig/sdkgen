@@ -375,6 +375,35 @@ function readCases(slot: Slot): BinaryCase[] {
       await h.pipe(new WritableStream({ write: (c: Uint8Array) => { written.push(Buffer.from(c)) } }))
       deepStrictEqual(Buffer.concat(written), net.file(url))
     })
+
+    add('pipe() lets go of a WritableStream however it ends', async (net, base) => {
+      const fresh = () => new WritableStream({ write: () => undefined })
+      const denied = fresh()
+      strictEqual((await refused(handle(client(base, { read: false }), slot).h.pipe(denied))).code,
+        'binary_denied')
+      strictEqual(denied.locked, false)
+      denied.getWriter().releaseLock()
+      const badrange = fresh()
+      strictEqual((await refused(handle(client(base), slot).h.pipe(badrange,
+        { range: { start: -1, length: 4 } }))).code, 'binary_range_invalid')
+      strictEqual(badrange.locked, false)
+      net.fault('wrongtype')
+      const refusedAnswer = fresh()
+      strictEqual((await refused(handle(client(base), slot).h.pipe(refusedAnswer))).code,
+        'binary_type_unexpected')
+      strictEqual(refusedAnswer.locked, false)
+      if (has('digest')) {
+        net.fault('corrupt')
+        const broken = fresh()
+        strictEqual((await refused(handle(client(base), slot).h.pipe(broken))).code,
+          'binary_digest_mismatch')
+        strictEqual(broken.locked, false)
+      }
+      net.fault(undefined)
+      const done = fresh()
+      await handle(client(base), slot).h.pipe(done)
+      strictEqual(done.locked, false)
+    })
   }
   else {
     add('stream() and pipe() name the stream plugin', async (_net, base) => {
@@ -982,7 +1011,8 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
   let failed = 0
 
   type Plan = { cuts: number[], version: number, weak: boolean, norange: boolean, lie: boolean,
-    retagAfter?: number }
+    retagAfter?: number, unsized?: boolean, shortRange?: number, starShort?: number,
+    nodigest?: boolean }
   let plan: Plan = { cuts: [], version: 1, weak: false, norange: false, lie: false }
   const gets: Record<string, any>[] = []
 
@@ -1001,21 +1031,30 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       const media = String(read?.point?.response?.media || 'application/octet-stream')
       const headers: Record<string, any> = {
         'content-type': media, etag: tag(plan.version), 'accept-ranges': 'bytes',
-        'repr-digest': sha('sha-256', body),
       }
+      if (!plan.nodigest) headers['repr-digest'] = sha('sha-256', body)
       const range = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ''))
       const ifRange = req.headers['if-range']
       const honour = null != range && !plan.norange && (null == ifRange || ifRange === tag(plan.version))
       let status = 200
       let part = body
+      let star = false
       if (honour || (plan.lie && null != range)) {
         const start = Number(range![1])
-        const end = '' === range![2] ? SIZE - 1 : Number(range![2])
+        let end = '' === range![2] ? SIZE - 1 : Number(range![2])
+        end -= plan.shortRange ?? 0
         part = body.subarray(start, end + 1)
         status = 206
-        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + SIZE
+        star = null != plan.starShort
+        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + (star ? '*' : SIZE)
+        if (star) {
+          part = part.subarray(0, part.byteLength - plan.starShort!)
+          plan.starShort = undefined
+        }
       }
-      headers['content-length'] = part.byteLength
+      if (!star && !(plan.unsized && 200 === status)) {
+        headers['content-length'] = part.byteLength
+      }
       res.writeHead(status, headers)
       const cut = plan.cuts.shift()
       if (null == cut) return res.end(part)
@@ -1101,6 +1140,42 @@ describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
       const dir = tmpdir()
       strictEqual((await refused(h.save(Path.join(dir, 'r.bin')))).code, 'binary_truncated')
       deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    add('a cut body of no declared length takes its length from the resume', async () => {
+      plan.cuts = [1000]
+      plan.unsized = true
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      const seen: any[] = []
+      await h.save(file, undefined, { progress: (p: any) => seen.push(p) })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      strictEqual(gets[1].range, 'bytes=1000-')
+      strictEqual(seen[seen.length - 1].total, SIZE)
+    })
+
+    add('a resume of no declared length that stops short of the file is refused', async () => {
+      plan.cuts = [1000]
+      plan.unsized = true
+      plan.shortRange = 100
+      plan.nodigest = true
+      const { h } = handle(client(base), read)
+      const dir = tmpdir()
+      strictEqual((await refused(h.save(Path.join(dir, 'r.bin')))).code, 'binary_truncated')
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    add('a resume of unknown total is held to its own range, and asked again', async () => {
+      plan.cuts = [1000]
+      plan.unsized = true
+      plan.starShort = 2000
+      plan.nodigest = true
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      await h.save(file)
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      deepStrictEqual(gets.slice(1).map((g) => g.range),
+        ['bytes=1000-', 'bytes=' + (SIZE - 2000) + '-' + (SIZE - 1)])
     })
 
     add('a weak validator means no resume: one request, and the failure is final', async () => {

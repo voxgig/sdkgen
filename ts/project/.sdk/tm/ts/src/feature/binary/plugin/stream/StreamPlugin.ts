@@ -169,6 +169,7 @@ class BinaryReadStream implements AsyncIterable<Uint8Array> {
 
 
 // Where pipe() writes: a WritableStream, or a function called per chunk.
+// A WritableStream is the caller's again once pipe() settles.
 function sink(ctx: Context, target: any) {
   if ('undefined' !== typeof WritableStream && target instanceof WritableStream) {
     const writer = target.getWriter()
@@ -176,6 +177,7 @@ function sink(ctx: Context, target: any) {
       write: (chunk: Uint8Array) => writer.write(chunk),
       commit: () => writer.close(),
       abort: () => writer.abort().catch(() => undefined),
+      release: () => writer.releaseLock(),
     }
   }
   if ('function' === typeof target) {
