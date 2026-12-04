@@ -1942,6 +1942,14 @@ it, after the SDK has serialised it. A stream or a multipart body is
 refused with `hmac_body`, naming its kind, because hashing it would mean
 buffering it; the request is not sent.
 
+**The body's type.** Where a template names `{contenttype}` and the
+request sets no `Content-Type`, the signer sets the type the platform's
+fetch would send with the body, then signs it: a `Blob`'s own type,
+`text/plain;charset=UTF-8` for a string, and
+`application/x-www-form-urlencoded;charset=UTF-8` for `URLSearchParams`.
+Bytes are sent without a type, as fetch sends them. The request then
+carries the type its signature covers.
+
 **Pinning a signature in a test.** In test mode the client options
 `system.now`, in seconds since the epoch, and `system.nonce`, a string,
 replace the clock and the nonce, so a test can assert an exact header. Outside test
@@ -1962,10 +1970,13 @@ Each is the operation's error, counted under `refused` in `client._hmac`.
 The signature's header is masked by name in everything the SDK emits, as a
 credential header is.
 
-**Redirects.** The default transport follows a redirect on the same origin
-with the headers of the request that drew it, so the second request carries
-a signature made for the first. An API that redirects a signed request
-refuses it.
+**Redirects.** Where the SDK follows a redirect itself, as `ts` and `js` do
+outside a browser, a hop on the same origin is signed afresh: its own
+method, path, and body, with a fresh nonce and timestamp. A hop to another
+origin goes unsigned, since it goes without every credential. A browser
+follows a redirect without showing it to the SDK, so there a hop is sent
+with the signature of the request that drew it, and an API that verifies
+it refuses the hop.
 
 **Applicability:** `needs: { sign: true }`. The `ts` and `js` targets
 provide `sign` in this release, so the feature reaches those two. A client

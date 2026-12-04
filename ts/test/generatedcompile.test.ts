@@ -5632,6 +5632,8 @@ const HMAC_SUITE_TESTS = 11
 type HmacSuiteLane = {
   target: string,
   needs: string,
+  // A suite that has gained tests its ports have yet to follow.
+  tests?: number,
   // A build step, for targets that have one.
   prepare?: (sdkroot: string) => string | null,
   command: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
@@ -5655,6 +5657,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'ts',
     needs: 'the local typescript (run `npm install`)',
+    tests: 14,
     prepare: (sdkroot) => {
       for (const tree of ['src', 'test']) {
         const built = tsc(sdkroot, tree)
@@ -5669,6 +5672,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'js',
     needs: 'node',
+    tests: 14,
     command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
     tally: tapTally,
   },
@@ -5787,9 +5791,10 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
       const ran = run(command.bin, command.args, sdkroot, command.env)
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const counted = lane.tally(ran.out)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
       t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
-      ok(null != counted && HMAC_SUITE_TESTS === counted.passed && 0 === counted.skipped,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' +
+      ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
         tail(ran.out))
     })
   }
