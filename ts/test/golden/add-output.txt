@@ -1093,7 +1093,7 @@ src/cmp/kotlin/ReadmeTopQuick_kotlin.ts bd09f0424aad
 src/cmp/kotlin/ReadmeTopTest_kotlin.ts 6707235865eb
 src/cmp/kotlin/Schema_kotlin.ts 4ad41ad6b320
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
-src/cmp/kotlin/TestClean_kotlin.ts c05f042f9a16
+src/cmp/kotlin/TestClean_kotlin.ts 09b6990eb99f
 src/cmp/kotlin/TestDirect_kotlin.ts ffab301cc89b
 src/cmp/kotlin/TestEntity_kotlin.ts d0c1c2d06e36
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e

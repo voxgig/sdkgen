@@ -835,6 +835,10 @@ class CleanTest {
     val feature = diagnostics(sinks)
     feature["binary"] = linkedMapOf<String, Any?>("active" to false,
       "hosts" to (if (listed) mutableListOf<Any?>(capHost) else mutableListOf<Any?>()))
+    // Live, a signing scheme is refused without its feature.
+    if (signs) {
+      feature["hmac"] = linkedMapOf<String, Any?>("active" to true)
+    }
     val clean = linkedMapOf<String, Any?>("values" to canaryValue)
     cleanopts?.forEach { (k, v) -> clean[k] = v }
     return ${SDK}(linkedMapOf<String, Any?>(
