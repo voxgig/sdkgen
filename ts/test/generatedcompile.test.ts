@@ -5919,6 +5919,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'cpp',
     runner: 'test/feature/hmac/hmac_test.cpp',
     needs: 'make and a C++ compiler',
+    tests: 13,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
         sdkroot)

@@ -10,6 +10,7 @@
 
 #include "../../../feature/hmac.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -215,6 +216,40 @@ static Value named(const std::string& name, Value opts) {
   return opts;
 }
 
+// The client signing with the format given in place of its API's.
+static void signingAs(std::shared_ptr<ProjectNameSDK> sdk, const Value& format) {
+  Value held = Struct::getpath(sdk->getRootCtx()->options, {"__derived__", "scheme", "hmac"});
+  for (const auto& kv : *format.as_map()) map_put(held, kv.first, kv.second);
+}
+
+// A field of the vendor's header value.
+static std::string fieldOf(const std::string& value, const std::string& name) {
+  size_t at = value.find(name + "=\"");
+  if (std::string::npos == at) return "";
+  at += name.size() + 2;
+  return value.substr(at, value.find('"', at) - at);
+}
+
+static std::string hexMac(const std::string& key, const std::string& data) {
+  return hmaccrypto::hex(hmaccrypto::tobytes(HmacFeature::hmac(key, data)));
+}
+
+// Whether the vendor's format, keyed by the secret given, signs a bodiless
+// request as the value says.
+static bool verify(const std::string& method, const std::string& path, const std::string& value,
+                   const std::string& secret) {
+  std::string bodyhash = hmaccrypto::hex(hmaccrypto::sha256(hmaccrypto::tobytes("")));
+  std::string signing = method + " " + path + "\n" + fieldOf(value, "nonce") + "\n" +
+    fieldOf(value, "timestamp") + "\n\n" + bodyhash;
+  return !fieldOf(value, "nonce").empty() && fieldOf(value, "response") == hexMac(secret, signing);
+}
+
+static bool isContentType(const std::string& name) {
+  std::string lower;
+  for (char c : name) lower += static_cast<char>(std::tolower((unsigned char)c));
+  return "content-type" == lower;
+}
+
 // ---- the cases --------------------------------------------------------------
 
 static void t_get_signed_as_vendor() {
@@ -234,6 +269,64 @@ static void t_post_hashes_body() {
   ASSERT_TRUE(okOf(direct(sdk, "POST", POSTED_BODY)), "post: the request completes");
   ASSERT_EQ(as_str(getp(w->sent[0], "body")), POSTED_BODY, "post: the body as sent");
   ASSERT_EQ(w->sentHeader(0, "authorization"), POSTED_HEADER, "post: the body's signature");
+}
+
+static void t_untyped_body_signed_as_sent() {
+  if (skipped(noScheme())) return;
+  auto w = std::make_shared<Wire>();
+  auto sdk = client(Over(), w);
+  Value format = vs::parse_json(VENDOR_FORMAT);
+  Value sign = vlist();
+  for (const char* part : {"", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n",
+                           "timestamp", ""}) {
+    sign.as_list()->push_back(Value(std::string(part)));
+  }
+  map_put(format, "sign", sign);
+  signingAs(sdk, format);
+  // The request reaches the signer untyped, whatever this SDK's default headers say.
+  auto util = sdk->getRootCtx()->utility;
+  auto signing = util->fetcher;
+  util->fetcher = [signing](CtxPtr ctx, const std::string& url, const Value& def) -> Value {
+    Value untyped = vmap();
+    for (const auto& kv : *def.as_map()) map_put(untyped, kv.first, kv.second);
+    Value headers = vmap();
+    Value given = getp(def, "headers");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) {
+        if (!isContentType(kv.first)) map_put(headers, kv.first, kv.second);
+      }
+    }
+    map_put(untyped, "headers", headers);
+    return signing(ctx, url, untyped);
+  };
+  ASSERT_TRUE(okOf(direct(sdk, "POST", POSTED_BODY)), "type: the request completes");
+  // No transport here adds a type of its own, so none is signed or sent.
+  ASSERT_FALSE(w->hasHeader(0, "content-type"), "type: sent untyped");
+  std::string signedText = "POST " + PATH + "\n\n" + NONCE + "\n" +
+    std::to_string(static_cast<long long>(NOW));
+  ASSERT_EQ(fieldOf(w->sentHeader(0, "authorization"), "response"), hexMac(SECRET, signedText),
+            "type: the type sent is the type signed");
+}
+
+static void t_hex_key_signs_as_its_bytes() {
+  if (skipped(noScheme())) return;
+  std::vector<std::string> headers;
+  for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+           {"Jefe", "utf8"}, {"4a656665", "hex"}}) {
+    Over o;
+    o.secret = pair.first;
+    auto w = std::make_shared<Wire>();
+    auto sdk = client(o, w);
+    Value format = vs::parse_json(VENDOR_FORMAT);
+    map_put(format, "decode", Value(pair.second));
+    signingAs(sdk, format);
+    ASSERT_TRUE(okOf(direct(sdk, "GET")), "hex: the request completes, " + pair.second);
+    ASSERT_EQ(signedOf(sdk), 1, "hex: signed once, " + pair.second);
+    ASSERT_EQ(refusedOf(sdk), 0, "hex: refused none, " + pair.second);
+    headers.push_back(w->sentHeader(0, "authorization"));
+    ASSERT_TRUE(verify("GET", PATH, headers.back(), "Jefe"), "hex: verifies keyed by Jefe");
+  }
+  ASSERT_EQ(headers[0], headers[1], "hex: the same signature");
 }
 
 // SHA-512 is not carried: the client refuses a scheme that needs it instead.
@@ -389,6 +482,8 @@ static void t_nothing_reaches_a_diagnostic() {
 int main() {
   RUN(t_get_signed_as_vendor);
   RUN(t_post_hashes_body);
+  RUN(t_untyped_body_signed_as_sent);
+  RUN(t_hex_key_signs_as_its_bytes);
   RUN(t_rfc4231_case_2);
   RUN(t_uncarried_digest_refused);
   RUN(t_retry_signed_afresh);

@@ -147,6 +147,7 @@ private:
         {"path", "path+query" == text(format, "path") ? path + search : path},
         {"query", search.empty() ? "" : search.substr(1)},
         {"host", host},
+        // No transport here adds a type of its own, so the header given is the type sent.
         {"contenttype", util::headerValue(getp(fetchdef, "headers"), "content-type")},
         {"nonce", nonce},
         {"timestamp", stamp(ms, text(format, "time"))},
