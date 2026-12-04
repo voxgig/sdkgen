@@ -1349,6 +1349,12 @@ final class BinaryTest: XCTestCase {
         }
         let err = refused { _ = try h.put(try BinarySource.stream(sdk, breaking), nil, nil) }
         try check(err?.message.contains("the source broke mid-send") == true, err?.message ?? "none")
+        // The listener records the broken request when its connection closes,
+        // which may follow the error: the next case must not see it.
+        let deadline = Date().addingTimeInterval(5)
+        while net.seen().isEmpty && Date() < deadline {
+          Thread.sleep(forTimeInterval: 0.01)
+        }
       }
 
       add("put() streams a source once, and refuses it spent") { net in
