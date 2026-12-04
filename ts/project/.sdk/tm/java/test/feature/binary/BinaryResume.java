@@ -54,6 +54,13 @@ final class BinaryResume {
   private static volatile boolean norange = false;
   private static volatile boolean lie = false;
   private static volatile int retagAfter = -1;
+  // A 200 with no length; a 206 whose range and body end that many bytes
+  // early; a 206 of total * whose body is that many bytes short, once; no
+  // digest of the whole file.
+  private static volatile boolean unsized = false;
+  private static volatile int shortRange = 0;
+  private static volatile int starShort = -1;
+  private static volatile boolean nodigest = false;
   private static final List<Map<String, String>> GETS =
       Collections.synchronizedList(new ArrayList<>());
 
@@ -83,6 +90,10 @@ final class BinaryResume {
     norange = false;
     lie = false;
     retagAfter = -1;
+    unsized = false;
+    shortRange = 0;
+    starShort = -1;
+    nodigest = false;
   }
 
   private static synchronized String listen() throws IOException {
@@ -153,21 +164,32 @@ final class BinaryResume {
       lines.add("content-type: " + media);
       lines.add("etag: " + tag(v));
       lines.add("accept-ranges: bytes");
-      lines.add("repr-digest: " + BinaryTest.sha("sha-256", body));
+      if (!nodigest) {
+        lines.add("repr-digest: " + BinaryTest.sha("sha-256", body));
+      }
       Matcher range = Pattern.compile("^bytes=(\\d+)-(\\d*)$")
           .matcher(headers.getOrDefault("range", ""));
       String ifRange = headers.get("if-range");
       boolean honour = range.matches() && !norange && (ifRange == null || ifRange.equals(tag(v)));
       String status = "200 OK";
       byte[] part = body;
+      boolean star = false;
       if (honour || (lie && range.matches())) {
         int start = Integer.parseInt(range.group(1));
-        int end = range.group(2).isEmpty() ? SIZE - 1 : Integer.parseInt(range.group(2));
+        int end = (range.group(2).isEmpty() ? SIZE - 1 : Integer.parseInt(range.group(2)))
+            - shortRange;
         part = Arrays.copyOfRange(body, start, end + 1);
         status = "206 Partial Content";
-        lines.add("content-range: bytes " + start + "-" + end + "/" + SIZE);
+        star = 0 <= starShort;
+        lines.add("content-range: bytes " + start + "-" + end + "/" + (star ? "*" : SIZE));
+        if (star) {
+          part = Arrays.copyOf(part, part.length - starShort);
+          starShort = -1;
+        }
       }
-      lines.add("content-length: " + part.length);
+      // Without a length the body is chunked, so a cut is not a clean end.
+      boolean chunked = star || (unsized && status.startsWith("200"));
+      lines.add(chunked ? "transfer-encoding: chunked" : "content-length: " + part.length);
       lines.add("connection: close");
       // Taken before anything is answered: once the client has the headers,
       // the next case may have set its own.
@@ -175,7 +197,16 @@ final class BinaryResume {
       OutputStream out = one.getOutputStream();
       out.write(("HTTP/1.1 " + status + "\r\n" + String.join("\r\n", lines) + "\r\n\r\n")
           .getBytes(StandardCharsets.ISO_8859_1));
-      out.write(part, 0, cut == null ? part.length : Math.min(cut, part.length));
+      int sent = cut == null ? part.length : Math.min(cut, part.length);
+      if (chunked) {
+        out.write((Integer.toHexString(sent) + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(part, 0, sent);
+        out.write((cut == null ? "\r\n0\r\n\r\n" : "\r\n")
+            .getBytes(StandardCharsets.ISO_8859_1));
+      }
+      else {
+        out.write(part, 0, sent);
+      }
       out.flush();
       if (cut != null) {
         Thread.sleep(20);
@@ -313,6 +344,43 @@ final class BinaryResume {
       assertEquals("binary_truncated",
           BinaryTest.refused(() -> h.save(dir.resolve("r.bin"), null, null)).code);
       assertEquals(List.of(), BinaryTest.listing(dir));
+    });
+
+    add.apply("a cut body of no declared length takes its length from the resume", () -> {
+      CUTS.add(1000);
+      unsized = true;
+      BinaryTest.H h = new BinaryTest.H(client(Map.of()), read);
+      Path file = BinaryTest.tmpdir().resolve("r.bin");
+      List<Map<String, Object>> seen = Collections.synchronizedList(new ArrayList<>());
+      h.save(file, null, BinaryTest.ctrl("progress", (Consumer<Map<String, Object>>) seen::add));
+      assertArrayEquals(version(1), Files.readAllBytes(file));
+      assertEquals("bytes=1000-", GETS.get(1).get("range"));
+      assertEquals((long) SIZE, BinaryTest.num(seen.get(seen.size() - 1).get("total")));
+    });
+
+    add.apply("a resume of no declared length that stops short of the file is refused", () -> {
+      CUTS.add(1000);
+      unsized = true;
+      shortRange = 100;
+      nodigest = true;
+      BinaryTest.H h = new BinaryTest.H(client(Map.of()), read);
+      Path dir = BinaryTest.tmpdir();
+      assertEquals("binary_truncated",
+          BinaryTest.refused(() -> h.save(dir.resolve("r.bin"), null, null)).code);
+      assertEquals(List.of(), BinaryTest.listing(dir));
+    });
+
+    add.apply("a resume of unknown total is held to its own range, and asked again", () -> {
+      CUTS.add(1000);
+      unsized = true;
+      starShort = 2000;
+      nodigest = true;
+      BinaryTest.H h = new BinaryTest.H(client(Map.of()), read);
+      Path file = BinaryTest.tmpdir().resolve("r.bin");
+      h.save(file, null, null);
+      assertArrayEquals(version(1), Files.readAllBytes(file));
+      assertEquals(List.of("bytes=1000-", "bytes=" + (SIZE - 2000) + "-" + (SIZE - 1)),
+          GETS.subList(1, GETS.size()).stream().map((g) -> g.get("range")).toList());
     });
 
     add.apply("a weak validator means no resume: one request, and the failure is final", () -> {

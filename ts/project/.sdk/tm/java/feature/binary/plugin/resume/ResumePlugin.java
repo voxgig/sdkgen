@@ -63,13 +63,16 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
   }
 
   // A partial answer that continues a partial file: the same strong
-  // validator, from the offset, to the end of the same total.
-  static boolean continues(Response res, long offset, Long total, String etag) {
+  // validator, from the offset, to the end of the file. The file's length, or
+  // null where it does not continue; one not yet known is the answer's.
+  static Long continues(Response res, long offset, Long total, String etag) {
     long[] range = Transfer.contentRange(header(res, "content-range"));
-    return res != null && 206 == res.status && strong(etag)
-        && header(res, "etag").trim().equals(etag)
-        && range != null && range[0] == offset
-        && (total == null || (range[2] == total && range[1] == total - 1));
+    if (res == null || 206 != res.status || !strong(etag)
+        || !header(res, "etag").trim().equals(etag) || range == null || range[0] != offset) {
+      return null;
+    }
+    long end = total != null ? total : 0 <= range[2] ? range[2] : range[1] + 1;
+    return (total == null || range[2] == total) && range[1] == end - 1 ? (Long) end : null;
   }
 
   // A match compared whatever its keys' order and its numbers' types.
@@ -295,7 +298,7 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
       long fo = ((Number) this.from.get("offset")).longValue();
       long fs = ((Number) this.from.get("size")).longValue();
       String fe = String.valueOf(this.from.get("etag"));
-      if (continues(this.res, fo, fs, fe)) {
+      if (continues(this.res, fo, fs, fe) != null) {
         this.offset = fo;
         this.total = fs;
         this.digest = this.expect.coded() ? null
@@ -472,12 +475,15 @@ public final class ResumePlugin implements BinaryFeature.Resumes {
           Response next = (Response) got;
 
           if (206 == next.status) {
-            if (!continues(next, this.offset, this.total, this.etag)) {
+            Long end = continues(next, this.offset, this.total, this.etag);
+            if (end == null) {
               this.res = next;
               throw fail(this.ctx.makeError("binary_truncated", "The server answered a resume "
                   + "with a range other than the rest of the file."));
             }
             this.res = next;
+            this.total = end;
+            this.transfer.put("total", this.total);
             try {
               Transfer.answeredFile(this.ctx, next.headers,
                   !Boolean.FALSE.equals(this.opts.get("identity")));
