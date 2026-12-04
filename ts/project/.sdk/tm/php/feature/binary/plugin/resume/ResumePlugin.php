@@ -25,17 +25,21 @@ class ProjectNameBinaryResumePlugin
     }
 
     // A partial answer that continues a partial file: the same strong
-    // validator, from the offset, to the end of the same total.
+    // validator, from the offset, to the end of the file. The file's length,
+    // or null where it does not continue; one not yet known is the answer's.
     public static function continues(array $env, ?ProjectNameResponse $res, int $offset, ?int $total,
-        string $etag): bool
+        string $etag): ?int
     {
         if (null === $res || 206 !== $res->status || !self::strong($etag)) {
-            return false;
+            return null;
         }
         $range = ProjectNameTransfer::contentRange(($env['headerValue'])($res->headers, 'content-range'));
-        return trim(($env['headerValue'])($res->headers, 'etag')) === $etag &&
-            null !== $range && $range['first'] === $offset &&
-            (null === $total || (($range['total'] ?? null) === $total && $range['last'] === $total - 1));
+        if (trim(($env['headerValue'])($res->headers, 'etag')) !== $etag || null === $range ||
+            $range['first'] !== $offset) {
+            return null;
+        }
+        $end = $total ?? $range['total'] ?? $range['last'] + 1;
+        return (null === $total || ($range['total'] ?? null) === $total) && $range['last'] === $end - 1 ? $end : null;
     }
 
     private static function canonical(mixed $value): mixed
@@ -172,7 +176,7 @@ class ProjectNameBinaryResumePlugin
             // A token's partial takes only its continuation, or a whole file
             // where a restart is allowed; anything else leaves it as it was.
             if (null !== $from) {
-                if (self::continues($env, $res, $from['offset'], $from['size'], $from['etag'])) {
+                if (null !== self::continues($env, $res, $from['offset'], $from['size'], $from['etag'])) {
                     $offset = $from['offset'];
                     $total = $from['size'];
                     $digest = true === ($expect['coded'] ?? null) ? null :
@@ -316,10 +320,13 @@ class ProjectNameBinaryResumePlugin
 
                     if (206 === $next->status) {
                         $res = $next;
-                        if (!self::continues($env, $next, $offset, $total, $etag)) {
+                        $end = self::continues($env, $next, $offset, $total, $etag);
+                        if (null === $end) {
                             $fail($ctx->make_error('binary_truncated', 'The server answered a resume with a ' .
                                 'range other than the rest of the file.'));
                         }
+                        $total = $end;
+                        $transfer['total'] = $total;
                         try {
                             ProjectNameTransfer::answeredFile($ctx, $next->headers, false !== ($opts['identity'] ?? null));
                         } catch (\Throwable $err) {

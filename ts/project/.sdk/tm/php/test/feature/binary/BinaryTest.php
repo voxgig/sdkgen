@@ -1128,14 +1128,16 @@ class BinaryTest extends TestCase
 
     // Each line on its stdin is a case's plan; it answers `ready`. Each
     // request is a line on its stdout, written before the answer. A cut
-    // sends that many bytes of the body and closes the connection.
+    // sends that many bytes of the body and closes the connection. An answer
+    // of no declared length is chunked, and a cut one stops inside its chunk.
     private const RESUME_SERVER = <<<'SERVER'
         $size = (int)$argv[1];
         $media = $argv[2];
         $srv = stream_socket_server('tcp://127.0.0.1:0');
         fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
         fflush(STDOUT);
-        $plan = ['cuts' => [], 'weak' => false, 'norange' => false, 'lie' => false, 'retagAfter' => null];
+        $plan = ['cuts' => [], 'weak' => false, 'norange' => false, 'lie' => false, 'retagAfter' => null,
+            'unsized' => false, 'shortRange' => 0, 'starShort' => null, 'nodigest' => false];
         $gets = 0;
         $body = function (int $v) use ($size): string {
             $out = '';
@@ -1179,27 +1181,44 @@ class BinaryTest extends TestCase
             $version = null !== $plan['retagAfter'] && $plan['retagAfter'] < $gets ? 2 : 1;
             $tag = ($plan['weak'] ? 'W/' : '') . '"r' . $version . '"';
             $data = $bodies[$version];
-            $out = ['content-type' => $media, 'etag' => $tag, 'accept-ranges' => 'bytes',
-                'repr-digest' => 'sha-256=:' . base64_encode(hash('sha256', $data, true)) . ':'];
+            $out = ['content-type' => $media, 'etag' => $tag, 'accept-ranges' => 'bytes'];
+            if (!$plan['nodigest']) {
+                $out['repr-digest'] = 'sha-256=:' . base64_encode(hash('sha256', $data, true)) . ':';
+            }
             $status = '200 OK';
             $part = $data;
+            $star = false;
             $range = preg_match('/^bytes=(\d+)-(\d*)$/', $headers['range'] ?? '', $r) ? $r : null;
             $ifRange = $headers['if-range'] ?? null;
             $honour = null !== $range && !$plan['norange'] && (null === $ifRange || $ifRange === $tag);
             if ($honour || ($plan['lie'] && null !== $range)) {
                 $start = (int)$range[1];
-                $end = '' === $range[2] ? $size - 1 : (int)$range[2];
+                $end = ('' === $range[2] ? $size - 1 : (int)$range[2]) - $plan['shortRange'];
                 $part = substr($data, $start, $end - $start + 1);
                 $status = '206 Partial Content';
-                $out['content-range'] = "bytes {$start}-{$end}/{$size}";
+                $star = null !== $plan['starShort'];
+                $out['content-range'] = "bytes {$start}-{$end}/" . ($star ? '*' : $size);
+                if ($star) {
+                    $part = substr($part, 0, strlen($part) - $plan['starShort']);
+                    $plan['starShort'] = null;
+                }
             }
-            $out['content-length'] = strlen($part);
+            $chunked = $star || ($plan['unsized'] && '200 OK' === $status);
+            if ($chunked) {
+                $out['transfer-encoding'] = 'chunked';
+            } else {
+                $out['content-length'] = strlen($part);
+            }
             $head = "HTTP/1.1 {$status}\r\n";
             foreach ($out as $k => $v) {
                 $head .= "{$k}: {$v}\r\n";
             }
             $cut = array_shift($plan['cuts']);
-            fwrite($sock, $head . "connection: close\r\n\r\n" . (null === $cut ? $part : substr($part, 0, $cut)));
+            $sent = null === $cut ? $part : substr($part, 0, $cut);
+            if ($chunked) {
+                $sent = dechex(strlen($part)) . "\r\n" . $sent . (null === $cut ? "\r\n0\r\n\r\n" : '');
+            }
+            fwrite($sock, $head . "connection: close\r\n\r\n" . $sent);
             fflush($sock);
             if (null !== $cut) {
                 usleep(20000);
@@ -1232,7 +1251,8 @@ class BinaryTest extends TestCase
     {
         self::resumeListener();
         fwrite(self::$resumePipes[0], json_encode(array_merge(['cuts' => [], 'weak' => false, 'norange' => false,
-            'lie' => false, 'retagAfter' => null], $plan)) . "\n");
+            'lie' => false, 'retagAfter' => null, 'unsized' => false, 'shortRange' => 0, 'starShort' => null,
+            'nodigest' => false], $plan)) . "\n");
         fflush(self::$resumePipes[0]);
         while (false !== ($line = fgets(self::$resumePipes[1])) && "ready\n" !== $line) {
         }
@@ -1276,7 +1296,10 @@ class BinaryTest extends TestCase
         $names = [];
         if (self::has('resume')) {
             array_push($names, 'RS1 cut', 'RS2 cuts', 'RS3 norange', 'RS4 retag', 'RS5 restart false',
-                'RS6 lie', 'RS7 weak', 'RS8 attempts', 'RS10 token', 'RO1 offline cut', 'RO3 offline stall');
+                'RS6 lie', 'RS7 weak', 'RS8 attempts', 'RS10 token', 'RO1 offline cut', 'RO3 offline stall',
+                'a cut body of no declared length takes its length from the resume',
+                'a resume of no declared length that stops short of the file is refused',
+                'a resume of unknown total is held to its own range, and asked again');
             if (self::has('digest')) {
                 array_push($names, 'RS9 digest', 'RO2 offline corrupt');
             }
@@ -1338,6 +1361,31 @@ class BinaryTest extends TestCase
                 $p = end($seen);
                 $this->assertSame([self::RSIZE, 2, false], [$p['count'], $p['attempt'], $p['restarted']]);
                 $this->assertSame([], self::partials(dirname($file)));
+                return;
+            case 'a cut body of no declared length takes its length from the resume':
+                self::plan(['cuts' => [1000], 'unsized' => true]);
+                $file = self::tmpdir() . '/r.bin';
+                $seen = [];
+                self::h(self::rclient(), $read)->save($file, null,
+                    ['progress' => function (array $p) use (&$seen): void { $seen[] = $p; }]);
+                $this->assertSame($v1, file_get_contents($file));
+                $this->assertSame('bytes=1000-', self::gets()[1]['range']);
+                $this->assertSame(self::RSIZE, end($seen)['total']);
+                return;
+            case 'a resume of no declared length that stops short of the file is refused':
+                self::plan(['cuts' => [1000], 'unsized' => true, 'shortRange' => 100, 'nodigest' => true]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(), $read);
+                $this->assertSame('binary_truncated', self::refused(fn () => $h->save($dir . '/r.bin'))->sdk_code);
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'a resume of unknown total is held to its own range, and asked again':
+                self::plan(['cuts' => [1000], 'unsized' => true, 'starShort' => 2000, 'nodigest' => true]);
+                $file = self::tmpdir() . '/r.bin';
+                self::h(self::rclient(), $read)->save($file);
+                $this->assertSame($v1, file_get_contents($file));
+                $this->assertSame(['bytes=1000-', 'bytes=' . (self::RSIZE - 2000) . "-{$last}"],
+                    array_column(array_slice(self::gets(), 1), 'range'));
                 return;
             case 'RS2 cuts':
                 self::plan(['cuts' => [500, 20000, 9000]]);
