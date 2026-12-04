@@ -298,7 +298,7 @@ sub cases {
         if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')) {
           push @out, { name => "$label refuses a bare stream past maxBuffer, read no further",
             run => sub {
-            my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', maxBuffer => 1024 });
+            my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef, maxBuffer => 1024 });
             my $pulled = 0;
             my $stream = sub { return undef if 64 <= $pulled; $pulled++; "\x00" x 512 };
             my $ent = $client->$accessor();
@@ -528,7 +528,7 @@ sub store_cases {
     if (%reads) {
       push @out, { name => "$ename: data_set() refuses a binary source, and keeps the record it had",
         run => sub {
-        my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1' });
+        my $client = ProjectNameSDK->new({ base => 'http://127.0.0.1:1', auth => undef });
         my $ent = $client->$accessor();
         $ent->data_set({ title => 'kept' });
         my $refused = eval { $ent->data_set({ title => 'lost',
@@ -860,8 +860,8 @@ sub drain {
   };
   my $client_with = sub {
     my (%extra) = @_;
-    return ProjectNameSDK->new({ base => $api->{base}, clean => { values => $SECRET },
-      headers => { authorization => "Bearer $SECRET" }, %extra });
+    return ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
+      clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra });
   };
   my $fetch = sub {
     my ($client, $path, $def) = @_;
@@ -902,7 +902,7 @@ sub drain {
       : 'an upload never follows to another origin') => sub {
       $clear->();
       my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET,
+      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
         clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
@@ -1046,7 +1046,7 @@ sub drain {
   });
   my $fetch = sub {
     my ($binary, $path, $def, %extra) = @_;
-    my $client = ProjectNameSDK->new({ base => $net->{base},
+    my $client = ProjectNameSDK->new({ base => $net->{base}, auth => undef,
       feature => { binary => $binary, %extra } });
     my $ctx = $client->get_root_ctx;
     return $ctx->{utility}{fetcher}->($ctx, $net->{base} . $path, { method => 'GET', %$def });
@@ -1081,9 +1081,9 @@ sub drain {
     ($res, $err) = $fetch->({ connect => 1, idle => 1 }, '/trickle', {});
     same(drain($res), 'xxxxxxxx', 'L6: a record request is not a transfer');
 
-    my $timed = ProjectNameSDK->new({ feature => { timeout => { active => 1 } } });
+    my $generated = ProjectNameConfig::make_config()->{feature};
     return note('L7: this SDK carries no timeout feature')
-      unless grep { 'timeout' eq $_->get_name } @{ $timed->{features} || [] };
+      unless ref $generated eq 'HASH' && defined $generated->{timeout};
     ($res, $err) = $fetch->({ idle => 400 }, '/trickle', $read, timeout => { active => 1, ms => 50 });
     same(drain($res), 'xxxxxxxx', 'L7: a transfer under the timeout feature');
     ($res, $err) = $fetch->({ idle => 80 }, '/stall-body', $read, timeout => { active => 1, ms => 50 });
@@ -1115,7 +1115,7 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $core = sub {
     my ($status, $headers, $body) = @_;
     my @sent;
-    my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => sub {
+    my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => sub {
       push @sent, $_[1]{headers};
       return ({ status => $status, statusText => 'X', headers => $headers, json => sub { undef },
         stream => ref $body eq 'CODE' ? $body : do { my $b = $body; sub { my $c = $b; $b = undef; $c } } },

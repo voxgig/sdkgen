@@ -29,10 +29,10 @@ use ProjectNameSDK;
 my $JTRUE = Voxgig::Struct::JTRUE();
 my $JFALSE = Voxgig::Struct::JFALSE();
 
-my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1' });
+my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef });
 my $CONFIG = $PROBE->get_root_ctx->{config};
 # The plugins this SDK was generated with, as the active feature holds them.
-my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1',
+my %PLUGINS = map { ($_ => 1) } @{ ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef,
   feature => { binary => { active => $JTRUE } } })->{_binary}->plugins };
 sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
 
@@ -150,7 +150,7 @@ my $READ = @{ $FOUND->{read} } ? undef : 'this SDK declares no binary slot to re
 
 sub client {
   my ($base, $opts, $sdkopts) = @_;
-  return ProjectNameSDK->new({ base => $base, %{ $sdkopts || {} },
+  return ProjectNameSDK->new({ base => $base, auth => undef, %{ $sdkopts || {} },
     feature => { binary => { active => $JTRUE, %{ $opts || {} } } } });
 }
 
@@ -2079,7 +2079,7 @@ sub hardening_cases {
   if ($read && has('stream') && $featured->('metrics') && $featured->('audit')) {
     $add->('A6: a stream() is recorded as handed over, with no byte count', sub {
       my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), $FILE) });
-      my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => $fetch },
+      my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => $fetch },
         feature => { binary => { active => $JTRUE }, metrics => { active => $JTRUE },
           audit => { active => $JTRUE } } });
       my (undef, $h) = handle($sdk, $read);
@@ -2188,7 +2188,7 @@ sub transport_cases {
         my (undef, $fetch) = scripted(sub { $_[0] =~ m{/plain}
           ? +{ %{ json_reply($json) }, json => sub { JSON::PP->new->decode($json) } }
           : reply(200, $typed->(), $FILE) });
-        my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => $fetch },
+        my $sdk = ProjectNameSDK->new({ base => 'http://api.test', auth => undef, system => { fetch => $fetch },
           feature => { binary => { active => $JTRUE }, netsim => { active => $JTRUE,
             body => { cut => { after => 10 }, corrupt => { at => 2 } } } } });
         my $plain = $sdk->direct({ path => '/plain' });
@@ -2619,7 +2619,8 @@ sub sessions {
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     my $accessor = $acc->{$ename};
     next unless defined $accessor && $PROBE->$accessor()->can('resume');
-    my $dialect = eval { client('http://127.0.0.1:1')->$accessor()->token->{dialect} } // '';
+    my $sessioned = client('http://127.0.0.1:1')->$accessor();
+    my $dialect = eval { $sessioned->token->{dialect} } // '';
     my $create = ((($CONFIG->{entity}{$ename}{op} || {})->{create} || {})->{points} || [])->[0];
     next unless $create && '' ne $dialect;
     push @out, { entity => $ename, accessor => $accessor, dialect => $dialect,

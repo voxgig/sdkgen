@@ -740,6 +740,7 @@ sub capability_sdk {
   my $client = eval { ${Name}SDK->new({
     'base' => 'https://api.example.test',
     'apikey' => $CANARY{apikey},
+    'secret' => $CANARY{secret},
     'feature' => $feature,
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks) ],
     'clean' => { 'values' => $CANARY{value}, %{ $cleanopts || {} } },
