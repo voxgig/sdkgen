@@ -508,7 +508,12 @@ static voxgig_value* s_transform_response(Context* c, voxgig_value* a, char** e)
 }
 static voxgig_value* s_param(Context* c, voxgig_value* a, char** e) {
   (void)e;
-  return param_util(c, arg_at(a, 1));
+  // The corpus names the parameter; param takes its record.
+  voxgig_value* named = arg_at(a, 1);
+  ParamDef pd = voxgig_is_string(named)
+      ? param_def_from_value(cmap(1, "name", named))
+      : param_def_from_value(named);
+  return param_util(c, &pd);
 }
 static voxgig_value* s_make_error(Context* c, voxgig_value* a, char** e) {
   voxgig_value* a1 = arg_at(a, 1);

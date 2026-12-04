@@ -59,7 +59,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### c
 
-(pending)
+- (a) A `ParamDef` struct in `core/sdk.h`, beside `Point`, built by
+  `param_def_from_value(voxgig_value*)` in `core/point.c`. Its strings and
+  `example` are borrowed from the tree, as `get_str` borrows; `example` is
+  NULL where the model gives none. `Point.args` stays a `voxgig_value*`.
+- (b) `prepare_params_util` converts each entry of `args.params`; it is the
+  one caller of the constructor in the pipeline.
+- (c) `param_util(Context*, const ParamDef*)`; the compiler checks it.
+- (d) The string branch goes. The test feature calls
+  `param_value(ctx, ctx->point, key)`; both primary suites wrap a name.
 
 ### clojure
 

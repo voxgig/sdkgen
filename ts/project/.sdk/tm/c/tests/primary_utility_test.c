@@ -340,7 +340,8 @@ static void test_primary_operator_basic(void) {
 static void test_primary_param_basic(void) {
   base_client();
   Context* ctx = full_ctx();
-  voxgig_value* val = param_util(ctx, v_str("id"));
+  ParamDef pd = param_def_from_value(cmap(1, "name", v_str("id")));
+  voxgig_value* val = param_util(ctx, &pd);
   CHECK(v_str_eq(val, "item01"), "param resolves id");
 }
 

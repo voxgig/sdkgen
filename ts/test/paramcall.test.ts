@@ -23,8 +23,6 @@ const STRING_CALL = new RegExp(CALLEE + ARGS)
 // files that do. An entry that differs from what the target holds fails, so
 // the list shrinks as each target moves to paramValue.
 const PENDING: Record<string, { files: string[], reason: string }> = {
-  c: { files: ['feature/test.c', 'tests/primary_utility_test.c'],
-    reason: 'the test feature and the primary utility suite look up the id by name' },
   clojure: { files: ['src/sdk/features.clj'], reason: 'the test feature looks up the id by name' },
   cpp: { files: ['feature/test.hpp'], reason: 'the test feature looks up the id by name' },
   csharp: { files: ['feature/TestFeature.cs'], reason: 'the test feature looks up the id by name' },
