@@ -179,7 +179,8 @@ private struct HmacUnhashable: Error {
 }
 
 // The bytes the transport sends, or the kind of a body it would have to buffer.
-private func hmacBodyBytes(_ ctx: Context, _ fetchdef: VMap) -> Result<[UInt8], HmacUnhashable> {
+// The SDK's own Result class shadows the standard library's.
+private func hmacBodyBytes(_ ctx: Context, _ fetchdef: VMap) -> Swift.Result<[UInt8], HmacUnhashable> {
   let type = Response.headerValue(gp(fetchdef, "headers"), "content-type").lowercased()
   if "multipart" == gpath(ctx.point, "body", "kind").asString || type.hasPrefix("multipart/") {
     return .failure(HmacUnhashable(kind: "multipart"))
