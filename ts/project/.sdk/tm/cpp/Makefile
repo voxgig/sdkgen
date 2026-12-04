@@ -88,11 +88,19 @@ test: build
 
 # The compiler and flags the objects were built with, rewritten only when
 # they change, so a build with other flags (a sanitizer, say) rebuilds them
-# rather than linking objects compiled for another.
+# rather than linking objects compiled for another. The run that changes them
+# remakes every object, the library and the tests whatever their timestamps
+# say: where make reads timestamps to the second (Windows), an object finished
+# in the same second the record was rewritten read as current, and a plain
+# link took a sanitized object.
+FLAGS_RECORD := $(CXX) $(CXXFLAGS)
 FLAGS_STAMP := build/cxxflags
+ifneq "$(shell cat $(FLAGS_STAMP) 2>/dev/null)" "$(FLAGS_RECORD)"
+FLAGS_CHANGED := FORCE
+endif
 $(FLAGS_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	@if [ "$$(cat $@ 2>/dev/null)" != "$(CXX) $(CXXFLAGS)" ]; then echo "$(CXX) $(CXXFLAGS)" > $@; fi
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(FLAGS_RECORD)" ]; then echo "$(FLAGS_RECORD)" > $@; fi
 
 FORCE:
 
@@ -100,18 +108,18 @@ FORCE:
 # relinks the tests rather than compiling them again.
 .SECONDARY: $(TEST_OBJS)
 
-%.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP)
+%.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP) $(FLAGS_CHANGED)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # `ar r` REPLACES a member by basename on an archive it finds and KEEPS every
 # other one, so a stale member from a removed source would outlive it; one
 # cold `ar rcs` keeps exactly the current members (upstream sekreto's own
 # Makefile deletes first for the same reason).
-libsdk.a: $(LIB_OBJS)
+libsdk.a: $(LIB_OBJS) $(FLAGS_CHANGED)
 	@rm -f $@
 	ar rcs $@ $(LIB_OBJS)
 
-test/%.out: test/%.o libsdk.a
+test/%.out: test/%.o libsdk.a $(FLAGS_CHANGED)
 	$(CXX) $(CXXFLAGS) $< -o $@ libsdk.a $(LDLIBS)
 
 clean:

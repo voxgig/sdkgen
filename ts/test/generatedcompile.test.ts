@@ -179,6 +179,14 @@ function dotnetFailures(out: string): string {
 }
 
 
+// Windows keeps a handle on a binary this suite just ran, or a scanner reads
+// it, for a moment after its process has exited, and removing its tree then
+// fails with EPERM; the retries wait that out.
+function removeTree(path: string): void {
+  Fs.rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+}
+
+
 function run(
   cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv,
   timeoutMs: number = RUN_TIMEOUT_MS,
@@ -596,7 +604,7 @@ describe('runWatched classifies a run as run() does', () => {
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-run-')) })
-  after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
+  after(() => removeTree(tmp))
 
 
   test('a command that cannot be launched', async (t) => {
@@ -671,7 +679,7 @@ describe('the clojure fast-exit lane verdict', () => {
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-exit-')) })
-  after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
+  after(() => removeTree(tmp))
 
 
   test('skips only a run that could not start or was killed before it reported', () => {
@@ -771,7 +779,7 @@ describe('generated SDK compiles', () => {
 
   after(() => {
     if ('' !== cwd) process.chdir(cwd)
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -4836,7 +4844,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   test('elixir: the secrets feature runs with the feature active', async (t) => {
@@ -5137,7 +5145,7 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of SECRETS_SKIP_LANES) {
@@ -5418,7 +5426,7 @@ describe('auth null suppresses the credential', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of AUTHNULL_LANES) {
@@ -5550,7 +5558,7 @@ describe('the feature corpus runs from a generated SDK', () => {
 
   after(() => {
     if ('' !== cwd) process.chdir(cwd)
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -5611,7 +5619,7 @@ describe('py: the default transport through a CONNECT proxy', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   test('py: an https proxy is spoken to in TLS, and the server verified through the tunnel', async (t) => {
@@ -6463,7 +6471,7 @@ describe('prepareAuth names, replaces and clears only its own credential', () =>
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const model of AUTH_MODELS) {
@@ -6542,7 +6550,7 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   test('go: the module builds', async (t) => {
@@ -7306,7 +7314,7 @@ describe('generated auth tests discover the credential name', () => {
 
   after(() => {
     if ('' !== cwd) process.chdir(cwd)
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of CREDNAME_LANES) {
@@ -7320,7 +7328,7 @@ describe('generated auth tests discover the credential name', () => {
         Fs.writeFileSync(Path.join(tmp, '.sdk', 'test', 'test.json'),
           JSON.stringify(strict ? credNameCorpusKeeping() : CREDNAME_CORPUS, null, 2))
         const sdkroot = Path.join(tmp, lane.target)
-        Fs.rmSync(sdkroot, { recursive: true, force: true })
+        removeTree(sdkroot)
         await generateTo(lane.target, sdkroot, model.extra)
 
         const cmds = steps.map((step) => step.cmd(sdkroot))
@@ -7515,7 +7523,7 @@ function phpunitViaComposer(args: string[]) {
     const composer = toolchain('composer')
     if (null != php && null != composer) {
       const root = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-phpunit-'))
-      process.on('exit', () => Fs.rmSync(root, { recursive: true, force: true }))
+      process.on('exit', () => removeTree(root))
       Fs.writeFileSync(Path.join(root, 'composer.json'), JSON.stringify({
         name: 'sdkgen/phpunit-lane', type: 'project',
         require: { php: '>=8.2' }, 'require-dev': { 'phpunit/phpunit': '^11.0' },
@@ -7862,7 +7870,7 @@ describe('the canary sweep runs from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of CLEAN_LANES) {
@@ -7966,7 +7974,7 @@ function cHasHeaders(cc: string, headers: string[]): boolean {
     Fs.writeFileSync(file, headers.map((h) => '#include <' + h + '>\n').join('') +
       'int main(void) { return 0; }\n')
     cHeadersFound.set(key, run(cc, ['-fsyntax-only', file], dir).ok)
-    Fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   }
   return cHeadersFound.get(key)!
 }
@@ -8114,7 +8122,7 @@ describe('a templated server URL is resolved by the generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of SERVER_LANES) {
@@ -8198,7 +8206,7 @@ describe('a live suite builds its client from the environment', () => {
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   // Basic in the header, over a URL templated on a tenant, with a header and a
@@ -8683,7 +8691,7 @@ describe('concurrent requests on one client share its state', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of CONCURRENCY_LANES) {
@@ -8767,7 +8775,7 @@ describe('the cpp concurrency lane', () => {
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cpp-lane-')) })
-  after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
+  after(() => removeTree(tmp))
 
 
   test('sets a ThreadSanitizer run aside only where its runtime names the platform', () => {
@@ -9130,7 +9138,7 @@ describe('the cpp secret registry lock takes its first lock alone', () => {
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cpp-lock-')) })
-  after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
+  after(() => removeTree(tmp))
 
 
   test('cpp: racing first locks of the secret registry lock all hold it', async (t) => {
@@ -9185,6 +9193,54 @@ describe('the cpp secret registry lock takes its first lock alone', () => {
 })
 
 
+// The Makefile's record of the compiler flags, and what a change of them
+// rebuilds. The object is dated an hour ahead: a make that went by timestamps
+// alone would keep it, as Windows make kept a sanitized object finished in
+// the second the record was rewritten.
+describe('the cpp Makefile', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cpp-makefile-')) })
+  after(() => { if ('' !== tmp) removeTree(tmp) })
+
+
+  test('cpp: a change of compiler flags rebuilds an object whose timestamp calls it current',
+    async (t) => {
+      const make = toolchain('make')
+      const cxx = cleanCxx()
+      if (null == make || null == cxx) {
+        return t.skip('no usable cpp toolchain here (make and a C++ compiler)')
+      }
+
+      const sdkroot = Path.join(tmp, 'cpp')
+      await generateTo('cpp', sdkroot)
+      const unit = 'utility/make_context.o'
+      const obj = Path.join(sdkroot, unit)
+      const build = (define: string) => run(make, ['CXX=' + cxx,
+        'CXXFLAGS=-std=c++17 -O0 -pthread -D' + define, unit], sdkroot, undefined,
+        CPP_CONCURRENCY_TIMEOUT_MS)
+
+      const first = build('SDKGEN_FLAGS_A=1')
+      ok(first.ok, 'cpp: the object does not build:\n' + tail(first.out))
+      const ahead = new Date(Date.now() + 60 * 60 * 1000)
+      Fs.utimesSync(obj, ahead, ahead)
+
+      const changed = build('SDKGEN_FLAGS_B=1')
+      ok(changed.ok, 'cpp: the object does not build under the changed flags:\n' + tail(changed.out))
+      ok(Fs.statSync(obj).mtimeMs < ahead.getTime(),
+        'cpp: the changed flags kept the object the timestamps called current')
+      const record = Fs.readFileSync(Path.join(sdkroot, 'build', 'cxxflags'), 'utf8')
+      ok(record.includes('-DSDKGEN_FLAGS_B=1'), 'cpp: the flags record does not hold the new flags: ' + record)
+
+      const kept = Fs.statSync(obj).mtimeMs
+      const same = build('SDKGEN_FLAGS_B=1')
+      ok(same.ok, 'cpp: the object does not build again:\n' + tail(same.out))
+      strictEqual(Fs.statSync(obj).mtimeMs, kept, 'cpp: unchanged flags rebuilt the object')
+    })
+})
+
+
 describe('the go concurrency lane', () => {
 
   const REFUSALS = [
@@ -9199,7 +9255,7 @@ describe('the go concurrency lane', () => {
   let tmp = ''
 
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-go-lane-')) })
-  after(() => Fs.rmSync(tmp, { recursive: true, force: true }))
+  after(() => removeTree(tmp))
 
 
   // A stand-in for go prints its arguments, runs `onRace` when given -race,
@@ -9627,7 +9683,7 @@ describe('the feature suite runs from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of FEATURE_SUITE_LANES) {
@@ -9844,7 +9900,7 @@ describe('the secrets suite runs from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of SECRETS_LANES) {
@@ -9934,7 +9990,7 @@ describe('the secrets suite runs from a generated SDK', () => {
         }
         ok(ran.ok, 'the generated ' + lane.target + ' secrets suite FAILED under a config.auth ' +
           'placement:\n' + tail(ran.out, 60))
-        Fs.rmSync(sdkroot, { recursive: true, force: true })
+        removeTree(sdkroot)
       })
   }
 
@@ -9988,7 +10044,7 @@ describe('the secrets suite runs from a generated SDK', () => {
         'expected the one API call, and no token request under the server url:\n' + ran.out)
       ok(Object.values(api[0].headers).some((v: any) => String(v).includes('ACCESS01')),
         'the API call does not carry the bought token:\n' + ran.out)
-      Fs.rmSync(sdkroot, { recursive: true, force: true })
+      removeTree(sdkroot)
     })
 })
 
@@ -10015,7 +10071,7 @@ describe('generated entity tests make only calls the runtime takes', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -10250,7 +10306,7 @@ describe('a basic flow calls patch where the entity has it', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   // The flow's patch step, whatever the target names its variables.
@@ -10445,7 +10501,7 @@ describe('a basic flow loads its listed record by the route that record fills', 
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -10575,7 +10631,7 @@ describe('a basic flow loads an entity with no id by the values its record holds
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -10721,7 +10777,7 @@ describe('a create takes its route parameters from the entity, the data or the p
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -11247,7 +11303,7 @@ describe('a flow over an identity its live record may lack compiles and passes o
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
 
@@ -11589,7 +11645,7 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
@@ -12442,7 +12498,7 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   // The last model names a load parameter and a create field a"b\c.
@@ -12990,7 +13046,7 @@ function liveExchangeUnready(target: string): string | null {
       return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
     }
     finally {
-      Fs.rmSync(dir, { recursive: true, force: true })
+      removeTree(dir)
     }
   }
   return null
@@ -13023,7 +13079,7 @@ describe('probes driven through a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of PROBE_LANES) {
@@ -13981,7 +14037,7 @@ describe('the body codecs run from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of CODEC_LANES) {
@@ -14089,7 +14145,7 @@ describe('per-call feature state ends with the call', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of PER_CALL_LANES) {
@@ -14335,7 +14391,7 @@ describe('paging walks and streaming errors in each target\'s feature suite', ()
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of PAGING_STREAMING_LANES) {
@@ -14436,7 +14492,7 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const target of Object.keys(CANCEL_TESTS) as (keyof typeof PAGING_STREAMING_TESTS)[]) {
@@ -14559,7 +14615,7 @@ describe('the native feature suites run from a generated SDK', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of NATIVE_FEATURE_SUITE_LANES) {
@@ -14704,7 +14760,7 @@ describe('the fullset suites run from an SDK with every feature', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   test('every target that declares a fullset suite has a lane', () => {
@@ -14742,7 +14798,7 @@ describe('the fullset suites run from an SDK with every feature', () => {
           lane.target + ': the fullset run executed no test:\n' + tail(ran.out))
       }
       finally {
-        Fs.rmSync(sdkroot, { recursive: true, force: true })
+        removeTree(sdkroot)
       }
     })
   }
@@ -14959,7 +15015,7 @@ describe('a project\'s test files are where its generated tests read them', () =
       }
     }
     finally {
-      Fs.rmSync(tmp, { recursive: true, force: true })
+      removeTree(tmp)
     }
   })
 
@@ -14983,7 +15039,7 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of WHOLE_SUITE_LANES) {
@@ -15016,7 +15072,7 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
         }
       }
       finally {
-        Fs.rmSync(project, { recursive: true, force: true })
+        removeTree(project)
       }
     })
   }
@@ -15111,7 +15167,7 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const target of ALONE_TARGETS) {
@@ -15227,7 +15283,7 @@ describe('a generated project runs its own recipes without a shell', () => {
   })
 
   after(() => {
-    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+    if ('' !== tmp) removeTree(tmp)
   })
 
   for (const lane of RECIPE_LANES) {
