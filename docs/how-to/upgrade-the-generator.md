@@ -366,9 +366,9 @@ with a trailing underscore in Java and C++, which have no escaped form. An
 application reads such a field from the typed model under that spelling;
 the wire name is unchanged.
 
-## Upgrade to 4.62.0
+## Upgrade to 4.63.0
 
-4.62.0 narrows the `param` utility to a parameter record in every target,
+4.63.0 narrows the `param` utility to a parameter record in every target,
 and gives every target's pipeline utilities a typed signature in the
 language's own form. [The safe path](#the-safe-path) is the whole upgrade.
 What follows is what a project then changes.

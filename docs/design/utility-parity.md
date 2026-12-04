@@ -38,7 +38,7 @@ follows the file splits.
   `tsc --allowJs --checkJs --noEmit --strict` over five models, requiring
   the `checkjs: N utility file(s), 0 error(s)` line and a planted error
   to be reported.
-- The upgrade how-to carries "Upgrade to 4.62.0"; the version is
+- The upgrade how-to carries "Upgrade to 4.63.0"; the version is
   provisional until the release before it is cut.
 
 ## 2. The ports
