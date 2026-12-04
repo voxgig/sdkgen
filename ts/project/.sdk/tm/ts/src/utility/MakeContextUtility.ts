@@ -15,7 +15,7 @@ import {
 } from '../types'
 
 
-function makeContext(ctxmap: Record<string, any>, basectx?: Context): any {
+function makeContext(ctxmap: Record<string, any>, basectx?: Context): Context {
   const ctx = new Context(ctxmap, basectx)
   return ctx
 }

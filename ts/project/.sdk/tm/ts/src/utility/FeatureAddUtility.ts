@@ -2,7 +2,7 @@
 import { Context, Feature } from '../types'
 
 
-function featureAdd(ctx: Context, f: Feature) {
+function featureAdd(ctx: Context, f: Feature): void {
   const client = ctx.client
   const struct = ctx.utility.struct
   const setprop = struct.setprop

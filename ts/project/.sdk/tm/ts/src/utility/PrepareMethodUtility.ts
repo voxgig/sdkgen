@@ -1,7 +1,7 @@
 
 import { Context } from '../types'
 
-function prepareMethod(ctx: Context) {
+function prepareMethod(ctx: Context): string {
   const op = ctx.op
   const opname = op.name
 
