@@ -453,8 +453,8 @@ object BinarySessions {
     hosts.contains(host) || (0 <= url.getPort && hosts.contains(host + ":" + url.getPort))
   }
 
-  // A session URL on another origin is a capability, followed by no append
-  // unless its host is one the hosts option names.
+  // A session URL is a capability and no request follows it. One on another
+  // origin refuses the session unless the hosts option names its host.
   private def origins(ctx: Context, one: SessionState): Unit = {
     if (one.location == null) return
     val ok = try reachable(ctx, one.origin, new URI(one.location)) catch { case _: Exception => false }

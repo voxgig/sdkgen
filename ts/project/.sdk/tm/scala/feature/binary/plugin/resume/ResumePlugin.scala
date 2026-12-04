@@ -39,11 +39,14 @@ object ResumePlugin extends BinaryResumePlugin {
     Response.headerValue(if (res == null) null else res.headers, name)
 
   // A partial answer that continues a partial file: the same strong
-  // validator, from the offset, to the end of the same total (-1: unknown).
-  def continues(res: Response, offset: Long, total: Long, etag: String): Boolean = {
+  // validator, from the offset, to the end of the file. The file's length, or
+  // -1 where it does not continue; one not yet known (-1) is the answer's.
+  def continues(res: Response, offset: Long, total: Long, etag: String): Long = {
     val range = Transfer.contentRange(header(res, "content-range"))
-    res != null && 206 == res.status && strong(etag) && header(res, "etag").trim == etag &&
-      range != null && range._1 == offset && (total < 0 || (range._3 == total && range._2 == total - 1))
+    if (res == null || 206 != res.status || !strong(etag) || header(res, "etag").trim != etag ||
+        range == null || range._1 != offset) return -1L
+    val end = if (0 <= total) total else if (0 <= range._3) range._3 else range._2 + 1
+    if ((total < 0 || range._3 == total) && range._2 == end - 1) end else -1L
   }
 
   // A match compared whatever its keys' order and its numbers' types.
@@ -222,7 +225,7 @@ object ResumePlugin extends BinaryResumePlugin {
       val fo = from.get("offset").asInstanceOf[java.lang.Number].longValue
       val fs = from.get("size").asInstanceOf[java.lang.Number].longValue
       val fe = String.valueOf(from.get("etag"))
-      if (continues(res, fo, fs, fe)) {
+      if (0 <= continues(res, fo, fs, fe)) {
         offset = fo
         total = fs
         digest = if (expect.coded) null else env.offeredDigest(header(res, "repr-digest"))
@@ -354,10 +357,13 @@ object ResumePlugin extends BinaryResumePlugin {
           again() match {
             case next: Response if 206 == next.status =>
               res = next
-              if (!continues(next, offset, total, etag)) {
+              val end = continues(next, offset, total, etag)
+              if (end < 0) {
                 fail(ctx.makeError("binary_truncated", "The server answered a resume with a range " +
                   "other than the rest of the file."))
               }
+              total = end
+              put("total", total)
               try Transfer.answeredFile(ctx, next.headers, java.lang.Boolean.FALSE != opts.get("identity"))
               catch { case err: RuntimeException => fail(err) }
               partOf(next)

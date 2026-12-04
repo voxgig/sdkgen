@@ -1980,6 +1980,12 @@ object SdkBinaryTestMain {
     var norange = false
     var lie = false
     var retagAfter = -1
+    // A 200 with no length; a 206 ending n bytes early; a 206 of total `*`
+    // whose body is n bytes short, once; no whole-file digest.
+    var unsized = false
+    var shortRange = 0
+    var starShort = -1
+    var nodigest = false
     val gets = new ArrayList[Map[String, String]]()
 
     private val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)
@@ -1987,6 +1993,7 @@ object SdkBinaryTestMain {
 
     def reset(): Unit = synchronized {
       cuts = Nil; version = 1; weak = false; norange = false; lie = false; retagAfter = -1
+      unsized = false; shortRange = 0; starShort = -1; nodigest = false
       gets.clear()
     }
 
@@ -2021,34 +2028,47 @@ object SdkBinaryTestMain {
           val colon = line.indexOf(':')
           if (0 < colon) Some(line.substring(0, colon).trim.toLowerCase -> line.substring(colon + 1).trim) else None
         }.toMap
-        val (v, w, nr, li, cut) = synchronized {
+        val (v, w, nr, li, cut, plan) = synchronized {
           gets.add(headers)
           if (0 <= retagAfter && retagAfter < gets.size()) version = 2
           val c = cuts.headOption
           cuts = cuts.drop(1)
-          (version, weak, norange, lie, c)
+          (version, weak, norange, lie, c, (unsized, shortRange, starShort, nodigest))
         }
+        val (uns, shortBy, starBy, nod) = plan
         val body = resumeVersion(v)
         val lines = scala.collection.mutable.ArrayBuffer("content-type: " + media, "etag: " + tag(v, w),
-          "accept-ranges: bytes", "repr-digest: " + sha("sha-256", body))
+          "accept-ranges: bytes")
+        if (!nod) lines += "repr-digest: " + sha("sha-256", body)
         val range = "^bytes=(\\d+)-(\\d*)$".r.findFirstMatchIn(headers.getOrElse("range", ""))
         val honour = range.isDefined && !nr && headers.get("if-range").forall(_ == tag(v, w))
         var status = "200 OK"
         var part = body
+        var star = false
         if (honour || (li && range.isDefined)) {
           val start = range.get.group(1).toInt
-          val end = if (range.get.group(2).isEmpty) SIZE - 1 else range.get.group(2).toInt
+          val end = (if (range.get.group(2).isEmpty) SIZE - 1 else range.get.group(2).toInt) - shortBy
           part = java.util.Arrays.copyOfRange(body, start, end + 1)
           status = "206 Partial Content"
-          lines += "content-range: bytes " + start + "-" + end + "/" + SIZE
+          star = 0 <= starBy
+          lines += "content-range: bytes " + start + "-" + end + "/" + (if (star) "*" else String.valueOf(SIZE))
+          if (star) {
+            part = java.util.Arrays.copyOf(part, part.length - starBy)
+            synchronized { starShort = -1 }
+          }
         }
-        lines += "content-length: " + part.length
+        if (!star && !(uns && "200 OK" == status)) lines += "content-length: " + part.length
         lines += "connection: close"
         val o = sock.getOutputStream
         o.write(("HTTP/1.1 " + status + "\r\n" + lines.mkString("\r\n") + "\r\n\r\n").getBytes(Latin1))
         o.write(part, 0, cut.map(n => Math.min(n, part.length)).getOrElse(part.length))
         o.flush()
         if (cut.isDefined) Thread.sleep(20)
+        // A body of no length ends where the connection does: a cut resets it.
+        if (cut.isDefined && !lines.exists(_.startsWith("content-length:"))) {
+          Thread.sleep(80)
+          sock.setSoLinger(true, 0)
+        }
       }
       catch { case _: Exception => }
       finally try sock.close() catch { case _: Exception => }
@@ -2147,6 +2167,42 @@ object SdkBinaryTestMain {
       val dir = scratch()
       same("code", "binary_changed", code(save(h, dir.resolve("r.bin"))))
       same("empty", Seq(), listing(dir))
+    }
+
+    add("a cut body of no declared length takes its length from the resume") { _ =>
+      net.cuts = List(1000)
+      net.unsized = true
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      val progress = java.util.Collections.synchronizedList(new ArrayList[JMap[String, Object]]())
+      save(h, file, null, seen(progress))
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("range", "bytes=1000-", net.got(1).getOrElse("range", null))
+      same("total", I(SIZE), progress.get(progress.size() - 1).get("total"))
+    }
+
+    add("a resume of no declared length that stops short of the file is refused") { _ =>
+      net.cuts = List(1000)
+      net.unsized = true
+      net.shortRange = 100
+      net.nodigest = true
+      val (_, h) = handle(client(base), read)
+      val dir = scratch()
+      same("code", "binary_truncated", code(save(h, dir.resolve("r.bin"))))
+      same("empty", Seq(), listing(dir))
+    }
+
+    add("a resume of unknown total is held to its own range, and asked again") { _ =>
+      net.cuts = List(1000)
+      net.unsized = true
+      net.starShort = 2000
+      net.nodigest = true
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      save(h, file)
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("ranges", Seq("bytes=1000-", "bytes=" + (SIZE - 2000) + "-" + (SIZE - 1)),
+        (1 until net.asked()).map(i => net.got(i).getOrElse("range", null)))
     }
 
     add("a server that answers a resume with another version is refused") { _ =>

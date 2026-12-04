@@ -2076,10 +2076,10 @@ tm/scala/feature/TelemetryFeature.scala 98f9491d640c
 tm/scala/feature/TestFeature.scala 11fe30d6ff13
 tm/scala/feature/TimeoutFeature.scala ba42dc182256
 tm/scala/feature/ValidateFeature.scala 1b77f7c537de
-tm/scala/feature/binary/BinarySession.scala b0f6498d73ee
+tm/scala/feature/binary/BinarySession.scala 0f8c719c9303
 tm/scala/feature/binary/plugin/digest/DigestPlugin.scala a146903cd58f
 tm/scala/feature/binary/plugin/fs/FsPlugin.scala 1215f7b6080b
-tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 375e00b56742
+tm/scala/feature/binary/plugin/resume/ResumePlugin.scala 032aa6a210ec
 tm/scala/feature/binary/plugin/session_rufh/RufhPlugin.scala fb045157d32a
 tm/scala/feature/binary/plugin/session_tus/TusPlugin.scala 031b053409df
 tm/scala/feature/binary/plugin/stream/StreamPlugin.scala 5fddefeaf804
@@ -2127,7 +2127,7 @@ tm/scala/sdktest/SdkTestMain.scala a5a2f8d9d200
 tm/scala/sdktest/SdkTestSupport.scala d9078be37a6d
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
-tm/scala/sdktest/feature/binary/BinaryTest.scala b3c3caa91962
+tm/scala/sdktest/feature/binary/BinaryTest.scala 7c2b22bfc365
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala b0649249a053
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 1e07f63b8bbe
