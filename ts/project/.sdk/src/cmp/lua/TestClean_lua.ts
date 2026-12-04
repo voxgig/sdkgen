@@ -608,6 +608,24 @@ end
 
 -- The first operation with a point that sends a raw body the model marks
 -- binary, with every path parameter of that point filled in.
+-- What a call on a point must give: each path parameter, and each field its
+-- selector requires.
+local function given(point)
+  local match = {}
+  local params = type(point.args) == "table" and point.args.params or nil
+  for _, p in ipairs(type(params) == "table" and params or {}) do
+    if type(p) == "table" and type(p.name) == "string" then
+      match[p.name] = "p1"
+    end
+  end
+  local exist = type(point.select) == "table" and point.select.exist or nil
+  for _, name in ipairs(type(exist) == "table" and exist or {}) do
+    match[name] = match[name] or "p1"
+  end
+  return match
+end
+
+
 local function binary_op()
   local plain = construct({ apikey = CANARY.apikey })
   local config = require("config_shared")()
@@ -639,13 +657,7 @@ local function binary_op()
           if type(body) == "table" and body.kind == "raw" and body.binary == true
             and type(inst[op]) == "function"
           then
-            local match = {}
-            local params = type(point.args) == "table" and point.args.params or nil
-            for _, p in ipairs(type(params) == "table" and params or {}) do
-              if type(p) == "table" and type(p.name) == "string" then
-                match[p.name] = "p1"
-              end
-            end
+            local match = given(point)
             local action = type(point.select) == "table" and point.select["$action"] or nil
             if action ~= nil then
               match["$action"] = action
@@ -716,7 +728,10 @@ local function capability_leaks(text)
 end
 
 
--- Every transfer this SDK can make: a slot's read and a slot's write.
+-- Every transfer this SDK can make, as the generator defines a slot: a read
+-- is a load whose point answers raw bytes; a write the first of update, patch
+-- and create whose point sends them, an unnamed one only beside an unnamed
+-- read.
 local function binary_slots()
   local plain = construct({ apikey = CANARY.apikey })
   local config = require("config_shared")()
@@ -730,39 +745,46 @@ local function binary_slots()
   end
   table.sort(accessors)
 
+  local function raw(side)
+    return type(side) == "table" and side.kind == "raw" and side.binary == true
+  end
+  local function named(point)
+    local select = type(point.select) == "table" and point.select or {}
+    return type(select["$action"]) == "string" and select["$action"] or ""
+  end
+
   local out = {}
   for _, accessor in ipairs(accessors) do
     local ok, inst = pcall(plain[accessor], plain)
     if ok and type(inst) == "table" and type(inst.get_name) == "function"
-      and type(entities[inst:get_name()]) == "table" and type(inst.binary) == "function"
+      and type(entities[inst:get_name()]) == "table"
     then
       local opdefs = entities[inst:get_name()].op or {}
-      for _, op in ipairs({ "load", "update", "patch", "create" }) do
-        local points = type(opdefs[op]) == "table" and opdefs[op].points or nil
-        for _, point in ipairs(type(points) == "table" and points or {}) do
-          local res = type(point) == "table" and point.response or nil
-          local body = type(point) == "table" and point.body or nil
-          local read = op == "load" and type(res) == "table" and res.kind == "raw" and res.binary == true
-          local write = op ~= "load" and type(body) == "table" and body.kind == "raw"
-            and body.binary == true
-          if read or write then
-            local match = {}
-            local params = type(point.args) == "table" and point.args.params or nil
-            for _, p in ipairs(type(params) == "table" and params or {}) do
-              if type(p) == "table" and type(p.name) == "string" then
-                match[p.name] = "p1"
-              end
-            end
-            local select = type(point.select) == "table" and point.select or {}
-            out[#out + 1] = {
-              accessor = accessor,
-              slot = type(select["$action"]) == "string" and select["$action"] or "",
-              way = read and "read" or "write",
-              match = match,
-              media = read and res.media or body.media,
-            }
+      local function points(op)
+        local list = type(opdefs[op]) == "table" and opdefs[op].points or nil
+        return type(list) == "table" and list or {}
+      end
+      local found, reads = {}, {}
+      for _, point in ipairs(points("load")) do
+        local slot = type(point) == "table" and named(point) or nil
+        if slot ~= nil and raw(point.response) and reads[slot] == nil then
+          reads[slot] = true
+          found[#found + 1] = { slot = slot, way = "read", point = point, media = point.response.media }
+        end
+      end
+      local writes = {}
+      for _, op in ipairs({ "update", "patch", "create" }) do
+        for _, point in ipairs(points(op)) do
+          local slot = type(point) == "table" and named(point) or nil
+          if slot ~= nil and raw(point.body) and writes[slot] == nil and (slot ~= "" or reads[""]) then
+            writes[slot] = true
+            found[#found + 1] = { slot = slot, way = "write", point = point, media = point.body.media }
           end
         end
+      end
+      for _, f in ipairs(found) do
+        out[#out + 1] = { accessor = accessor, slot = f.slot, way = f.way, match = given(f.point),
+          media = f.media }
       end
     end
   end
@@ -1357,6 +1379,8 @@ describe("clean", function()
   it("no capability URL leaves the SDK in any form", function()
     local slots = binary_slots()
     if 0 == #slots then
+      print("clean: capability skipped, this SDK declares no binary slot")
+      print("clean: capability swept 0 surface(s), 0 leak(s)")
       pending("no slot of this SDK moves bytes; nothing to sweep")
       return
     end

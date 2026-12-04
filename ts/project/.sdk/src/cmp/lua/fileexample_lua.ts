@@ -1,12 +1,17 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
   luaKey,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
+
+
+// The names the file examples declare or call beside the entity's own variable.
+const LOCALS = ['assert', 'client', 'content', 'err', 'error', 'handle', 'head', 'info', 'resumed',
+  'sdk', 'source', 'token']
 
 
 type Item = { name: string, code: string, value: any }
@@ -47,7 +52,7 @@ function tableLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = exampleVarName(ent.name, 'lua')
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + ':binary(' + ('' === slot ? '' : litString('lua', slot)) + ')'
   const opened = feature ?

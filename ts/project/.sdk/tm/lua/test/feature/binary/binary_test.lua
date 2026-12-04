@@ -294,6 +294,8 @@ local function accessors(client)
 end
 
 
+-- What a call on a point must give: each path parameter, and each field its
+-- selector requires.
 local function params(point)
   local out = {}
   for _, part in ipairs(point.parts or {}) do
@@ -301,6 +303,10 @@ local function params(point)
     if name ~= nil then
       out[name] = "p1"
     end
+  end
+  local exist = type(point.select) == "table" and point.select.exist or nil
+  for _, name in ipairs(type(exist) == "table" and exist or {}) do
+    out[name] = out[name] or "p1"
   end
   return out
 end
@@ -334,15 +340,43 @@ local function is_session(accessor)
 end
 
 
--- The slots: an action's (or the entity's own) raw binary load, and its raw
--- binary upload by update, patch or create. A session's append is its
--- driver's, not a slot.
+-- An entity's slots, as the generator defines them: a raw binary load is a
+-- read; a raw binary update, patch or create a write, an unnamed one only
+-- beside an unnamed read (else it is a session's append or a plain body).
+-- Answers each slot name's reading and writing operation.
+local function entity_slots(ops)
+  local function raw(side)
+    return type(side) == "table" and side.kind == "raw" and side.binary == true
+  end
+  local out = {}
+  for _, point in ipairs((ops.load or {}).points or {}) do
+    if raw(point.response) then
+      local name = action_of(point) or ""
+      out[name] = out[name] or {}
+      out[name].read = "load"
+    end
+  end
+  for _, opname in ipairs({ "update", "patch", "create" }) do
+    for _, point in ipairs((ops[opname] or {}).points or {}) do
+      local name = action_of(point) or ""
+      if raw(point.body) and (name ~= "" or out[""] ~= nil) then
+        out[name] = out[name] or {}
+        out[name].write = out[name].write or opname
+      end
+    end
+  end
+  return out
+end
+
+
+-- Each slot's points, and every multipart point with a binary field.
 local function slots()
   local acc = accessors(PROBE)
   local out = { read = {}, write = {}, multipart = {} }
   for _, ename in ipairs(sorted(CONFIG.entity)) do
     local accessor = acc[ename]
-    local ops = (accessor ~= nil and not is_session(accessor)) and (CONFIG.entity[ename].op or {}) or {}
+    local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
+    local defs = entity_slots(ops)
     for _, opname in ipairs(sorted(ops)) do
       for _, point in ipairs(ops[opname].points or {}) do
         local slot = action_of(point) or ""
@@ -351,16 +385,11 @@ local function slots()
         if opname == "load" and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
           out.read[#out.read + 1] = one
         end
-        local writes = opname == "update" or opname == "patch" or opname == "create"
-        if writes and type(rb) == "table" and rb.kind == "raw" and rb.binary == true then
-          local seen = false
-          for _, w in ipairs(out.write) do
-            seen = seen or (w.entity == ename and w.slot == slot)
-          end
-          if not seen then
-            out.write[#out.write + 1] = one
-          end
+        if opname == (defs[slot] or {}).write and type(rb) == "table" and rb.kind == "raw"
+          and rb.binary == true then
+          out.write[#out.write + 1] = one
         end
+        local writes = opname == "update" or opname == "patch" or opname == "create"
         if writes and type(rb) == "table" and rb.kind == "multipart" then
           for _, f in ipairs(rb.fields or {}) do
             if f.binary == true then
@@ -379,10 +408,30 @@ end
 local FOUND = slots()
 
 -- An SDK built with every feature need not declare a binary slot; the binary
--- lane requires the counted lines, so a skip there still fails it.
+-- lane requires the counted lines, so a skip there still fails it. Without a
+-- slot, an upload session is still driven.
 local NO_SLOT = 0 == #FOUND.read + #FOUND.write + #FOUND.multipart
-if NO_SLOT then
+local NOTHING = NO_SLOT
+for _, accessor in pairs(accessors(PROBE)) do
+  NOTHING = NOTHING and not is_session(accessor)
+end
+if NOTHING then
   print("binary: skipped, this SDK declares no binary slot")
+  for _, block in ipairs({ "", "store ", "resume ", "session ", "hardening ", "transport " }) do
+    print("binary: " .. block .. "ran 0 case(s), 0 failed")
+  end
+end
+local ANY = NO_SLOT and "this SDK declares no binary slot, only upload sessions" or nil
+local READ = 0 == #FOUND.read and "this SDK declares no binary slot to read" or nil
+
+
+-- A block left out says why, with its counted line at zero.
+local function lacking(block, why)
+  if why ~= nil and not NOTHING then
+    print("binary: " .. block .. "skipped, " .. why)
+    print("binary: " .. block .. "ran 0 case(s), 0 failed")
+  end
+  return why ~= nil
 end
 
 
@@ -2440,8 +2489,7 @@ end
 
 
 describe("binary: store", function()
-  if NO_SLOT then
-    pending("this SDK declares no binary slot")
+  if lacking("store ", READ) then
     return
   end
   local STORE = store_cases()
@@ -2466,7 +2514,9 @@ end)
 
 describe("binary", function()
   if NO_SLOT then
-    pending("this SDK declares no binary slot")
+    lacking("", ANY)
+    lacking("hardening ", ANY)
+    lacking("transport ", ANY)
     cleanup()
     return
   end
@@ -2634,8 +2684,7 @@ end
 
 
 describe("binary: resume", function()
-  if NO_SLOT then
-    pending("this SDK declares no binary slot")
+  if lacking("resume ", READ) then
     return
   end
   local read = FOUND.read[1]
@@ -3157,11 +3206,10 @@ end
 
 
 describe("binary: session", function()
-  if NO_SLOT then
-    pending("this SDK declares no binary slot")
+  local FOUND_S = sessions()
+  if lacking("session ", 0 == #FOUND_S and "this SDK declares no upload session" or nil) then
     return
   end
-  local FOUND_S = sessions()
   local SOCKET = pcall(require, "socket")
   local ctl, proc, base, port
   local ran, failed = 0, 0

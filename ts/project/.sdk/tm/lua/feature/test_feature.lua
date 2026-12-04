@@ -77,8 +77,10 @@ local function truthy(v)
 end
 
 -- What a point moves: bytes out of a slot, bytes into one, or a multipart body
--- whose binary fields each fill a slot.
-local function slot_kind(point, opname)
+-- whose binary fields each fill a slot. An unnamed raw write is a slot's only
+-- beside an unnamed read among the entity's load points; else it is the
+-- operation's own body, and its bytes are not kept.
+local function slot_kind(point, opname, loads)
   local writes = opname == "create" or opname == "update" or opname == "patch"
   local res = vs.getprop(point, "response")
   local body = vs.getprop(point, "body")
@@ -86,7 +88,16 @@ local function slot_kind(point, opname)
     return "read"
   end
   if writes and vs.getprop(body, "kind") == "raw" and truthy(vs.getprop(body, "binary")) then
-    return "write"
+    local function named(p) return vs.getprop(vs.getprop(p, "select"), "$action") ~= nil end
+    if named(point) then
+      return "write"
+    end
+    for _, load in ipairs(type(loads) == "table" and loads or {}) do
+      if not named(load) and slot_kind(load, "load") == "read" then
+        return "write"
+      end
+    end
+    return nil
   end
   if writes and vs.getprop(body, "kind") == "multipart" then
     for _, field in ipairs(vs.getprop(body, "fields") or {}) do
@@ -405,7 +416,7 @@ function TestFeature:init(ctx, options)
       entity[op.entity] = entmap
     end
 
-    local kind = slot_kind(fctx.point, op.name)
+    local kind = slot_kind(fctx.point, op.name, vs.getpath(fctx.config, { "entity", op.entity, "op", "load", "points" }))
     if kind == "read" or kind == "write" then
       return test_self:_slot_answer(fctx, op, entmap, _fetchdef, kind, respond)
     end

@@ -120,7 +120,8 @@ local function session(accessor)
 end
 
 
--- A value for each path parameter a point names.
+-- What a call on a point must give: each path parameter, and each field its
+-- selector requires.
 local function params(point)
   local out = {}
   for _, part in ipairs(point.parts or {}) do
@@ -129,12 +130,53 @@ local function params(point)
       out[name] = "p1"
     end
   end
+  local exist = type(point.select) == "table" and point.select.exist or nil
+  for _, name in ipairs(type(exist) == "table" and exist or {}) do
+    out[name] = out[name] or "p1"
+  end
   return out
 end
 
 
 local function action_of(point)
   return type(point.select) == "table" and point.select["$action"] or nil
+end
+
+
+local function raw_binary(side)
+  return type(side) == "table" and side.kind == "raw" and side.binary == true
+end
+
+
+-- Whether a point moves a slot's bytes, as the generator defines a slot: a
+-- raw binary load is a read; a raw binary update, patch or create a write, an
+-- unnamed one only beside an unnamed read, and by the first of those
+-- operations that writes it.
+local function is_slot(ops, opname, point)
+  if opname == "load" then
+    return raw_binary(point.response)
+  end
+  if not raw_binary(point.body) then
+    return false
+  end
+  local name = action_of(point) or ""
+  if name == "" then
+    local read = false
+    for _, p in ipairs((ops.load or {}).points or {}) do
+      read = read or (raw_binary(p.response) and action_of(p) == nil)
+    end
+    if not read then
+      return false
+    end
+  end
+  for _, writer in ipairs({ "update", "patch", "create" }) do
+    for _, p in ipairs((ops[writer] or {}).points or {}) do
+      if raw_binary(p.body) and (action_of(p) or "") == name then
+        return writer == opname
+      end
+    end
+  end
+  return false
 end
 
 
@@ -523,6 +565,36 @@ local function store_cases(acc)
         end
       end
     end
+
+    -- A raw binary body that is no slot is the operation's own: in test mode
+    -- the operation answers its record, and no bytes are kept.
+    for _, opname in ipairs({ "create", "update", "patch" }) do
+      for _, point in ipairs((ops[opname] or {}).points or {}) do
+        local rb = point.body
+        if type(rb) == "table" and rb.kind == "raw" and rb.binary == true
+          and not is_slot(ops, opname, point) and not session(accessor) then
+          out[#out + 1] = { name = ename .. "." .. opname .. ": a plain raw binary body answers a record offline",
+            run = function()
+            local client = sdk.test({ entity = { [ename] = { p1 = params(point) } } })
+            local ent = client[accessor](client)
+            if opname ~= "create" then
+              ent:data_set(params(point))
+              ent:match_set(params(point))
+            end
+            local got, err = ent[opname](ent, merge(params(point), select_of(point),
+              { ["$body"] = client.binary.bytes(content("plain " .. opname), { type = rb.media }) }))
+            assert.is_nil(err)
+            assert.are.equal(ent, got)
+            local record = ent:data_get()
+            assert.is_not_nil(record.id, "the record has no id")
+            assert.is_nil(require("dkjson").encode(record):find("plain ", 1, true), "the bytes reached the record")
+            for _, f in ipairs(client.features) do
+              if f.name == "test" then assert.are.same({}, f:slots()[ename] or {}) end
+            end
+          end }
+        end
+      end
+    end
   end
   return out
 end
@@ -561,7 +633,10 @@ local function cases()
           end }
         end
 
-        if type(rb) == "table" and writes and rb.kind == "raw" and not session(accessor) then
+        local slot = writes and is_slot(ops, opname, point)
+        -- Beside no slot, an upload session's append is its driver's.
+        if type(rb) == "table" and writes and rb.kind == "raw"
+          and (slot or rb.binary ~= true or not session(accessor)) then
           out[#out + 1] = { name = label .. " sends a raw " .. (rb.binary == true and "binary" or "text") ..
             " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
@@ -569,7 +644,7 @@ local function cases()
             local ent = client[accessor](client)
             ent:data_set(params(point))
             ent:match_set(params(point))
-            if rb.binary == true then
+            if slot then
               local got, err = ent:binary(action):put(client.binary.bytes(content(label), { type = rb.media }))
               local arrived = net.arrived()
               assert.is_nil(err)
@@ -577,10 +652,13 @@ local function cases()
               assert.are.equal(content(label), arrived.body)
               assert.are.equal(rb.media, arrived.type)
             else
-              local _, err = ent[opname](ent, merge(select_of(point), { ["$body"] = 'text "' .. label .. '"\n' }))
+              local text = 'text "' .. label .. '"\n'
+              local sent = rb.binary == true and client.binary.bytes(content(label), { type = rb.media }) or text
+              local got, err = ent[opname](ent, merge(params(point), select_of(point), { ["$body"] = sent }))
               local arrived = net.arrived()
               assert.is_nil(err)
-              assert.are.equal('text "' .. label .. '"\n', arrived.body)
+              assert.are.equal(ent, got)
+              assert.are.equal(rb.binary == true and content(label) or text, arrived.body)
               assert.are.equal(rb.media, arrived.type)
             end
           end }
@@ -872,10 +950,26 @@ describe("binary: origins", function()
   local other = multi("other")
   local otherbase = "http://localhost:" .. other.port
   local api = multi("api", otherbase, CAPABILITY)
+  local slots = {}
 
   teardown(function()
     api.stop()
     other.stop()
+    local lack = {}
+    for _, way in ipairs({ "read", "write" }) do
+      local found = false
+      for _, s in ipairs(slots) do
+        found = found or s.way == way
+      end
+      if not found then
+        lack[#lack + 1] = way == "read" and "no read slot to follow" or "no write slot to refuse"
+      end
+    end
+    if 0 == #slots then
+      print("binary: origins skipped, this SDK declares no binary slot")
+    elseif 0 < #lack then
+      print("binary: origins has " .. table.concat(lack, " and "))
+    end
     print("binary: origins refused " .. tally.refused .. " redirect(s), followed " .. tally.followed ..
       ", leaked " .. tally.leaked .. " credential(s)")
   end)
@@ -920,16 +1014,13 @@ describe("binary: origins", function()
     tally.refused = tally.refused + 1
   end
 
-  local slots = {}
   local acc = accessors(PROBE)
   for _, ename in ipairs(sorted(CONFIG.entity)) do
-    local ops = (acc[ename] ~= nil and not session(acc[ename])) and (CONFIG.entity[ename].op or {}) or {}
+    local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
     for _, opname in ipairs({ "load", "update", "patch", "create" }) do
       for _, point in ipairs((ops[opname] or {}).points or {}) do
-        local read = opname == "load" and type(point.response) == "table" and point.response.kind == "raw"
-          and point.response.binary == true
-        local write = opname ~= "load" and type(point.body) == "table" and point.body.kind == "raw"
-          and point.body.binary == true
+        local read = opname == "load" and is_slot(ops, opname, point)
+        local write = opname ~= "load" and is_slot(ops, opname, point)
         if read or write then
           slots[#slots + 1] = { accessor = acc[ename], slot = action_of(point) or "", point = point,
             way = read and "read" or "write" }
@@ -976,94 +1067,96 @@ describe("binary: origins", function()
     end)
   end
 
-  it("origins at the fetcher (O1 to O8)", function()
-    local client = client_with()
-    local read = { transfer = { direction = "read", slot = "file" } }
+  if 0 < #slots then
+    it("origins at the fetcher (O1 to O8)", function()
+      local client = client_with()
+      local read = { transfer = { direction = "read", slot = "file" } }
 
-    clear()
-    local res, err = fetch(client, "/dl-out", read)
-    assert.is_nil(err)
-    assert.are.equal("FAR-BYTES", drain(res))
-    assert.are.same({ "api", "other" }, wheres())
-    bare()
-    local ctx = client:get_root_ctx()
-    assert.is_nil(ctx.utility.clean(ctx, "went to " .. otherbase .. "/file?sig=" .. CAPABILITY .. "&x=1")
-      :find(CAPABILITY, 1, true), "O1: the capability is masked")
-    tally.followed = tally.followed + 1
-
-    local plain = client_with()
-    clear()
-    res = fetch(plain, "/dl-out", {})
-    assert.are.equal("FAR-BYTES", drain(res))
-    local pctx = plain:get_root_ctx()
-    assert.is_truthy(pctx.utility.clean(pctx, CAPABILITY):find(CAPABILITY, 1, true), "O2: nothing registered")
-    res = fetch(plain, "/up-out", { method = "PUT", body = "UP" })
-    assert.are.equal(307, res.status)
-
-    local streamed = function(...)
-      local parts = { ... }
-      local i = 0
-      return function() i = i + 1 return parts[i] end
-    end
-    for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
-      { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
-      { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
       clear()
-      res, err = fetch(client, "/up-out", merge({ method = "PUT" }, up[1]))
-      refused(err, "an upload never follows")
-      assert.are.same({ "api" }, wheres(), up[2])
-    end
+      local res, err = fetch(client, "/dl-out", read)
+      assert.is_nil(err)
+      assert.are.equal("FAR-BYTES", drain(res))
+      assert.are.same({ "api", "other" }, wheres())
+      bare()
+      local ctx = client:get_root_ctx()
+      assert.is_nil(ctx.utility.clean(ctx, "went to " .. otherbase .. "/file?sig=" .. CAPABILITY .. "&x=1")
+        :find(CAPABILITY, 1, true), "O1: the capability is masked")
+      tally.followed = tally.followed + 1
 
-    clear()
-    local listed = client_with({ feature = { binary = { hosts = { "localhost" } } } })
-    res, err = fetch(listed, "/up-out", { method = "PUT", body = "UP", transfer = { direction = "write" } })
-    assert.is_nil(err)
-    assert.are.equal(200, res.status)
-    assert.are.equal("UP", other.arrived()[1].body)
-    bare()
-    tally.followed = tally.followed + 1
+      local plain = client_with()
+      clear()
+      res = fetch(plain, "/dl-out", {})
+      assert.are.equal("FAR-BYTES", drain(res))
+      local pctx = plain:get_root_ctx()
+      assert.is_truthy(pctx.utility.clean(pctx, CAPABILITY):find(CAPABILITY, 1, true), "O2: nothing registered")
+      res = fetch(plain, "/up-out", { method = "PUT", body = "UP" })
+      assert.are.equal(307, res.status)
 
-    clear()
-    res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("ON", "CE"),
-      transfer = { direction = "write" } })
-    refused(err, "cannot be sent again")
-    assert.are.equal(1, #api.arrived())
+      local streamed = function(...)
+        local parts = { ... }
+        local i = 0
+        return function() i = i + 1 return parts[i] end
+      end
+      for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
+        { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
+        { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
+        clear()
+        res, err = fetch(client, "/up-out", merge({ method = "PUT" }, up[1]))
+        refused(err, "an upload never follows")
+        assert.are.same({ "api" }, wheres(), up[2])
+      end
 
-    clear()
-    local reopened = 0
-    res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("RE", "OPEN"),
-      reopen = function() reopened = reopened + 1 return streamed("RE", "OPEN") end,
-      transfer = { direction = "write" } })
-    assert.is_nil(err)
-    assert.are.equal(200, res.status)
-    assert.are.equal(1, reopened)
-    local arr = api.arrived()
-    assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
-    assert.is_true(carries(arr[2]))
-    tally.followed = tally.followed + 1
+      clear()
+      local listed = client_with({ feature = { binary = { hosts = { "localhost" } } } })
+      res, err = fetch(listed, "/up-out", { method = "PUT", body = "UP", transfer = { direction = "write" } })
+      assert.is_nil(err)
+      assert.are.equal(200, res.status)
+      assert.are.equal("UP", other.arrived()[1].body)
+      bare()
+      tally.followed = tally.followed + 1
 
-    clear()
-    local cdn = client_with({ feature = { binary = { hosts = { "cdn.example.com" } } } })
-    res, err = fetch(cdn, "/dl-out", read)
-    refused(err, "hosts option")
-    assert.are.same({ "api" }, wheres())
+      clear()
+      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("ON", "CE"),
+        transfer = { direction = "write" } })
+      refused(err, "cannot be sent again")
+      assert.are.equal(1, #api.arrived())
 
-    local transfer = require("utility.transfer")
-    local hop = function(from, to, hosts, up)
-      local hctx = { options = { feature = { binary = { hosts = hosts or {} } } } }
-      return transfer.hop_refusal(hctx, { direction = up and "write" or "read" }, {}, from, to)
-    end
-    assert.is_nil(hop("https://a.example.com/x", "https://b.example.com/y"))
-    assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y"))
-    assert.is_truthy(hop("https://a.example.com/x", "http://a.example.com/y"))
-    assert.is_truthy(hop("https://127.0.0.1/x", "http://localhost/y"))
-    assert.is_truthy(hop("http://a.example.com/x", "http://b.example.com/y"))
-    assert.is_truthy(hop("http://a.example.com/x", "ftp://b.example.com/y"))
-    assert.is_nil(hop("http://127.0.0.1:1/x", "http://localhost:2/y"))
-    assert.is_nil(hop("http://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
-    assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
-    assert.is_truthy(hop("https://a.example.com/x", "https://b.example.com/y", nil, true))
-  end)
+      clear()
+      local reopened = 0
+      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("RE", "OPEN"),
+        reopen = function() reopened = reopened + 1 return streamed("RE", "OPEN") end,
+        transfer = { direction = "write" } })
+      assert.is_nil(err)
+      assert.are.equal(200, res.status)
+      assert.are.equal(1, reopened)
+      local arr = api.arrived()
+      assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
+      assert.is_true(carries(arr[2]))
+      tally.followed = tally.followed + 1
+
+      clear()
+      local cdn = client_with({ feature = { binary = { hosts = { "cdn.example.com" } } } })
+      res, err = fetch(cdn, "/dl-out", read)
+      refused(err, "hosts option")
+      assert.are.same({ "api" }, wheres())
+
+      local transfer = require("utility.transfer")
+      local hop = function(from, to, hosts, up)
+        local hctx = { options = { feature = { binary = { hosts = hosts or {} } } } }
+        return transfer.hop_refusal(hctx, { direction = up and "write" or "read" }, {}, from, to)
+      end
+      assert.is_nil(hop("https://a.example.com/x", "https://b.example.com/y"))
+      assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y"))
+      assert.is_truthy(hop("https://a.example.com/x", "http://a.example.com/y"))
+      assert.is_truthy(hop("https://127.0.0.1/x", "http://localhost/y"))
+      assert.is_truthy(hop("http://a.example.com/x", "http://b.example.com/y"))
+      assert.is_truthy(hop("http://a.example.com/x", "ftp://b.example.com/y"))
+      assert.is_nil(hop("http://127.0.0.1:1/x", "http://localhost:2/y"))
+      assert.is_nil(hop("http://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
+      assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
+      assert.is_truthy(hop("https://a.example.com/x", "https://b.example.com/y", nil, true))
+    end)
+  end
 end)
 
 
@@ -1145,8 +1238,7 @@ describe("codec: core read", function()
     local acc = accessors(PROBE)
     local read
     for _, ename in ipairs(sorted(CONFIG.entity)) do
-      local load = (acc[ename] ~= nil and not session(acc[ename])) and (CONFIG.entity[ename].op or {}).load
-        or nil
+      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
       for _, point in ipairs(load ~= nil and load.points or {}) do
         local rs = point.response
         if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
