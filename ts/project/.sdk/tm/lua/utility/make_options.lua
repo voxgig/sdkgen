@@ -154,6 +154,66 @@ local function feature_defaults(cfgfeature, feature)
   return out
 end
 
+-- [`$NOF`, {min = 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+local function optional_entry(spec)
+  if not vs.islist(spec) then
+    return false
+  end
+  local count = spec[2]
+  return spec[1] == "`$NOF`" and spec[#spec] == "`$NIL`" and 2 < #spec
+    and vs.ismap(count) and #vs.keysof(count) == 1 and count.min == 1
+end
+
+-- An absent value gives no keys. A map spec left with no named key validates
+-- as open, unless its `$CHILD` names every given key anyway.
+local function unused_optional(spec, given)
+  if given == nil then
+    given = {}
+  end
+  if not (vs.ismap(spec) and vs.ismap(given)) then
+    return {}
+  end
+  local drop, named = {}, false
+  for _, key in ipairs(vs.keysof(spec)) do
+    if not key:find("$", 1, true) then
+      if given[key] == nil and optional_entry(spec[key]) then
+        drop[#drop + 1] = key
+      else
+        named = true
+      end
+    end
+  end
+  if named or spec["`$CHILD`"] ~= nil then
+    return drop
+  end
+  return {}
+end
+
+-- The spec less the optional entries the options leave out, one per set:
+-- validating their alternatives is the bulk of a client's construction.
+local given_optspecs = {}
+
+local function given_optspec(optspec, merged)
+  local top = unused_optional(optspec, merged)
+  local named = unused_optional(optspec["feature"], merged["feature"])
+  if #top == 0 and #named == 0 then
+    return optspec
+  end
+  local key = table.concat(top, "\0") .. "\1" .. table.concat(named, "\0")
+  local spec = given_optspecs[key]
+  if spec == nil then
+    spec = vs.clone(optspec)
+    for _, name in ipairs(top) do
+      spec[name] = nil
+    end
+    for _, name in ipairs(named) do
+      spec["feature"][name] = nil
+    end
+    given_optspecs[key] = spec
+  end
+  return spec
+end
+
 
 local function text(v, key)
   local found = type(v) == "table" and v[key] or nil
@@ -400,7 +460,7 @@ local function make_options_util(ctx)
   -- feature reading it refuses it by its own rule, with its own message.
   merged = densify_lists(merged)
 
-  local vok, validated = pcall(vs.validate, merged, optspec)
+  local vok, validated = pcall(vs.validate, merged, given_optspec(optspec, merged))
   if not vok then
     error(cleanmod.clean(cleanctx, validated), 0)
   end

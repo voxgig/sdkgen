@@ -2208,6 +2208,44 @@
                            primary)))
             found))))))
 
+;; [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+(defn- optional-entry? [spec]
+  (let [cnt (vs/getelem spec 1)
+        least (vs/getprop cnt "min")]
+    (boolean (and (vs/islist spec) (= "`$NOF`" (vs/getelem spec 0))
+                  (= "`$NIL`" (vs/getelem spec -1)) (vs/ismap cnt)
+                  (= 1 (count (vs/keysof cnt))) (number? least) (== 1 least)))))
+
+;; An absent value gives no keys. A map spec left with no named key validates
+;; as open, unless its `$CHILD` names every given key anyway.
+(defn- unused-optional [spec given]
+  (let [given (if (nil? given) (vs/jm) given)]
+    (if (and (vs/ismap spec) (vs/ismap given))
+      (let [names (set (vs/keysof given))
+            ks (vs/keysof spec)
+            out (filterv #(and (not (str/includes? % "$")) (not (contains? names %))
+                               (optional-entry? (vs/getprop spec %)))
+                         ks)
+            named (some #(and (not (str/includes? % "$")) (not (some #{%} out))) ks)]
+        (if (or named (vs/haskey spec "`$CHILD`")) out []))
+      [])))
+
+;; The spec less the optional entries the options leave out, one per set:
+;; validating their alternatives is the bulk of a client's construction.
+(defonce ^:private given-optspecs (atom {}))
+
+(defn- given-optspec [optspec opts]
+  (let [top (unused-optional optspec opts)
+        named (unused-optional (vs/getprop optspec "feature") (vs/getprop opts "feature"))]
+    (if (and (empty? top) (empty? named))
+      optspec
+      (or (get @given-optspecs [top named])
+          (let [spec (vs/clone optspec)]
+            (doseq [name top] (vs/delprop spec name))
+            (doseq [name named] (vs/delprop (vs/getprop spec "feature") name))
+            (swap! given-optspecs assoc [top named] spec)
+            spec)))))
+
 (defn u-make-options [ctx]
   (let [options (or (oget ctx :options) (vs/jm))
         custom-utils (vs/getprop options "utility")]
@@ -2300,7 +2338,7 @@
           sys-fetch (vs/getpath opts0 "system.fetch")
           ;; Cloned: merge writes through the nested maps of what it reads.
           merged (vs/merge (vs/jt (vs/jm) (vs/clone cfgopts) opts0))
-          validated (try (vs/validate merged optspec)
+          validated (try (vs/validate merged (given-optspec optspec merged))
                          (catch RuntimeException e
                            (throw (RuntimeException. ^String (u-clean cleanctx (str (.getMessage e)))))))
           opts (if (vs/ismap validated) validated (vs/jm))

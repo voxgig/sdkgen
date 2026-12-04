@@ -4,6 +4,7 @@ import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert'
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import Path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { Aontu } from 'aontu'
 
@@ -385,6 +386,105 @@ describe('optionSpec: the shipped feature set', () => {
         name + ': ' + check({ feature: { [name]: { active: true } } }, spec).join('; '))
     }
   })
+
+  // makeOptions validates against the spec less the optional entries the
+  // options leave out. Each validate the shipped ts and js templates make is
+  // held here to the result, or the error, of the full spec.
+  const CALLS: any[] = [
+    undefined,
+    {},
+    { feature: {} },
+    { feature: { test: { active: true } } },
+    { feature: { retry: { active: true, retires: 5 } } },
+    { feature: { log: { active: 'yes' } } },
+    { feature: { cache: 'on' } },
+    { feature: { cache: null, zzz: { active: true } } },
+    { feature: { zzz: 7 } },
+    { feature: 7 },
+    { feature: null, headers: { a: 'b' } },
+    { feature: [{ name: 'retry', active: true }, { name: 'test', active: true }] },
+    { test: { active: true } },
+    { maxBuffer: 'big' },
+    { maxBuffer: 10, bogus: 1 },
+  ]
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': makeOptions leaves out only what changes no outcome', () => {
+      const spec = optionSpec(modelWith(shippedFeatures()))
+      const seen = makeOptionsChecked(lang, spec, CALLS)
+      strictEqual(seen.compared, CALLS.length)
+      ok(0 < seen.dropped, 'no call left an entry out, so nothing was compared')
+    })
+
+    test(lang + ': makeOptions keeps a map spec closed', () => {
+      const optional = ['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`']
+      const calls = [{}, { bogus: 1 }, { bogus: 'x' }]
+
+      strictEqual(makeOptionsChecked(lang, { a: optional }, calls).dropped, 0)
+      ok(0 < makeOptionsChecked(lang, { a: optional, '`$CHILD`': '`$NUMBER`' }, calls).dropped)
+      ok(0 < makeOptionsChecked(lang, { a: optional, '`$CHILD`': optional }, calls).dropped)
+    })
+  }
+
+  function makeOptionsChecked(lang: string, full: any, calls: any[]):
+  { compared: number, dropped: number, differ: string[] } {
+    const tm = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', lang, 'src', 'utility')
+    const base: any = 'ts' === lang ? struct :
+      new (require(Path.join(tm, 'StructUtility.js')).StructUtility)()
+    const size = (s: any) => base.keysof(s).length + base.keysof(base.getprop(s, 'feature')).length
+    const seen = { compared: 0, dropped: 0, differ: [] as string[] }
+
+    const checked = {
+      ...base,
+      validate: (data: any, spec: any) => {
+        const want = outcome(base, data, full)
+        const got = outcome(base, data, spec)
+        if (!isDeepStrictEqual(got, want) || JSON.stringify(got) !== JSON.stringify(want)) {
+          seen.differ.push(JSON.stringify(data) + ': ' + JSON.stringify(got) +
+            ' against ' + JSON.stringify(want))
+        }
+        seen.compared++
+        seen.dropped += size(full) - size(spec)
+        if (null != got.err) {
+          throw new Error(got.err)
+        }
+        return got.out
+      },
+    }
+
+    const { makeOptions } = sandboxLoad(Path.join(tm, 'MakeOptionsUtility.' + lang), {
+      '../types': {},
+      '../Schema': { OPTSPEC: full },
+      './CleanUtility': {
+        clean: (_c: any, v: any) => v,
+        cleanAdd: () => null,
+        cleanAddSensitive: () => null,
+        makeCleanConfig: (c: any) => c,
+        splitvalues: () => [],
+      },
+    })
+
+    for (const options of calls) {
+      const utility = { struct: checked }
+      try {
+        makeOptions({ utility, options: base.clone(options), config: {} })
+      }
+      catch (_e: any) {
+        // Refused as the full spec refuses it, or recorded in `differ`.
+      }
+    }
+    deepStrictEqual(seen.differ, [], lang)
+    return seen
+  }
+
+  function outcome(struct: any, data: any, spec: any): { out?: any, err?: string } {
+    try {
+      return { out: struct.validate(struct.clone(data), spec) }
+    }
+    catch (e: any) {
+      return { err: e.message }
+    }
+  }
 })
 
 
