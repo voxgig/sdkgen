@@ -147,6 +147,7 @@ private:
         {"path", "path+query" == text(format, "path") ? path + search : path},
         {"query", search.empty() ? "" : search.substr(1)},
         {"host", host},
+        // No transport here adds a type of its own, so the header given is the type sent.
         {"contenttype", util::headerValue(getp(fetchdef, "headers"), "content-type")},
         {"nonce", nonce},
         {"timestamp", stamp(ms, text(format, "time"))},
@@ -318,7 +319,7 @@ private:
     long long day = doy - (153 * mp + 2) / 5 + 1;
     long long month = mp < 10 ? mp + 3 : mp - 9;
     long long year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-    char buf[40];
+    char buf[96];
     std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ", year,
                   month, day, rem / 3600000, rem / 60000 % 60, rem / 1000 % 60, rem % 1000);
     return buf;

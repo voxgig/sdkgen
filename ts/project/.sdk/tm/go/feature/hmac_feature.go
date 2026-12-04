@@ -28,7 +28,8 @@ type HmacFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
-	format  map[string]any
+	// The chosen scheme's format, exported so a suite can sign as another.
+	Format map[string]any
 
 	// Activity tracking (mirrors the ts client._hmac record).
 	mu      sync.Mutex
@@ -55,13 +56,13 @@ func (f *HmacFeature) Init(ctx *core.Context, options map[string]any) {
 		return
 	}
 
-	f.format = signingFormat(ctx.Options)
-	if f.format == nil {
+	f.Format = signingFormat(ctx.Options)
+	if f.Format == nil {
 		return
 	}
 
 	// The signature's header is masked by its name, as a credential header is.
-	header, _ := f.format["header"].(string)
+	header, _ := f.Format["header"].(string)
 	if adder, ok := ctx.CleanCfg.(interface{ AddKey(string) }); ok &&
 		!ctx.Utility.CleanSecret(ctx, header, "") {
 		adder.AddKey(header)
@@ -76,11 +77,14 @@ func (f *HmacFeature) Init(ctx *core.Context, options map[string]any) {
 		}
 		return inner(ctx2, fullurl, signed)
 	}
+
+	// The base transport asks it to sign each redirect hop it follows itself.
+	f.client.Signer = f.sign
 }
 
 func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
-	format := f.format
+	format := f.Format
 	options := ctx.Options
 	testmode := true == vs.GetPath(options, []any{"__derived__", "testmode"})
 

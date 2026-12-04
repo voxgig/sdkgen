@@ -926,7 +926,7 @@ defmodule ProjectName.Utility do
 
     validated =
       try do
-        S.validate(merged, optspec)
+        S.validate(merged, given_optspec(optspec, merged))
       rescue
         e in Voxgig.Struct.Error ->
           reraise %Voxgig.Struct.Error{message: clean_impl(cleanctx, Exception.message(e))},
@@ -1253,6 +1253,59 @@ defmodule ProjectName.Utility do
     if S.islist(v) and S.size(v) > 0,
       do: Enum.map(0..(S.size(v) - 1), &S.getelem(v, &1)),
       else: []
+  end
+
+  # The spec less the optional entries the options leave out, one per set:
+  # validating their alternatives is the bulk of a client's construction.
+  defp given_optspec(optspec, opts) do
+    top = unused_optional(optspec, opts)
+    named = unused_optional(S.getprop(optspec, "feature"), S.getprop(opts, "feature"))
+
+    if top == [] and named == [] do
+      optspec
+    else
+      key = {__MODULE__, :given_optspec, top, named}
+
+      case :persistent_term.get(key, nil) do
+        nil ->
+          spec = S.clone(optspec)
+          Enum.each(top, &S.delprop(spec, &1))
+          Enum.each(named, &S.delprop(S.getprop(spec, "feature"), &1))
+          :persistent_term.put(key, spec)
+          spec
+
+        spec ->
+          spec
+      end
+    end
+  end
+
+  # An absent value gives no keys. A map spec left with no named key validates
+  # as open, unless its `$CHILD` names every given key anyway.
+  defp unused_optional(spec, given) do
+    if S.ismap(spec) and (given == nil or S.ismap(given)) do
+      names = if given == nil, do: [], else: S.keysof(given)
+      keys = S.keysof(spec)
+
+      drop =
+        Enum.filter(keys, fn key ->
+          not String.contains?(key, "$") and key not in names and
+            optional_entry?(S.getprop(spec, key))
+        end)
+
+      named = Enum.any?(keys, &(not String.contains?(&1, "$") and &1 not in drop))
+      if named or S.haskey(spec, "`$CHILD`"), do: drop, else: []
+    else
+      []
+    end
+  end
+
+  # [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  defp optional_entry?(spec) do
+    count = S.getelem(spec, 1)
+
+    S.islist(spec) and S.getelem(spec, 0) == "`$NOF`" and S.getelem(spec, -1) == "`$NIL`" and
+      S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
   # The options to scan for secrets. The feature map is keyed by feature
@@ -3469,9 +3522,26 @@ defmodule ProjectName.Utility do
     {res, err} = default_http_fetch(url, fetchdef, trust)
 
     case next_hop(ctx, url, fetchdef, res, err, hops) do
-      nil -> {res, err}
-      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, trust)
+      nil ->
+        {res, err}
+
+      {next, nextdef} ->
+        getonly_refusal(ctx, next, nextdef) ||
+          case resign(ctx, url, next, nextdef) do
+            {nil, refused} -> {nil, refused}
+            {signed, _} -> follow_redirects(ctx, next, signed, hops + 1, trust)
+          end
     end
+  end
+
+  # A signature covers one request, so a same-origin hop is signed afresh;
+  # a cross-origin hop has already lost it with the credentials.
+  defp resign(ctx, url, next, nextdef) do
+    signer = S.getprop(S.getprop(ctx, "client"), "_signer")
+
+    if origin_of(next) == origin_of(url) and S.isfunc(signer),
+      do: signer.(ctx, next, nextdef),
+      else: {nextdef, nil}
   end
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as

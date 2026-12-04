@@ -685,7 +685,7 @@ object MakeOptions {
   // The caller's scheme, else the named server's, else the default server's
   // where the caller gave no base, else the primary.
   private def authScheme(ctx: Context, cleancfg: CleanConfig, config: JMap[String, Object],
-      given: JMap[String, Object], sdkname: String): JMap[String, Object] = {
+      passed: JMap[String, Object], sdkname: String): JMap[String, Object] = {
     def maps(v: Object): List[JMap[String, Object]] = v match {
       case l: JList[_] => l.toArray.toList.map(Helpers.toMapAny).filter(_ != null)
       case _ => Nil
@@ -695,19 +695,19 @@ object MakeOptions {
       case mm => mm.get(key) match { case s: String => s; case _ => null }
     }
     val schemes = maps(config.get("schemes"))
-    if ((given.containsKey("auth") && null == given.get("auth")) || schemes.isEmpty) return null
+    if ((passed.containsKey("auth") && null == passed.get("auth")) || schemes.isEmpty) return null
     val refuse = (code: String, msg: String) =>
       new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
 
     val servers = maps(config.get("servers"))
-    val server = given.get("server") match {
+    val server = passed.get("server") match {
       case gs: String => servers.find(s => gs == s.get("name")).orNull
-      case _ => given.get("base") match {
+      case _ => passed.get("base") match {
         case gb: String if gb.nonEmpty => null
         case _ => servers.headOption.orNull
       }
     }
-    val asked = str(given.get("auth"), "scheme")
+    val asked = str(passed.get("auth"), "scheme")
     val name = if (asked != null && asked.nonEmpty) asked else str(server, "scheme")
     if (name == null || name.isEmpty) return schemes.head
 

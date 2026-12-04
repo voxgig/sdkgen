@@ -55,6 +55,9 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
       return nil, err unless err.nil?
       inner.call(fctx, fullurl, signed)
     }
+
+    # The base transport asks it to sign each redirect hop it follows itself.
+    @client.instance_variable_set(:@_signer, ->(sctx, url, fetchdef) { feature.sign(sctx, url, fetchdef) })
   end
 
   def sign(ctx, url, fetchdef)
@@ -81,6 +84,10 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
       return nil, refuse(ctx, "hmac_body",
         "the hmac scheme hashes the body it signs, and a #{body} body cannot be " \
         "hashed without buffering it")
+    end
+
+    if fmt["sign"].include?("contenttype") || fmt["value"].include?("contenttype")
+      fetchdef = ProjectNameHmacFeature.with_body_type(fetchdef)
     end
 
     seam = testmode && options["system"].is_a?(Hash) ? options["system"] : {}
@@ -197,6 +204,14 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
 
   def self.hmac(name, key, data)
     OpenSSL::HMAC.digest(algorithm(name), key, data)
+  end
+
+  # The type Net::HTTP gives a body sent without one.
+  def self.with_body_type(fetchdef)
+    headers = fetchdef["headers"]
+    return fetchdef unless fetchdef["body"].is_a?(String) &&
+                           ProjectNameUtilities.header_value(headers, "content-type").empty?
+    fetchdef.merge("headers" => with_header(headers, "content-type", "application/x-www-form-urlencoded"))
   end
 
   # A copy, so the signature never lands in the spec a later attempt starts from.

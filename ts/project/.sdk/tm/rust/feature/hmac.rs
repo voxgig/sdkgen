@@ -77,6 +77,13 @@ impl Feature for HmacFeature {
             }
         }
 
+        // The base transport asks it to sign each redirect hop it follows itself.
+        if let Some(client) = ctx.client.borrow().as_ref() {
+            let (record, format) = (record.clone(), format.clone());
+            *client.signer.borrow_mut() =
+                Some(Rc::new(move |ctx2, url, fetchdef| sign(&record, &format, ctx2, url, fetchdef)));
+        }
+
         let util = ctx.util();
         let inner: FetcherFn = util.fetcher.borrow().clone();
 
@@ -166,6 +173,7 @@ fn sign(
         ("path", if "path+query" == text(format, "path") { path.clone() + &search } else { path.clone() }),
         ("query", search.trim_start_matches('?').to_string()),
         ("host", host),
+        // ureq's send_bytes adds no type, so the header given is the type sent.
         ("contenttype", header_value(&getp(fetchdef, "headers"), "content-type")),
         ("nonce", nonce),
         ("timestamp", stamp(ms, &text(format, "time"))),

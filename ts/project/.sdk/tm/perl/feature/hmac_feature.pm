@@ -68,6 +68,9 @@ sub init {
     return (undef, $err) if defined $err;
     return $inner->($fctx, $fullurl, $signed);
   };
+
+  # The base transport asks it to sign each redirect hop it follows itself.
+  $self->{client}{_signer} = sub { $feature->sign(@_) };
   return;
 }
 
@@ -98,6 +101,9 @@ sub sign {
       "the hmac scheme hashes the body it signs, and a $$body body cannot be hashed"
       . ' without buffering it'));
   }
+
+  $fetchdef = with_body_type($fetchdef)
+    if grep { 'contenttype' eq $_ } @{ $fmt->{sign} }, @{ $fmt->{value} };
 
   my $seam = $testmode && Voxgig::Struct::ismap($options->{system}) ? $options->{system} : {};
   # Without a base, as in a test, the URL is a path alone.
@@ -232,6 +238,16 @@ sub hmac {
   $data = utf8_bytes($data);
   return 'sha512' eq $name
     ? Digest::SHA::hmac_sha512($data, $key) : Digest::SHA::hmac_sha256($data, $key);
+}
+
+# The type HTTP::Tiny gives a body sent without one.
+sub with_body_type {
+  my ($fetchdef) = @_;
+  my $body = $fetchdef->{body};
+  return $fetchdef unless defined $body && !ref $body && length $body
+    && '' eq ProjectNameUtilities::header_value($fetchdef->{headers}, 'content-type');
+  my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
+  return { %$fetchdef, 'headers' => with_header($headers, 'content-type', 'application/octet-stream') };
 }
 
 # A copy, so the signature never lands in the spec a later attempt starts from.

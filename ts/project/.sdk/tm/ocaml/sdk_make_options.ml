@@ -129,6 +129,46 @@ let auth_scheme (config : value) (given : value) (suppressed : bool) (sdkname : 
       else found
     end
 
+(* [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent. *)
+let optional_entry (spec : value) : bool =
+  let count = getelem spec (Num 1.0) in
+  islist spec
+  && (match getelem spec (Num 0.0) with Str "`$NOF`" -> true | _ -> false)
+  && (match getelem spec (Num (-1.0)) with Str "`$NIL`" -> true | _ -> false)
+  && ismap count && 1 = List.length (keysof count)
+  && (match getp count "min" with Num least -> 1.0 = least | _ -> false)
+
+(* An absent value gives no keys. A map spec left with no named key validates
+   as open, unless its `$CHILD` names every given key anyway. *)
+let unused_optional (spec : value) (given : value) : string list =
+  let given = match given with Noval | Null -> empty_map () | v -> v in
+  if not (ismap spec && ismap given) then []
+  else
+    let names = keysof given in
+    let keys = List.filter (fun key -> not (String.contains key '$')) (keysof spec) in
+    let drop = List.filter (fun key ->
+        not (List.mem key names) && optional_entry (getp spec key)) keys in
+    let named = List.exists (fun key -> not (List.mem key drop)) keys in
+    if named || haskey spec (Str "`$CHILD`") then drop else []
+
+(* The spec less the optional entries the options leave out, one per set:
+   validating their alternatives is the bulk of a client's construction. *)
+let given_optspecs : (string list * string list, value) Hashtbl.t = Hashtbl.create 8
+
+let given_optspec (optspec : value) (opts : value) : value =
+  let top = unused_optional optspec opts in
+  let named = unused_optional (getp optspec "feature") (getp opts "feature") in
+  if [] = top && [] = named then optspec
+  else
+    match Hashtbl.find_opt given_optspecs (top, named) with
+    | Some spec -> spec
+    | None ->
+      let spec = clone optspec in
+      List.iter (fun name -> ignore (delprop spec (Str name))) top;
+      List.iter (fun name -> ignore (delprop (getp spec "feature") (Str name))) named;
+      Hashtbl.replace given_optspecs (top, named) spec;
+      spec
+
 let make_options_util (ctx : ctx) : value =
   let options = match ctx.c_options with Noval -> empty_map () | v -> v in
   (match getp options "utility" with
@@ -212,7 +252,7 @@ let make_options_util (ctx : ctx) : value =
   (* Clone the config side: merge writes into the nested maps it takes. *)
   let merged = merge (ja [empty_map (); clone cfgopts; opts]) in
   let validated =
-    try validate merged optspec
+    try validate merged (given_optspec optspec merged)
     with Struct_error msg ->
       raise (Struct_error (match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg)) in
   let opts = match validated with Map _ as m -> m | _ -> empty_map () in
