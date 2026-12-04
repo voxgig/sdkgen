@@ -14342,6 +14342,78 @@ const CODEC_LANES: CodecLane[] = [
 ]
 
 
+// The js utilities' JSDoc, checked by tsc. The vendored struct port and the
+// non-utility sources tsc reaches through a require are not held to it.
+const CHECKJS_LINE = /^checkjs: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const CHECKJS_VENDORED = ['src/utility/StructUtility.js']
+
+const CHECKJS_PROBE = 'src/utility/CheckProbe.js'
+
+const CHECKJS_MODELS: [string, string | undefined][] = [
+  ['auth off', undefined],
+  ...AUTH_MODELS.filter((m) => ['cookie', 'header', 'query'].includes(m.name))
+    .map((m): [string, string] => ['auth ' + m.name, m.extra]),
+  ['body codecs', CODEC_MODEL],
+]
+
+
+function checkJs(sdkroot: string): { line: string, errors: string[], probed: boolean } {
+  const files = listFiles(Path.join(sdkroot, 'src', 'utility'), '.js')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !CHECKJS_VENDORED.includes(file))
+    .sort()
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  Fs.writeFileSync(Path.join(sdkroot, CHECKJS_PROBE),
+    "/** @typedef {InstanceType<typeof import('../types').Context>} Context */\n" +
+    '/**\n * @param {Context} ctx\n * @returns {string}\n */\n' +
+    'function probe(ctx) {\n  return ctx.nosuchfield\n}\n\nmodule.exports = { probe }\n')
+
+  const ran = run(process.execPath, [TSC, '--allowJs', '--checkJs', '--noEmit', '--strict',
+    '--target', 'es2022', '--module', 'commonjs', '--types', 'node', ...files, CHECKJS_PROBE],
+  sdkroot)
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^src\/.*\(\d+,\d+\): error TS\d+/.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + '(')))
+  const probed = diagnostics.some((line) =>
+    line.startsWith(CHECKJS_PROBE + '(') && line.includes("'nosuchfield'"))
+
+  return { line: 'checkjs: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the js utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-checkjs-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra] of CHECKJS_MODELS) {
+    test('js: ' + name + ': the utilities pass tsc --checkJs', async () => {
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('js', sdkroot, extra)
+      linkDeps(sdkroot)
+
+      const checked = checkJs(sdkroot)
+      console.log(checked.line)
+
+      ok(checked.probed, 'js: tsc did not report the probe; the check ran on nothing')
+      const line = checked.line.match(CHECKJS_LINE)
+      ok(null != line && 0 < Number(line[1]), 'js: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'js: the utilities fail tsc --checkJs:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
 describe('the body codecs run from a generated SDK', () => {
 
   let tmp = ''

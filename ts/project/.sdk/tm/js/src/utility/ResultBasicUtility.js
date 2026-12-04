@@ -1,4 +1,10 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Result>} Result */
 
+/**
+ * @param {Context} ctx
+ * @returns {Result | undefined}
+ */
 function resultBasic(ctx) {
   const utility = ctx.utility
   const struct = utility.struct

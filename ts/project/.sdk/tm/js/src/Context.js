@@ -17,6 +17,7 @@ class Context {
   id = 'C' + ('' + Math.random()).substring(2, 10)
 
   // Store the output of each operation step.
+  /** @type {Record<string, any>} */
   out = {}
 
   // Store for the current operation.
@@ -26,7 +27,9 @@ class Context {
   unexpectedFired = false
 
 
+  /** @type {Record<string, any>} */
   ctrl = {}
+  /** @type {Record<string, any>} */
   meta = {}
 
   client

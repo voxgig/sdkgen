@@ -1,4 +1,9 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
+/**
+ * @param {Context} ctx
+ * @returns {any}
+ */
 function transformResponse(ctx) {
   const spec = ctx.spec
   const result = ctx.result

@@ -3,7 +3,13 @@ const { OPTSPEC } = require('../../Schema')
 const { isBytes, toBytes } = require('../BinaryUtility')
 const { RAW_BODY, headerValue, isStream } = require('../MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../../types').Context>} Context */
 
+
+/**
+ * @param {Context} ctx
+ * @returns {number}
+ */
 function maxBuffer(ctx) {
   for (const val of [ctx.options?.maxBuffer, OPTSPEC?.maxBuffer]) {
     const n = Number(val)
@@ -15,6 +21,10 @@ function maxBuffer(ctx) {
 }
 
 
+/**
+ * @param {any} body
+ * @returns {Promise<void>}
+ */
 async function cancel(body) {
   try {
     await body?.cancel?.()
@@ -23,6 +33,13 @@ async function cancel(body) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {string} code
+ * @param {number} max
+ * @param {number} [declared]
+ * @returns {Error}
+ */
 function tooLarge(ctx, code, max, declared) {
   return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
     'of ' + declared + ' bytes exceeds') + ' maxBuffer (' + max + ' bytes)')
@@ -31,6 +48,13 @@ function tooLarge(ctx, code, max, declared) {
 
 // The whole body, refused past the bound: by its declared length before a
 // byte is read, else by the count as it arrives.
+/**
+ * @param {Context} ctx
+ * @param {any} response
+ * @param {number} max
+ * @param {string} code
+ * @returns {Promise<Uint8Array>}
+ */
 async function readBounded(ctx, response, max, code) {
   const body = response?.body
   const length = headerValue(response?.headers, 'content-length').trim()
@@ -41,9 +65,10 @@ async function readBounded(ctx, response, max, code) {
     throw tooLarge(ctx, code, max, declared)
   }
 
+  /** @type {Uint8Array[]} */
   const chunks = []
   let count = 0
-  const take = async (chunk) => {
+  const take = async (/** @type {any} */ chunk) => {
     const bytes = 'string' === typeof chunk || isBytes(chunk) ? toBytes(chunk) :
       toBytes(String(chunk))
     count += bytes.byteLength
@@ -102,6 +127,10 @@ async function readBounded(ctx, response, max, code) {
 
 // A raw success body: text into the record under `$body`; bytes only into a
 // binary handle's read, never into the record.
+/**
+ * @param {Context} ctx
+ * @returns {Promise<void>}
+ */
 async function readRaw(ctx) {
   const response = ctx.response
   const result = ctx.result
