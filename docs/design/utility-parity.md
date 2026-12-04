@@ -156,7 +156,17 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### swift
 
-(pending)
+- (a) A public `ParamDef` struct in `core/Types.swift`, registered in
+  `SWIFT_SDK_TYPES`, with `example: Value?` and a memberwise initialiser.
+  `Point.args` stays a `VMap`, since the context carries the point as a map
+  and `Point` is not retyped here.
+- (b) `ParamDef.init(_ pd: VMap)`, the form `Point.init` takes, is the one
+  conversion, called where `prepareParamsUtil` walks `args.params`.
+- (c) `paramUtil` and the `Utility.param` slot take a `ParamDef`. No swift
+  toolchain was found where this was written, so it is unchecked until a
+  lane runs it.
+- (d) The `typify` branch goes. The test feature calls
+  `paramValue(ctx, ctx.point, key)`; the corpus runner wraps a name.
 
 ### zig
 

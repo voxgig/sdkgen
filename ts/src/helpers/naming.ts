@@ -107,8 +107,8 @@ function rbSafeTypeName(Name: string): string {
 
 
 const SWIFT_SDK_TYPES = new Set<string>([
-  'Context', 'Control', 'Entity', 'Operation', 'Point', 'Response', 'Result',
-  'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
+  'Context', 'Control', 'Entity', 'Operation', 'ParamDef', 'Point', 'Response',
+  'Result', 'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
   'CondenseView', 'Injection', 'Injector', 'JSON', 'JSONParseError', 'Modify',
   'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
   'WalkApply',
