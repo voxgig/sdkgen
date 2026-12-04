@@ -2911,6 +2911,10 @@ struct ResumePlan {
   bool norange = false;
   bool lie = false;
   int retagAfter = -1;
+  bool unsized = false;
+  long shortRange = 0;
+  long starShort = -1;
+  bool nodigest = false;
 };
 
 ResumePlan RPLAN;
@@ -2934,7 +2938,8 @@ Value resumeListener(int call, const std::string&, const Value& def) {
   if (0 <= RPLAN.retagAfter && RPLAN.retagAfter < call + 1) RPLAN.version = 2;
   std::string body = versionOf(RPLAN.version);
   Value h = vmap({ { "content-type", Value(READ0->media) }, { "etag", Value(rtag(RPLAN.version)) },
-    { "accept-ranges", Value("bytes") }, { "repr-digest", Value(digestField(0, body)) } });
+    { "accept-ranges", Value("bytes") } });
+  if (!RPLAN.nodigest) map_put(h, "repr-digest", Value(digestField(0, body)));
   std::string range = util::headerValue(getp(def, "headers"), "range");
   std::string ifRange = util::headerValue(getp(def, "headers"), "if-range");
   long a = -1, b = -1;
@@ -2944,13 +2949,22 @@ Value resumeListener(int call, const std::string&, const Value& def) {
   bool honour = parsed && !RPLAN.norange && (ifRange.empty() || ifRange == rtag(RPLAN.version));
   int status = 200;
   std::string part = body;
+  bool star = false;
   if (honour || (RPLAN.lie && parsed)) {
+    b -= RPLAN.shortRange;
     part = body.substr(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a + 1));
     status = 206;
+    star = 0 <= RPLAN.starShort;
     map_put(h, "content-range", Value("bytes " + std::to_string(a) + "-" + std::to_string(b) + "/" +
-      std::to_string(SIZE)));
+      (star ? std::string("*") : std::to_string(SIZE))));
+    if (star) {
+      part = part.substr(0, part.size() - static_cast<std::size_t>(RPLAN.starShort));
+      RPLAN.starShort = -1;
+    }
   }
-  map_put(h, "content-length", Value(std::to_string(part.size())));
+  if (!star && !(RPLAN.unsized && 200 == status)) {
+    map_put(h, "content-length", Value(std::to_string(part.size())));
+  }
   if (!RPLAN.cuts.empty()) {
     BODY_FAIL_AT = RPLAN.cuts.front();
     RPLAN.cuts.erase(RPLAN.cuts.begin());
@@ -3047,6 +3061,43 @@ void resumeCases() {
       auto h = listened();
       expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_truncated");
       expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a cut body of no declared length takes its length from the resume", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      Scratch s;
+      auto seen = std::make_shared<std::vector<Value>>();
+      listened().save(s.dir + "/r.bin", Value::undef(), vmap({ { "progress", recorder(seen) } }));
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      expect("bytes=1000-" == asked(1, "range"), "range " + asked(1, "range"));
+      Value last = seen->empty() ? Value::undef() : seen->back();
+      expect(getp(last, "total").is_number() && static_cast<long long>(SIZE) == getp(last, "total").as_int(),
+        "the last progress: " + vs::jsonify(last, 0));
+    });
+
+    resumed("a resume of no declared length that stops short of the file is refused", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      RPLAN.shortRange = 100;
+      RPLAN.nodigest = true;
+      Scratch s;
+      auto h = listened();
+      expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_truncated");
+      expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a resume of unknown total is held to its own range, and asked again", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      RPLAN.starShort = 2000;
+      RPLAN.nodigest = true;
+      Scratch s;
+      listened().save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      std::string again = "bytes=" + std::to_string(SIZE - 2000) + "-" + std::to_string(SIZE - 1);
+      expect(3 == CALLS && "bytes=1000-" == asked(1, "range") && again == asked(2, "range"),
+        std::to_string(CALLS) + " requests, ranges " + asked(1, "range") + " " + asked(2, "range"));
     });
 
     resumed("a weak validator means no resume: one request, and the failure is final", []() {

@@ -51,13 +51,15 @@ inline bool strong(const std::string& etag) {
 }
 
 // A partial answer that continues a partial file: the same strong
-// validator, from the offset, to the end of the same total (-1: unknown).
+// validator, from the offset, to the end of the file. The file's length, or
+// -1 where it does not continue; one not yet known (-1) is the answer's.
 // The token's first answer and a resume inside one save() are held to it.
-inline bool continues(const ResponsePtr& res, int64_t offset, int64_t total, const std::string& etag) {
-  if (206 != res->status || !strong(etag) || header(res->headers, "etag") != etag) return false;
+inline int64_t continues(const ResponsePtr& res, int64_t offset, int64_t total, const std::string& etag) {
+  if (206 != res->status || !strong(etag) || header(res->headers, "etag") != etag) return -1;
   std::optional<util::ContentRange> range = util::contentRange(header(res->headers, "content-range"));
-  return range && range->first == offset &&
-    (total < 0 || (range->total == total && range->last == total - 1));
+  if (!range || range->first != offset) return -1;
+  int64_t end = 0 <= total ? total : 0 <= range->total ? range->total : range->last + 1;
+  return (total < 0 || range->total == total) && range->last == end - 1 ? end : -1;
 }
 
 inline bool sha256Form(const std::string& text) {
@@ -266,10 +268,13 @@ struct Run {
 
       if (206 == next->status) {
         answered(next);
-        if (!continues(next, offset, total, etag)) {
+        int64_t end = continues(next, offset, total, etag);
+        if (end < 0) {
           fail(ctx->makeError("binary_truncated", "The server answered a resume with a range other "
             "than the rest of the file."));
         }
+        total = end;
+        t.total = total;
         guarded([&]() { util::answeredFile(ctx, next->headers, identity); });
         partOf(next);
         t.restarted = false;
@@ -327,7 +332,7 @@ inline void receive(const BinaryResumeEnv& env, const CtxPtr& ctx, const Respons
   // A token's partial takes only its continuation, or a whole file where a
   // restart is allowed; anything else leaves it as it was.
   if (from) {
-    if (continues(response, from->offset, from->size, from->etag)) {
+    if (0 <= continues(response, from->offset, from->size, from->etag)) {
       r.offset = from->offset;
       r.total = from->size;
       r.digest = expect.coded ? std::nullopt : env.offeredDigest(util::headerValue(response->headers, "repr-digest"));
