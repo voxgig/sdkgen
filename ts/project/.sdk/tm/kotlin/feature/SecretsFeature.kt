@@ -161,6 +161,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private class SecretsExchange(
     val client: Boolean,
     val path: String,
+    val url: String,
     val method: String,
     val request: String,
     val response: String,
@@ -231,6 +232,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       this.exchange = SecretsExchange(
         client = GRANT_CLIENT == FeatureOptions.foptStr(xopts, "grant", "refresh_token"),
         path = FeatureOptions.foptStr(xopts, "path", "auth/token"),
+        url = FeatureOptions.foptStr(xopts, "url", ""),
         method = FeatureOptions.foptStr(xopts, "method", "POST"),
         request = FeatureOptions.foptStr(xopts, "request", "refresh_token"),
         response = FeatureOptions.foptStr(xopts, "response", "access_token"),
@@ -334,8 +336,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // Wrap the transport WHENEVER the feature is active - including when
     // construction failed above. The fail-closed gate needs the seam on
     // every request, and the exchange (when on) additionally needs to SEE
-    // responses: expiry is only ever discovered from one, and this is the
-    // one place a response can be seen and the request tried again.
+    // responses: a spent token is only ever discovered from one, and this
+    // is the one place a response can be seen and the request tried again.
     val inner: FetcherFn = ctx.utility!!.fetcher
     ctx.utility!!.fetcher = { ctx2, url, fetchdef -> transport(ctx2, url, fetchdef, inner) }
   }
@@ -778,11 +780,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     val options = this.client!!.optionsMap()
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     val baseraw = options["base"]
     val base = (if (baseraw is String) baseraw else "").trimEnd('/')
-    val url = base + "/" + x.path.trimStart('/')
+    val url = if ("" != x.url) x.url else base + "/" + x.path.trimStart('/')
 
     // The body is MARSHALLED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
@@ -847,10 +849,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         "secrets: token exchange returned no '" + x.response + "' field from " + url)
     }
 
-    if (x.client) {
-      val renewal = expiry(Struct.getprop(payload, "expires_in", null))
-      this.lock.withLock { this.renewat = renewal }
-    }
+    val renewal = expiry(Struct.getprop(payload, "expires_in", null))
+    this.lock.withLock { this.renewat = renewal }
 
     return token
   }

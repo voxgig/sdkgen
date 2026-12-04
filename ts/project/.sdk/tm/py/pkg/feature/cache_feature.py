@@ -136,19 +136,24 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         if isinstance(raw, dict):
             for key, val in raw.items():
                 headers[str(key).lower()] = val
+        body = res.get("body")
         return {
             "status": res.get("status"),
             "statusText": res.get("statusText"),
             "data": data,
             "headers": headers,
+            "text": body if isinstance(body, str) else None,
         }
 
+    # The text the transport read, or bytes when it read none: a replay offers
+    # no text the original did not.
     def _replay(self, snapshot):
         data = snapshot.get("data")
+        text = snapshot.get("text")
         return {
             "status": snapshot.get("status"),
             "statusText": snapshot.get("statusText"),
-            "body": "not-used",
+            "body": b"not-used" if text is None else text,
             "json": lambda: data,
             "headers": dict(snapshot.get("headers") or {}),
         }

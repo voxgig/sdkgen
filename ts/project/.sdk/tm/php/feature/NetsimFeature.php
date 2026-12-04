@@ -179,7 +179,7 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
             'status' => $status,
             'statusText' => 'OK',
             'json' => function () use ($data) { return $data; },
-            'body' => 'not-used',
+            'body' => ['not-used'],
             'headers' => [],
         ];
         if (is_array($extra)) {

@@ -107,6 +107,7 @@ class SecretsFeature extends BaseFeature {
     this._exchange = (null != xopts && true === xopts.active) ? {
       grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
+      url: 'string' === typeof xopts.url ? xopts.url : '',
       method: 'string' === typeof xopts.method ? xopts.method : 'POST',
       request: 'string' === typeof xopts.request ? xopts.request : 'refresh_token',
       response: 'string' === typeof xopts.response ? xopts.response : 'access_token',
@@ -348,7 +349,7 @@ class SecretsFeature extends BaseFeature {
     const options = this._client.options()
 
     const base = String(options.base || "").replace(/\/+$/, "")
-    const url = base + "/" + String(x.path).replace(/^\/+/, "")
+    const url = '' !== x.url ? x.url : base + "/" + String(x.path).replace(/^\/+/, "")
 
     const fetch = options.system && options.system.fetch
 
@@ -407,10 +408,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     this._register(token)
-
-    if (client) {
-      this._renewat = expiry(body.expires_in)
-    }
+    this._renewat = expiry(body.expires_in)
 
     return token
   }

@@ -52,6 +52,7 @@ const secretsExchangeTimeout = 30000
 type secretsExchange struct {
 	grant    string
 	path     string
+	url      string
 	method   string
 	request  string
 	response string
@@ -131,6 +132,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		f.exchange = &secretsExchange{
 			grant:    "refresh_token",
 			path:     foptStr(xopts, "path", "auth/token"),
+			url:      foptStr(xopts, "url", ""),
 			method:   foptStr(xopts, "method", "POST"),
 			request:  foptStr(xopts, "request", "refresh_token"),
 			response: foptStr(xopts, "response", "access_token"),
@@ -575,6 +577,9 @@ func (f *SecretsFeature) buyonce() (string, error) {
 	base, _ := options["base"].(string)
 	base = strings.TrimRight(base, "/")
 	url := base + "/" + strings.TrimLeft(x.path, "/")
+	if "" != x.url {
+		url = x.url
+	}
 
 	// The SDK's own transport, beneath every feature's wrapper: it holds the
 	// test feature's block and the GET-only guard.
@@ -660,13 +665,11 @@ func (f *SecretsFeature) buyonce() (string, error) {
 
 	f.register(token)
 
-	if client {
-		bodymap, _ := body.(map[string]any)
-		renewat := secretsExpiry(bodymap["expires_in"])
-		f.mu.Lock()
-		f.renewat = renewat
-		f.mu.Unlock()
-	}
+	bodymap, _ := body.(map[string]any)
+	renewat := secretsExpiry(bodymap["expires_in"])
+	f.mu.Lock()
+	f.renewat = renewat
+	f.mu.Unlock()
 
 	return token, nil
 }

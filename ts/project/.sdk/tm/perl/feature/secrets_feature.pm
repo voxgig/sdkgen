@@ -176,8 +176,9 @@ sub init {
 
   # WRAP THE TRANSPORT. The fail-closed gate needs the seam whenever the
   # feature is active, and the exchange (when on) additionally needs to
-  # SEE responses - expiry is only ever discovered from one, and this is
-  # the one place a response can be seen and the request tried again.
+  # SEE responses - a spent token is only ever discovered from one, and
+  # this is the one place a response can be seen and the request tried
+  # again.
   my $feature = $self;
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
@@ -221,6 +222,7 @@ sub _build {
     $self->{exchange} = {
       'grant' => ($GRANT_CLIENT eq _str($xopts->{grant}, '') ? $GRANT_CLIENT : 'refresh_token'),
       'path' => _str($xopts->{path}, 'auth/token'),
+      'url' => _str($xopts->{url}, ''),
       'method' => _str($xopts->{method}, 'POST'),
       'request' => _str($xopts->{request}, 'refresh_token'),
       'response' => _str($xopts->{response}, 'access_token'),
@@ -666,14 +668,14 @@ sub _buy_once {
 
   my $options = $self->{client}->options_map;
 
-  # The token endpoint is RELATIVE to the base, which already carries
-  # whatever account or tenant segment the server URL declares.
+  # Without exchange.url the token endpoint is RELATIVE to the base, which
+  # already carries whatever account or tenant segment the server URL declares.
   my $base = ProjectNameHelpers::gp($options, 'base');
   $base = '' unless defined $base && !ref $base;
   $base =~ s{/+\z}{};
   my $path = $x->{path};
   $path =~ s{\A/+}{};
-  my $url = "$base/$path";
+  my $url = '' ne $x->{url} ? $x->{url} : "$base/$path";
 
   # The SDK's own transport, beneath every feature's wrapper: it holds the
   # test feature's block and the GET-only guard, and the wrapped one would
@@ -747,7 +749,7 @@ sub _buy_once {
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");
 
-  $self->{renewat} = _expiry($data->{expires_in}) if $client;
+  $self->{renewat} = _expiry($data->{expires_in});
 
   return ("$token", undef);
 }

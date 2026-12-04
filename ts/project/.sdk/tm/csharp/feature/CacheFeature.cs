@@ -41,6 +41,7 @@ public class CacheFeature : BaseFeature
         public string StatusText = "";
         public object? Data;
         public Dictionary<string, object?> Headers = new();
+        public string? Text;
     }
 
     public CacheFeature()
@@ -276,6 +277,10 @@ public class CacheFeature : BaseFeature
             {
                 snap.Data = f();
             }
+            if (rm.TryGetValue("body", out var body) && body is string text)
+            {
+                snap.Text = text;
+            }
             if (rm.TryGetValue("headers", out var hraw) && hraw is Dictionary<string, object?> headers)
             {
                 foreach (var kv in headers)
@@ -289,7 +294,8 @@ public class CacheFeature : BaseFeature
     }
 
     // Replay builds a fresh transport-shaped response so the body stays
-    // re-readable for every consumer.
+    // re-readable for every consumer. Its body is the text the transport read,
+    // or bytes when it read none, so a replay offers no text the original did not.
     private static Dictionary<string, object?> Replay(CacheSnapshot snap)
     {
         var data = snap.Data;
@@ -298,7 +304,7 @@ public class CacheFeature : BaseFeature
         {
             ["status"] = snap.Status,
             ["statusText"] = snap.StatusText,
-            ["body"] = "not-used",
+            ["body"] = (object?)snap.Text ?? Encoding.UTF8.GetBytes("not-used"),
             ["json"] = (Func<object?>)(() => data),
             ["headers"] = headers,
         };

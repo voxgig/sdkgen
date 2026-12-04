@@ -398,6 +398,7 @@ private fun record(v: Any): MutableMap<String, Any?> {
       out["statusText"] = v.statusText
       out["headers"] = v.headers
       out["body"] = v.body
+      out["text"] = v.text
       out["resdata"] = v.resdata
       out["resmatch"] = v.resmatch
       out["err"] = v.err

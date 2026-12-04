@@ -139,7 +139,7 @@ private:
     map_put(out, "status", Value(status));
     map_put(out, "statusText", Value("OK"));
     map_put(out, "json", json_thunk(data));
-    map_put(out, "body", Value("not-used"));
+    map_put(out, "body", vlist({ Value("not-used") }));
     map_put(out, "headers", vmap());
     if (extra.is_map()) {
       for (const auto& kv : *extra.as_map()) map_put(out, kv.first, kv.second);

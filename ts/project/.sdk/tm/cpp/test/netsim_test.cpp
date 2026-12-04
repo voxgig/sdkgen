@@ -39,10 +39,20 @@ static void plain_test_sdk_works_without_net() {
   ASSERT_NOTNULL(client, "expected a client");
 }
 
+static void mock_offers_no_text() {
+  Value failing = fhMap({{"net", fhMap({{"failTimes", Value(1)}, {"failStatus", Value(503)}})}});
+  for (const Value& testopts : {Value::undef(), failing}) {
+    auto client = ProjectNameSDK::testSDK(testopts, Value::undef());
+    Value res = client->direct(fhMap({{"path", Value("/ping")}}));
+    ASSERT_TRUE(getp(res, "text").is_undef(), "a test-mode result has no text");
+  }
+}
+
 int main() {
   T_RUN(offline_simulation_fails_request);
   T_RUN(failstatus_simulation_surfaces_status);
   T_RUN(latency_simulation_delays_request);
   T_RUN(plain_test_sdk_works_without_net);
+  T_RUN(mock_offers_no_text);
   return sdktest::summary("netsim_test");
 }

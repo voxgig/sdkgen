@@ -94,7 +94,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
           "status" => status,
           "statusText" => "OK",
           "json" => -> { payload },
-          "body" => "not-used",
+          # Chunks, not text: the mock offers no text.
+          "body" => ["not-used"],
         }
         extra&.each { |k, v| out[k] = v }
         return out, nil
@@ -219,7 +220,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         return {
           "status" => status,
           "statusText" => "Simulated Failure",
-          "body" => "not-used",
+          "body" => ["not-used"],
           "json" => -> { nil },
           "headers" => {},
         }, nil

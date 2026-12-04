@@ -47,13 +47,32 @@ defmodule ProjectName.SecretsTest do
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
-  # The header the credential travels in: the DEFAULT client's auth.name,
-  # lower-cased as prepare_auth sends it. Read from a default client because
-  # a test's `auth: nil` leaves no name to read.
-  defp credheader do
-    name = S.getpath(ProjectName.options_map(ProjectName.test()), "auth.name")
-    if is_binary(name) and name != "", do: String.downcase(name), else: "authorization"
+  # The DEFAULT client's auth, read once: a test's `auth: nil` leaves nothing
+  # to read, and building a client validates the whole option spec, which
+  # takes seconds on a slow runner in an SDK carrying every feature.
+  defp default_auth do
+    case :persistent_term.get({__MODULE__, :default_auth}, nil) do
+      nil ->
+        auth = S.getprop(ProjectName.options_map(ProjectName.test()), "auth")
+        name = S.getprop(auth, "name")
+        prefix = S.getprop(auth, "prefix")
+
+        found = %{
+          header: if(is_binary(name) and name != "", do: String.downcase(name), else: "authorization"),
+          prefix: if(is_binary(prefix), do: prefix, else: ""),
+          basic: S.getprop(auth, "basic") == true
+        }
+
+        :persistent_term.put({__MODULE__, :default_auth}, found)
+        found
+
+      found ->
+        found
+    end
   end
+
+  # The header the credential travels in, lower-cased as prepare_auth sends it.
+  defp credheader, do: default_auth().header
 
   # ---- the recorder --------------------------------------------------------
 
@@ -196,10 +215,9 @@ defmodule ProjectName.SecretsTest do
   # client's auth gives: under Basic the token is the key half of the encoded
   # pair, and a prefix is space-joined.
   defp credential(token, secret) do
-    auth = S.getprop(ProjectName.options_map(ProjectName.test()), "auth")
-    prefix = S.getprop(auth, "prefix")
-    value = if S.getprop(auth, "basic") == true, do: Base.encode64(token <> ":" <> secret), else: token
-    if is_binary(prefix) and prefix != "", do: prefix <> " " <> value, else: value
+    %{prefix: prefix, basic: basic} = default_auth()
+    value = if basic, do: Base.encode64(token <> ":" <> secret), else: token
+    if prefix != "", do: prefix <> " " <> value, else: value
   end
 
   defp credential_is(header, token, secret \\ "") do
@@ -799,22 +817,33 @@ defmodule ProjectName.SecretsTest do
       r = recorder()
       parent = self()
 
-      spawn(fn ->
-        client =
-          sdk(r, [{"feature",
-            secrets([{"providers",
-              providers([spec(["kind", "memory", "values", S.jm(["APIKEY", "CELLKEY01"])])])}])}])
+      {builder, ref} =
+        spawn_monitor(fn ->
+          client =
+            sdk(r, [{"feature",
+              secrets([{"providers",
+                providers([spec(["kind", "memory", "values", S.jm(["APIKEY", "CELLKEY01"])])])}])}])
 
-        send(parent, {:client, client})
-        Process.sleep(20)
-        exit(:boom)
-      end)
+          send(parent, {:client, self(), client})
+          Process.sleep(20)
+          exit(:boom)
+        end)
 
-      client = receive do
-        {:client, c} -> c
-      after
-        2000 -> flunk("the builder process never handed the client back")
-      end
+      # A builder that crashes says why; one still building after a minute is
+      # a slow runner's construction, which took over ten seconds on a loaded
+      # macOS runner.
+      client =
+        receive do
+          {:client, ^builder, c} ->
+            c
+
+          {:DOWN, ^ref, :process, ^builder, reason} ->
+            flunk("the builder process exited before handing the client back: " <> inspect(reason))
+        after
+          60_000 -> flunk("the builder process never handed the client back")
+        end
+
+      Process.demonitor(ref, [:flush])
 
       # Wait for the owner's exit to take the Agent with it, and prove it
       # did: without a dead cell this test asserts nothing.
@@ -957,6 +986,73 @@ defmodule ProjectName.SecretsTest do
       assert length(api(r)) == 2, "expected the request to be retried"
       auth_is(Enum.at(api(r), 0), "ACCESS01", "PASS01")
       auth_is(Enum.at(api(r), 1), "ACCESS02", "PASS01")
+    end
+
+    # The refresh grant renews a token past its expires_in before it is sent,
+    # as the client grant does, and keeps one still in its life.
+    test "a token past its expires_in is renewed before it is sent, and one in its life is not" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      r = recorder(%{expires: 3600})
+      client = exchange_sdk(r)
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+      assert length(token(r)) == 1, "a token still in its life was rebought"
+
+      r = recorder(%{expires: 1})
+      client = exchange_sdk(r)
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      before = length(token(r))
+      Process.sleep(1100)
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+      renewed = length(token(r)) - before
+      assert renewed > 0, "an expired token went out instead of a new one"
+
+      Enum.each(token(r), fn call ->
+        assert S.getprop(ProjectName.Json.parse(call.body), "refresh_token") == @refresh,
+               "the renewal is bought with the refresh token"
+      end)
+
+      assert length(api(r)) == 2, "the renewal waited for a refusal"
+      auth_is(Enum.at(api(r), 1), "ACCESS0" <> Integer.to_string(length(token(r))))
+      IO.puts("\nsecrets: refresh grant renewed #{renewed} token(s) on expiry")
+    end
+
+    # exchange.url is the token endpoint and path is not read, and a client
+    # cannot be built with a url that is not absolute http(s).
+    test "exchange.url is the token endpoint, and one not absolute http(s) is refused" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      url = "https://auth.example.com/auth/token"
+      r = recorder()
+      client = exchange_sdk(r, [{"url", url}, {"path", "not/here"}])
+      ProjectName.direct(client, S.jm(["path", "/thing"]))
+
+      assert Enum.map(token(r), & &1.url) == [url], "the purchase did not go to exchange.url: " <> wire(r)
+      assert length(api(r)) == 1, "expected one API call: " <> wire(r)
+      assert String.starts_with?(hd(api(r)).url, @base <> "/"), "the API left the base: " <> wire(r)
+      auth_is(hd(api(r)), "ACCESS01")
+
+      spare = recorder()
+
+      bad = ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+             "auth.example.com/token", "http://?x"]
+
+      Enum.each(bad, fn b ->
+        message =
+          try do
+            exchange_sdk(spare, [{"url", b}])
+            ""
+          rescue
+            e -> Exception.message(e)
+          end
+
+        assert String.contains?(message, "feature.secrets") and String.contains?(message, "url:" <> b),
+               "exchange.url #{b} was not refused at construction: " <> message
+      end)
+
+      IO.puts("\nsecrets: exchange.url bought #{length(token(r))} token(s) at its endpoint, " <>
+                "and construction refused #{length(bad)} url(s)")
     end
 
     test "the retry happens once, not in a loop" do
