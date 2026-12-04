@@ -153,6 +153,33 @@ let retry () = jo [("active", Bool true); ("minDelay", Num 1.); ("maxDelay", Num
 
 let named name opts = setp opts "name" (Str name); opts
 
+(* The client signing with the format given in place of its API's. *)
+let signing_as (c : sdk_client) (format : value) : unit =
+  match c.cl_rootctx with
+  | Some root ->
+    let held = getpath_s root.c_options "__derived__.scheme.hmac" in
+    List.iter (fun k -> setp held k (getp format k)) (keysof format)
+  | None -> ()
+
+let field_of (value : string) (name : string) : string =
+  let key = name ^ "=\"" in
+  let lv = String.length value and lk = String.length key in
+  let rec find i = if i + lk > lv then None else if String.sub value i lk = key then Some (i + lk)
+    else find (i + 1) in
+  match find 0 with
+  | None -> ""
+  | Some at -> (match String.index_from_opt value at '"' with
+      | Some e -> String.sub value at (e - at) | None -> "")
+
+let hex_mac key data = Hmac_crypto.hex (Hmac_feature.hmac key data)
+
+(* Whether the vendor's format, keyed by the secret given, signs a bodiless
+   request as the value says. *)
+let verify (meth : string) (p : string) (value : string) (key : string) : bool =
+  let signing = meth ^ " " ^ p ^ "\n" ^ field_of value "nonce" ^ "\n" ^ field_of value "timestamp"
+                ^ "\n\n" ^ Hmac_crypto.sha256hex "" in
+  field_of value "nonce" <> "" && field_of value "response" = hex_mac key signing
+
 let () =
   case "a GET is signed as the vendor signs it" no_vendor (fun () ->
       let c, w = client (over ()) in
@@ -166,6 +193,49 @@ let () =
       check "post: the request completes" (res_ok (direct ~body:posted_body c "POST"));
       check_vstr "post: the body as sent" (getp (List.hd !(w.sent)) "body") posted_body;
       check_vstr "post: the body's signature" (sent_header w 0 "authorization") posted_header);
+
+  case "an untyped body is signed with the type it is sent with" no_scheme (fun () ->
+      let c, w = client (over ()) in
+      let format = Sdk_json.json_read vendor_format in
+      setp format "sign" (ja (List.map (fun p -> Str p)
+                                [""; "method"; " "; "path"; "\n"; "contenttype"; "\n"; "nonce"; "\n";
+                                 "timestamp"; ""]));
+      signing_as c format;
+      (* The request reaches the signer untyped, whatever this SDK's default headers say. *)
+      (match c.cl_rootctx with
+       | Some root ->
+         let u = cu root in
+         let signing = u.u_fetcher in
+         u.u_fetcher <- (fun ctx url fd ->
+             let untyped = jo (List.map (fun k -> (k, getp fd k)) (keysof fd)) in
+             let given = getp fd "headers" in
+             setp untyped "headers"
+               (jo (List.filter_map (fun k ->
+                    if String.lowercase_ascii k = "content-type" then None else Some (k, getp given k))
+                    (keysof given)));
+             signing ctx url untyped)
+       | None -> ());
+      check "type: the request completes" (res_ok (direct ~body:posted_body c "POST"));
+      (* No transport here adds a type of its own, so none is signed or sent. *)
+      check "type: sent untyped" (sent_header w 0 "content-type" = Noval);
+      let signed = "POST " ^ path ^ "\n\n" ^ nonce ^ "\n" ^ Printf.sprintf "%.0f" now in
+      let sent = match sent_header w 0 "authorization" with Str s -> s | _ -> "" in
+      check_str "type: the type sent is the type signed" (field_of sent "response")
+        (hex_mac secret signed));
+
+  case "a hex key signs as the bytes it spells" no_scheme (fun () ->
+      let headers = List.map (fun (key, decode) ->
+          let c, w = client { (over ()) with secret_ = key } in
+          let format = Sdk_json.json_read vendor_format in
+          setp format "decode" (Str decode);
+          signing_as c format;
+          check ("hex: the request completes, " ^ decode) (res_ok (direct c "GET"));
+          check_int ("hex: signed once, " ^ decode) (record c "signed") 1;
+          check_int ("hex: refused none, " ^ decode) (record c "refused") 0;
+          let sent = match sent_header w 0 "authorization" with Str s -> s | _ -> "" in
+          check "hex: verifies keyed by Jefe" (verify "GET" path sent "Jefe");
+          sent) [("Jefe", "utf8"); ("4a656665", "hex")] in
+      check_str "hex: the same signature" (List.nth headers 1) (List.nth headers 0));
 
   (* SHA-512 is not carried: the client refuses a scheme that needs it instead. *)
   case "rfc 4231 case 2" None (fun () ->

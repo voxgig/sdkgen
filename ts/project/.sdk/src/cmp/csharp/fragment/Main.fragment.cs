@@ -21,6 +21,8 @@ public class ProjectNameSDK
     private Dictionary<string, object?> _options;
     private readonly Utility _utility;
     public List<BaseFeature> Features = new();
+    // Signs a redirect hop the transport follows; set by a signing feature.
+    public Func<Context, string, Dictionary<string, object?>, Dictionary<string, object?>>? Signer;
     private readonly Context _rootctx;
 
     public ProjectNameSDK(Dictionary<string, object?>? options = null)

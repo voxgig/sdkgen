@@ -2069,7 +2069,11 @@
                                      (not (core/ucall ctx :clean-secret header "")))
                             (.add ^java.util.List (mget cfg "keys")
                                   (str/lower-case (str/replace header #"[-_]" "")))))
-                        (wrap-fetcher! ctx (fn [fctx url fd inner] (sign fctx url fd inner)))))))
+                        (wrap-fetcher! ctx (fn [fctx url fd inner] (sign fctx url fd inner)))
+                        ;; The base transport asks it to sign each redirect hop it follows itself:
+                        ;; the signed definition, or the refusal's [nil err].
+                        (some-> (core/oget ctx :client) :signer
+                                (reset! (fn [fctx url fd] (sign fctx url fd (fn [_ _ out] out)))))))))
     fa))
 
 ;; Every feature is compiled in, since this target cannot be trimmed;

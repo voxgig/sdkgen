@@ -155,6 +155,7 @@ fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Valu
     values.put("path", if (query_path and 0 < at.query.len) fmt("{s}?{s}", .{ at.path, at.query }) else at.path) catch {};
     values.put("query", at.query) catch {};
     values.put("host", at.host) catch {};
+    // No transport here adds a type of its own, so the header given is the type sent.
     values.put("contenttype", header_value(h.getp(fetchdef, "headers"), "content-type")) catch {};
     values.put("nonce", if (seam_nonce == .string) seam_nonce.string else encode(
         random_bytes(@intCast(@max(h.to_int(h.getp(nonce, "bytes")), 0))),

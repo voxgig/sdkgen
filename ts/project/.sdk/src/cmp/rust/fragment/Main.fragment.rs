@@ -8,7 +8,7 @@ use crate::core::context::{Context, CtxSpec};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{allowed, call_json, get_bool, get_str, getp, getpath, jo, setp, to_int, to_map};
 use crate::core::spec::Spec;
-use crate::core::types::FeatureRef;
+use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -19,6 +19,9 @@ pub struct ProjectNameSDK {
     utility: Rc<Utility>,
     pub features: RefCell<Vec<FeatureRef>>,
     rootctx: RefCell<Option<Rc<Context>>>,
+    // A signing feature's signer, which the base transport asks to sign each
+    // redirect hop it follows itself.
+    pub signer: RefCell<Option<FetcherFn>>,
 }
 
 impl ProjectNameSDK {
@@ -29,6 +32,7 @@ impl ProjectNameSDK {
             utility: Utility::new(),
             features: RefCell::new(Vec::new()),
             rootctx: RefCell::new(None),
+            signer: RefCell::new(None),
         });
 
         // The per-thread config (sdkgen rung L2): read-only on the request

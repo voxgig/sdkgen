@@ -52,6 +52,9 @@ class HmacFeature extends BaseFeature {
       const signed = await self._sign(ctx2, url, fetchdef)
       return signed instanceof Error ? signed : inner(ctx2, url, signed)
     }
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    client._signer = (ctx2: any, url: string, fetchdef: any) => self._sign(ctx2, url, fetchdef)
   }
 
 
@@ -78,6 +81,10 @@ class HmacFeature extends BaseFeature {
     if ('string' === typeof body) {
       return this._refuse(ctx, 'hmac_body', 'the hmac scheme hashes the body it signs, and a ' +
         body + ' body cannot be hashed without buffering it')
+    }
+
+    if (format.sign.includes('contenttype') || format.value.includes('contenttype')) {
+      fetchdef = withBodyType(fetchdef)
     }
 
     const seam = testmode ? options.system || {} : {}
@@ -216,6 +223,20 @@ async function hmac(name: string, key: Uint8Array, data: Uint8Array): Promise<Ui
   const k = await subtle.importKey('raw', key as any,
     { name: 'HMAC', hash: algorithm(name) }, false, ['sign'])
   return new Uint8Array(await subtle.sign('HMAC', k, data as any))
+}
+
+
+// The type the platform's fetch gives a body sent without one.
+function withBodyType(fetchdef: any): any {
+  const body = fetchdef.body
+  if (null == body || '' !== headerValue(fetchdef.headers, 'content-type')) {
+    return fetchdef
+  }
+  const type = 'string' === typeof body ? 'text/plain;charset=UTF-8' :
+    body instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8' :
+      'undefined' !== typeof Blob && body instanceof Blob ? body.type : ''
+  return '' === type ? fetchdef :
+    { ...fetchdef, headers: withHeader(fetchdef.headers, 'content-type', type) }
 }
 
 
