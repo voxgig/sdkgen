@@ -339,6 +339,12 @@ function featureDefaults(struct, cfgfeature, feature) {
 // validating their alternatives is the bulk of a client's construction.
 const GIVEN_OPTSPEC = new Map()
 
+/**
+ * @param {StructUtility} struct
+ * @param {Record<string, any>} optspec
+ * @param {Record<string, any>} opts
+ * @returns {Record<string, any>}
+ */
 function givenOptspec(struct, optspec, opts) {
   const top = unusedOptional(struct, optspec, opts)
   const named = unusedOptional(struct, struct.getprop(optspec, 'feature'),
@@ -359,6 +365,12 @@ function givenOptspec(struct, optspec, opts) {
 
 // An absent value gives no keys. A map spec left with no named key validates
 // as open, unless its `$CHILD` names every given key anyway.
+/**
+ * @param {StructUtility} struct
+ * @param {any} spec
+ * @param {any} given
+ * @returns {string[]}
+ */
 function unusedOptional(struct, spec, given) {
   given = null == given ? {} : given
   if (!struct.ismap(spec) || !struct.ismap(given)) {
@@ -366,13 +378,18 @@ function unusedOptional(struct, spec, given) {
   }
   const names = struct.keysof(given)
   const keys = struct.keysof(spec)
-  const drop = keys.filter((key) => !key.includes('$') && !names.includes(key) &&
+  const drop = keys.filter((/** @type {string} */ key) => !key.includes('$') && !names.includes(key) &&
     optionalEntry(struct, struct.getprop(spec, key)))
-  const named = keys.some((key) => !key.includes('$') && !drop.includes(key))
+  const named = keys.some((/** @type {string} */ key) => !key.includes('$') && !drop.includes(key))
   return named || struct.haskey(spec, '`$CHILD`') ? drop : []
 }
 
 // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+/**
+ * @param {StructUtility} struct
+ * @param {any} spec
+ * @returns {boolean}
+ */
 function optionalEntry(struct, spec) {
   const count = struct.getelem(spec, 1)
   return struct.islist(spec) && '`$NOF`' === struct.getelem(spec, 0) &&

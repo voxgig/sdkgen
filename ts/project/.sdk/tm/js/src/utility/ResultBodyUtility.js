@@ -56,6 +56,11 @@ async function resultBody(ctx) {
 
 
 // A response that has no body: a 204, a 304, or a zero content-length.
+/**
+ * @param {number} status
+ * @param {any} headers
+ * @returns {boolean}
+ */
 function noBody(status, headers) {
   return 204 === status || 304 === status || '0' === headerValue(headers, 'content-length')
 }
