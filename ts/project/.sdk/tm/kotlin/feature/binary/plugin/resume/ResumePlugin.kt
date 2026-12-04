@@ -31,12 +31,16 @@ private fun strong(etag: Any?): Boolean = etag is String && STRONG.matches(etag.
 private fun header(res: Response?, name: String): String = Response.headerValue(res?.headers, name)
 
 // A partial answer that continues a partial file: the same strong
-// validator, from the offset, to the end of the same total.
-private fun continues(res: Response?, offset: Long, total: Long?, etag: String): Boolean {
+// validator, from the offset, to the end of the file. The file's length, or
+// null where it does not continue; one not yet known is the answer's.
+private fun continues(res: Response?, offset: Long, total: Long?, etag: String): Long? {
   val range = Transfer.contentRange(header(res, "content-range"))
-  return res != null && 206 == res.status && strong(etag) && header(res, "etag").trim() == etag &&
-    range != null && range[0] == offset &&
-    (total == null || (range[2] == total && range[1] == total - 1))
+  if (res == null || 206 != res.status || !strong(etag) || header(res, "etag").trim() != etag ||
+    range == null || range[0] != offset) {
+    return null
+  }
+  val end = total ?: if (0 <= range[2]) range[2] else range[1] + 1
+  return if ((total == null || range[2] == total) && range[1] == end - 1) end else null
 }
 
 // A match compared whatever its keys' order and its numbers' types.
@@ -203,7 +207,7 @@ class ResumePlugin : BinaryFeature.Resumes {
       val fo = (from["offset"] as Number).toLong()
       val fs = (from["size"] as Number).toLong()
       val fe = from["etag"].toString()
-      if (continues(res, fo, fs, fe)) {
+      if (continues(res, fo, fs, fe) != null) {
         offset = fo
         total = fs
         digest = if (expect.coded) null else env.offeredDigest(header(res, "repr-digest"))
@@ -360,10 +364,11 @@ class ResumePlugin : BinaryFeature.Resumes {
 
           if (206 == next.status) {
             res = next
-            if (!continues(next, offset, total, etag)) {
-              fail(ctx.makeError("binary_truncated", "The server answered a resume with a range " +
-                "other than the rest of the file."))
-            }
+            val end = continues(next, offset, total, etag)
+              ?: fail(ctx.makeError("binary_truncated", "The server answered a resume with a " +
+                "range other than the rest of the file."))
+            total = end
+            transfer["total"] = total
             try {
               Transfer.answeredFile(ctx, next.headers, false != opts["identity"])
             } catch (e: RuntimeException) {

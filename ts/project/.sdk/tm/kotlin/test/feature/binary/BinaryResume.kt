@@ -47,6 +47,13 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
     var norange = false
     var lie = false
     var retagAfter = -1
+    // A 200 with no length; a 206 whose range and body end that many bytes
+    // early; a 206 of total * whose body is that many bytes short, once; no
+    // digest of the whole file.
+    var unsized = false
+    var shortRange = 0
+    var starShort = -1
+    var nodigest = false
     val gets = mutableListOf<Map<String, String>>()
   }
 
@@ -69,6 +76,10 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       plan.norange = false
       plan.lie = false
       plan.retagAfter = -1
+      plan.unsized = false
+      plan.shortRange = 0
+      plan.starShort = -1
+      plan.nodigest = false
     }
   }
 
@@ -127,6 +138,10 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
         val norange: Boolean
         val lie: Boolean
         val cut: Int?
+        val unsized: Boolean
+        val shortRange: Int
+        val nodigest: Boolean
+        val starShort: Int
         synchronized(plan) {
           plan.gets.add(headers)
           if (0 <= plan.retagAfter && plan.retagAfter < plan.gets.size) plan.version = 2
@@ -135,29 +150,49 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
           norange = plan.norange
           lie = plan.lie
           cut = if (plan.cuts.isEmpty()) null else plan.cuts.removeAt(0)
+          unsized = plan.unsized
+          shortRange = plan.shortRange
+          nodigest = plan.nodigest
+          starShort = plan.starShort
         }
         val tag = (if (weak) "W/" else "") + "\"r" + v + "\""
         val body = version(v)
-        val lines = mutableListOf("content-type: $media", "etag: $tag", "accept-ranges: bytes",
-          "repr-digest: " + t.sha("sha-256", body))
+        val lines = mutableListOf("content-type: $media", "etag: $tag", "accept-ranges: bytes")
+        if (!nodigest) lines.add("repr-digest: " + t.sha("sha-256", body))
         val range = Regex("^bytes=(\\d+)-(\\d*)$").matchEntire(headers["range"] ?: "")
         val ifRange = headers["if-range"]
         val honour = range != null && !norange && (ifRange == null || ifRange == tag)
         var status = "200 OK"
         var part = body
+        var star = false
         if (range != null && (honour || lie)) {
           val start = range.groupValues[1].toInt()
-          val end = if (range.groupValues[2].isEmpty()) SIZE - 1 else range.groupValues[2].toInt()
+          val end = (if (range.groupValues[2].isEmpty()) SIZE - 1 else range.groupValues[2].toInt()) -
+            shortRange
           part = body.copyOfRange(start, end + 1)
           status = "206 Partial Content"
-          lines.add("content-range: bytes $start-$end/$SIZE")
+          star = 0 <= starShort
+          lines.add("content-range: bytes $start-$end/" + (if (star) "*" else SIZE.toString()))
+          if (star) {
+            part = part.copyOf(part.size - starShort)
+            synchronized(plan) { plan.starShort = -1 }
+          }
         }
-        lines.add("content-length: " + part.size)
+        // Without a length the body is chunked, so a cut is not a clean end.
+        val chunked = star || (unsized && status.startsWith("200"))
+        lines.add(if (chunked) "transfer-encoding: chunked" else "content-length: " + part.size)
         lines.add("connection: close")
         val out = one.getOutputStream()
         out.write(("HTTP/1.1 $status\r\n" + lines.joinToString("\r\n") + "\r\n\r\n")
           .toByteArray(Charsets.ISO_8859_1))
-        out.write(part, 0, if (cut == null) part.size else minOf(cut, part.size))
+        val sent = if (cut == null) part.size else minOf(cut, part.size)
+        if (chunked) {
+          out.write((Integer.toHexString(sent) + "\r\n").toByteArray(Charsets.ISO_8859_1))
+          out.write(part, 0, sent)
+          out.write((if (cut == null) "\r\n0\r\n\r\n" else "\r\n").toByteArray(Charsets.ISO_8859_1))
+        } else {
+          out.write(part, 0, sent)
+        }
         out.flush()
         if (cut != null) Thread.sleep(20)
       }
@@ -286,6 +321,49 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
       val dir = t.tmpdir()
       assertEquals("binary_truncated", t.refused { h.save(dir.resolve("r.bin")) }.code)
       assertEquals(listOf<String>(), t.listing(dir))
+    }
+
+    add("a cut body of no declared length takes its length from the resume") {
+      planned {
+        cuts.add(1000)
+        unsized = true
+      }
+      val h = t.H(client(mapOf()), read)
+      val file = t.tmpdir().resolve("r.bin")
+      val seen = java.util.Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+      h.save(file, null, map("progress", { p: Map<String, Any?> -> seen.add(p) }))
+      assertArrayEquals(version(1), Files.readAllBytes(file))
+      assertEquals("bytes=1000-", gets()[1]["range"])
+      assertEquals(SIZE.toLong(), t.num(seen.last()["total"]))
+    }
+
+    add("a resume of no declared length that stops short of the file is refused") {
+      planned {
+        cuts.add(1000)
+        unsized = true
+        shortRange = 100
+        nodigest = true
+      }
+      val h = t.H(client(mapOf()), read)
+      val dir = t.tmpdir()
+      assertEquals("binary_truncated", t.refused { h.save(dir.resolve("r.bin")) }.code)
+      assertEquals(listOf<String>(), t.listing(dir))
+    }
+
+    add("a resume of unknown total is held to its own range, and asked again") {
+      planned {
+        cuts.add(1000)
+        unsized = true
+        starShort = 2000
+        nodigest = true
+      }
+      val h = t.H(client(mapOf()), read)
+      val file = t.tmpdir().resolve("r.bin")
+      h.save(file)
+      assertArrayEquals(version(1), Files.readAllBytes(file))
+      val g = gets()
+      assertEquals(listOf("bytes=1000-", "bytes=" + (SIZE - 2000) + "-" + (SIZE - 1)),
+        g.subList(1, g.size).map { it["range"] })
     }
 
     add("a weak validator means no resume: one request, and the failure is final") {
