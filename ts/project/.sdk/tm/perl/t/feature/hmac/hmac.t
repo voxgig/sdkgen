@@ -134,6 +134,7 @@ sub serving {
   if (0 == $pid) {
     close $seen_r;
     $seen_w->autoflush(1);
+    my @records;
     for (1 .. $requests) {
       my $sock = $server->accept or last;
       my ($method, $path) = split / /, (<$sock> // '');
@@ -144,8 +145,8 @@ sub serving {
       }
       my $body = '';
       read($sock, $body, $headers{'content-length'}) if $headers{'content-length'};
-      print {$seen_w} $JSON->encode({ method => $method, path => $path, headers => \%headers,
-        body => $body }) . "\n";
+      push @records, $JSON->encode({ method => $method, path => $path, headers => \%headers,
+        body => $body });
       my $reply = '{"id":"i1"}';
       print {$sock} '/first' eq $path
         ? "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -153,6 +154,11 @@ sub serving {
           . "\r\nConnection: close\r\n\r\n$reply";
       close $sock;
     }
+    # Written once every request is answered: perl's Windows pipe holds 512
+    # bytes, and a record written before the answer blocks the child until
+    # the parent reads, which it does only when $run returns.
+    print {$seen_w} "$_\n" for @records;
+    close $seen_w;
     # Windows forks a thread, where _exit ends the whole test process.
     $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
   }

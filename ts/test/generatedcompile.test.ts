@@ -5763,9 +5763,17 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
 ]
 
 // A suite that prints its own count of cases, and of checks failed.
-// A suite with no run-time skip prints one, so a SKIP line fails the count.
+// A suite with no run-time skip prints one, so a SKIP line fails the count,
+// except the one the c suite prints on Windows, where its local server's
+// POSIX sockets do not exist: that case is the platform's to skip.
+const PLATFORM_SKIP = /^SKIP hmac: this platform has no POSIX sockets for a local server$/mg
+
+function platformSkips(out: string): number {
+  return 'win32' === process.platform ? (out.match(PLATFORM_SKIP) ?? []).length : 0
+}
+
 function printedSkip(out: string): boolean {
-  return /^SKIP hmac:/m.test(out)
+  return (out.match(/^SKIP hmac:.*$/mg) ?? []).length > platformSkips(out)
 }
 
 function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
@@ -6028,7 +6036,9 @@ describe('the shipped hmac suite runs in each port', () => {
       const tests = lane.tests ?? HMAC_SUITE_TESTS
       strictEqual(lane.passed(seen), tests,
         lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
-      t.diagnostic(lane.target + ': hmac suite passed ' + tests + ' of ' + tests)
+      const skipped = platformSkips(seen)
+      t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+        (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
     })
   }
 })

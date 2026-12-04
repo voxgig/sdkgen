@@ -1368,7 +1368,7 @@ tm/perl/t/netsim.t 2e7c7c414831
 tm/perl/t/omni.pm e41879005117
 tm/perl/t/omni_smoke.t 5b5284fad82f
 tm/perl/t/pipeline.t ef561daf7877
-tm/perl/t/primary_utility.t 44a9521d155b
+tm/perl/t/primary_utility.t feaf005f83fb
 tm/perl/t/runner.pm b296f74a1df4
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 5136178e1c2b
