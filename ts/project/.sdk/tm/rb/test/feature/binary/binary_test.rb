@@ -1006,7 +1006,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   @@failed = 0
 
   PLAN = { "cuts" => [], "version" => 1, "weak" => false, "norange" => false, "lie" => false,
-    "retagAfter" => nil }
+    "retagAfter" => nil, "unsized" => false, "shortRange" => 0, "starShort" => nil, "nodigest" => false }
   GETS = []
   READ = T::FOUND["read"].first
   MEDIA = (READ.nil? ? nil : READ.dig("point", "response", "media")) || "application/octet-stream"
@@ -1022,7 +1022,7 @@ class ProjectNameBinaryResumeTest < Minitest::Test
   def self.reset
     GETS.clear
     PLAN.merge!("cuts" => [], "version" => 1, "weak" => false, "norange" => false, "lie" => false,
-      "retagAfter" => nil)
+      "retagAfter" => nil, "unsized" => false, "shortRange" => 0, "starShort" => nil, "nodigest" => false)
   end
 
   SERVER = TCPServer.new("127.0.0.1", 0)
@@ -1040,29 +1040,44 @@ class ProjectNameBinaryResumeTest < Minitest::Test
     status = 200
     out = {}
     part = nil
+    chunked = false
     LOCK.synchronize do
       GETS << headers
       PLAN["version"] = 2 if !PLAN["retagAfter"].nil? && PLAN["retagAfter"] < GETS.length
       body = version(PLAN["version"])
-      out = { "content-type" => MEDIA, "etag" => tag(PLAN["version"]), "accept-ranges" => "bytes",
-        "repr-digest" => T::NET.sha("sha-256", body) }
+      out = { "content-type" => MEDIA, "etag" => tag(PLAN["version"]), "accept-ranges" => "bytes" }
+      out["repr-digest"] = T::NET.sha("sha-256", body) unless PLAN["nodigest"]
       range = headers["range"].to_s.match(/\Abytes=(\d+)-(\d*)\z/)
       if_range = headers["if-range"]
       honour = !range.nil? && !PLAN["norange"] && (if_range.nil? || if_range == tag(PLAN["version"]))
       part = body
       if honour || (PLAN["lie"] && !range.nil?)
         start = range[1].to_i
-        stop = range[2].empty? ? SIZE - 1 : range[2].to_i
+        stop = (range[2].empty? ? SIZE - 1 : range[2].to_i) - PLAN["shortRange"]
         part = body.byteslice(start, stop - start + 1)
         status = 206
-        out["content-range"] = "bytes #{start}-#{stop}/#{SIZE}"
+        star = !PLAN["starShort"].nil?
+        out["content-range"] = "bytes #{start}-#{stop}/#{star ? '*' : SIZE}"
+        if star
+          part = part.byteslice(0, part.bytesize - PLAN["starShort"])
+          PLAN["starShort"] = nil
+        end
       end
+      # A body of no declared length is one chunk, so that a cut in it
+      # still reads as a cut.
+      chunked = star || (PLAN["unsized"] && status == 200)
       cut = PLAN["cuts"].shift
     end
-    out["content-length"] = part.bytesize
+    if chunked
+      out["transfer-encoding"] = "chunked"
+    else
+      out["content-length"] = part.bytesize
+    end
     sock.write("HTTP/1.1 #{status} #{status == 206 ? 'Partial Content' : 'OK'}\r\n" +
       out.map { |k, v| "#{k}: #{v}\r\n" }.join + "connection: close\r\n\r\n")
+    sock.write(part.bytesize.to_s(16) + "\r\n") if chunked
     sock.write(cut.nil? ? part : part.byteslice(0, cut))
+    sock.write("\r\n0\r\n\r\n") if chunked && cut.nil?
     sock.flush
     sleep 0.02 unless cut.nil?
   end
@@ -1173,6 +1188,38 @@ class ProjectNameBinaryResumeTest < Minitest::Test
       dir = T.tmpdir
       t.assert_equal "binary_truncated", refused { handle(client).save(File.join(dir, "r.bin")) }.code
       t.assert_equal [], Dir.children(dir)
+    end
+
+    add("a cut body of no declared length takes its length from the resume") do |t|
+      PLAN["cuts"] = [1000]
+      PLAN["unsized"] = true
+      file = File.join(T.tmpdir, "r.bin")
+      seen = []
+      handle(client).save(file, nil, { "progress" => ->(p) { seen << p } })
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal "bytes=1000-", GETS[1]["range"]
+      t.assert_equal SIZE, seen.last["total"]
+    end
+
+    add("a resume of no declared length that stops short of the file is refused") do |t|
+      PLAN["cuts"] = [1000]
+      PLAN["unsized"] = true
+      PLAN["shortRange"] = 100
+      PLAN["nodigest"] = true
+      dir = T.tmpdir
+      t.assert_equal "binary_truncated", refused { handle(client).save(File.join(dir, "r.bin")) }.code
+      t.assert_equal [], Dir.children(dir)
+    end
+
+    add("a resume of unknown total is held to its own range, and asked again") do |t|
+      PLAN["cuts"] = [1000]
+      PLAN["unsized"] = true
+      PLAN["starShort"] = 2000
+      PLAN["nodigest"] = true
+      file = File.join(T.tmpdir, "r.bin")
+      handle(client).save(file)
+      t.assert_equal version(1), File.binread(file)
+      t.assert_equal ["bytes=1000-", "bytes=#{SIZE - 2000}-#{SIZE - 1}"], GETS[1..].map { |g| g["range"] }
     end
 
     add("a weak validator means no resume: one request, and the failure is final") do |t|

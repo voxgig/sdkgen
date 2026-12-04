@@ -20,13 +20,15 @@ module ProjectNameBinaryResume
   end
 
   # A partial answer that continues a partial file: the same strong
-  # validator, from the offset, to the end of the same total.
-  def self.continues?(env, res, offset, total, etag)
-    return false if res.nil? || res.status != 206 || !strong?(etag)
+  # validator, from the offset, to the end of the file. The file's length, or
+  # nil where it does not continue; one not yet known is the answer's.
+  def self.continues(env, res, offset, total, etag)
+    return nil if res.nil? || res.status != 206 || !strong?(etag)
     range = ProjectNameUtilities.content_range(env["header_value"].call(res.headers, "content-range"))
-    env["header_value"].call(res.headers, "etag").strip == etag &&
-      !range.nil? && range["first"] == offset &&
-      (total.nil? || (range["total"] == total && range["last"] == total - 1))
+    return nil if env["header_value"].call(res.headers, "etag").strip != etag ||
+      range.nil? || range["first"] != offset
+    stop = total || range["total"] || range["last"] + 1
+    (total.nil? || range["total"] == total) && range["last"] == stop - 1 ? stop : nil
   end
 
   def self.canonical(value)
@@ -146,7 +148,7 @@ module ProjectNameBinaryResume
     # A token's partial takes only its continuation, or a whole file where a
     # restart is allowed; anything else leaves it as it was.
     unless from.nil?
-      if continues?(env, res, from["offset"], from["size"], from["etag"])
+      if !continues(env, res, from["offset"], from["size"], from["etag"]).nil?
         offset = from["offset"]
         total = from["size"]
         digest = expect["coded"] == true ? nil : env["offered_digest"].call(header.call(res.headers, "repr-digest"))
@@ -259,10 +261,13 @@ module ProjectNameBinaryResume
 
         if nxt.status == 206
           res = nxt
-          unless continues?(env, nxt, offset, total, etag)
+          stop = continues(env, nxt, offset, total, etag)
+          if stop.nil?
             fail.call(ctx.make_error("binary_truncated", "The server answered a resume with a range " \
               "other than the rest of the file."))
           end
+          total = stop
+          transfer["total"] = total
           begin
             ProjectNameUtilities.answered_file(ctx, nxt.headers, opts["identity"] != false)
           rescue StandardError => e
