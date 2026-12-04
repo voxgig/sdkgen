@@ -164,7 +164,7 @@ module ProjectNameUtilities
 
     # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
     scheme = ProjectNameUtilities.auth_scheme(ctx, cleanctx, config, given, sdkname)
-    cfgopts = cfgopts.merge("auth" => scheme["auth"]) if scheme.is_a?(Hash) && scheme["auth"].is_a?(Hash)
+    cfgopts = { **cfgopts, "auth" => scheme["auth"] } if scheme.is_a?(Hash) && scheme["auth"].is_a?(Hash)
 
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
