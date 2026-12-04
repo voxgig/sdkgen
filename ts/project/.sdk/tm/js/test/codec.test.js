@@ -222,7 +222,7 @@ function cases() {
           out.push({
             name: label + ' refuses a bare stream past maxBuffer, read no further',
             run: async (client, net) => {
-              const small = new ProjectNameSDK({ base: client.options().base, maxBuffer: 1024 })
+              const small = new ProjectNameSDK({ base: client.options().base, auth: null, maxBuffer: 1024 })
               let pulled = 0
               const stream = (async function* () {
                 for (let i = 0; i < 64; i++) { pulled++; yield new Uint8Array(512) }
@@ -595,7 +595,7 @@ describe('binary: origins', {
     async () => {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
-      const client = new ProjectNameSDK({ base: apibase, apikey: SECRET,
+      const client = new ProjectNameSDK({ base: apibase, apikey: SECRET, secret: SECRET,
         clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
       const { match } = needs(point)
       const ent = client[accessor]()
@@ -641,7 +641,7 @@ describe('codec: core read', () => {
 
   const core = (status, headers, body) => {
     const sent = []
-    const client = new ProjectNameSDK({ base: 'http://api.test', system: {
+    const client = new ProjectNameSDK({ base: 'http://api.test', auth: null, system: {
       fetch: async (_url, def) => {
         sent.push(def.headers)
         return new Response(body, { status, headers })

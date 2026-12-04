@@ -15,11 +15,11 @@ const { ProjectNameSDK } = require('../../..')
 // client's own config, so no case names an entity.
 
 
-const PROBE = new ProjectNameSDK({ base: 'http://127.0.0.1:1' })
+const PROBE = new ProjectNameSDK({ base: 'http://127.0.0.1:1', auth: null })
 const CONFIG = PROBE._rootctx.config
 // The plugins this SDK was generated with, as the active feature holds them.
 const PLUGINS = Object.keys(new ProjectNameSDK({
-  base: 'http://127.0.0.1:1', feature: { binary: { active: true } },
+  base: 'http://127.0.0.1:1', auth: null, feature: { binary: { active: true } },
 })._binary._plugins).sort()
 const has = (plugin) => PLUGINS.includes(plugin)
 
@@ -116,7 +116,7 @@ function lacking(block, why) {
 
 function client(base, opts = {}, sdkopts = {}) {
   return new ProjectNameSDK({
-    base, ...sdkopts, feature: { binary: { active: true, ...opts } },
+    base, auth: null, ...sdkopts, feature: { binary: { active: true, ...opts } },
   })
 }
 
@@ -2864,7 +2864,7 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
     add('A6: a stream() is recorded as handed over, with no byte count', async () => {
       const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
       const sdk = new ProjectNameSDK({
-        base: 'http://api.test', system: { fetch: s.fetch },
+        base: 'http://api.test', auth: null, system: { fetch: s.fetch },
         feature: { binary: { active: true }, metrics: { active: true }, audit: { active: true } },
       })
       const { h } = handle(sdk, read)
@@ -3084,7 +3084,7 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
       add('H38: a simulated body fault touches a transfer and nothing else', async () => {
         const s = scripted((url) => url.includes('/plain') ?
           json('{"id":"p1","pad":"' + 'z'.repeat(40) + '"}') : answer(200, typed(), FILE))
-        const sdk = new ProjectNameSDK({ base: 'http://api.test', system: { fetch: s.fetch },
+        const sdk = new ProjectNameSDK({ base: 'http://api.test', auth: null, system: { fetch: s.fetch },
           feature: { binary: { active: true },
             netsim: { active: true, body: { cut: { after: 10 }, corrupt: { at: 2 } } } } })
         const plain = await sdk.direct({ path: '/plain' })

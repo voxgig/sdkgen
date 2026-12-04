@@ -18066,6 +18066,11 @@ const SHAPES: Shape[] = [
     model: () => apidefShape('shape-file-slot.json'), codec: true, nightly: [] },
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',
     model: () => apidefShape('shape-request-body.json'), codec: true, nightly: ['codec'] },
+  // A client with no credential is refused, so every client a suite builds
+  // carries one or says it needs none.
+  { key: 'credential', holds: 'a credential every call needs',
+    model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    codec: true, nightly: ['binary', 'codec'] },
 ]
 
 // The file-flow lanes run the entity tests of `artwork` and `episode` by

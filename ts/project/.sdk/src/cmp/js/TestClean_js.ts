@@ -504,6 +504,7 @@ function capabilitySdk(sinks, listed, cleanopts) {
   const opts = {
     base: 'https://api.example.test',
     apikey: CANARY.apikey,
+    secret: CANARY.secret,
     feature,
     extend: [new CaptureFeature(sinks)],
     clean: { values: CANARY.value, ...(cleanopts || {}) },
