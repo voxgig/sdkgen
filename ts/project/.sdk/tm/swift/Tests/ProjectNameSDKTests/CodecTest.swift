@@ -990,7 +990,7 @@ final class CodecTest: XCTestCase {
   }
 
   // The generated marker of an upload session entity.
-  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1"))))
+  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null)))
 
   static func session(_ make: (ProjectNameSDK) -> ProjectNameEntityBase) -> Bool {
     return make(probe).binarySession != nil
@@ -1274,7 +1274,7 @@ final class CodecTest: XCTestCase {
         sent.defs.append(def)
         return answer()
       }
-      let ent = read.make(ProjectNameSDK(vm(("base", .string("http://api.test")),
+      let ent = read.make(ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null),
         ("system", .map(vm(("fetch", .nat(fetch))))))))
       _ = ent.data(.map(CodecTest.needs(read.point)))
       _ = ent.matchv(.map(CodecTest.needs(read.point)))

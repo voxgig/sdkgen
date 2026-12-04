@@ -738,7 +738,7 @@ final class BinaryTest: XCTestCase {
 
   // A client that sends nothing: it makes the entities whose marker says
   // which are upload sessions.
-  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1"))))
+  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null)))
 
   static let noSlot = "binary: skipped, this SDK declares no binary slot"
   // Lazily initialised: the first test that skips prints the line.
@@ -2141,7 +2141,7 @@ final class BinaryTest: XCTestCase {
       features.entries[key] = value
     }
     features.entries["binary"] = .map(binary)
-    let options = VMap()
+    let options = vm(("auth", .null))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
     }
@@ -3461,7 +3461,7 @@ final class BinaryTest: XCTestCase {
       }
 
       add("faults: a cut, a corrupt byte and a stall fall on their bytes, and spend their times") { _ in
-        let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")))).getRootCtx()
+        let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null))).getRootCtx()
         let carried = vm(("transfer", .map(VMap())))
         let two: () -> Value = {
           var chunks = [Data("abcde".utf8), Data("fghij".utf8)]
