@@ -162,6 +162,7 @@ class BinaryReadStream  {
 
 
 // Where pipe() writes: a WritableStream, or a function called per chunk.
+// A WritableStream is the caller's again once pipe() settles.
 function sink(ctx, target) {
   if ('undefined' !== typeof WritableStream && target instanceof WritableStream) {
     const writer = target.getWriter()
@@ -169,6 +170,7 @@ function sink(ctx, target) {
       write: (chunk) => writer.write(chunk),
       commit: () => writer.close(),
       abort: () => writer.abort().catch(() => undefined),
+      release: () => writer.releaseLock(),
     }
   }
   if ('function' === typeof target) {

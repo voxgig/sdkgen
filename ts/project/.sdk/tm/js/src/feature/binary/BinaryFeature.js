@@ -405,7 +405,12 @@ class BinaryFeature extends BaseFeature {
   async pipe(call, sink, opts, ctrl) {
     const plugin = this._plugin(call, 'stream', 'pipe()')
     const target = plugin.sink(call.entity._entctx, sink)
-    await this._read(call, opts, ctrl, () => target, 'sink')
+    try {
+      await this._read(call, opts, ctrl, () => target, 'sink')
+    }
+    finally {
+      target.release?.()
+    }
     return call.entity
   }
 
