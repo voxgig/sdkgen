@@ -123,6 +123,10 @@ class ProjectNameMakeOptions
         return $found;
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $options = $ctx->options ?? [];

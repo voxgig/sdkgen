@@ -52,6 +52,11 @@ class ProjectNameBinarySource implements \JsonSerializable
 // both strings, and any other value is sent as its text.
 class ProjectNameBinary
 {
+    /**
+     * @param string|resource $data
+     * @param array<string, mixed> $opts
+     * @return ProjectNameBinarySource
+     */
     public static function bytes(mixed $data, array $opts = []): ProjectNameBinarySource
     {
         return new ProjectNameBinarySource(ProjectNameBinaryUtility::toBytes($data), $opts);
@@ -63,16 +68,28 @@ class ProjectNameBinaryUtility
 {
     private const MAXDEPTH = 32;
 
+    /**
+     * @param mixed $value
+     * @return bool
+     */
     public static function isSource(mixed $value): bool
     {
         return $value instanceof ProjectNameBinarySource;
     }
 
+    /**
+     * @param mixed $value
+     * @return bool
+     */
     public static function isStream(mixed $value): bool
     {
         return is_resource($value);
     }
 
+    /**
+     * @param mixed $value
+     * @return string
+     */
     public static function toBytes(mixed $value): string
     {
         return is_string($value) ? $value : self::itemText($value);
@@ -110,6 +127,10 @@ class ProjectNameBinaryUtility
 
     // The data keys whose values are file content: a multipart or form
     // body's binary fields, and the whole of a raw body.
+    /**
+     * @param array<string, mixed>|null $point
+     * @return list<string>
+     */
     public static function binaryNames(mixed $point): array
     {
         $body = \Voxgig\Struct\Struct::getprop($point, 'body');
@@ -133,6 +154,10 @@ class ProjectNameBinaryUtility
     // Moves the values of binary fields out of the request data, before a
     // hook, a transform, validation or clean reads it. A source anywhere
     // else is refused. Answers the refusal, or null.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ?ProjectNameError
+     */
     public static function liftSources(ProjectNameContext $ctx): ?ProjectNameError
     {
         if (null !== $ctx->sources) {
@@ -162,6 +187,10 @@ class ProjectNameBinaryUtility
 
     // A response the model declares to be bytes is read only through the
     // entity's binary handle, never into its data.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ?ProjectNameError
+     */
     public static function bytesRefused(ProjectNameContext $ctx): ?ProjectNameError
     {
         $response = \Voxgig\Struct\Struct::getprop($ctx->point, 'response');
@@ -177,6 +206,10 @@ class ProjectNameBinaryUtility
     }
 
     // A plain value as the text of a form pair or a multipart part.
+    /**
+     * @param mixed $value
+     * @return string
+     */
     public static function itemText(mixed $value): string
     {
         if (is_string($value)) {
@@ -198,6 +231,12 @@ class ProjectNameBinaryUtility
     // the model declares, in its order, then any other key of the data, in
     // code point order. A list repeats its field per item, or is one value
     // joined by the field's `join`; an absent or null value sends nothing.
+    /**
+     * @param mixed $body
+     * @param mixed $data
+     * @param array<string, mixed> $lifted
+     * @return list<array<string, mixed>>
+     */
     public static function bodyItems(mixed $body, mixed $data, array $lifted): array
     {
         $fields = [];

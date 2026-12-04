@@ -103,7 +103,13 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### php
 
-(pending)
+(a) An array shape, `ParamDef`, declared once as a `@phpstan-type` on
+`ProjectNameParam`: the config is array literals that the struct port reads,
+and a class would need a conversion `getprop` cannot see through. (b) Nothing
+converts; each `args.params` entry already is that array. (c) Docblocks with
+`@param` and `@return` on every utility; documentation, as phpstan is not
+installed. (d) `ProjectNameParam::call` takes `array $paramdef` and loses its
+string branch; the test feature calls `ProjectNameParam::value`.
 
 ### py
 
