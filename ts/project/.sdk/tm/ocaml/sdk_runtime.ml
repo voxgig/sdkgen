@@ -950,12 +950,16 @@ let param_value (ctx : ctx) (point : value) (key : string) : value =
   end;
   !v
 
-let param_util (ctx : ctx) (paramdef : value) : value =
-  let pt = typify paramdef in
-  let key =
-    if (t_string land pt) > 0 then (match paramdef with Str s -> s | _ -> "")
-    else (match getp paramdef "name" with Str s -> s | _ -> "")
-  in
+let param_def_of_value (pd : value) : param_def =
+  { pd_name = get_str_d pd "name" "";
+    pd_orig = get_str_d pd "orig" "";
+    pd_type = get_str_d pd "type" "";
+    pd_kind = get_str_d pd "kind" "";
+    pd_reqd = (match get_bool pd "reqd" with Some b -> b | None -> false);
+    pd_example = (match getp pd "example" with Noval -> None | v -> Some v) }
+
+let param_util (ctx : ctx) (paramdef : param_def) : value =
+  let key = paramdef.pd_name in
   let akey = param_alias ctx.c_point key in
   if akey <> "" && is_noval (getp ctx.c_reqmatch key) && is_noval (getp ctx.c_match key) then
     (match ctx.c_spec with Some sp -> setp sp.sp_alias akey (Str key) | None -> ());
@@ -968,12 +972,12 @@ let prepare_params_util (ctx : ctx) : value =
     | _ -> []
   in
   let out = empty_map () in
-  List.iter (fun pd ->
-      let v = (cu ctx).u_param ctx pd in
-      if not (is_noval v) then
-        (match pd with
-         | Map _ -> (match getp pd "name" with Str name when name <> "" -> setp out name v | _ -> ())
-         | _ -> ())) params;
+  List.iter (function
+      | Map _ as pv ->
+        let pd = param_def_of_value pv in
+        let v = (cu ctx).u_param ctx pd in
+        if not (is_noval v) && pd.pd_name <> "" then setp out pd.pd_name v
+      | _ -> ()) params;
   out
 
 let prepare_path_util (ctx : ctx) : string =

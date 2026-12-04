@@ -111,7 +111,16 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### ocaml
 
-(pending)
+- (a) A `param_def` record type in `sdk_types.ml`, its fields prefixed
+  `pd_` as the module's other records are, with `pd_example : value option`.
+  The point stays a `value`, as the context carries it.
+- (b) `param_def_of_value` in `sdk_runtime.ml` is the one conversion, called
+  where `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and the `u_param` slot are `ctx -> param_def -> value`;
+  the compiler checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value ctx ctx.c_point key`, the harness's `u_param` stub goes as
+  the ts one did, and the corpus runner wraps a name.
 
 ### perl
 
