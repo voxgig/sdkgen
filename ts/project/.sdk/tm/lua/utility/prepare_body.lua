@@ -70,6 +70,8 @@ local function encode_body(ctx, kind, data)
 end
 
 -- Answers the body, or nil and an error for make_spec to raise.
+---@param ctx ProjectNameContext
+---@return any
 local function prepare_body_util(ctx)
   local op = ctx.op
 

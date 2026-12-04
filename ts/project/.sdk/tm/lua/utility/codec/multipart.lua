@@ -11,6 +11,8 @@ local M = {}
 
 
 -- Random bits from the operating system's source; math.random is not one.
+---@param _ctx ProjectNameContext?
+---@return string
 function M.multipart_boundary(_ctx)
   local fh = io.open("/dev/urandom", "rb")
   if fh == nil then
@@ -66,6 +68,11 @@ end
 
 
 -- Answers ({ type, body }, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param data any
+---@param lifted table
+---@return { type: string, body: string }?
+---@return ProjectNameError?
 function M.encode_multipart(ctx, data, lifted)
   local body = vs.getprop(ctx.point, "body")
   local boundary = ctx.utility.multipart_boundary(ctx)

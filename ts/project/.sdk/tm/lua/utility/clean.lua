@@ -128,6 +128,8 @@ local function count(val, dflt)
 end
 
 
+---@param cleanopts table?
+---@return table
 local function make_clean_config(cleanopts)
   local opts = type(cleanopts) == "table" and cleanopts or {}
   return {
@@ -181,6 +183,8 @@ local function forms(value)
 end
 
 
+---@param ctx ProjectNameContext?
+---@param value any
 local function clean_add_util(ctx, value)
   local cfg = clean_config(ctx)
   if type(value) ~= "string" or #value < cfg.min then
@@ -424,6 +428,9 @@ end
 
 
 -- An SDK error is cleaned in place, since it is about to be returned.
+---@param ctx ProjectNameContext?
+---@param val any
+---@return any
 local function clean_util(ctx, val)
   local cfg = clean_config(ctx)
 
@@ -463,6 +470,9 @@ local function clean_util(ctx, val)
 end
 
 
+---@param ctx ProjectNameContext?
+---@param key any
+---@return boolean
 local function clean_key_util(ctx, key)
   return sensitive_key(clean_config(ctx), key)
 end
@@ -471,6 +481,11 @@ end
 -- Every scalar under a sensitive name, at any depth and of any shape: a
 -- credential mistyped as a table or a number is still a credential, and
 -- the validation error that rejects it quotes it.
+---@param ctx ProjectNameContext?
+---@param val any
+---@param under string?
+---@param depth integer?
+---@param seen table?
 local function clean_add_sensitive_util(ctx, val, under, depth, seen)
   depth = depth or 0
   seen = seen or {}
@@ -500,6 +515,10 @@ end
 
 -- Whether a named value is a secret: by its name, or by a registered value
 -- it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+---@param ctx ProjectNameContext?
+---@param key any
+---@param value any
+---@return boolean
 local function clean_secret_util(ctx, key, value)
   local cfg = clean_config(ctx)
   if sensitive_key(cfg, key) then

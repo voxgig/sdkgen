@@ -31,6 +31,8 @@ BinarySource.__tostring = function(self)
 end
 
 
+---@param value any
+---@return boolean
 function M.is_source(value)
   return getmetatable(value) == BinarySource
 end
@@ -90,6 +92,8 @@ end
 
 -- The data keys whose values are file content: a multipart or form body's
 -- binary fields, and the whole of a raw body.
+---@param point table?
+---@return string[]
 function M.binary_names(point)
   local body = vs.getprop(point, "body")
   local kind = vs.getprop(body, "kind")
@@ -112,6 +116,8 @@ end
 -- Moves the values of binary fields out of the request data, before a hook,
 -- a transform, validation or clean reads it. A source anywhere else is
 -- refused: answers the error, else nil.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.lift_sources(ctx)
   if ctx.sources ~= nil then
     return nil
@@ -150,6 +156,8 @@ end
 
 -- A response the model declares to be bytes is read only through the
 -- entity's binary handle, never into its data.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.bytes_refused(ctx)
   local response = vs.getprop(ctx.point, "response")
   if vs.getprop(response, "kind") ~= "raw" or vs.getprop(response, "binary") ~= true
@@ -171,6 +179,8 @@ end
 
 
 -- A plain value as the text of a form pair or a multipart part.
+---@param value any
+---@return string
 function M.item_text(value)
   local t = type(value)
   if t == "string" then
@@ -193,6 +203,10 @@ end
 -- model declares, in its order, then any other key of the data, in code point
 -- order. An array repeats its field per item, or is one value joined by the
 -- field's `join`; an absent or null value sends nothing.
+---@param body any
+---@param data any
+---@param lifted table
+---@return table[]
 function M.body_items(body, data, lifted)
   local fields = {}
   local declared = {}

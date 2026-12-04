@@ -12,6 +12,8 @@ local function contains_param(params, s)
   return false
 end
 
+---@param ctx ProjectNameContext
+---@return table<string, any>
 local function prepare_query_util(ctx)
   local point = ctx.point
   local reqmatch = ctx.reqmatch or {}

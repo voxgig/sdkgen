@@ -6,6 +6,9 @@ local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local media = require("utility.media")
 
+---@param ctx ProjectNameContext
+---@return ProjectNameSpec?
+---@return ProjectNameError?
 local function make_spec_util(ctx)
   if ctx.out["spec"] ~= nil then
     local preset = ctx.out["spec"]

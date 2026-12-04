@@ -91,7 +91,12 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### lua
 
-(pending)
+(a) A table, declared once with `---@class ParamDef` and its `---@field`s in
+`utility/param.lua`: Lua has no record type, and the struct port reads the
+config's own tables. (b) The config is table literals; nothing converts.
+(c) `---@param` and `---@return` on every utility; documentation, as
+lua-language-server is not installed. (d) `param` loses its string branch;
+the test feature calls `helpers.param_value(ctx, ctx.point, key)`.
 
 ### ocaml
 

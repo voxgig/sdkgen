@@ -251,6 +251,9 @@ end
 
 -- Once the point is known, a body of bytes it answers is refused and the
 -- sources its binary fields carry are lifted out of the data.
+---@param ctx ProjectNameContext
+---@return table?
+---@return ProjectNameError?
 local function make_point_util(ctx)
   local point, err = select_point(ctx)
   if err ~= nil then

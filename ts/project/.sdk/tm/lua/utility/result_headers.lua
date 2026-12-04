@@ -1,5 +1,7 @@
 -- ProjectName SDK utility: result_headers
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResult?
 local function result_headers_util(ctx)
   local response = ctx.response
   local result = ctx.result
