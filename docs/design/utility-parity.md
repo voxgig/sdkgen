@@ -169,6 +169,17 @@ config's own tables. (b) The config is table literals; nothing converts.
 lua-language-server is not installed. (d) `param` loses its string branch;
 the test feature calls `helpers.param_value(ctx, ctx.point, key)`.
 
+(e) The split (D19): a module per file is how Lua loads code, so the split is
+full. Every utility already had its file under `utility/` but the op keys,
+which leave `core/helpers.lua` for `utility/op_key.lua`, a table of
+`op_action`, `op_keys` and `op_file_key` as the sibling modules return. Lua
+has no facade over `helpers`, so the callers move with them: `make_point.lua`
+and the cost, rbac, audit and metrics features require `utility.op_key`, as
+the ts features import `OpKeyUtility`. No delegating copy stays in `helpers`,
+which `op_key.lua` requires for `to_map`; `allowed` is not an op key and
+stays. `register.lua` registers nothing new, as the ts registry registers no
+op key. `PENDING.lua` is deleted.
+
 ### ocaml
 
 - (a) A `param_def` record type in `sdk_types.ml`, its fields prefixed
@@ -278,3 +289,5 @@ scala, swift, kotlin, then the three names java, lua and rust still group
 (`ts/test/utilitytree.test.ts` holds the measure, with a reason per
 target). Each split is its own pull request, run on its toolchain, and its
 D19 decision is recorded here as it is made.
+
+- lua: the full split, one module per utility; see its (e) in section 2.
