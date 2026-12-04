@@ -198,12 +198,22 @@ func (plugin) Check(given any, entity string, match map[string]any, slot string)
 }
 
 // A partial answer that continues a partial file: the same strong
-// validator, from the offset, to the end of the same total.
-func continues(job Job, res any, offset int64, total int64, hasTotal bool, etag string) bool {
+// validator, from the offset, to the end of the file. The file's length, and
+// false where it does not continue; one not yet known is the answer's.
+func continues(job Job, res any, offset int64, total int64, hasTotal bool, etag string) (int64, bool) {
 	first, last, answered, known, ok := job.ContentRange(job.Header(res, "content-range"))
-	return 206 == job.Status(res) && strong(etag) &&
-		strings.TrimSpace(job.Header(res, "etag")) == etag && ok && first == offset &&
-		(!hasTotal || (known && answered == total && last == total-1))
+	if 206 != job.Status(res) || !strong(etag) ||
+		strings.TrimSpace(job.Header(res, "etag")) != etag || !ok || first != offset {
+		return 0, false
+	}
+	end := total
+	if !hasTotal {
+		end = last + 1
+		if known {
+			end = answered
+		}
+	}
+	return end, (!hasTotal || (known && answered == total)) && last == end-1
 }
 
 type digest struct {
@@ -307,7 +317,7 @@ func (plugin) Receive(given any) error {
 		fromOffset, _ := whole(from["offset"])
 		fromSize, _ := whole(from["size"])
 		fromEtag, _ := from["etag"].(string)
-		if continues(job, res, fromOffset, fromSize, true, fromEtag) {
+		if _, ok := continues(job, res, fromOffset, fromSize, true, fromEtag); ok {
 			offset, total, hasTotal = fromOffset, fromSize, true
 			want = nil
 			if !job.Coded(res) {
@@ -452,10 +462,13 @@ func (plugin) Receive(given any) error {
 			if 206 == job.Status(next) {
 				res = next
 				_, cancel = job.Chunks(res)
-				if !continues(job, next, offset, total, hasTotal, etag) {
+				end, ok := continues(job, next, offset, total, hasTotal, etag)
+				if !ok {
 					return fail(job.Error("binary_truncated", "The server answered a resume with a "+
 						"range other than the rest of the file."))
 				}
+				total, hasTotal = end, true
+				job.Counted(offset, total, hasTotal, attempt)
 				if err := job.AnsweredFile(next); nil != err {
 					return fail(err)
 				}

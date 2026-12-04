@@ -32,6 +32,10 @@ type resumePlan struct {
 	norange    bool
 	lie        bool
 	retagAfter int
+	unsized    bool
+	shortRange int
+	starShort  int
+	nodigest   bool
 }
 
 type resumeServer struct {
@@ -99,6 +103,7 @@ func (r *resumeServer) serve(conn net.Conn) {
 		cut = r.plan.cuts[0]
 		r.plan.cuts = r.plan.cuts[1:]
 	}
+	star := false
 	r.mu.Unlock()
 
 	body := resumeVersion(plan.version)
@@ -118,15 +123,38 @@ func (r *resumeServer) serve(conn net.Conn) {
 		if "" != m[2] {
 			end, _ = strconv.Atoi(m[2])
 		}
+		end -= plan.shortRange
 		part = body[start : end+1]
 		status = "206 Partial Content"
-		extra = fmt.Sprintf("content-range: bytes %d-%d/%d\r\n", start, end, size)
+		total := strconv.Itoa(size)
+		if 0 < plan.starShort {
+			star, total = true, "*"
+			part = part[:len(part)-plan.starShort]
+			r.set(func(p *resumePlan) { p.starShort = 0 })
+		}
+		extra = fmt.Sprintf("content-range: bytes %d-%d/%s\r\n", start, end, total)
+	}
+	if !plan.nodigest {
+		extra += "repr-digest: " + sha("sha-256", body) + "\r\n"
+	}
+	// A body of no declared length is one chunk, so that a cut in it still
+	// reads as a cut.
+	chunked := star || (plan.unsized && "200 OK" == status)
+	if chunked {
+		extra += "transfer-encoding: chunked\r\n"
+	} else {
+		extra += "content-length: " + strconv.Itoa(len(part)) + "\r\n"
 	}
 	fmt.Fprintf(conn, "HTTP/1.1 %s\r\ncontent-type: %s\r\netag: %s\r\naccept-ranges: bytes\r\n"+
-		"repr-digest: %s\r\ncontent-length: %d\r\n%sconnection: close\r\n\r\n",
-		status, r.media, tag, sha("sha-256", body), len(part), extra)
+		"%sconnection: close\r\n\r\n", status, r.media, tag, extra)
+	if chunked {
+		fmt.Fprintf(conn, "%x\r\n", len(part))
+	}
 	if cut < 0 {
 		conn.Write(part)
+		if chunked {
+			io.WriteString(conn, "\r\n0\r\n\r\n")
+		}
 		return
 	}
 	conn.Write(part[:cut])
@@ -302,6 +330,54 @@ func TestBinaryResume(t *testing.T) {
 			refused(t, err, "binary_truncated")
 			if 0 != len(entries(t, dir)) {
 				t.Fatalf("left %v", entries(t, dir))
+			}
+		})
+
+		add("a cut body of no declared length takes its length from the resume", func(t *testing.T) {
+			server.set(func(p *resumePlan) { p.cuts, p.unsized = []int{1000}, true })
+			file := filepath.Join(tmpdir(t), "r.bin")
+			seen := []map[string]any{}
+			if _, err := client(t, nil).Save(bg(), file, nil, map[string]any{
+				"progress": func(p map[string]any) { seen = append(seen, p) }}); nil != err {
+				t.Fatal(err)
+			}
+			mustEqualFile(t, file, resumeVersion(1))
+			if asked := gets(); "bytes=1000-" != asked[1]["range"] {
+				t.Fatalf("asked %v", asked)
+			}
+			if last := lastProgress(t, seen); int64(size) != last["total"] {
+				t.Fatalf("progress %v", last)
+			}
+		})
+
+		add("a resume of no declared length that stops short of the file is refused", func(t *testing.T) {
+			server.set(func(p *resumePlan) {
+				p.cuts, p.unsized, p.shortRange, p.nodigest = []int{1000}, true, 100, true
+			})
+			dir := tmpdir(t)
+			_, err := client(t, nil).Save(bg(), filepath.Join(dir, "r.bin"), nil, nil)
+			refused(t, err, "binary_truncated")
+			if 0 != len(entries(t, dir)) {
+				t.Fatalf("left %v", entries(t, dir))
+			}
+		})
+
+		add("a resume of unknown total is held to its own range, and asked again", func(t *testing.T) {
+			server.set(func(p *resumePlan) {
+				p.cuts, p.unsized, p.starShort, p.nodigest = []int{1000}, true, 2000, true
+			})
+			file := filepath.Join(tmpdir(t), "r.bin")
+			if _, err := client(t, nil).Save(bg(), file, nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			mustEqualFile(t, file, resumeVersion(1))
+			ranges := []string{}
+			for _, g := range gets()[1:] {
+				ranges = append(ranges, g["range"])
+			}
+			want := "bytes=1000-,bytes=" + strconv.Itoa(size-2000) + "-" + strconv.Itoa(size-1)
+			if want != strings.Join(ranges, ",") {
+				t.Fatalf("ranges %v", ranges)
 			}
 		})
 
