@@ -198,6 +198,18 @@ sub slurp {
   return $out;
 }
 
+# A log another process appends to is read under the writer's lock: an
+# unlocked read can end in half a line.
+sub slurp_shared {
+  my ($file) = @_;
+  open(my $fh, '<:raw', $file) or die "open $file: $!";
+  flock($fh, 1);
+  local $/;
+  my $out = <$fh>;
+  close $fh;
+  return $out;
+}
+
 sub spew {
   my ($file, $content) = @_;
   open(my $fh, '>:raw', $file) or die "open $file: $!";
@@ -223,7 +235,7 @@ sub set_fault {
 }
 
 sub arrivals {
-  my $text = -e "$CTL/arrivals" ? slurp("$CTL/arrivals") : '';
+  my $text = -e "$CTL/arrivals" ? slurp_shared("$CTL/arrivals") : '';
   return [ map { JSON::PP->new->latin1->decode($_) } grep { length } split /\n/, $text ];
 }
 
@@ -2299,7 +2311,7 @@ sub rplan {
 }
 
 sub rgets {
-  my $text = slurp("$RCTL/gets");
+  my $text = slurp_shared("$RCTL/gets");
   return [ map { JSON::PP->new->decode($_) } grep { length } split /\n/, $text ];
 }
 
@@ -2316,7 +2328,8 @@ sub ranswer {
   my $plan = JSON::PP->new->decode(slurp("$RCTL/plan"));
   open(my $log, '>>:raw', "$RCTL/gets") or die "gets: $!";
   flock($log, 2);
-  my $count = 1 + scalar(@{ rgets() });
+  # Counted without the shared read, which would wait on this process's own lock.
+  my $count = 1 + scalar(grep { length } split /\n/, slurp("$RCTL/gets"));
   print {$log} JSON::PP->new->canonical->encode(\%headers) . "\n";
   close $log;
 
