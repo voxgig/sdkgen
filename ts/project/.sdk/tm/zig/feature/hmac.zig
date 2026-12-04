@@ -242,7 +242,7 @@ const Body = union(enum) {
 };
 
 /// The bytes the transport sends, or the kind of a body it would have to
-/// buffer. A string is the only body this target sends, so none is a stream.
+/// buffer: a function body is one the transport reads as it sends.
 pub fn body_bytes(ctx: *Context, fetchdef: Value) Body {
     const kind = h.getpath(&.{ "body", "kind" }, ctx.point);
     if ((kind == .string and std.mem.eql(u8, kind.string, "multipart")) or
@@ -251,6 +251,7 @@ pub fn body_bytes(ctx: *Context, fetchdef: Value) Body {
         return .{ .refused = "multipart" };
     }
     const body = h.getp(fetchdef, "body");
+    if (h.isfunc(body)) return .{ .refused = "stream" };
     return .{ .bytes = if (h.is_noval(body)) "" else h.scalar_str(body) };
 }
 

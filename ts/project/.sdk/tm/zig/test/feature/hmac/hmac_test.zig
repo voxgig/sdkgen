@@ -1,6 +1,4 @@
-// The zig port of tm/ts/test/feature/hmac/Hmac.test.ts. A string is the only
-// body this target sends, so the refused body is a multipart one rather than
-// a stream: the feature refuses both, naming the kind.
+// The zig port of tm/ts/test/feature/hmac/Hmac.test.ts.
 //
 // ONE MODULE: build.zig names this file only when the model activates hmac,
 // and the SDK is reached by module name.
@@ -584,7 +582,31 @@ test "a multipart body is refused, naming it, before it is sent" {
     }
     try testing.expectEqual(@as(usize, 0), c.wire.sent.items.len);
     try expect_counts(c, 0, 1);
+
+    // A function body, as a body plan hands the transport: never read here.
+    var reads: usize = 0;
+    const streamed = try client(.{});
+    const args = h.jo(&.{ .{ "method", h.vstr("PUT") }, .{ "path", h.vstr(PATH) } });
+    h.setp(args, "body", h.callable(@ptrCast(&reads), UnreadBody.call));
+    const sres = streamed.sdk.direct(args);
+    try testing.expect(!(h.get_bool(sres, "ok") orelse true));
+    const smsg = h.get_str(sres, "err") orelse "";
+    if (std.mem.indexOf(u8, smsg, "a stream body") == null) {
+        std.debug.print("expected the refusal to name the stream body, got: {s}\n", .{smsg});
+        return error.TestUnexpectedResult;
+    }
+    try testing.expectEqual(@as(usize, 0), streamed.wire.sent.items.len);
+    try testing.expectEqual(@as(usize, 0), reads);
+    try expect_counts(streamed, 0, 1);
 }
+
+const UnreadBody = struct {
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const reads: *usize = @ptrCast(@alignCast(p));
+        reads.* += 1;
+        return h.vstr("");
+    }
+};
 
 test "the time and nonce options are read in test mode only" {
     if (!has_scheme()) return error.SkipZigTest;
