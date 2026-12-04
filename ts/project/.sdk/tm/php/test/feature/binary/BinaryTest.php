@@ -3058,8 +3058,9 @@ class BinaryTest extends TestCase
                 continue;
             }
             $dialect = null;
+            $sessioned = self::sclient('http://127.0.0.1:1')->$accessor();
             try {
-                $dialect = self::sclient('http://127.0.0.1:1')->$accessor()->token()['dialect'] ?? null;
+                $dialect = $sessioned->token()['dialect'] ?? null;
             } catch (\Throwable $_e) {
             }
             $create = $config['entity'][$ename]['op']['create']['points'][0] ?? null;
