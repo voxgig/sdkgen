@@ -427,7 +427,7 @@ public partial class BinaryTest
     [Fact]
     public void TheResumeRulesHold()
     {
-        if (NoSlot())
+        if (Nothing() || Lacking("resume", NoRead()))
         {
             return;
         }

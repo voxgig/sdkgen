@@ -166,6 +166,8 @@ public class CodecTest
         return out_;
     }
 
+    // What a call on the point must carry: its path parameters, and the
+    // fields its selector requires to exist.
     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
     {
         var out_ = new Dictionary<string, object?>();
@@ -177,11 +179,62 @@ public class CodecTest
                 out_[m.Groups[1].Value] = "p1";
             }
         }
+        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("params") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
+        {
+            if (arg.GetValueOrDefault("name") is string name)
+            {
+                out_[name] = "p1";
+            }
+        }
+        foreach (var name in ((point.GetValueOrDefault("select") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
+        {
+            out_.TryAdd(name, "p1");
+        }
         return out_;
     }
 
     private static string? ActionOf(Dictionary<string, object?> point) =>
         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
+
+    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
+        point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
+        "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
+
+    private static List<Dictionary<string, object?>> PointsOf(Dictionary<string, object?> ops, string opname) =>
+        ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
+            as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
+
+    // A binary slot as the generator defines it: a raw binary load reads it,
+    // a raw binary update, patch or create writes it, and an unnamed write is
+    // a slot only beside an unnamed read.
+    private sealed record SlotDef(string Name, Dictionary<string, object?>? Read, string? WriteOp,
+        Dictionary<string, object?>? Write);
+
+    private static List<SlotDef> EntitySlots(Dictionary<string, object?> ops)
+    {
+        var slots = new SortedDictionary<string, SlotDef>(StringComparer.Ordinal);
+        foreach (var point in PointsOf(ops, "load").Where(p => RawBinary(p, "response")))
+        {
+            var name = ActionOf(point) ?? "";
+            slots.TryAdd(name, new SlotDef(name, point, null, null));
+        }
+        foreach (var opname in new[] { "update", "patch", "create" })
+        {
+            foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body")))
+            {
+                var name = ActionOf(point) ?? "";
+                if ("" == name && !slots.ContainsKey(""))
+                {
+                    continue;
+                }
+                var slot = slots.GetValueOrDefault(name) ?? new SlotDef(name, null, null, null);
+                slots[name] = slot.Write == null ? slot with { WriteOp = opname, Write = point } : slot;
+            }
+        }
+        return slots.Values.ToList();
+    }
 
     private static Dictionary<string, object?> Select(Dictionary<string, object?> point)
     {
@@ -366,6 +419,7 @@ public class CodecTest
             var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            var written = EntitySlots(ops).Where(s => s.Write != null).Select(s => s.Name).ToHashSet();
 
             foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
             {
@@ -399,20 +453,33 @@ public class CodecTest
                         }));
                     }
 
+                    var rawBinary = "raw" == rbkind && rb!.GetValueOrDefault("binary") is true;
+                    var slotted = rawBinary && written.Contains(action ?? "");
+
                     // An upload session's append is its driver's, not a slot.
-                    if ("raw" == rbkind && writes && !session)
+                    if ("raw" == rbkind && writes && !(session && rawBinary && !slotted))
                     {
-                        var binary = rb!.GetValueOrDefault("binary") is true;
-                        cases.Add(new CodecCase(label + " sends a raw " + (binary ? "binary" : "text") + " body", net =>
+                        var way = slotted ? "binary" : rawBinary ? "plain binary" : "text";
+                        cases.Add(new CodecCase(label + " sends a raw " + way + " body", net =>
                         {
                             net.Answer("application/json", Encoding.UTF8.GetBytes("{\"id\":\"p1\"}"));
                             var ent = Entity(Client(net));
                             ent.Data(Params(point));
                             ent.Match(Params(point));
-                            if (binary)
+                            if (slotted)
                             {
                                 var got = Call(Handle(ent, action), "Put",
                                     BinarySource.Bytes(Content(label), type: rb["media"] as string), null, null);
+                                Assert.Same(ent, got);
+                                Assert.Equal(Content(label), net.Last().Body);
+                            }
+                            else if (rawBinary)
+                            {
+                                var got = Op(ent, opname, Merge(Params(point), Select(point),
+                                    new Dictionary<string, object?>
+                                    {
+                                        ["$body"] = BinarySource.Bytes(Content(label), type: rb["media"] as string),
+                                    }));
                                 Assert.Same(ent, got);
                                 Assert.Equal(Content(label), net.Last().Body);
                             }
@@ -553,15 +620,12 @@ public class CodecTest
             }
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            List<object?> PointsOf(string opname) =>
-                (ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
-                    as List<object?> ?? new List<object?>();
             ProjectNameEntityBase Entity(ProjectNameSDK client) =>
                 (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
 
-            var plainCreate = PointsOf("create").OfType<Dictionary<string, object?>>()
+            var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
                 .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
-            if (plainCreate != null && 0 < PointsOf("load").Count)
+            if (plainCreate != null && 0 < PointsOf(ops, "load").Count)
             {
                 cases.Add(new CodecCase(ename + ": a record created where nothing was seeded is kept", net =>
                 {
@@ -575,13 +639,46 @@ public class CodecTest
                 }));
             }
 
-            var reads = new Dictionary<string, Dictionary<string, object?>>();
-            foreach (var point in PointsOf("load").OfType<Dictionary<string, object?>>())
+            var slots = EntitySlots(ops);
+            var reads = slots.Where(s => s.Read != null).ToDictionary(s => s.Name, s => s.Read!);
+
+            // A plain raw binary body, in test mode: the operation it is, its bytes not kept.
+            var plainSession = Entity(ProjectNameSDK.TestSDK(null, null)) is IBinarySession;
+            foreach (var opname in new[] { "create", "update", "patch" })
             {
-                var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
-                if ("raw".Equals(rs?.GetValueOrDefault("kind")) && rs!.GetValueOrDefault("binary") is true)
+                foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
+                    !slots.Any(s => s.Write == p) && !plainSession))
                 {
-                    reads[ActionOf(point) ?? ""] = point;
+                    cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
+                        "operation offline", net =>
+                    {
+                        var id = Params(point);
+                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
+                        {
+                            ["entity"] = new Dictionary<string, object?>
+                            {
+                                [ename] = "create" == opname ? new Dictionary<string, object?>()
+                                    : new Dictionary<string, object?> { ["p1"] = new Dictionary<string, object?>(id) },
+                            },
+                        }, null);
+                        var ent = Entity(client);
+                        var got = (ProjectNameEntityBase)Op(ent, opname, Merge(id, Select(point),
+                            new Dictionary<string, object?>
+                            {
+                                ["$body"] = BinarySource.Bytes(Content("plain"),
+                                    type: (point["body"] as Dictionary<string, object?>)!["media"] as string),
+                            }))!;
+                        var data = (Dictionary<string, object?>)got.Data()!;
+                        if ("create" == opname)
+                        {
+                            Assert.NotNull(data.GetValueOrDefault("id"));
+                        }
+                        else
+                        {
+                            Assert.All(id, kv => Assert.Equal(kv.Value, data.GetValueOrDefault(kv.Key)));
+                        }
+                        Assert.DoesNotContain("file:plain", System.Text.Json.JsonSerializer.Serialize(data));
+                    }));
                 }
             }
 
@@ -655,12 +752,7 @@ public class CodecTest
 
             foreach (var (slot, point) in reads)
             {
-                var writePoint = new[] { "update", "patch", "create" }
-                    .SelectMany(o => PointsOf(o).OfType<Dictionary<string, object?>>()
-                        .Select(p => (Op: o, Point: p)))
-                    .FirstOrDefault(w => (ActionOf(w.Point) ?? "") == slot &&
-                        "raw".Equals((w.Point.GetValueOrDefault("body") as Dictionary<string, object?>)
-                            ?.GetValueOrDefault("kind")));
+                var writePoint = slots.Single(s => s.Name == slot).Write;
                 cases.Add(new CodecCase(ename + ": slot \"" + slot + "\" answers the store's table of conditions and ranges", net =>
                 {
                     var seed = Encoding.UTF8.GetBytes("0123456789");
@@ -754,7 +846,7 @@ public class CodecTest
                     Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
                     Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
 
-                    if (writePoint.Point == null)
+                    if (writePoint == null)
                     {
                         return;
                     }
@@ -771,7 +863,7 @@ public class CodecTest
 
             foreach (var opname in new[] { "create", "update", "patch" })
             {
-                foreach (var point in PointsOf(opname).OfType<Dictionary<string, object?>>())
+                foreach (var point in PointsOf(ops, opname))
                 {
                     var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
                     var slot = ActionOf(point) ?? "";
@@ -1018,41 +1110,33 @@ public class CodecTest
     // Each binary slot, by the way it moves.
     private static List<(MethodInfo Accessor, string Slot, Dictionary<string, object?> Point, string Way)> Slots()
     {
-        var slots = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
+        var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
+        var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
         var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            // An upload session's append is its driver's, not a slot.
-            if (!accessors.TryGetValue(ename, out var accessor) ||
-                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
+            if (!accessors.TryGetValue(ename, out var accessor))
             {
                 continue;
             }
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            foreach (var opname in new[] { "load", "update", "patch", "create" })
+            foreach (var slot in EntitySlots(ops))
             {
-                foreach (var point in ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)
-                    ?.GetValueOrDefault("points") as List<object?> ?? new List<object?>())
-                    .OfType<Dictionary<string, object?>>())
+                if (slot.Read != null)
                 {
-                    var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
-                    var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
-                    var read = "load" == opname && "raw".Equals(rs?.GetValueOrDefault("kind")) &&
-                        rs!.GetValueOrDefault("binary") is true;
-                    var write = "load" != opname && "raw".Equals(rb?.GetValueOrDefault("kind")) &&
-                        rb!.GetValueOrDefault("binary") is true;
-                    if (read || write)
-                    {
-                        slots.Add((accessor, ActionOf(point) ?? "", point, read ? "read" : "write"));
-                    }
+                    reads.Add((accessor, slot.Name, slot.Read, "read"));
+                }
+                if (slot.Write != null)
+                {
+                    writes.Add((accessor, slot.Name, slot.Write, "write"));
                 }
             }
         }
-        return slots;
+        return reads.Concat(writes).ToList();
     }
 
     private static bool Mentions(object? value, string text, int depth = 0)
@@ -1076,7 +1160,26 @@ public class CodecTest
     public void OriginsAreTheTransfersToDecide()
     {
         var slots = Slots();
-        Assert.True(0 < slots.Count, "no binary slot was found");
+        if (0 == slots.Count)
+        {
+            foreach (var said in new[] { "binary: origins skipped, this SDK declares no binary slot",
+                "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)" })
+            {
+                Console.WriteLine(said);
+                _out.WriteLine(said);
+            }
+            return;
+        }
+        var lack = new[]
+        {
+            slots.Any(s => "read" == s.Way) ? "" : "no read slot to follow",
+            slots.Any(s => "write" == s.Way) ? "" : "no write slot to refuse",
+        }.Where(l => "" != l).ToList();
+        if (0 < lack.Count)
+        {
+            Console.WriteLine("binary: origins has " + string.Join(" and ", lack));
+            _out.WriteLine("binary: origins has " + string.Join(" and ", lack));
+        }
         var refused = 0;
         var followed = 0;
         var leaked = 0;

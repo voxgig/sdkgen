@@ -1313,7 +1313,7 @@ public partial class BinaryTest
     public void TheSessionRulesHold()
     {
         var found = Sessions();
-        if (0 == found.Count)
+        if (Nothing() || Lacking("session", 0 < found.Count ? null : "this SDK declares no upload session"))
         {
             return;
         }

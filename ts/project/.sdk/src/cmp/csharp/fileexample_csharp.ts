@@ -1,13 +1,17 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { csLit, csStringLiteral, csVarName } from './utility_csharp'
+import { csLit, csStringLiteral } from './utility_csharp'
 
 import { slotConsts } from './Entity_csharp'
+
+
+// The names the file examples declare beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 
 
 type Item = { name: string, code: string }
@@ -38,7 +42,7 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = csVarName(ent.name)
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const Name = model.const.Name
   const consts = slotConsts(slots)

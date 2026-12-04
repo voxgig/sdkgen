@@ -143,7 +143,7 @@ public class TestFeature : BaseFeature
                 entity[op.Entity] = entmap;
             }
 
-            var slotkind = SlotKind(ctx2.Point, op.Name);
+            var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
             if ("read" == slotkind || "write" == slotkind)
             {
                 return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond);
@@ -339,8 +339,11 @@ public class TestFeature : BaseFeature
     }
 
     // What a point moves: bytes out of a slot, bytes into one, or a multipart
-    // body whose binary fields each fill a slot.
-    private static string? SlotKind(Dictionary<string, object?>? point, string opname)
+    // body whose binary fields each fill a slot. An unnamed raw write is a
+    // slot only where the entity reads an unnamed one; elsewhere its bytes
+    // are a plain body, not kept.
+    private static string? SlotKind(Dictionary<string, object?>? config, string? entityName,
+        Dictionary<string, object?>? point, string opname)
     {
         var writes = "create" == opname || "update" == opname || "patch" == opname;
         var response = StructUtils.GetProp(point, "response");
@@ -351,7 +354,9 @@ public class TestFeature : BaseFeature
             return "read";
         }
         if (writes && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
-            true.Equals(StructUtils.GetProp(body, "binary")))
+            true.Equals(StructUtils.GetProp(body, "binary")) &&
+            (StructUtils.GetPath(point, StructUtils.Jt("select", "$action")) is string ||
+                UnnamedRead(config, entityName)))
         {
             return "write";
         }
@@ -362,6 +367,15 @@ public class TestFeature : BaseFeature
             return "parts";
         }
         return null;
+    }
+
+    private static bool UnnamedRead(Dictionary<string, object?>? config, string? entityName)
+    {
+        var points = StructUtils.GetPath(config, StructUtils.Jt("entity", entityName ?? "", "op", "load", "points"));
+        return points is List<object?> list && list.Any(p =>
+            StructUtils.GetPath(p, StructUtils.Jt("select", "$action")) is not string &&
+            "raw".Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "kind"))) &&
+            true.Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "binary"))));
     }
 
     private static List<string> PathParams(Dictionary<string, object?>? point)

@@ -1279,6 +1279,9 @@ ${candidateLines}
             {
                 continue;
             }
+            // An unnamed write is a slot only beside an unnamed read.
+            var unnamedRead = false;
+            var written = new HashSet<string>();
             foreach (var op in new[] { "load", "update", "patch", "create" })
             {
                 var points = StructUtils.GetPath(plain.GetRootCtx().Config,
@@ -1291,26 +1294,39 @@ ${candidateLines}
                         StructUtils.GetProp(res, "binary") is true;
                     var write = "load" != op && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
                         StructUtils.GetProp(body, "binary") is true;
-                    if (!read && !write)
+                    var action = StructUtils.GetProp(StructUtils.GetProp(point, "select"), "$action") as string ?? "";
+                    unnamedRead = unnamedRead || (read && "" == action);
+                    if ((!read && !write) || (write && (("" == action && !unnamedRead) || !written.Add(action))))
                     {
                         continue;
                     }
-                    var match = new Dictionary<string, object?>();
-                    var ps = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
-                    foreach (var p in ps ?? new List<object?>())
-                    {
-                        if (StructUtils.GetProp(p, "name") is string pname)
-                        {
-                            match[pname] = "p1";
-                        }
-                    }
-                    var action = StructUtils.GetProp(StructUtils.GetProp(point, "select"), "$action") as string;
-                    slots.Add(new Slot(candidate, action ?? "", read ? "read" : "write", match,
+                    slots.Add(new Slot(candidate, action, read ? "read" : "write", Needs(point),
                         StructUtils.GetProp(read ? res : body, "media") as string));
                 }
             }
         }
         return slots;
+    }
+
+    // What a call on the point must carry: its path parameters, and the
+    // fields its selector requires to exist.
+    private static Dictionary<string, object?> Needs(object? point)
+    {
+        var match = new Dictionary<string, object?>();
+        var ps = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
+        foreach (var p in ps ?? new List<object?>())
+        {
+            if (StructUtils.GetProp(p, "name") is string pname)
+            {
+                match[pname] = "p1";
+            }
+        }
+        var exist = StructUtils.GetPath(point, StructUtils.Jt("select", "exist")) as List<object?>;
+        foreach (var name in (exist ?? new List<object?>()).OfType<string>())
+        {
+            match.TryAdd(name, "p1");
+        }
+        return match;
     }
 
     // What the other origin answers once the redirect is followed; 0 is a
@@ -1475,7 +1491,8 @@ ${candidateLines}
         var slots = BinarySlots();
         if (0 == slots.Count)
         {
-            Report("clean: skipped: " + NoSlot);
+            Report("clean: capability skipped, this SDK declares no binary slot");
+            Report("clean: capability swept 0 surface(s), 0 leak(s)");
             return;
         }
 

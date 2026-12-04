@@ -605,7 +605,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
     {
         var setup = ${entity.Name}BasicSetup(null);
         var _fmode = setup.Live ? "live" : "unit";
-        foreach (var _op in new[] { ${ops.map(lit).join(', ')} })
+        foreach (var _op in new string[] { ${ops.map(lit).join(', ')} })
         {
             var (_shouldSkip, _) = TestRunner.IsControlSkipped("entityOp", "${entity.name}." + _op, _fmode);
             if (_shouldSkip)

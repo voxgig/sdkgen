@@ -1881,14 +1881,13 @@ public partial class BinaryTest
             Console.WriteLine("FAILED " + failure);
             _out.WriteLine("FAILED " + failure);
         }
-        Assert.True(0 < cases.Count, "no binary slot was found to " + block);
         Assert.Empty(failures);
     }
 
     [Fact]
     public void TheHardeningRulesHold()
     {
-        if (NoSlot())
+        if (Nothing() || Lacking("hardening", NoSlotButSessions()))
         {
             return;
         }
@@ -1899,7 +1898,7 @@ public partial class BinaryTest
     [Fact]
     public void TheTransportRulesHold()
     {
-        if (NoSlot())
+        if (Nothing() || Lacking("transport", NoSlotButSessions()))
         {
             return;
         }

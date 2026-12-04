@@ -354,6 +354,8 @@ public partial class BinaryTest
         return out_;
     }
 
+    // What a call on the point must carry: its path parameters, and the
+    // fields its selector requires to exist.
     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
     {
         var out_ = new Dictionary<string, object?>();
@@ -364,6 +366,19 @@ public partial class BinaryTest
             {
                 out_[m.Groups[1].Value] = "p1";
             }
+        }
+        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("params") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
+        {
+            if (arg.GetValueOrDefault("name") is string name)
+            {
+                out_[name] = "p1";
+            }
+        }
+        foreach (var name in ((point.GetValueOrDefault("select") as Dictionary<string, object?>)
+            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
+        {
+            out_.TryAdd(name, "p1");
         }
         return out_;
     }
@@ -377,8 +392,14 @@ public partial class BinaryTest
     private static string? ActionOf(Dictionary<string, object?> point) =>
         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
 
-    // The slots: an action's (or the entity's own) raw binary load, and its raw
-    // binary upload by update, patch or create.
+    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
+        point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
+        "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
+
+    // The slots, as the generator defines them: a raw binary load reads one, a
+    // raw binary update, patch or create writes one, and an unnamed write is a
+    // slot only beside an unnamed read; elsewhere it is a session's append or
+    // a plain operation's body.
     private static (List<Slot> Read, List<Slot> Write, List<Slot> Multipart) Slots()
     {
         var read = new List<Slot>();
@@ -390,39 +411,41 @@ public partial class BinaryTest
             new Dictionary<string, object?>();
         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            // An upload session's append is its driver's, not a slot.
-            if (!accessors.TryGetValue(ename, out var accessor) ||
-                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
+            if (!accessors.TryGetValue(ename, out var accessor))
             {
                 continue;
             }
             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-            foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            List<Dictionary<string, object?>> PointsOf(string opname) =>
+                ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
+                    as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
+            var reads = PointsOf("load").Where(p => RawBinary(p, "response"))
+                .Select(p => new Slot(ename, accessor, ActionOf(p) ?? "", "load", p)).ToList();
+            read.AddRange(reads);
+            foreach (var opname in new[] { "update", "patch", "create" })
             {
-                var points = (ops[opname] as Dictionary<string, object?>)?.GetValueOrDefault("points")
-                    as List<object?> ?? new List<object?>();
-                foreach (var point in points.OfType<Dictionary<string, object?>>())
+                foreach (var point in PointsOf(opname))
                 {
-                    var slot = new Slot(ename, accessor, ActionOf(point) ?? "", opname, point);
-                    var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
+                    var name = ActionOf(point) ?? "";
+                    if (RawBinary(point, "body") && ("" != name || reads.Exists(r => "" == r.Name)) &&
+                        !write.Exists(w => w.Entity == ename && w.Name == name))
+                    {
+                        write.Add(new Slot(ename, accessor, name, opname, point));
+                    }
+                }
+            }
+            foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal)
+                .Where(o => new[] { "update", "patch", "create" }.Contains(o)))
+            {
+                foreach (var point in PointsOf(opname))
+                {
                     var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
-                    var writes = new[] { "update", "patch", "create" }.Contains(opname);
-                    if ("load" == opname && "raw".Equals(rs?.GetValueOrDefault("kind")) &&
-                        rs?.GetValueOrDefault("binary") is true)
-                    {
-                        read.Add(slot);
-                    }
-                    if (writes && "raw".Equals(rb?.GetValueOrDefault("kind")) && rb?.GetValueOrDefault("binary") is true &&
-                        !write.Exists(w => w.Entity == ename && w.Name == slot.Name))
-                    {
-                        write.Add(slot);
-                    }
-                    if (writes && "multipart".Equals(rb?.GetValueOrDefault("kind")) &&
+                    if ("multipart".Equals(rb?.GetValueOrDefault("kind")) &&
                         (rb?.GetValueOrDefault("fields") as List<object?> ?? new List<object?>())
                             .Any(f => (f as Dictionary<string, object?>)?.GetValueOrDefault("binary") is true))
                     {
-                        multipart.Add(slot);
+                        multipart.Add(new Slot(ename, accessor, ActionOf(point) ?? "", opname, point));
                     }
                 }
             }
@@ -432,23 +455,55 @@ public partial class BinaryTest
 
     private static int _skipSaid;
 
-    // An SDK need not declare a binary slot. xunit 2 has no runtime skip, so a
-    // test without one returns early; the binary lanes require the counted
-    // lines, so a skip there still fails them.
-    private bool NoSlot()
+    // An SDK that declares no binary slot and no upload session has nothing
+    // to drive: every block returns early, and one line says why. xunit 2 has
+    // no runtime skip; the binary lanes require the counted lines.
+    private static bool Nothing()
     {
         var (read, write, multipart) = Slots();
-        if (0 < read.Count + write.Count + multipart.Count)
+        if (0 < read.Count + write.Count + multipart.Count || 0 < Sessions().Count)
         {
             return false;
         }
-        const string line = "binary: skipped, this SDK declares no binary slot";
         if (0 == Interlocked.Exchange(ref _skipSaid, 1))
         {
-            Console.WriteLine(line);
+            Console.WriteLine("binary: skipped, this SDK declares no binary slot");
+            foreach (var block in new[] { "", "store ", "resume ", "session ", "hardening ", "transport " })
+            {
+                Console.WriteLine("binary: " + block + "ran 0 case(s), 0 failed");
+            }
         }
-        _out.WriteLine(line);
         return true;
+    }
+
+    // A block that needs what this SDK lacks is left out, and says so, with
+    // its counted line at zero.
+    private bool Lacking(string block, string? why)
+    {
+        if (why == null)
+        {
+            return false;
+        }
+        var at = "binary: " + ("" == block ? "" : block + " ");
+        Line(at + "skipped, " + why);
+        Line(at + "ran 0 case(s), 0 failed");
+        return true;
+    }
+
+    private static string? NoRead() =>
+        0 < Slots().Read.Count ? null : "this SDK declares no binary slot to read";
+
+    private static string? NoSlotButSessions()
+    {
+        var (read, write, multipart) = Slots();
+        return 0 < read.Count + write.Count + multipart.Count ? null :
+            "this SDK declares no binary slot, only upload sessions";
+    }
+
+    private void Line(string line)
+    {
+        Console.WriteLine(line);
+        _out.WriteLine(line);
     }
 
     private static ProjectNameSDK Client(Listener net, Dictionary<string, object?>? opts = null,
@@ -1185,7 +1240,7 @@ public partial class BinaryTest
     [Fact]
     public void EverySlotMovesThroughTheFeature()
     {
-        if (NoSlot())
+        if (Nothing() || Lacking("", NoSlotButSessions()))
         {
             return;
         }
@@ -1422,7 +1477,7 @@ public partial class BinaryTest
     [Fact]
     public void TheStoreAnswersEverySlotOffline()
     {
-        if (NoSlot())
+        if (Nothing() || Lacking("store", NoRead()))
         {
             return;
         }
@@ -1456,7 +1511,6 @@ public partial class BinaryTest
             _out.WriteLine("FAILED " + failure);
         }
 
-        Assert.True(0 < cases.Count, "no binary slot was found");
         Assert.Empty(failures);
     }
 }
