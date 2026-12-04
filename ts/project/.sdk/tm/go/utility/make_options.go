@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	vs "github.com/voxgig/struct"
 
@@ -142,7 +143,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	// UseNumber() are otherwise judged by a rule nothing else applies.
 	canonNumbers(merged)
 
-	validated, verr := vs.Validate(merged, optspec)
+	validated, verr := vs.Validate(merged, givenOptspec(optspec, merged))
 	if verr != nil {
 		return nil, cleanUtil(cleanctx,
 			core.NewProjectNameError("options_invalid", verr.Error(), nil)).(*core.ProjectNameError)
@@ -356,6 +357,70 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	cleanAddOptions(cleanctx, cleanOmit(opts, "clean", "__derived__"))
 
 	return opts, nil
+}
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+var givenOptspecs sync.Map
+
+func givenOptspec(optspec map[string]any, opts any) map[string]any {
+	top := unusedOptional(optspec, opts)
+	named := unusedOptional(optspec["feature"], vs.GetProp(opts, "feature"))
+	if 0 == len(top) && 0 == len(named) {
+		return optspec
+	}
+	key := strings.Join(top, "\x00") + "\x01" + strings.Join(named, "\x00")
+	if spec, ok := givenOptspecs.Load(key); ok {
+		return spec.(map[string]any)
+	}
+	spec := vs.Clone(optspec).(map[string]any)
+	for _, name := range top {
+		delete(spec, name)
+	}
+	if feature, ok := spec["feature"].(map[string]any); ok {
+		for _, name := range named {
+			delete(feature, name)
+		}
+	}
+	stored, _ := givenOptspecs.LoadOrStore(key, spec)
+	return stored.(map[string]any)
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+func unusedOptional(spec any, given any) []string {
+	if nil == given {
+		given = map[string]any{}
+	}
+	smap, ok := spec.(map[string]any)
+	gmap, gok := given.(map[string]any)
+	if !ok || !gok {
+		return nil
+	}
+	drop := []string{}
+	named := false
+	for _, key := range vs.KeysOf(smap) {
+		if strings.Contains(key, "$") {
+			continue
+		}
+		if _, has := gmap[key]; !has && optionalEntry(smap[key]) {
+			drop = append(drop, key)
+		} else {
+			named = true
+		}
+	}
+	if named || vs.HasKey(smap, "`$CHILD`") {
+		return drop
+	}
+	return nil
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+func optionalEntry(spec any) bool {
+	count, _ := vs.GetElem(spec, 1).(map[string]any)
+	least := vs.GetProp(count, "min")
+	return vs.IsList(spec) && "`$NOF`" == vs.GetElem(spec, 0) &&
+		"`$NIL`" == vs.GetElem(spec, -1) && 1 == len(count) && (1.0 == least || 1 == least)
 }
 
 // The model's options for a feature sit beneath the caller's, key by key: a

@@ -45,6 +45,71 @@ class ProjectNameMakeOptions
         return $out;
     }
 
+    // The spec less the optional entries the options leave out, one per set:
+    // validating their alternatives is the bulk of a client's construction.
+    private static array $given_optspec = [];
+
+    private static function given_optspec(mixed $optspec, mixed $opts): mixed
+    {
+        $top = self::unused_optional($optspec, $opts);
+        $named = self::unused_optional(
+            \Voxgig\Struct\Struct::getprop($optspec, 'feature'),
+            \Voxgig\Struct\Struct::getprop($opts, 'feature')
+        );
+        if ([] === $top && [] === $named) {
+            return $optspec;
+        }
+        $key = implode("\0", $top) . "\1" . implode("\0", $named);
+        if (!isset(self::$given_optspec[$key])) {
+            $spec = \Voxgig\Struct\Struct::clone($optspec);
+            foreach ($top as $name) {
+                $spec = \Voxgig\Struct\Struct::delprop($spec, $name);
+            }
+            if ([] !== $named) {
+                $feature = \Voxgig\Struct\Struct::getprop($spec, 'feature');
+                foreach ($named as $name) {
+                    $feature = \Voxgig\Struct\Struct::delprop($feature, $name);
+                }
+                // Not Struct::setprop: on an array it calls ctype_digit, which
+                // `php -n` lacks where ctype is a shared extension.
+                $spec['feature'] = $feature;
+            }
+            self::$given_optspec[$key] = $spec;
+        }
+        return self::$given_optspec[$key];
+    }
+
+    // An absent value gives no keys. A map spec left with no named key validates
+    // as open, unless its `$CHILD` names every given key anyway.
+    private static function unused_optional(mixed $spec, mixed $given): array
+    {
+        $given = $given ?? new \stdClass();
+        if (!\Voxgig\Struct\Struct::ismap($spec) || !\Voxgig\Struct\Struct::ismap($given)) {
+            return [];
+        }
+        $names = \Voxgig\Struct\Struct::keysof($given);
+        $keys = \Voxgig\Struct\Struct::keysof($spec);
+        $drop = array_values(array_filter($keys, fn ($key) => !str_contains((string)$key, '$')
+            && !in_array($key, $names, true)
+            && self::optional_entry(\Voxgig\Struct\Struct::getprop($spec, $key))));
+        $named = [] !== array_filter($keys, fn ($key) => !str_contains((string)$key, '$')
+            && !in_array($key, $drop, true));
+        return $named || \Voxgig\Struct\Struct::haskey($spec, '`$CHILD`') ? $drop : [];
+    }
+
+    // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+    private static function optional_entry(mixed $spec): bool
+    {
+        $count = \Voxgig\Struct\Struct::getelem($spec, 1);
+        $least = \Voxgig\Struct\Struct::getprop($count, 'min');
+        return \Voxgig\Struct\Struct::islist($spec)
+            && '`$NOF`' === \Voxgig\Struct\Struct::getelem($spec, 0)
+            && '`$NIL`' === \Voxgig\Struct\Struct::getelem($spec, -1)
+            && \Voxgig\Struct\Struct::ismap($count)
+            && 1 === count(\Voxgig\Struct\Struct::keysof($count))
+            && (1 === $least || 1.0 === $least);
+    }
+
     public static function call(ProjectNameContext $ctx): array
     {
         $options = $ctx->options ?? [];
@@ -227,7 +292,7 @@ class ProjectNameMakeOptions
         $opts_merge = empty($opts) ? new \stdClass() : $opts;
         $merged = \Voxgig\Struct\Struct::merge([(object)[], $cfgopts_merge, $opts_merge]);
         try {
-            $validated = \Voxgig\Struct\Struct::validate($merged, $optspec);
+            $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
             ProjectNameClean::call($cleanctx, $err);
             throw $err;

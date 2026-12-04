@@ -2,6 +2,7 @@ package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.Objects
+import scala.jdk.CollectionConverters._
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -474,7 +475,7 @@ object MakeOptions {
 
     // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, optspec)
+      try Struct.validate(merged, givenOptspec(optspec, merged))
       catch {
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
@@ -652,6 +653,49 @@ object MakeOptions {
     addSensitiveOptions(cleancfg, opts, "clean", "__derived__")
 
     opts
+  }
+
+  // The spec less the optional entries the options leave out, one per set:
+  // validating their alternatives is the bulk of a client's construction.
+  private val givenOptspecs =
+    new java.util.concurrent.ConcurrentHashMap[(List[String], List[String]), JMap[String, Object]]()
+
+  private def givenOptspec(optspec: JMap[String, Object], opts: Object): JMap[String, Object] = {
+    val top = unusedOptional(optspec, opts)
+    val named = unusedOptional(optspec.get("feature"), Struct.getprop(opts, "feature", null))
+    if (top.isEmpty && named.isEmpty) optspec
+    else givenOptspecs.computeIfAbsent((top, named), _ => {
+      val spec = Struct.clone(optspec).asInstanceOf[JMap[String, Object]]
+      top.foreach(spec.remove(_))
+      spec.get("feature") match {
+        case feature: JMap[_, _] => named.foreach(feature.remove(_))
+        case _ =>
+      }
+      spec
+    })
+  }
+
+  // An absent value gives no keys. A map spec left with no named key validates
+  // as open, unless its `$CHILD` names every given key anyway.
+  private def unusedOptional(spec: Object, values: Object): List[String] =
+    (spec, if (values == null) new LinkedHashMap[String, Object]() else values) match {
+      case (smap: JMap[_, _], gmap: JMap[_, _]) =>
+        val keys = Struct.keysof(smap).asScala.toList.filterNot(_.contains("$"))
+        val drop = keys.filter(key =>
+          !gmap.containsKey(key) && optionalEntry(smap.get(key).asInstanceOf[Object]))
+        if (keys.exists(key => !drop.contains(key)) || Struct.haskey(smap, "`$CHILD`")) drop
+        else Nil
+      case _ => Nil
+    }
+
+  // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  private def optionalEntry(spec: Object): Boolean = {
+    val count = Struct.getelem(spec, 1, null)
+    val least = Struct.getprop(count, "min", null)
+    Struct.islist(spec) && "`$NOF`" == Struct.getelem(spec, 0, null) &&
+      "`$NIL`" == Struct.getelem(spec, -1, null) &&
+      (count match { case cmap: JMap[_, _] => 1 == cmap.size; case _ => false }) &&
+      (least match { case n: Number => 1.0 == n.doubleValue; case _ => false })
   }
 
   // The model's options for a feature sit beneath the caller's, key by key: a

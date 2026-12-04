@@ -134,7 +134,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   val merged = Struct.merge(mergeList)
 
   val validated = try {
-    Struct.validate(merged, optspec)
+    Struct.validate(merged, givenOptspec(optspec, merged))
   } catch (err: RuntimeException) {
     // A rejection quotes the value it rejected.
     throw SdkError("options_invalid",
@@ -275,6 +275,57 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   return opts
 }
 
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+private val GIVEN_OPTSPEC =
+  java.util.concurrent.ConcurrentHashMap<List<List<String>>, MutableMap<String, Any?>>()
+
+@Suppress("UNCHECKED_CAST")
+private fun givenOptspec(optspec: MutableMap<String, Any?>, opts: Any?): MutableMap<String, Any?> {
+  val top = unusedOptional(optspec, opts)
+  val named = unusedOptional(optspec["feature"], Struct.getprop(opts, "feature", null))
+  if (top.isEmpty() && named.isEmpty()) {
+    return optspec
+  }
+  return GIVEN_OPTSPEC.computeIfAbsent(listOf(top, named)) {
+    val spec = Struct.clone(optspec) as MutableMap<String, Any?>
+    top.forEach { spec.remove(it) }
+    (spec["feature"] as? MutableMap<String, Any?>)?.let { feature -> named.forEach { feature.remove(it) } }
+    spec
+  }
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+private fun unusedOptional(spec: Any?, given: Any?): List<String> {
+  val gmap = (given ?: linkedMapOf<String, Any?>()) as? Map<*, *>
+  if (spec !is Map<*, *> || gmap == null) {
+    return listOf()
+  }
+  val drop = mutableListOf<String>()
+  var named = false
+  for (key in Struct.keysof(spec)) {
+    if (key.contains('$')) {
+      continue
+    }
+    if (!gmap.containsKey(key) && optionalEntry(spec[key])) {
+      drop.add(key)
+    } else {
+      named = true
+    }
+  }
+  return if (named || Struct.haskey(spec, "`\$CHILD`")) drop else listOf()
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+private fun optionalEntry(spec: Any?): Boolean {
+  val count = Struct.getelem(spec, 1, null)
+  val least = Struct.getprop(count, "min", null)
+  return Struct.islist(spec) && "`\$NOF`" == Struct.getelem(spec, 0, null) &&
+    "`\$NIL`" == Struct.getelem(spec, -1, null) && count is Map<*, *> && 1 == count.size &&
+    least is Number && 1.0 == least.toDouble()
+}
 
 // The model's options for a feature sit beneath the caller's, key by key: a
 // key the caller sets replaces the default whole, so a list is never merged.

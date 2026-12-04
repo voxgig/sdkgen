@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -157,7 +158,7 @@ final class MakeOptions {
 
     Object validated;
     try {
-      validated = Struct.validate(merged, optspec);
+      validated = Struct.validate(merged, givenOptspec(optspec, merged));
     }
     catch (IllegalArgumentException err) {
       // The message quotes the offending value; a rewrite is the only way to
@@ -367,6 +368,61 @@ final class MakeOptions {
     Clean.addSensitiveOptions(cleancfg, without(opts, "clean", "__derived__"));
 
     return opts;
+  }
+
+  // The spec less the optional entries the options leave out, one per set:
+  // validating their alternatives is the bulk of a client's construction.
+  private static final Map<List<List<String>>, Map<String, Object>> GIVEN_OPTSPEC =
+      new ConcurrentHashMap<>();
+
+  private static Map<String, Object> givenOptspec(Map<String, Object> optspec, Object opts) {
+    List<String> top = unusedOptional(optspec, opts);
+    List<String> named = unusedOptional(optspec.get("feature"), Struct.getprop(opts, "feature", null));
+    if (top.isEmpty() && named.isEmpty()) {
+      return optspec;
+    }
+    return GIVEN_OPTSPEC.computeIfAbsent(List.of(top, named), key -> {
+      Map<String, Object> spec = (Map<String, Object>) Struct.clone(optspec);
+      top.forEach(spec::remove);
+      if (spec.get("feature") instanceof Map<?, ?> feature) {
+        named.forEach(feature::remove);
+      }
+      return spec;
+    });
+  }
+
+  // An absent value gives no keys. A map spec left with no named key validates
+  // as open, unless its `$CHILD` names every given key anyway.
+  private static List<String> unusedOptional(Object spec, Object given) {
+    if (null == given) {
+      given = new LinkedHashMap<String, Object>();
+    }
+    if (!(spec instanceof Map<?, ?> smap) || !(given instanceof Map<?, ?> gmap)) {
+      return List.of();
+    }
+    List<String> drop = new ArrayList<>();
+    boolean named = false;
+    for (String key : Struct.keysof(smap)) {
+      if (key.contains("$")) {
+        continue;
+      }
+      if (!gmap.containsKey(key) && optionalEntry(smap.get(key))) {
+        drop.add(key);
+      }
+      else {
+        named = true;
+      }
+    }
+    return named || Struct.haskey(smap, "`$CHILD`") ? drop : List.of();
+  }
+
+  // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  private static boolean optionalEntry(Object spec) {
+    Object count = Struct.getelem(spec, 1, null);
+    Object least = Struct.getprop(count, "min", null);
+    return Struct.islist(spec) && "`$NOF`".equals(Struct.getelem(spec, 0, null))
+        && "`$NIL`".equals(Struct.getelem(spec, -1, null)) && count instanceof Map<?, ?> cmap
+        && 1 == cmap.size() && least instanceof Number n && 1 == n.doubleValue();
   }
 
   // The model's options for a feature sit beneath the caller's, key by key: a

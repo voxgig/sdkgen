@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::context::Context;
@@ -92,7 +94,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     // written into the shared config and inherited by every client after it.
     let merged = vs::merge(
         &ja(vec![Value::empty_map(), vs::clone(&cfgopts), opts.clone()]), None);
-    match vs::validate(&merged, &optspec, None) {
+    match vs::validate(&merged, &given_optspec(&optspec, &merged), None) {
         Ok(validated) => {
             if let Value::Map(_) = validated {
                 opts = validated;
@@ -295,6 +297,70 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     clean::clean_add_sensitive_cfg(&cleancfg, &without(&opts, &["clean", "__derived__"]));
 
     Ok(opts)
+}
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+// Per thread, as the spec is.
+thread_local! {
+    static GIVEN_OPTSPEC: RefCell<HashMap<(Vec<String>, Vec<String>), Value>> =
+        RefCell::new(HashMap::new());
+}
+
+fn given_optspec(optspec: &Value, opts: &Value) -> Value {
+    let top = unused_optional(optspec, opts);
+    let named = unused_optional(&getp(optspec, "feature"), &getp(opts, "feature"));
+    if top.is_empty() && named.is_empty() {
+        return optspec.clone();
+    }
+    GIVEN_OPTSPEC.with(|memo| {
+        memo.borrow_mut()
+            .entry((top, named))
+            .or_insert_with_key(|(top, named)| {
+                let spec = vs::clone(optspec);
+                for name in top {
+                    vs::del_prop(spec.clone(), &Value::str(name));
+                }
+                for name in named {
+                    vs::del_prop(getp(&spec, "feature"), &Value::str(name));
+                }
+                spec
+            })
+            .clone()
+    })
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+fn unused_optional(spec: &Value, given: &Value) -> Vec<String> {
+    let given = if given.is_nullish() { Value::empty_map() } else { given.clone() };
+    if !vs::is_map(spec) || !vs::is_map(&given) {
+        return Vec::new();
+    }
+    let names = vs::keysof_vec(&given);
+    let keys = vs::keysof_vec(spec);
+    let drop: Vec<String> = keys
+        .iter()
+        .filter(|key| !key.contains('$') && !names.contains(key) && optional_entry(&getp(spec, key)))
+        .cloned()
+        .collect();
+    let named = keys.iter().any(|key| !key.contains('$') && !drop.contains(key));
+    if named || vs::has_key(spec, &Value::str("`$CHILD`")) {
+        drop
+    } else {
+        Vec::new()
+    }
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+fn optional_entry(spec: &Value) -> bool {
+    let count = vs::get_elem(spec, &Value::Num(1.0), Value::Noval);
+    vs::is_list(spec)
+        && matches!(vs::get_elem(spec, &Value::Num(0.0), Value::Noval), Value::Str(s) if "`$NOF`" == s)
+        && matches!(vs::get_elem(spec, &Value::Num(-1.0), Value::Noval), Value::Str(s) if "`$NIL`" == s)
+        && vs::is_map(&count)
+        && 1 == vs::keysof_vec(&count).len()
+        && matches!(getp(&count, "min"), Value::Num(least) if 1.0 == least)
 }
 
 // The model's options for a feature sit beneath the caller's, key by key: a

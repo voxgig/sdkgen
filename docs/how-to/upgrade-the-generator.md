@@ -127,7 +127,7 @@ npm run generate
 `package update` installs the generator alone, so npm stops with
 `ERESOLVE` where the project holds either below that floor. Add the
 package the report names to the same install, at the range the report
-gives. [4.60.0](#upgrade-to-4600) raises them itself. The language pack's
+gives. [4.61.0](#upgrade-to-4610) raises them itself. The language pack's
 targets keep the copies of the pack release they came from until the pack
 moves. From 8.37.0, apidef also reads servers the guide declares, which
 [Choose a server by name](#choose-a-server-by-name) uses.
@@ -143,7 +143,7 @@ one only in case, such as `IFrameInstanceEntity.ts` beside
 `IframeInstanceEntity.ts`, and the TS build refuses the pair. Delete the
 old file by hand. On a case-insensitive file system, the default on macOS
 and Windows, the two names reach one file: rename it with `git mv`, so the
-repository records the new spelling. [4.60.0](#upgrade-to-4600) deletes
+repository records the new spelling. [4.61.0](#upgrade-to-4610) deletes
 the old file where the file system holds the two names as two files.
 
 The flow files apidef wrote under the old name stay in `.sdk/model/flow/`,
@@ -228,9 +228,9 @@ application that passes the same parameter on every call can set it once.
 [The client options](../reference/model.md#mainkitoptspec) give the full
 rule, and `ts/test/paramdefault.test.ts` pins it.
 
-## Upgrade to 4.60.0
+## Upgrade to 4.61.0
 
-4.60.0 builds the C++ SDK into a static library, clears more of what a
+4.61.0 builds the C++ SDK into a static library, clears more of what a
 rename or an old add leaves behind, raises the generator's peers in the
 same install, keeps the request body out of the explain record, fills a
 `direct()` placeholder from the `params` option, refuses a feature the SDK

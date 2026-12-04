@@ -19,6 +19,53 @@ module ProjectNameUtilities
     out
   end
 
+  # The spec less the optional entries the options leave out, one per set:
+  # validating their alternatives is the bulk of a client's construction.
+  GIVEN_OPTSPEC = {}
+  GIVEN_OPTSPEC_LOCK = Mutex.new
+
+  def self.given_optspec(optspec, opts)
+    top = unused_optional(optspec, opts)
+    named = unused_optional(ProjectNameStruct.getprop(optspec, "feature"),
+                            ProjectNameStruct.getprop(opts, "feature"))
+    return optspec if top.empty? && named.empty?
+
+    GIVEN_OPTSPEC_LOCK.synchronize do
+      GIVEN_OPTSPEC[[top, named]] ||= begin
+        spec = ProjectNameStruct.clone(optspec)
+        top.each { |name| ProjectNameStruct.delprop(spec, name) }
+        feature = ProjectNameStruct.getprop(spec, "feature")
+        named.each { |name| ProjectNameStruct.delprop(feature, name) }
+        spec.freeze
+      end
+    end
+  end
+
+  # An absent value gives no keys. A map spec left with no named key validates
+  # as open, unless its `$CHILD` names every given key anyway.
+  def self.unused_optional(spec, given)
+    given = {} if given.nil?
+    return [] unless ProjectNameStruct.ismap(spec) && ProjectNameStruct.ismap(given)
+
+    names = ProjectNameStruct.keysof(given)
+    keys = ProjectNameStruct.keysof(spec)
+    drop = keys.select do |key|
+      !key.include?("$") && !names.include?(key) &&
+        optional_entry?(ProjectNameStruct.getprop(spec, key))
+    end
+    named = keys.any? { |key| !key.include?("$") && !drop.include?(key) }
+    named || ProjectNameStruct.haskey(spec, "`$CHILD`") ? drop : []
+  end
+
+  # [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  def self.optional_entry?(spec)
+    count = ProjectNameStruct.getelem(spec, 1)
+    least = ProjectNameStruct.getprop(count, "min")
+    ProjectNameStruct.islist(spec) && ProjectNameStruct.getelem(spec, 0) == "`$NOF`" &&
+      ProjectNameStruct.getelem(spec, -1) == "`$NIL`" && ProjectNameStruct.ismap(count) &&
+      ProjectNameStruct.keysof(count).length == 1 && least.is_a?(Numeric) && least == 1
+  end
+
   MakeOptions = ->(ctx) {
     options = ctx.options || {}
     options = {} unless options.is_a?(Hash)
@@ -138,7 +185,7 @@ module ProjectNameUtilities
     # headers, ...) would contaminate every instance constructed after it.
     merged = ProjectNameStruct.merge([{}, ProjectNameStruct.clone(cfgopts), opts])
     begin
-      validated = ProjectNameStruct.validate(merged, optspec)
+      validated = ProjectNameStruct.validate(merged, ProjectNameUtilities.given_optspec(optspec, merged))
     rescue StandardError => e
       # Not a cause: the raw error would print beneath the cleaned one.
       raise CleanSupport.clean(cleanctx, e), cause: nil

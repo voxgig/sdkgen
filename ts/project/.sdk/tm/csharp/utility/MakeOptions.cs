@@ -2,6 +2,7 @@
 // client options.
 
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
@@ -270,7 +271,7 @@ public static partial class SdkUtility
         object? validated;
         try
         {
-            validated = StructUtils.Validate(merged, optspec);
+            validated = StructUtils.Validate(merged, GivenOptspec(optspec, merged));
         }
         catch (Exception verr)
         {
@@ -495,6 +496,76 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts, "clean", "__derived__");
 
         return opts;
+    }
+
+    // The spec less the optional entries the options leave out, one per set:
+    // validating their alternatives is the bulk of a client's construction.
+    private static readonly ConcurrentDictionary<string, Dictionary<string, object?>> GivenOptspecs = new();
+
+    private static Dictionary<string, object?> GivenOptspec(Dictionary<string, object?> optspec, object? opts)
+    {
+        var top = UnusedOptional(optspec, opts);
+        var named = UnusedOptional(StructUtils.GetProp(optspec, "feature"), StructUtils.GetProp(opts, "feature"));
+        if (top.Count == 0 && named.Count == 0)
+        {
+            return optspec;
+        }
+        var key = string.Join("\0", top) + "\u0001" + string.Join("\0", named);
+        return GivenOptspecs.GetOrAdd(key, _ =>
+        {
+            var spec = (Dictionary<string, object?>)StructUtils.Clone(optspec)!;
+            foreach (var name in top)
+            {
+                spec.Remove(name);
+            }
+            if (spec.TryGetValue("feature", out var fspec) && fspec is Dictionary<string, object?> feature)
+            {
+                foreach (var name in named)
+                {
+                    feature.Remove(name);
+                }
+            }
+            return spec;
+        });
+    }
+
+    // An absent value gives no keys. A map spec left with no named key validates
+    // as open, unless its `$CHILD` names every given key anyway.
+    private static List<string> UnusedOptional(object? spec, object? given)
+    {
+        given ??= new Dictionary<string, object?>();
+        if (spec is not Dictionary<string, object?> smap || given is not Dictionary<string, object?> gmap)
+        {
+            return new List<string>();
+        }
+        var drop = new List<string>();
+        var named = false;
+        foreach (var key in StructUtils.KeysOf(smap))
+        {
+            if (key.Contains('$'))
+            {
+                continue;
+            }
+            if (!gmap.ContainsKey(key) && OptionalEntry(smap[key]))
+            {
+                drop.Add(key);
+            }
+            else
+            {
+                named = true;
+            }
+        }
+        return named || StructUtils.HasKey(smap, "`$CHILD`") ? drop : new List<string>();
+    }
+
+    // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+    private static bool OptionalEntry(object? spec)
+    {
+        var count = StructUtils.GetElem(spec, 1) as Dictionary<string, object?>;
+        var least = StructUtils.GetProp(count, "min");
+        return StructUtils.IsList(spec) && "`$NOF`".Equals(StructUtils.GetElem(spec, 0))
+            && "`$NIL`".Equals(StructUtils.GetElem(spec, -1)) && count is { Count: 1 }
+            && least is 1 or 1L or 1.0 or 1.0f;
     }
 
     // A feature's name is not a field name: a feature called `secrets` does
