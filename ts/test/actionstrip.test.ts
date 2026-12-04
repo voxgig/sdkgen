@@ -332,8 +332,8 @@ const SITES: Record<string, { query: Site, body: Site }> = {
     body: ['elixir/lib/projectname/transform_request.ex', 'def transform_request_impl('],
   },
   clojure: {
-    query: ['clojure/src/sdk/core.clj', '(defn u-prepare-query '],
-    body: ['clojure/src/sdk/core.clj', '(defn u-transform-request '],
+    query: ['clojure/src/sdk/core.clj', '(defn u-prepare-query'],
+    body: ['clojure/src/sdk/core.clj', '(defn u-transform-request'],
   },
   ocaml: {
     query: ['ocaml/sdk_runtime.ml', 'let prepare_query_util '],
@@ -349,8 +349,8 @@ const SDK_TARGETS = [
 
 
 // A window around the named definition: wide enough to hold the strip helper
-// declared beside it, narrow enough to exclude the target's makePoint, which
-// legitimately reads `$action`.
+// declared beside it, past the typed signatures between them, narrow enough
+// to exclude the target's makePoint, which legitimately reads `$action`.
 function siteText([file, fn]: Site): string {
   const lines = readFileSync(Path.join(TM, file), 'utf8').split('\n')
   if (null == fn) {
@@ -358,7 +358,7 @@ function siteText([file, fn]: Site): string {
   }
   const at = lines.findIndex((l) => l.includes(fn))
   ok(-1 < at, file + ': function not found: ' + fn)
-  return lines.slice(Math.max(0, at - 40), at + 60).join('\n')
+  return lines.slice(Math.max(0, at - 60), at + 60).join('\n')
 }
 
 
@@ -417,7 +417,7 @@ const BODY_SITES: Record<string, Site> = {
   kotlin: ['kotlin/utility/Prepare.kt', 'fun prepareBody('],
   scala: ['scala/utility/Prepare.scala', 'def prepareBody('],
   elixir: ['elixir/lib/projectname/prepare_body.ex', 'defp match_body('],
-  clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body '],
+  clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body'],
   ocaml: ['ocaml/sdk_runtime.ml', 'let prepare_body_util '],
 }
 

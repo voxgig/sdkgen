@@ -102,8 +102,8 @@ async function readBounded(ctx: Context, response: any, max: number, code: strin
 }
 
 
-// A raw success body: text into the record under `$body`; bytes only into a
-// binary handle's read, never into the record.
+// A raw success body: text into the record under `$body`, and as the result's
+// text; bytes only into a binary handle's read, never into the record.
 async function readRaw(ctx: Context): Promise<void> {
   const response: any = ctx.response
   const result: any = ctx.result
@@ -122,7 +122,9 @@ async function readRaw(ctx: Context): Promise<void> {
   }
 
   const bytes = await readBounded(ctx, response, max, 'response_too_large')
-  result.body = { [RAW_BODY]: new TextDecoder().decode(bytes) }
+  const text = new TextDecoder().decode(bytes)
+  result.body = { [RAW_BODY]: text }
+  result.text = text
 }
 
 

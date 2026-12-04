@@ -984,6 +984,78 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  func testATokenPastItsExpiresInIsRenewedBeforeItIsSent() {
+    var w = SecretsWire()
+    w.expires = 3600
+    var client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+    ])
+    _ = client.direct(vm(("path", .string("/one"))))
+    _ = client.direct(vm(("path", .string("/two"))))
+    XCTAssertEqual(1, w.token().count, "a token still in its life was rebought: " + w.wire())
+
+    w = SecretsWire()
+    w.expires = 1
+    client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+    ])
+    _ = client.direct(vm(("path", .string("/one"))))
+    let before = w.token().count
+    Thread.sleep(forTimeInterval: 1.1)
+    _ = client.direct(vm(("path", .string("/two"))))
+    let renewed = w.token().count - before
+    XCTAssertTrue(0 < renewed, "an expired token went out instead of a new one: " + w.wire())
+    for call in w.token() {
+      XCTAssertTrue(call.body.contains("\"refresh_token\":\"REFRESH01\""),
+        "the renewal must carry the refresh token, got body: " + call.body)
+    }
+    XCTAssertEqual(2, w.api().count, "the renewal waited for a refusal: " + w.wire())
+    if 2 == w.api().count {
+      credentialIs(w.api()[1].auth, "ACCESS0\(w.token().count)")
+    }
+    print("secrets: refresh grant renewed \(renewed) token(s) on expiry")
+  }
+
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  func testTheExchangeUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    let url = "https://auth.example.com/auth/token"
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"),
+        [exchangeOn([("url", .string(url)), ("path", .string("not/here"))])])),
+    ])
+    _ = client.direct(vm(("path", .string("/thing"))))
+
+    XCTAssertEqual([url], w.token().map { $0.url }, "the purchase did not go to exchange.url: " + w.wire())
+    XCTAssertEqual(1, w.api().count, "expected one API call: " + w.wire())
+    if 1 == w.api().count {
+      XCTAssertTrue(w.api()[0].url.hasPrefix(SecretsFeatureTest.BASE + "/"),
+        "the API left the base: " + w.api()[0].url)
+      credentialIs(w.api()[0].auth, "ACCESS01")
+    }
+
+    // The initializer traps on what the spec refuses, and XCTest cannot catch
+    // a trap, so this validates as makeOptions does.
+    let cfgopts = gp(.map(SdkConfig.sharedConfig()), "options")
+    var refused = 0
+    for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+      "auth.example.com/token", "http://?x"] {
+      let opts = vm(("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))
+      let vinj = Injection(val: .noval, parent: .noval)
+      vinj.errs = VList()
+      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(opts)])), SdkSchema.optspec, vinj)
+      let message = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+      XCTAssertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
+        "exchange.url \(bad) was not refused: " + message)
+      refused += 1
+    }
+    print("secrets: exchange.url bought \(w.token().count) token(s) at its endpoint, " +
+      "and construction refused \(refused) url(s)")
+  }
+
   func testAnExplicitApikeyIsTheStartingAccessTokenWhenExchanging() {
     // With the exchange on, `apikey` is an access token the caller already
     // holds: it is SPENT first, and the API decides whether it is stale.

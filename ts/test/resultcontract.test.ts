@@ -252,7 +252,7 @@ describe('not-found predicate', () => {
     perl: ['tm/perl/core/error.pm', 'sub not_found { return 404 == ($_[0]->{status} // -1)'],
     php: ['tm/php/core/Error.php',
       'public function notFound(): bool { return 404 === $this->status;'],
-    py: ['tm/py/pkg/core/error.py', 'def not_found(self): return 404 == self.status'],
+    py: ['tm/py/pkg/core/error.py', 'def not_found(self) -> bool: return 404 == self.status'],
     rb: ['tm/rb/core/error.rb', 'def not_found? 404 == @status'],
     rust: ['src/cmp/rust/fragment/SdkError.fragment.rs',
       'pub fn not_found(&self) -> bool { 404 == self.status'],

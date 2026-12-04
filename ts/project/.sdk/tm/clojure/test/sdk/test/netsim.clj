@@ -39,4 +39,10 @@
 
   (t/run-check rec "netsim-plain-test-sdk-works"
     (fn [] (t/is-some (client/test-sdk nil nil) "sdk created")))
+
+  (t/run-check rec "netsim-mock-offers-no-text"
+    (fn [] (doseq [testopts [nil (vs/jm "net" (vs/jm "failTimes" 1 "failStatus" 503))]]
+             (let [res (client/direct (client/test-sdk testopts nil) (vs/jm "path" "/ping"))]
+               (t/is-true (not (.containsKey ^java.util.Map res "text"))
+                          "a test-mode result has no text")))))
   nil)

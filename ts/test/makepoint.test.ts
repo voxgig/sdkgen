@@ -305,7 +305,7 @@ describe('makePoint in every target', () => {
 
   const TEMPLATES: Record<string, [string, string]> = {
     c: ['c/utility/make_point.c', 'static voxgig_value* select_point('],
-    clojure: ['clojure/src/sdk/core.clj', '(defn u-make-point '],
+    clojure: ['clojure/src/sdk/core.clj', '(defn u-make-point'],
     cpp: ['cpp/utility/make_point.cpp', 'Value selectPoint('],
     csharp: ['csharp/utility/MakePoint.cs', 'MakePointUtil(Context ctx)'],
     elixir: ['elixir/lib/projectname/make_point.ex', 'def make_point_impl('],
@@ -372,11 +372,11 @@ describe('makePoint in every target', () => {
   // where the lookup itself is defined.
   const LOOKUP: Record<string, { unfilled: [string, string, string], param: [string, string, string], def: string }> = {
     c: { unfilled: ['c/utility/make_point.c', 'static voxgig_value* unfilled(', 'param_value(ctx, point, '], param: ['c/utility/param.c', 'voxgig_value* param_util(', 'param_value(ctx, ctx->point, key)'], def: 'voxgig_value* param_value(Context' },
-    clojure: { unfilled: ['clojure/src/sdk/core.clj', '(defn- unfilled-params ', '(param-value ctx point pname)'], param: ['clojure/src/sdk/core.clj', '(defn u-param ', '(param-value ctx point key)'], def: '(defn param-value ' },
+    clojure: { unfilled: ['clojure/src/sdk/core.clj', '(defn- unfilled-params ', '(param-value ctx point pname)'], param: ['clojure/src/sdk/core.clj', '(defn u-param', '(param-value ctx point key)'], def: '(defn param-value' },
     cpp: { unfilled: ['cpp/utility/make_point.cpp', 'std::vector<std::string> unfilled(', 'paramValue(ctx, point, name)'], param: ['cpp/utility/param.cpp', 'Value param(CtxPtr ctx', 'paramValue(ctx, ctx->point, key)'], def: 'Value paramValue(' },
     csharp: { unfilled: ['csharp/utility/MakePoint.cs', 'private static List<string> UnfilledParams(', 'ParamValue(ctx, point, '], param: ['csharp/utility/Param.cs', 'internal static object? ParamUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'internal static object? ParamValue(' },
     elixir: { unfilled: ['elixir/lib/projectname/make_point.ex', 'defp unfilled(', 'param_value(ctx, point, name)'], param: ['elixir/lib/projectname/param.ex', 'def param_impl(', 'param_value(ctx, point, key)'], def: 'defp param_value(' },
-    go: { unfilled: ['go/utility/make_point.go', 'func unfilledParams(', 'paramValue(ctx, point, found[1])'], param: ['go/utility/param.go', 'func paramUtil(', 'paramValue(ctx, ctx.Point, key)'], def: 'func paramValue(' },
+    go: { unfilled: ['go/utility/make_point.go', 'func unfilledParams(', 'ParamValue(ctx, point, found[1])'], param: ['go/utility/param.go', 'func paramUtil(', 'ParamValue(ctx, ctx.Point, key)'], def: 'func ParamValue(' },
     java: { unfilled: ['java/utility/MakePoint.java', 'private static List<String> unfilled(', 'Param.paramValue(ctx, point, '], param: ['java/utility/Param.java', 'static Object param(Context ctx', 'paramValue(ctx, ctx.point, key)'], def: 'static Object paramValue(' },
     js: { unfilled: ['js/src/utility/MakePointUtility.js', 'function unfilled(', 'paramValue(ctx, point, name)'], param: ['js/src/utility/ParamUtility.js', 'function param(', 'paramValue(ctx, point, key)'], def: 'function paramValue(' },
     kotlin: { unfilled: ['kotlin/utility/MakePoint.kt', 'private fun unfilledParams(', 'paramValue(ctx, point, '], param: ['kotlin/utility/Prepare.kt', 'fun param(ctx: Context', 'paramValue(ctx, ctx.point, key)'], def: 'fun paramValue(' },
@@ -386,8 +386,8 @@ describe('makePoint in every target', () => {
     php: { unfilled: ['php/utility/MakePoint.php', 'private static function unfilled(', 'ProjectNameParam::value($ctx, $point, '], param: ['php/utility/Param.php', 'public static function call(', 'self::value($ctx, $ctx->point, $key)'], def: 'public static function value(' },
     py: { unfilled: ['py/pkg/utility/make_point.py', 'def _unfilled(', 'param_value(ctx, point, '], param: ['py/pkg/utility/param.py', 'def param_util(', 'param_value(ctx, ctx.point, key)'], def: 'def param_value(' },
     rb: { unfilled: ['rb/utility/make_point.rb', 'def self.unfilled_params(', 'param_value(ctx, point, '], param: ['rb/utility/param.rb', 'Param = ->(ctx, paramdef) {', 'param_value(ctx, ctx.point, key)'], def: 'def self.param_value(' },
-    rust: { unfilled: ['rust/utility/make_point.rs', 'fn unfilled(', 'param_value(ctx, point, name)'], param: ['rust/utility/param.rs', 'pub fn param_util(', 'param_value(ctx, &point, &key)'], def: 'pub fn param_value(' },
-    scala: { unfilled: ['scala/utility/Make.scala', 'private def unfilled(', 'Param.value(ctx, point, name)'], param: ['scala/utility/Misc.scala', 'def param(ctx: Context', 'value(ctx, ctx.point, key)'], def: 'def value(' },
+    rust: { unfilled: ['rust/utility/make_point.rs', 'fn unfilled(', 'param_value(ctx, point, name)'], param: ['rust/utility/param.rs', 'pub fn param_util(', 'param_value(ctx, &point, key)'], def: 'pub fn param_value(' },
+    scala: { unfilled: ['scala/utility/Make.scala', 'private def unfilled(', 'Param.paramValue(ctx, point, name)'], param: ['scala/utility/Misc.scala', 'def param(ctx: Context', 'paramValue(ctx, ctx.point, key)'], def: 'def paramValue(' },
     swift: { unfilled: ['swift/Sources/ProjectNameSDK/utility/Make.swift', 'private func unfilledParams(', 'paramValue(ctx, point, name)'], param: ['swift/Sources/ProjectNameSDK/utility/Prepare.swift', 'func paramUtil(', 'paramValue(ctx, ctx.point, key)'], def: 'func paramValue(' },
     ts: { unfilled: ['ts/src/utility/MakePointUtility.ts', 'function unfilled(', 'paramValue(ctx, point, name)'], param: ['ts/src/utility/ParamUtility.ts', 'function param(', 'paramValue(ctx, point, key)'], def: 'function paramValue(' },
     zig: { unfilled: ['zig/core/utility.zig', 'fn unfilled_params(', 'param_value(ctx, point, name)'], param: ['zig/core/utility.zig', 'pub fn param_util(', 'param_value(ctx, ctx.point, key)'], def: 'pub fn param_value(' },

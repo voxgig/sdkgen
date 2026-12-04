@@ -178,7 +178,8 @@ fn respond(ctx: *Context, status: i64, data: Value, extra: []const h.Pair) Value
         .{ "status", h.vnum(status) },
         .{ "statusText", h.vstr("OK") },
         .{ "json", h.json_thunk(envelope(ctx, data)) },
-        .{ "body", h.vstr("not-used") },
+        // Chunks, not text: the mock offers no text.
+        .{ "body", h.ja(&.{h.vstr("not-used")}) },
     });
     for (extra) |kv| h.setp(out, kv[0], kv[1]);
     return out;
@@ -431,7 +432,7 @@ fn netCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E
         return h.jo(&.{
             .{ "status", h.vnum(status) },
             .{ "statusText", h.vstr("Simulated Failure") },
-            .{ "body", h.vstr("not-used") },
+            .{ "body", h.ja(&.{h.vstr("not-used")}) },
             .{ "json", h.json_thunk(h.vnull()) },
             .{ "headers", h.omap() },
         });

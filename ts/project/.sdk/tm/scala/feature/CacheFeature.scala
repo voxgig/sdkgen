@@ -35,6 +35,7 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
     var statusText: String = ""
     var data: Object = null
     var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
+    var text: String = null
   }
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
@@ -212,6 +213,10 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
         case jf: Supplier[_] => snap.data = jf.asInstanceOf[Supplier[Object]].get()
         case _ =>
       }
+      rm.get("body") match {
+        case text: String => snap.text = text
+        case _ =>
+      }
       rm.get("headers") match {
         case hm0: JMap[_, _] =>
           val hm = hm0.asInstanceOf[JMap[String, Object]]
@@ -228,14 +233,15 @@ class CacheFeature extends BaseFeature("cache", "0.0.1", true) {
   }
 
   // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer.
+  // re-readable for every consumer. Its body is the text the transport read,
+  // or bytes when it read none, so a replay offers no text the original did not.
   private def replay(snap: CacheSnapshot): JMap[String, Object] = {
     val data = snap.data
     val headers = new LinkedHashMap[String, Object](snap.headers)
     val out = new LinkedHashMap[String, Object]()
     out.put("status", java.lang.Integer.valueOf(snap.status))
     out.put("statusText", snap.statusText)
-    out.put("body", "not-used")
+    out.put("body", if (snap.text == null) "not-used".getBytes(StandardCharsets.UTF_8) else snap.text)
     val js: Supplier[Object] = () => data
     out.put("json", js)
     out.put("headers", headers)

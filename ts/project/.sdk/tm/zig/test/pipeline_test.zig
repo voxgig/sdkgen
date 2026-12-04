@@ -115,6 +115,15 @@ test "pipeline make_response: guards missing spec/response/result" {
     try testing.expect(std.mem.eql(u8, ctx.pending_err.?.code, "response_no_result"));
 }
 
+test "pipeline test mode: the mock offers no text" {
+    const failing = h.jo(&.{.{ "net", h.jo(&.{ .{ "failTimes", h.vnum(1) }, .{ "failStatus", h.vnum(503) } }) }});
+    for ([_]Value{ vnull(), failing }) |testopts| {
+        const client = sdk.test_sdk(testopts, vnull());
+        const res = client.direct(h.jo(&.{.{ "path", h.vstr("/ping") }}));
+        try testing.expect(h.is_noval(h.getp(res, "text")));
+    }
+}
+
 test "pipeline make_response: 4xx sets result err and copies headers" {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();

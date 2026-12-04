@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::media::bytes_value;
 use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -79,7 +80,8 @@ fn respond(ctx: &Rc<Context>, status: i64, data: Value, extra: Vec<(&str, Value)
         ("status", Value::Num(status as f64)),
         ("statusText", Value::str("OK")),
         ("json", json_thunk(payload)),
-        ("body", Value::str("not-used")),
+        // Bytes, not text: the mock offers no text.
+        ("body", bytes_value(b"not-used")),
     ]);
     for (k, v) in extra {
         setp(&out, k, v);
@@ -427,7 +429,7 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
             return Ok(jo(vec![
                 ("status", Value::Num(status as f64)),
                 ("statusText", Value::str("Simulated Failure")),
-                ("body", Value::str("not-used")),
+                ("body", bytes_value(b"not-used")),
                 ("json", json_thunk(Value::Noval)),
                 ("headers", Value::empty_map()),
             ]));

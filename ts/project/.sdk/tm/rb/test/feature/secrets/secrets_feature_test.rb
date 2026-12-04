@@ -841,6 +841,91 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # The refresh grant renews a token past its expires_in before it is sent,
+  # as the client grant does, and keeps one still in its life.
+  def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    exchange = lambda do |wire|
+      secrets_client(wire, {
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true },
+        }),
+      })
+    end
+
+    wire = Wire.new
+    wire.expires = 3600
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    client.direct({ "path" => "/two" })
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
+
+    wire = Wire.new
+    wire.expires = 1
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    before = wire.token.length
+    sleep 1.1
+    client.direct({ "path" => "/two" })
+    renewed = wire.token.length - before
+    assert_operator renewed, :>, 0, "an expired token went out instead of a new one"
+    wire.token.each { |call| assert_includes call["body"].to_s, "REFRESH01" }
+    assert_equal 2, wire.api.length, "the renewal waited for a refusal"
+    assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
+    puts "secrets: refresh grant renewed #{renewed} token(s) on expiry"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
+  def test_exchange_url_is_the_token_endpoint_and_a_relative_one_is_refused
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    opts = lambda do |wire, exchange|
+      {
+        "base" => "http://secrets.test/api",
+        "system" => { "fetch" => wire.fetch },
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true }.merge(exchange),
+        }),
+      }
+    end
+
+    url = "https://auth.example.com/auth/token"
+    wire = Wire.new
+    client = with_secrets do |extend_it|
+      o = opts.call(wire, { "url" => url, "path" => "not/here" })
+      o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+      ProjectNameSDK.new(o)
+    end
+    client.direct({ "path" => "/thing" })
+
+    assert_equal [url], wire.token.map { |c| c["url"] }
+    assert_equal 1, wire.api.length
+    assert wire.api[0]["url"].start_with?("http://secrets.test/api/"),
+           "the API left the base: #{wire.api[0]["url"]}"
+    assert_credential(wire.api[0]["auth"], "ACCESS01")
+
+    refused = 0
+    ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+     "auth.example.com/token", "http://?x"].each do |bad|
+      message = ""
+      begin
+        ProjectNameSDK.new(opts.call(Wire.new, { "url" => bad }))
+      rescue StandardError => e
+        message = e.message
+      end
+      assert message.include?("feature.secrets") && message.include?("url:#{bad}"),
+             "exchange.url #{bad.inspect} was not refused at construction: #{message}"
+      refused += 1
+    end
+
+    puts "secrets: exchange.url bought #{wire.token.length} token(s) at its endpoint, " \
+         "and construction refused #{refused} url(s)"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # options_map returns what the caller set, and clean still masks every
   # token the exchange bought.
   def test_a_bought_token_is_held_by_the_feature_not_the_options
