@@ -278,6 +278,10 @@ fn between(text: []const u8, start: []const u8, end: []const u8) []const u8 {
 
 // What std.crypto signs for a request the transport received, in the vendor's format.
 fn verify(req: Sent) ![]const u8 {
+    return verify_keyed(req, SECRET);
+}
+
+fn verify_keyed(req: Sent, secret: []const u8) ![]const u8 {
     const value = req.header("authorization") orelse return error.TestUnexpectedResult;
     const nonce = between(value, "nonce=\"", "\"");
     const timestamp = between(value, "timestamp=\"", "\"");
@@ -291,10 +295,54 @@ fn verify(req: Sent) ![]const u8 {
         req.method, rest[from..to], nonce, timestamp, hex(&bodyhash),
     }) catch "";
     var mac: [32]u8 = undefined;
-    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, signed, SECRET);
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, signed, secret);
     try testing.expectEqualStrings(hex(&mac), response);
     return nonce;
 }
+
+fn strs(items: []const []const u8) Value {
+    var vals: std.ArrayList(Value) = .empty;
+    for (items) |item| vals.append(h.A(), h.vstr(item)) catch {};
+    return h.ja(vals.items);
+}
+
+// The client signing with the vendor's format, its sign and decode given.
+fn signing_as(c: Client, sign: []const []const u8, decode: []const u8) void {
+    const held = h.getpath(&.{ "__derived__", "scheme", "hmac" }, c.sdk.get_root_ctx().options);
+    h.setp(held, "header", h.vstr("authorization"));
+    h.setp(held, "value", strs(&VENDOR_VALUE));
+    h.setp(held, "sign", strs(sign));
+    h.setp(held, "digest", h.vstr("sha256"));
+    h.setp(held, "decode", h.vstr(decode));
+    h.setp(held, "output", h.vstr("hex"));
+    h.setp(held, "body", h.jo(&.{ .{ "digest", h.vstr("sha256") }, .{ "output", h.vstr("hex") } }));
+    h.setp(held, "nonce", h.jo(&.{ .{ "bytes", h.vnum(32) }, .{ "output", h.vstr("hex") } }));
+    h.setp(held, "time", h.vstr("unix"));
+    h.setp(held, "path", h.vstr("path"));
+}
+
+// The fetcher beneath which the request reaches the signer untyped.
+const Untyped = struct {
+    var inner: sdk.Fetcher = undefined;
+
+    fn call(_: *anyopaque, ctx: *sdk.Context, url: []const u8, fetchdef: Value) h.E!Value {
+        const def = h.omap();
+        if (fetchdef == .object) {
+            var it = fetchdef.object.iterator();
+            while (it.next()) |kv| h.setp(def, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        const headers = h.omap();
+        const given = h.getp(fetchdef, "headers");
+        if (given == .object) {
+            var it = given.object.iterator();
+            while (it.next()) |kv| {
+                if (!std.ascii.eqlIgnoreCase(kv.key_ptr.*, "content-type")) h.setp(headers, kv.key_ptr.*, kv.value_ptr.*);
+            }
+        }
+        h.setp(def, "headers", headers);
+        return inner.invoke(ctx, url, def);
+    }
+};
 
 // ---- the entity driver --------------------------------------------------------
 
@@ -427,6 +475,38 @@ test "a POST hashes its body exactly as sent" {
     try expect_ok(direct(c, "POST", POSTED_BODY, null));
     try testing.expectEqualStrings(POSTED_BODY, c.wire.sent.items[0].body orelse "");
     try testing.expectEqualStrings(POSTED_HEADER, c.wire.sent.items[0].header("authorization") orelse "");
+}
+
+test "an untyped body is signed with the type it is sent with" {
+    if (!has_scheme()) return;
+    const c = try client(.{});
+    signing_as(c, &.{ "", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", "" }, "utf8");
+    // The request reaches the signer untyped, whatever this SDK's default headers say.
+    const util = c.sdk.get_root_ctx().util();
+    Untyped.inner = util.fetcher;
+    util.fetcher = .{ .ctx = @ptrCast(util), .call = Untyped.call };
+    try expect_ok(direct(c, "POST", POSTED_BODY, null));
+    // No transport here adds a type of its own, so none is signed or sent.
+    const sent = c.wire.sent.items[0];
+    try testing.expect(null == sent.header("content-type"));
+    const signed = std.fmt.allocPrint(h.A(), "POST {s}\n\n{s}\n{d}", .{ PATH, NONCE, NOW }) catch "";
+    var mac: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, signed, SECRET);
+    try testing.expectEqualStrings(hex(&mac), between(sent.header("authorization") orelse "", "response=\"", "\""));
+}
+
+test "a hex key signs as the bytes it spells" {
+    if (!has_scheme()) return;
+    var headers: [2][]const u8 = undefined;
+    for ([_][2][]const u8{ .{ "Jefe", "utf8" }, .{ "4a656665", "hex" } }, 0..) |pair, i| {
+        const c = try client(.{ .secret = pair[0] });
+        signing_as(c, &VENDOR_SIGN, pair[1]);
+        try expect_ok(direct(c, "GET", null, null));
+        try expect_counts(c, 1, 0);
+        _ = try verify_keyed(c.wire.sent.items[0], "Jefe");
+        headers[i] = c.wire.sent.items[0].header("authorization") orelse "";
+    }
+    try testing.expectEqualStrings(headers[0], headers[1]);
 }
 
 test "the signing primitive meets RFC 4231 test case 2" {

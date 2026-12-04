@@ -12,6 +12,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   var mode: String = "live"
   var features: JList[Feature] = new ArrayList[Feature]()
 
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  // Declared before the features are initialised, which set it.
+  var signer: (Context, String, JMap[String, Object]) => JMap[String, Object] = null
+
   protected var options: JMap[String, Object] = null
   protected var utility: Utility = new Utility()
   protected var rootctx: Context = null

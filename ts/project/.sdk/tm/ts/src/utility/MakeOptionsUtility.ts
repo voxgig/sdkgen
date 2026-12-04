@@ -73,7 +73,7 @@ function makeOptions(ctx: Context): Record<string, any> {
   opts = merge([{}, struct.clone(cfgopts), opts])
 
   try {
-    opts = validate(opts, optspec)
+    opts = validate(opts, givenOptspec(struct, optspec, opts))
   }
   catch (err: any) {
     throw clean(cleanctx, err)
@@ -163,9 +163,8 @@ function makeOptions(ctx: Context): Record<string, any> {
     }
   }
 
-  // Resolve the feature add-order: an explicit array order (above) wins, and
-  // the names it leaves out follow it test-first, then sorted, so the outcome
-  // is deterministic and `test` is the base transport of a map.
+  // Names an explicit array order leaves out follow it test-first, then sorted,
+  // so the outcome is deterministic and `test` is the base transport of a map.
   {
     let names = Object.keys(opts.feature || {})
       .filter((n: string) => !featureorder.includes(n)).sort()
@@ -261,6 +260,54 @@ function featureDefaults(struct: StructUtility, cfgfeature: any, feature: any): 
     out[name] = { ...struct.clone(dflt), ...(given || {}) }
   }
   return null == feature && 0 === Object.keys(out).length ? feature : out
+}
+
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+const GIVEN_OPTSPEC = new Map<string, any>()
+
+function givenOptspec(struct: any, optspec: any, opts: any): any {
+  const top = unusedOptional(struct, optspec, opts)
+  const named = unusedOptional(struct, struct.getprop(optspec, 'feature'),
+    struct.getprop(opts, 'feature'))
+  if (0 === top.length && 0 === named.length) {
+    return optspec
+  }
+  const key = JSON.stringify([top, named])
+  let spec = GIVEN_OPTSPEC.get(key)
+  if (null == spec) {
+    spec = struct.clone(optspec)
+    top.forEach((name: string) => struct.delprop(spec, name))
+    named.forEach((name: string) => struct.delprop(struct.getprop(spec, 'feature'), name))
+    GIVEN_OPTSPEC.set(key, spec)
+  }
+  return spec
+}
+
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+function unusedOptional(struct: any, spec: any, given: any): string[] {
+  given = null == given ? {} : given
+  if (!struct.ismap(spec) || !struct.ismap(given)) {
+    return []
+  }
+  const names = struct.keysof(given)
+  const keys = struct.keysof(spec)
+  const drop = keys.filter((key: string) => !key.includes('$') && !names.includes(key) &&
+    optionalEntry(struct, struct.getprop(spec, key)))
+  const named = keys.some((key: string) => !key.includes('$') && !drop.includes(key))
+  return named || struct.haskey(spec, '`$CHILD`') ? drop : []
+}
+
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+function optionalEntry(struct: any, spec: any): boolean {
+  const count = struct.getelem(spec, 1)
+  return struct.islist(spec) && '`$NOF`' === struct.getelem(spec, 0) &&
+    '`$NIL`' === struct.getelem(spec, -1) && struct.ismap(count) &&
+    1 === struct.keysof(count).length && 1 === struct.getprop(count, 'min')
 }
 
 

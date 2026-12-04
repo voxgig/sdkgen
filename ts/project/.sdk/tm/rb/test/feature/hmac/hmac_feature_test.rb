@@ -6,6 +6,7 @@ require "base64"
 require "erb"
 require "json"
 require "openssl"
+require "socket"
 require "stringio"
 require "uri"
 
@@ -124,14 +125,66 @@ class HmacFeatureTest < Minitest::Test
     sdk.instance_variable_get(:@_hmac)
   end
 
+  # The client signing with the format given in place of its API's.
+  def signing_as(sdk, format)
+    sdk.features.find { |f| "hmac" == f.name }.instance_variable_set(:@format, format)
+    sdk
+  end
+
+  def signed_parts(req)
+    req["headers"]["authorization"].match(/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/)
+      .captures
+  end
+
   # What OpenSSL signs for a request the transport received, in the vendor's format.
-  def verify(req)
-    m = req["headers"]["authorization"].match(/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/)
-    nonce, timestamp, response = m[1], m[2], m[3]
+  def verify(req, secret = VENDOR["secret"])
+    nonce, timestamp, response = signed_parts(req)
     bodyhash = OpenSSL::Digest.new("SHA256").hexdigest((req["body"] || "").to_s)
     data = "#{req["method"]} #{URI.parse(req["url"]).path}\n#{nonce}\n#{timestamp}\n\n#{bodyhash}"
-    assert_equal OpenSSL::HMAC.hexdigest("SHA256", VENDOR["secret"], data), response
+    assert_equal OpenSSL::HMAC.hexdigest("SHA256", secret, data), response
     nonce
+  end
+
+  # A local server recording each request: /first answers 307 to /second,
+  # anything else 200.
+  def serving
+    seen = []
+    server = TCPServer.new("127.0.0.1", 0)
+    base = "http://127.0.0.1:#{server.addr[1]}"
+    thread = Thread.new do
+      loop do
+        sock = server.accept
+        method, path = sock.gets.to_s.split(" ")
+        headers = {}
+        while (line = sock.gets) && line != "\r\n"
+          name, value = line.chomp.split(":", 2)
+          headers[name.downcase] = value.to_s.strip
+        end
+        length = headers["content-length"].to_i
+        seen << { "url" => base + path, "method" => method, "headers" => headers,
+                  "body" => 0 < length ? sock.read(length) : "" }
+        sock.write("/first" == path ?
+          "HTTP/1.1 307 Temporary Redirect\r\nLocation: /second\r\nContent-Length: 0\r\n\r\n" :
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"id\":\"i1\"}")
+        sock.close
+      rescue IOError, SystemCallError
+        break
+      end
+    end
+    yield base, seen
+  ensure
+    server&.close
+    thread&.join(1)
+  end
+
+  def live_client(base)
+    ProjectNameSDK.new({
+      "test" => { "active" => false },
+      "apikey" => VENDOR["apikey"], "secret" => VENDOR["secret"],
+      "base" => base, "prefix" => "", "suffix" => "",
+      "auth" => { "scheme" => SCHEME["name"] },
+      "feature" => { "hmac" => { "active" => true } },
+    })
   end
 
   # The first operation, of those named, that completes against a plain 200:
@@ -186,11 +239,48 @@ class HmacFeatureTest < Minitest::Test
     assert_equal POSTED["header"], sent[0]["headers"]["authorization"]
   end
 
+  def test_an_untyped_body_is_signed_with_the_type_it_is_sent_with
+    skip_unless(NO_SCHEME)
+    serving do |base, seen|
+      sdk = signing_as(live_client(base), VENDOR_FORMAT.merge(
+        "sign" => ["", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", ""]))
+      # The request reaches the signer untyped, whatever this SDK's default headers say.
+      utility = sdk.instance_variable_get(:@_utility)
+      signing = utility.fetcher
+      utility.fetcher = ->(ctx, url, fetchdef) {
+        signing.call(ctx, url, fetchdef.merge(
+          "headers" => (fetchdef["headers"] || {}).reject { |k, _| "content-type" == k.to_s.downcase }))
+      }
+      res = sdk.direct({ "method" => "POST", "path" => "/typed", "body" => POSTED["body"] })
+      assert_equal true, res["ok"], res["err"].to_s
+      assert_equal 1, seen.length
+      type = seen[0]["headers"]["content-type"]
+      assert_equal "application/x-www-form-urlencoded", type
+      nonce, timestamp, response = signed_parts(seen[0])
+      assert_equal OpenSSL::HMAC.hexdigest("SHA256", VENDOR["secret"],
+        "POST /typed\n#{type}\n#{nonce}\n#{timestamp}"), response
+    end
+  end
+
   def test_the_signing_primitive_meets_rfc_4231_test_case_2
     %w[sha256 sha512].each do |digest|
       mac = ProjectNameHmacFeature.hmac(digest, RFC4231_2["key"], RFC4231_2["data"])
       assert_equal RFC4231_2[digest], mac.unpack1("H*"), digest
     end
+  end
+
+  def test_a_hex_key_signs_as_the_bytes_it_spells
+    skip_unless(NO_SCHEME)
+    headers = [[RFC4231_2["key"], "utf8"], %w[4a656665 hex]].map do |secret, decode|
+      sdk, sent = client(secret: secret)
+      signing_as(sdk, VENDOR_FORMAT.merge("decode" => decode))
+      res = sdk.direct({ "method" => "GET", "path" => VENDOR["path"] })
+      assert_equal true, res["ok"], res["err"].to_s
+      assert_equal({ "signed" => 1, "refused" => 0 }, signed(sdk), decode)
+      verify(sent[0], RFC4231_2["key"])
+      sent[0]["headers"]["authorization"]
+    end
+    assert_equal headers[0], headers[1]
   end
 
   def test_a_retry_is_signed_afresh_wherever_hmac_is_activated
@@ -205,6 +295,18 @@ class HmacFeatureTest < Minitest::Test
       header = SCHEME["hmac"]["header"]
       refute_equal sent[0]["headers"][header], sent[1]["headers"][header], "one signature per attempt"
       refute_equal verify(sent[0]), verify(sent[1]) if NO_VENDOR.nil?
+      assert_equal({ "signed" => 2, "refused" => 0 }, signed(sdk))
+    end
+  end
+
+  def test_a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path
+    skip_unless(NO_SCHEME)
+    serving do |base, seen|
+      sdk = signing_as(live_client(base), VENDOR_FORMAT)
+      res = sdk.direct({ "method" => "GET", "path" => "/first" })
+      assert_equal true, res["ok"], res["err"].to_s
+      assert_equal %w[/first /second], seen.map { |req| URI.parse(req["url"]).path }
+      refute_equal verify(seen[0]), verify(seen[1])
       assert_equal({ "signed" => 2, "refused" => 0 }, signed(sdk))
     end
   end

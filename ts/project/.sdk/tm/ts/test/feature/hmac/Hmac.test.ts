@@ -2,6 +2,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert'
 import { createHash, createHmac } from 'node:crypto'
+import { createServer } from 'node:http'
 import { inspect, isDeepStrictEqual } from 'node:util'
 
 import { SDK, config } from '../../..'
@@ -92,14 +93,21 @@ function client(over: { feature?: any, statuses?: number[], seam?: any, test?: b
 }
 
 
+// The client signing with the format given in place of its API's.
+function signingAs(sdk: any, format: any): any {
+  sdk._features.find((f: any) => 'hmac' === f.name)._format = format
+  return sdk
+}
+
+
 // What node:crypto signs for a request the transport received, in the vendor's format.
-function verify(req: any): { nonce: string } {
+function verify(req: any, secret: string = VENDOR.secret): { nonce: string } {
   const [, nonce, timestamp, response] = req.headers.authorization
     .match(/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/)
   const bodyhash = createHash('sha256').update(req.body ?? '').digest('hex')
   const signed = req.method + ' ' + new URL(req.url).pathname + '\n' + nonce + '\n' +
     timestamp + '\n\n' + bodyhash
-  assert.equal(response, createHmac('sha256', VENDOR.secret).update(signed).digest('hex'))
+  assert.equal(response, createHmac('sha256', secret).update(signed).digest('hex'))
   return { nonce }
 }
 
@@ -154,12 +162,46 @@ describe('feature:hmac', () => {
   })
 
 
+  test('an untyped body is signed with the type it is sent with', { skip: NO_SCHEME }, async () => {
+    const { sdk, sent } = client()
+    signingAs(sdk, { ...VENDOR_FORMAT,
+      sign: ['', 'method', ' ', 'path', '\n', 'contenttype', '\n', 'nonce', '\n', 'timestamp', ''] })
+    // The request reaches the signer untyped, whatever this SDK's default headers say.
+    const signing = sdk._utility.fetcher
+    sdk._utility.fetcher = (ctx: any, url: string, def: any) => signing(ctx, url, { ...def,
+      headers: Object.fromEntries(Object.entries(def.headers).filter(([k]) => !/^content-type$/i.test(k))) })
+    const body = new Blob(['{"a":1}'], { type: 'application/vnd.test+json' })
+    const res = await sdk.direct({ method: 'POST', path: VENDOR.path, body })
+    assert.ok(res.ok, String(res.err))
+    const type = sent[0].headers['content-type']
+    assert.equal(type, body.type)
+    const signed = 'POST ' + VENDOR.path + '\n' + type + '\n' + VENDOR.nonce + '\n' + VENDOR.now
+    assert.equal(sent[0].headers.authorization.match(/response="([^"]*)"/)[1],
+      createHmac('sha256', VENDOR.secret).update(signed).digest('hex'))
+  })
+
+
   test('the signing primitive meets RFC 4231 test case 2', async () => {
     const utf8 = (text: string) => new TextEncoder().encode(text)
     for (const digest of ['sha256', 'sha512'] as const) {
       const mac = await hmac(digest, utf8(RFC4231_2.key), utf8(RFC4231_2.data))
       assert.equal(Buffer.from(mac).toString('hex'), RFC4231_2[digest], digest)
     }
+  })
+
+
+  test('a hex key signs as the bytes it spells', { skip: NO_SCHEME }, async () => {
+    const headers: string[] = []
+    for (const [secret, decode] of [[RFC4231_2.key, 'utf8'], ['4a656665', 'hex']]) {
+      const { sdk, sent } = client({ secret })
+      signingAs(sdk, { ...VENDOR_FORMAT, decode })
+      const res = await sdk.direct({ method: 'GET', path: VENDOR.path })
+      assert.ok(res.ok, String(res.err))
+      assert.deepEqual(sdk._hmac, { signed: 1, refused: 0 }, decode)
+      verify(sent[0], RFC4231_2.key)
+      headers.push(sent[0].headers.authorization)
+    }
+    assert.equal(headers[0], headers[1])
   })
 
 
@@ -177,6 +219,40 @@ describe('feature:hmac', () => {
           assert.notEqual(verify(sent[0]).nonce, verify(sent[1]).nonce)
         }
         assert.deepEqual(sdk._hmac, { signed: 2, refused: 0 })
+      }
+    })
+
+
+  test('a redirect on the same origin is signed afresh for its own path', { skip: NO_SCHEME },
+    async () => {
+      const seen: any[] = []
+      const server = createServer((req, res) => {
+        seen.push({ url: 'http://' + req.headers.host + req.url, method: req.method, headers: req.headers })
+        if ('/first' === req.url) {
+          res.writeHead(307, { location: '/second' }).end()
+        }
+        else {
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"i1"}')
+        }
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const sdk: any = signingAs(new (SDK as any)({
+          test: { active: false },
+          apikey: VENDOR.apikey, secret: VENDOR.secret,
+          base: 'http://127.0.0.1:' + (server.address() as any).port, prefix: '', suffix: '',
+          auth: { scheme: SCHEME.name },
+          feature: { hmac: { active: true } },
+        }), VENDOR_FORMAT)
+        const res = await sdk.direct({ method: 'GET', path: '/first' })
+        assert.ok(res.ok, String(res.err))
+        assert.deepEqual(seen.map((req) => new URL(req.url).pathname), ['/first', '/second'])
+        assert.notEqual(verify(seen[0]).nonce, verify(seen[1]).nonce)
+        assert.deepEqual(sdk._hmac, { signed: 2, refused: 0 })
+      }
+      finally {
+        server.close()
+        server.closeAllConnections()
       }
     })
 

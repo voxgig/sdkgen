@@ -22,6 +22,9 @@ public final class ProjectNameSDK {
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
+  // A signing feature's signer, which the base transport asks to sign each
+  // redirect hop it follows itself.
+  public var signer: ((ProjectNameSdk.Context, String, ProjectNameSdk.VMap) throws -> ProjectNameSdk.VMap)?
 
   public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
     utility = ProjectNameSdk.Utility()

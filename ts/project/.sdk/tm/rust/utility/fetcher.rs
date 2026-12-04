@@ -329,6 +329,30 @@ fn default_http_fetch(
             return Err(refused);
         }
 
+        // A signature covers one request, so a same-origin hop is signed afresh;
+        // a cross-origin hop has already lost the signature with the credentials.
+        let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+        if let (false, Some(signer)) = (cross, signer) {
+            let nextdef = Value::empty_map();
+            if let Value::Map(m) = fetchdef {
+                for (k, v) in m.borrow().iter().filter(|(k, _)| "body" != k.as_str()) {
+                    setp(&nextdef, k, v.clone());
+                }
+            }
+            let sent = Value::empty_map();
+            for (name, value) in &headers {
+                setp(&sent, name, Value::str(value));
+            }
+            setp(&nextdef, "method", Value::str(&next_method));
+            setp(&nextdef, "headers", sent);
+            if let Value::Map(m) = getp(&signer(ctx, &next, &nextdef)?, "headers") {
+                headers = m.borrow().iter().filter_map(|(k, v)| match v {
+                    Value::Str(s) => Some((k.clone(), s.clone())),
+                    _ => None,
+                }).collect();
+            }
+        }
+
         url = next;
         method = next_method;
         body = None;
