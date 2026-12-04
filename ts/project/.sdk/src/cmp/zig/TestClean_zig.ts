@@ -896,6 +896,7 @@ fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value) 
     const options = offline(h.jo(&.{
         .{ "base", h.vstr("https://api.example.test") },
         .{ "apikey", h.vstr(CANARY_APIKEY) },
+        .{ "secret", h.vstr(CANARY_SECRET) },
         .{ "clean", clean },
         .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", fetch }}) },

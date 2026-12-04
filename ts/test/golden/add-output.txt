@@ -2458,7 +2458,7 @@ src/cmp/zig/ReadmeTopHowto_zig.ts 28b8fe53c8c3
 src/cmp/zig/ReadmeTopQuick_zig.ts 776929feedd5
 src/cmp/zig/ReadmeTopTest_zig.ts e820d0c864d0
 src/cmp/zig/Schema_zig.ts c55b2e5555f7
-src/cmp/zig/TestClean_zig.ts 25267044c5c5
+src/cmp/zig/TestClean_zig.ts 90defd54ff3a
 src/cmp/zig/TestCodec_zig.ts 67a531f33f5d
 src/cmp/zig/TestDirect_zig.ts c983974d4450
 src/cmp/zig/TestEntity_zig.ts 29417f84e660
@@ -2578,8 +2578,8 @@ tm/zig/src/feature/telemetry/.gitkeep e3b0c44298fc
 tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
-tm/zig/test/codec_test.zig ebcc9524db43
-tm/zig/test/feature/binary/test_binary.zig ab3fc187a7ee
+tm/zig/test/codec_test.zig 43c3be4f7e89
+tm/zig/test/feature/binary/test_binary.zig 340dabe78a43
 tm/zig/test/feature/secrets/secrets_test.zig c585afeafe14
 tm/zig/test/feature_test.zig 9d9008ec5074
 tm/zig/test/fh.zig 9eac15c51f78

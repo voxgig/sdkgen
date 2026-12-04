@@ -334,6 +334,7 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
     const all = h.jo(&.{
+        .{ "auth", h.vnull() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
@@ -719,7 +720,9 @@ fn readCases(out: *std.ArrayList(Case), s: Slot) void {
     add(out, s, .limit_stall_headers, "a body that starts past idle fails idle");
     add(out, s, .limit_stall_body, "a body that stalls past idle fails idle");
     add(out, s, .limit_trickle, "a slow body that keeps moving arrives");
-    add(out, s, .limit_feature, "the timeout feature leaves a transfer to its limits");
+    if (h.getp(h.getp(sdk.make_config(), "feature"), "timeout") == .object) {
+        add(out, s, .limit_feature, "the timeout feature leaves a transfer to its limits");
+    }
     if (has("stream")) {
         add(out, s, .stream_whole, "stream() yields the file a chunk at a time");
         add(out, s, .stream_short, "stream() fails on its last read when bytes are missing");
@@ -1668,6 +1671,7 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
     const all = h.jo(&.{
+        .{ "auth", h.vnull() },
         .{ "base", h.vstr(BASE) },
         .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
