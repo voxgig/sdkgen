@@ -1,8 +1,10 @@
 # build.yml's runners lack the toolchains for py, lua, zig, elixir, ocaml,
-# scala and clojure, so ts/test/generatedcompile.test.ts skips their lanes on
-# every push. This installs them and runs the same suite once a night, which
-# is where those lanes run, with the lanes that run each generated SDK's whole
-# suite in a full project (SDKGEN_WHOLE_SUITES), too slow for every push.
+# scala and clojure, and build.yml has no macOS runner, so
+# ts/test/generatedcompile.test.ts skips their lanes and the swift lanes on
+# every push. This installs them and runs the same suite once a night, on
+# ubuntu and macOS, which is where those lanes run, with the lanes that run
+# each generated SDK's whole suite in a full project (SDKGEN_WHOLE_SUITES),
+# too slow for every push.
 
 name: nightly
 

@@ -1034,8 +1034,8 @@ emitted broken source reached the fleet unchallenged.
   entity, since a quick start shows the first. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
-  pass. The lanes run where the toolchain is: csharp's and swift's on the
-  push runners, the rest in the nightly.
+  pass. The lanes run where the toolchain is: csharp's on the push runners,
+  swift's and the rest in the nightly, whose macOS runner has swift.
 - **A project decision belongs in the MODEL, never in a forked component.**
   `target add` merges updates into `.sdk/src/cmp/**`, `.sdk/tm/**` AND
   `.sdk/model/target/<t>.aontu`, and overwrites them in a project set to
