@@ -374,6 +374,17 @@ def _read_cases(slot):
             reader = h.stream()
             _refused(lambda: b"".join(reader), "binary_truncated")
 
+        @add("read() with no size is the rest of the download, verified")
+        def _(net):
+            _ent, h = _handle(_client(net.base), slot)
+            with h.open() as reader:
+                first = reader.read(10)
+                assert net.file(url) == first + reader.read()
+                assert b"" == reader.read()
+            _ent, h = _handle(_client(net.base, None, {"system": {"fetch": _short_fetch}}), slot)
+            with h.open() as reader:
+                _refused(lambda: reader.read(), "binary_truncated")
+
         @add("pipe() writes into a callable and a writable object")
         def _(net):
             ent, h = _handle(_client(net.base), slot)

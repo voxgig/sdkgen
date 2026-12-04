@@ -137,15 +137,20 @@ class BinaryReadStream:
             yield chunk
         self._transfer["tick"](True)
 
+    # With no size, the rest of the download, as a file's read() is.
     def read(self, size=-1):
         if not hasattr(self, "_iter"):
             self._iter = iter(self)
+        if size is None or size < 0:
+            out, self._pending = [self._pending], b""
+            out.extend(self._iter)
+            return b"".join(out)
         while not self._pending:
             try:
                 self._pending = next(self._iter)
             except StopIteration:
                 return b""
-        if size is None or size < 0 or len(self._pending) <= size:
+        if len(self._pending) <= size:
             out, self._pending = self._pending, b""
         else:
             out, self._pending = self._pending[:size], self._pending[size:]
