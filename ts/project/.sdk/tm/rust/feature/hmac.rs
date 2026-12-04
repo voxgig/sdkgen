@@ -255,6 +255,10 @@ fn header_value(headers: &Value, name: &str) -> String {
 // The bytes the transport sends, or the kind of a body it would have to buffer.
 fn body_bytes(ctx: &Rc<Context>, fetchdef: &Value) -> Result<Vec<u8>, &'static str> {
     let body = getp(fetchdef, "body");
+    // A plan is sent as the transport reads it; the fetch definition holds only its description.
+    if ctx.plan.borrow().is_some() {
+        return Err("stream");
+    }
     if let Value::Func(_) = body {
         return Err("stream");
     }

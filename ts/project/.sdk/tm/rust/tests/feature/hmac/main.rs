@@ -7,7 +7,8 @@ use RUSTCRATE::feature::hmac::{crypto, hmac};
 use RUSTCRATE::utility::jsonparse::json_parse;
 use RUSTCRATE::utility::make_options::{digest_refusal, uncarried_digest};
 use RUSTCRATE::utility::voxgigstruct::jsonify;
-use RUSTCRATE::{ProjectNameSDK, Value};
+use RUSTCRATE::utility::binary::{BodyPlan, PlanPart, SourceContent};
+use RUSTCRATE::{BinarySource, Context, CtxSpec, ProjectNameError, ProjectNameSDK, Value};
 
 // The vendor's published example request, and the same request as a POST.
 const APIKEY: &str = "api_0c169931aa624727a6d7202ab1e9d320";
@@ -458,8 +459,8 @@ fn a_response_served_from_the_cache_is_never_signed() {
     assert_eq!(record(&sdk), (1, 0));
 }
 
-// The Value union carries no stream, so the body this signer cannot hash
-// without buffering is a multipart one.
+// direct() carries no stream, so the body it can show unhashable is a
+// multipart one; a streamed body reaches the fetcher as the context's plan.
 #[test]
 fn a_multipart_body_is_refused_naming_it_before_it_is_sent() {
     if skipped(no_scheme()) {
@@ -480,6 +481,44 @@ fn a_multipart_body_is_refused_naming_it_before_it_is_sent() {
     assert!(err.contains("a multipart body"), "{}", err);
     assert_eq!(sent.borrow().len(), 0);
     assert_eq!(record(&sdk), (0, 1));
+
+    let opened = Rc::new(RefCell::new(0));
+    let src = BinarySource::from_content(Rc::new(Unread(opened.clone())), None, None);
+    let plan = Rc::new(BodyPlan::new(vec![PlanPart::Source(src)], None));
+    let ctx = sdk.get_utility().make_context(
+        CtxSpec { point: Some(Value::empty_map()), ..Default::default() },
+        Some(&sdk.get_root_ctx()),
+    );
+    *ctx.plan.borrow_mut() = Some(plan.clone());
+    let fetchdef = jo(vec![
+        ("method", Value::str("PUT")),
+        ("headers", Value::empty_map()),
+        ("body", plan.to_value()),
+    ]);
+    let err = sdk.get_utility().fetch(&ctx, &format!("{}{}", BASE, PATH), &fetchdef).err().expect("refused");
+    assert_eq!(err.code, "hmac_body");
+    assert!(err.msg.contains("a stream body"), "{}", err.msg);
+    assert_eq!(sent.borrow().len(), 0);
+    assert_eq!(*opened.borrow(), 0);
+    assert_eq!(record(&sdk), (0, 2));
+}
+
+struct Unread(Rc<RefCell<usize>>);
+
+impl SourceContent for Unread {
+    fn kind(&self) -> &'static str {
+        "stream"
+    }
+    fn size(&self) -> Option<u64> {
+        None
+    }
+    fn replayable(&self) -> bool {
+        false
+    }
+    fn open(&self, _ctx: &Context) -> Result<Box<dyn std::io::Read>, ProjectNameError> {
+        *self.0.borrow_mut() += 1;
+        Ok(Box::new(std::io::Cursor::new(b"file".to_vec())))
+    }
 }
 
 #[test]
