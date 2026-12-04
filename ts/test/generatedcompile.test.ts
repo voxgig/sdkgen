@@ -5850,6 +5850,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'clojure',
     runner: 'test/sdk/test/feature/hmac.clj',
+    tests: 14,
     needs: 'the clojure CLI (`clojure`)',
     // The runner has no entry point for one suite, so it runs the SDK's own
     // suites and counts this one's checks.
