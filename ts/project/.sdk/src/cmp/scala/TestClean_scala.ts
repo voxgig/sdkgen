@@ -432,6 +432,10 @@ object SdkCleanTestMain {
               }
             case _ =>
           }
+          Struct.getprop(Struct.getprop(point, "select"), "exist") match {
+            case keys: JList[_] => keys.toArray.foreach(k => out.putIfAbsent(String.valueOf(k), "p1"))
+            case _ =>
+          }
         }
       case _ =>
     }
@@ -915,7 +919,9 @@ object SdkCleanTestMain {
   private val CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
   private val CAPABILITY = "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1"
 
-  private val NO_SLOT = "no slot of this SDK moves bytes; nothing to sweep"
+  private val NO_SLOT = "this SDK declares no binary slot"
+
+  private var slotSkipSaid = false
 
   private val CAP_FORMS: List[String] =
     List(CAP_PATH, CAP_SIG).flatMap(v => List(v, b64(v), URLEncoder.encode(v, StandardCharsets.UTF_8)))
@@ -936,20 +942,30 @@ object SdkCleanTestMain {
       val opdefs =
         if (inst == null || !inst.getClass.getMethods.exists(_.getName == "binary")) null
         else Helpers.toMapAny(Struct.getprop(entities.get(inst.getName()), "op"))
+      // As the generator defines a slot: an unnamed write is one only beside an
+      // unnamed read, and a slot is written by its first writer.
+      val reads = new ArrayList[String]()
+      val written = new ArrayList[String]()
       if (opdefs != null) for (opname <- List("load", "update", "patch", "create")) {
         Struct.getprop(opdefs.get(opname), "points") match {
           case points: JList[_] =>
             points.asInstanceOf[JList[Object]].forEach { point =>
               val res = Struct.getprop(point, "response")
               val body = Struct.getprop(point, "body")
+              val slotname = Struct.getprop(Struct.getprop(point, "select"), "$action", null) match {
+                case s: String => s
+                case _ => ""
+              }
               val read = "load" == opname && "raw" == Struct.getprop(res, "kind") &&
                 java.lang.Boolean.TRUE == Struct.getprop(res, "binary")
               val write = "load" != opname && "raw" == Struct.getprop(body, "kind") &&
-                java.lang.Boolean.TRUE == Struct.getprop(body, "binary")
+                java.lang.Boolean.TRUE == Struct.getprop(body, "binary") && !written.contains(slotname) &&
+                ("" != slotname || reads.contains(""))
+              if (read) reads.add(slotname)
+              if (write) written.add(slotname)
               if (read || write) {
-                val action = Struct.getprop(Struct.getprop(point, "select"), "$action", null)
                 val media = Struct.getprop(if (read) res else body, "media", null)
-                out.add(new Slot(m, action match { case s: String => s; case _ => "" },
+                out.add(new Slot(m, slotname,
                   if (read) "read" else "write", filled(om("points" -> SdkTestSupport.jl(point))),
                   media match { case s: String => s; case _ => null }))
               }
@@ -1112,10 +1128,14 @@ object SdkCleanTestMain {
     err
   }
 
-  // No slot is a visible skip, which prints no capability line.
+  // No slot is a visible skip, said once, with the capability line at zero.
   private def slotsOrSkip(): List[Slot] = {
     val slots = binarySlots()
-    if (slots.isEmpty) println("clean: skipped: " + NO_SLOT)
+    if (slots.isEmpty && !slotSkipSaid) {
+      slotSkipSaid = true
+      println("clean: capability skipped, " + NO_SLOT)
+      println("clean: capability swept 0 surface(s), 0 leak(s)")
+    }
     slots
   }
 

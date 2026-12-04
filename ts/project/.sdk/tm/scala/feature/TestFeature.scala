@@ -152,7 +152,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       entity.put(op.entity, entmap)
     }
 
-    val slotkind = TestFeature.slotKind(ctx.point, op.name)
+    val slotkind = TestFeature.slotKind(ctx.config, op.entity, ctx.point, op.name)
     if ("read" == slotkind || "write" == slotkind) return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
 
     if ("load" == op.name) {
@@ -562,16 +562,31 @@ object TestFeature {
     out
   }
 
+  private def rawBinary(part: Object): Boolean =
+    "raw" == Struct.getprop(part, "kind") && java.lang.Boolean.TRUE == Struct.getprop(part, "binary")
+
+  private def named(point: Object): Boolean =
+    Struct.getprop(Struct.getprop(point, "select", null), "$action", null) match {
+      case null => false
+      case v => "__UNDEFINED__" != v
+    }
+
+  private def unnamedRead(config: Object, entityName: String): Boolean =
+    Struct.getpath(config, java.util.List.of("entity", if (entityName == null) "" else entityName, "op", "load",
+        "points")) match {
+      case l: JList[_] => l.toArray.exists(p => rawBinary(Struct.getprop(p, "response")) && !named(p))
+      case _ => false
+    }
+
   // What a point moves: bytes out of a slot, bytes into one, or a multipart
-  // body whose binary fields each fill a slot.
-  def slotKind(point: Object, opname: String): String = {
+  // body whose binary fields each fill a slot. An unnamed raw binary write is
+  // a slot's only beside an unnamed read; otherwise it is the operation's body.
+  def slotKind(config: Object, entityName: String, point: Object, opname: String): String = {
     val writes = "create" == opname || "update" == opname || "patch" == opname
     val response = Struct.getprop(point, "response")
     val body = Struct.getprop(point, "body")
-    if ("load" == opname && "raw" == Struct.getprop(response, "kind") &&
-        java.lang.Boolean.TRUE == Struct.getprop(response, "binary")) "read"
-    else if (writes && "raw" == Struct.getprop(body, "kind") &&
-        java.lang.Boolean.TRUE == Struct.getprop(body, "binary")) "write"
+    if ("load" == opname && rawBinary(response)) "read"
+    else if (writes && rawBinary(body)) (if (named(point) || unnamedRead(config, entityName)) "write" else null)
     else if (writes && "multipart" == Struct.getprop(body, "kind") && (Struct.getprop(body, "fields") match {
       case l: JList[_] => l.toArray.exists(f => java.lang.Boolean.TRUE == Struct.getprop(f, "binary"))
       case _ => false

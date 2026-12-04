@@ -119,11 +119,17 @@ object SdkCodecTestMain {
         }
       }.toMap
 
-  private def params(point: JMap[String, Object]): JMap[String, Object] = {
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
+  def params(point: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     listOf(point.get("parts")).foreach {
       case s: String if s.startsWith("{") && s.endsWith("}") => out.put(s.substring(1, s.length - 1), "p1")
       case _ =>
+    }
+    mapOf(point.get("select")) match {
+      case null =>
+      case sel => listOf(sel.get("exist")).foreach(key => out.putIfAbsent(String.valueOf(key), "p1"))
     }
     out
   }
@@ -132,6 +138,36 @@ object SdkCodecTestMain {
     case null => null
     case sel => sel.get("$action") match { case s: String => s; case _ => null }
   }
+
+  private def rawBinary(part: JMap[String, Object]): Boolean =
+    part != null && "raw" == part.get("kind") && java.lang.Boolean.TRUE == part.get("binary")
+
+  private def pointsOf(ops: JMap[String, Object], opname: String): Seq[JMap[String, Object]] =
+    if (ops == null || mapOf(ops.get(opname)) == null) Seq.empty
+    else listOf(mapOf(ops.get(opname)).get("points")).map(mapOf).filter(_ != null)
+
+  // An entity's slots as the generator defines them, each to the op that reads
+  // it and the op that writes it: a raw binary load reads one, a raw binary
+  // update, patch or create writes one, and an unnamed write is a slot only
+  // beside an unnamed read.
+  private def slots(ops: JMap[String, Object]): Map[String, (String, String)] = {
+    val out = scala.collection.mutable.LinkedHashMap[String, (String, String)]()
+    for (p <- pointsOf(ops, "load") if rawBinary(mapOf(p.get("response")))) {
+      out(Option(actionOf(p)).getOrElse("")) = ("load", null)
+    }
+    for (o <- Seq("update", "patch", "create"); p <- pointsOf(ops, o) if rawBinary(mapOf(p.get("body")))) {
+      val name = Option(actionOf(p)).getOrElse("")
+      if ("" != name || out.contains("")) {
+        val (r, w) = out.getOrElse(name, (null, null))
+        if (w == null) out(name) = (r, o)
+      }
+    }
+    out.toMap
+  }
+
+  private def writesSlot(ops: JMap[String, Object], opname: String, point: JMap[String, Object]): Boolean =
+    rawBinary(mapOf(point.get("body"))) &&
+      slots(ops).get(Option(actionOf(point)).getOrElse("")).exists(_._2 == opname)
 
   private def select(point: JMap[String, Object]): JMap[String, Object] =
     if (actionOf(point) == null) om() else om("$action" -> actionOf(point))
@@ -275,22 +311,53 @@ object SdkCodecTestMain {
         // An upload session's append is its driver's, not a slot.
         if ("raw" == rbkind && writes && !session(accessor.invoke(probe, Seq[Object](null)*))) {
           val binary = java.lang.Boolean.TRUE == rb.get("binary")
+          val slot = writesSlot(ops, opname, point)
           out += CodecCase(label + " sends a raw " + (if (binary) "binary" else "text") + " body", net => {
             net.answer("application/json", "{\"id\":\"p1\"}".getBytes(StandardCharsets.UTF_8))
             val ent = entity(client(net))
             ent.data(params(point))
             ent.matchArgs(params(point))
-            if (binary) {
+            if (slot) {
               val got = call(handle(ent, action), "put",
                 BinarySource.bytes(content(label), null, rb.get("media").asInstanceOf[String]), null, null)
               check(got eq ent, "put did not resolve to the entity")
               same("body", text(content(label)), text(net.last().body))
             }
+            else if (binary) {
+              val got = op(ent, opname, merge(params(point), select(point),
+                om("$body" -> BinarySource.bytes(content(label), null, rb.get("media").asInstanceOf[String]))))
+              check(got eq ent, opname + " did not resolve to the entity")
+              same("body", text(content(label)), text(net.last().body))
+            }
             else {
-              op(ent, opname, merge(select(point), om("$body" -> ("text \"" + label + "\"\n"))))
+              op(ent, opname, merge(params(point), select(point), om("$body" -> ("text \"" + label + "\"\n"))))
               same("body", "text \"" + label + "\"\n", new String(net.last().body, StandardCharsets.UTF_8))
             }
             same("content-type", rb.get("media"), net.last().headers.getOrElse("content-type", null))
+          })
+        }
+
+        // A raw binary body that is no slot is the operation's own: in test
+        // mode the operation answers its record, and no bytes are kept.
+        if (rawBinary(rb) && writes && !writesSlot(ops, opname, point) &&
+            !session(accessor.invoke(probe, Seq[Object](null)*))) {
+          out += CodecCase(ename + "." + opname + ": a plain raw binary body answers a record offline", _ => {
+            val c = ProjectNameSDK.testSDK(om("entity" -> om(ename -> om("p1" -> params(point)))), null)
+            val ent = entity(c)
+            if ("create" != opname) {
+              ent.data(params(point))
+              ent.matchArgs(params(point))
+            }
+            val got = op(ent, opname, merge(params(point), select(point),
+              om("$body" -> BinarySource.bytes(content("plain " + opname), null, rb.get("media").asInstanceOf[String]))))
+            check(got eq ent, opname + " did not resolve to the entity")
+            val record = mapOf(ent.data())
+            check(record != null, "no record was answered")
+            check(record.get("id") != null, "the record has no id: " + record)
+            check(!String.valueOf(record).contains("plain "), "the bytes reached the record")
+            val kept = c.features.toArray.toSeq.collectFirst { case t: SCALAPACKAGE.feature.TestFeature => t }
+              .map(t => mapOf(t.slots()).get(ename)).orNull
+            check(kept == null || mapOf(kept).isEmpty, "bytes were kept: " + kept)
           })
         }
 
@@ -977,7 +1044,7 @@ object CodecJoins {
       ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
       if ops != null && ops.get("load") != null
       p <- Helpers.toMapAny(ops.get("load")).get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)
-      if TestFeature.slotKind(p, "load") == "read" && TestFeature.pathParams(p).nonEmpty
+      if TestFeature.slotKind(Config.sharedConfig(), ename, p, "load") == "read" && TestFeature.pathParams(p).nonEmpty
     } yield (ename, p)
     if (reads.isEmpty) return Nil
     val (ename, point) = reads.head
@@ -989,7 +1056,7 @@ object CodecJoins {
       case null => null
       case ops => Seq("update", "patch", "create").flatMap(o => Option(Helpers.toMapAny(ops.get(o)))
         .map(_.get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)).getOrElse(Nil)
-        .filter(p => TestFeature.slotKind(p, o) == "write" && slot == (Helpers.toMapAny(p.get("select")) match {
+        .filter(p => TestFeature.slotKind(Config.sharedConfig(), ename, p, o) == "write" && slot == (Helpers.toMapAny(p.get("select")) match {
           case null => ""; case sel => String.valueOf(sel.getOrDefault("$action", "")) }))
         .map(p => (o, p))).headOption.orNull
     }
@@ -1137,7 +1204,7 @@ object CodecJoins {
             if (left <= 0) -1 else { pulled += 1; left -= 1; val k = Math.min(len, 512); java.util.Arrays.fill(b, off, off + k, 'b'.toByte); k }
         }
         val args = om("$body" -> chunks(64))
-        listOf(p.get("parts")).foreach { case s: String if s.startsWith("{") => args.put(s.substring(1, s.length - 1), "p1"); case _ => }
+        args.putAll(SdkCodecTestMain.params(p))
         Helpers.toMapAny(p.get("select")) match { case null => ; case sel => if (sel.get("$action") != null) args.put("$action", sel.get("$action")) }
         val ent = entityOf(c, ename)
         def run(a: JMap[String, Object]): Object = o match {

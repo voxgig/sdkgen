@@ -277,12 +277,15 @@ object SdkBinaryTestMain {
       case s => String.valueOf(s)
     }.mkString("/")
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   private def params(point: JMap[String, Object]): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
     listOf(point.get("parts")).foreach {
       case s: String if s.startsWith("{") && s.endsWith("}") => out.put(s.substring(1, s.length - 1), "p1")
       case _ =>
     }
+    listOf(prop(point.get("select"), "exist")).foreach(key => out.putIfAbsent(String.valueOf(key), "p1"))
     out
   }
 
@@ -302,47 +305,48 @@ object SdkBinaryTestMain {
       .find(e => e != null && e.getName() == ename)
       .getOrElse(throw new IllegalStateException("no accessor for " + ename))
 
-  // The slots: an action's (or the entity's own) raw binary load, and its raw
-  // binary upload by update, patch or create.
+  private def rawBinary(part: Object): Boolean =
+    "raw" == prop(part, "kind") && java.lang.Boolean.TRUE == prop(part, "binary")
+
+  private def slotName(point: JMap[String, Object]): String = prop(point.get("select"), "$action") match {
+    case s: String => s
+    case _ => ""
+  }
+
+  // The slots as the generator defines them: a raw binary load reads one, a
+  // raw binary update, patch or create writes one, and an unnamed write is a
+  // slot only beside an unnamed read. Beside them, multipart bodies with a file.
   private def slots(): (Seq[Slot], Seq[Slot], Seq[Slot]) = {
     val read = scala.collection.mutable.ArrayBuffer[Slot]()
     val write = scala.collection.mutable.ArrayBuffer[Slot]()
     val multipart = scala.collection.mutable.ArrayBuffer[Slot]()
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) return (Nil, Nil, Nil)
-    // A session's append is its driver's, not a slot.
-    for (ename <- entities.keySet().toArray(Array.empty[String]).sorted if !sessionEntity(ename)) {
+    for (ename <- entities.keySet().toArray(Array.empty[String]).sorted) {
       val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
-      val opnames = if (ops == null) Array.empty[String] else ops.keySet().toArray(Array.empty[String]).sorted
-      for (opname <- opnames; p <- listOf(Helpers.toMapAny(ops.get(opname)).get("points"))) {
-        val point = Helpers.toMapAny(p)
-        val action = Helpers.toMapAny(point.get("select")) match {
-          case null => ""
-          case sel => sel.get("$action") match { case s: String => s; case _ => "" }
+      def points(opname: String): Seq[JMap[String, Object]] =
+        if (ops == null) Nil else listOf(prop(ops, opname) match { case null => null; case o => prop(o, "points") })
+          .map(Helpers.toMapAny).filter(_ != null)
+      for (point <- points("load") if rawBinary(point.get("response"))) {
+        read += Slot(ename, slotName(point), "load", point)
+      }
+      for (opname <- Seq("update", "patch", "create"); point <- points(opname)) {
+        val slot = slotName(point)
+        if (rawBinary(point.get("body")) && !write.exists(w => w.entity == ename && w.slot == slot) &&
+            ("" != slot || read.exists(r => r.entity == ename && "" == r.slot))) {
+          write += Slot(ename, slot, opname, point)
         }
-        val one = Slot(ename, action, opname, point)
-        val rs = Helpers.toMapAny(point.get("response"))
+      }
+      for (opname <- Seq("create", "patch", "update"); point <- points(opname)) {
         val rb = Helpers.toMapAny(point.get("body"))
-        if ("load" == opname && rs != null && "raw" == rs.get("kind") && java.lang.Boolean.TRUE == rs.get("binary")) {
-          read += one
-        }
-        if (Seq("update", "patch", "create").contains(opname) && rb != null && "raw" == rb.get("kind") &&
-            java.lang.Boolean.TRUE == rb.get("binary") &&
-            !write.exists(w => w.entity == ename && w.slot == action)) {
-          write += one
-        }
-        if (Seq("create", "update", "patch").contains(opname) && rb != null && "multipart" == rb.get("kind") &&
+        if (rb != null && "multipart" == rb.get("kind") &&
             listOf(rb.get("fields")).exists(f => java.lang.Boolean.TRUE == prop(f, "binary"))) {
-          multipart += one
+          multipart += Slot(ename, slotName(point), opname, point)
         }
       }
     }
     (read.toSeq, write.toSeq, multipart.toSeq)
   }
-
-  private def sessionEntity(ename: String): Boolean =
-    try isSession(entity(new ProjectNameSDK(om("base" -> "http://127.0.0.1:1")), ename))
-    catch { case _: IllegalStateException => false }
 
   private def prop(v: Object, key: String): Object = Helpers.toMapAny(v) match {
     case null => null
@@ -3420,10 +3424,17 @@ object SdkBinaryTestMain {
     val (read, write, multipart) = slots()
     // An SDK need not declare a binary slot; the binary lanes require the
     // counted lines, so a skip there still fails them.
-    if (read.isEmpty && write.isEmpty && multipart.isEmpty) {
+    val noSlot = read.isEmpty && write.isEmpty && multipart.isEmpty
+    if (noSlot && SESSIONS.isEmpty) {
       println("binary: skipped, this SDK declares no binary slot")
+      for (block <- Seq("", "store ", "resume ", "session ", "hardening ", "transport "))
+        println("binary: " + block + "ran 0 case(s), 0 failed")
       return
     }
+    // A block this SDK lacks the means for says so, before its counted line.
+    val any = if (noSlot) "this SDK declares no binary slot, only upload sessions" else null
+    val unread = if (read.isEmpty) "this SDK declares no binary slot to read" else null
+    def lacking(block: String, why: String): Unit = if (why != null) println("binary: " + block + "skipped, " + why)
     writers = write
     readers = read
 
@@ -3434,6 +3445,7 @@ object SdkBinaryTestMain {
       catch { case e: Throwable => storeFailures.add(name + ": " + unwrapped(e)) }
     }
     storeFailures.forEach(f => println("FAILED " + f))
+    lacking("store ", unread)
     println("binary: store ran " + store.size + " case(s), " + storeFailures.size() + " failed")
     val all = read.flatMap(readCases) ++ write.flatMap(writeCases) ++ multipart.flatMap(multipartCases)
     val failures = new ArrayList[String]()
@@ -3455,28 +3467,35 @@ object SdkBinaryTestMain {
     finally net.stop()
 
     failures.forEach(f => println("FAILED " + f))
+    lacking("", any)
     println("binary: ran " + ran + " case(s), " + failures.size() + " failed")
-    if (all.isEmpty) println("FAILED this SDK has no binary slot to drive")
+    if (all.isEmpty && !noSlot) println("FAILED this SDK has no binary slot to drive")
 
     val hardening = hardeningCases(read.headOption, write.headOption, multipart.headOption) ++
       resumeHardening(read.headOption)
-    if (hardening.isEmpty) println("FAILED this SDK has a binary slot to harden: none was found")
+    if (hardening.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to harden: none was found")
+    lacking("hardening ", any)
     val (hran, hfailed) = try runBlock("binary: hardening ran", hardening) finally removeAll()
     val transport = transportCases(read.headOption, write.headOption, multipart.headOption)
-    if (transport.isEmpty) println("FAILED this SDK has a binary slot to send over the wire: none was found")
+    if (transport.isEmpty && !noSlot) println("FAILED this SDK has a binary slot to send over the wire: none was found")
+    lacking("transport ", any)
     val (tran, tfailed) = try runBlock("binary: transport ran", transport) finally removeAll()
     val resumeNet = new ResumeNet(read.headOption.map(mediaOf).getOrElse("application/octet-stream"))
     val resumes = resumeCases(read.headOption, resumeNet).map { case (name, run) =>
       (name, (sc: Script) => { resumeNet.reset(); run(sc) })
     }
     if (resumes.isEmpty && read.nonEmpty && has("fs")) println("FAILED this SDK has a save() to resume: no case was built")
+    lacking("resume ", unread)
     val (rran, rfailed) = try runBlock("binary: resume ran", resumes) finally { removeAll(); resumeNet.stop() }
     val (_, sfailed) =
-      if (SESSIONS.isEmpty) (0, 0)
+      if (SESSIONS.isEmpty) {
+        lacking("session ", "this SDK declares no upload session")
+        runBlock("binary: session ran", Nil)
+      }
       else try runBlock("binary: session ran", sessionBlock()) finally { removeAll(); sstop() }
 
-    if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size() ||
-        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed || 0 < rfailed || 0 < sfailed ||
-        (0 == rran && read.nonEmpty && has("fs"))) System.exit(1)
+    if ((all.isEmpty && !noSlot) || (store.isEmpty && read.nonEmpty) || 0 < failures.size() ||
+        0 < storeFailures.size() || (0 == hran && !noSlot) || 0 < hfailed || (0 == tran && !noSlot) ||
+        0 < tfailed || 0 < rfailed || 0 < sfailed || (0 == rran && read.nonEmpty && has("fs"))) System.exit(1)
   }
 }
