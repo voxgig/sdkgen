@@ -194,6 +194,7 @@ func lastProgress(t *testing.T, seen []map[string]any) map[string]any {
 
 func TestBinaryResume(t *testing.T) {
 	skipWithoutSlot(t)
+	lacking(t, "resume", noRead())
 	reads, _, _ := slots()
 	type resumeCase struct {
 		name string
@@ -467,9 +468,6 @@ func TestBinaryResume(t *testing.T) {
 		fmt.Printf("binary: resume ran %d case(s), %d failed\n", ran, failed)
 	}()
 
-	if 0 == len(reads) {
-		fmt.Println("binary: resume skipped, this SDK declares no binary slot it reads")
-	}
 	t.Run("this SDK has a save() to resume, or says why not", func(t *testing.T) {
 		if 0 == len(cases) && 0 < len(reads) && has["fs"] {
 			t.Fatal("no resume case was built")

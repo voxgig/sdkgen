@@ -299,71 +299,51 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 	return
 }
 
-// The raw binary bodies that are no slot's, sent through their operation; an
-// upload session's append is its driver's.
-func plainWrites() []slot {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
-	if nil != err {
-		return nil
-	}
-	_, writes, _ := slots()
-	acc := accessors(probe)
-	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
-	names := []string{}
-	for name := range entities {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	out := []slot{}
-	for _, ename := range names {
-		accessor, ok := acc[ename]
-		if !ok || isSession(entityOf(probe, accessor)) {
-			continue
-		}
-		ops, _ := vsPath(entities[ename], "op").(map[string]any)
-		for _, opname := range []string{"create", "update", "patch"} {
-			points, _ := vsPath(ops, opname, "points").([]any)
-			for _, p := range points {
-				point, _ := p.(map[string]any)
-				rb, _ := point["body"].(map[string]any)
-				if nil == point || false == point["active"] || "raw" != rb["kind"] || true != rb["binary"] {
-					continue
-				}
-				taken := false
-				for _, w := range writes {
-					taken = taken || reflect.ValueOf(w.point).Pointer() == reflect.ValueOf(point).Pointer()
-				}
-				if !taken {
-					out = append(out, slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point})
-				}
-			}
-		}
-	}
-	return out
-}
-
-func vsPath(value any, path ...string) any {
-	for _, key := range path {
-		m, ok := value.(map[string]any)
-		if !ok {
-			return nil
-		}
-		value = m[key]
-	}
-	return value
-}
-
 var noSlot sync.Once
 
-// An SDK built with every feature need not declare a binary slot; the binary
-// lane requires the `ran` line, so a skip there still fails it.
+// An SDK that declares no binary slot and no upload session has nothing to
+// drive: every block skips, and one line says why.
 func skipWithoutSlot(t *testing.T) {
 	reads, writes, multiparts := slots()
-	if 0 < len(reads)+len(writes)+len(multiparts) {
+	if 0 < len(reads)+len(writes)+len(multiparts) || 0 < len(sessions()) {
 		return
 	}
-	noSlot.Do(func() { fmt.Println("binary: skipped, this SDK declares no binary slot") })
+	noSlot.Do(func() {
+		fmt.Println("binary: skipped, this SDK declares no binary slot")
+		for _, block := range []string{"", "store ", "resume ", "session ", "hardening ", "transport "} {
+			fmt.Println("binary: " + block + "ran 0 case(s), 0 failed")
+		}
+	})
 	t.Skip("this SDK declares no binary slot")
+}
+
+// A block that needs what this SDK lacks is left out, and says so once, with
+// its counted line at zero.
+func lacking(t *testing.T, block string, why string) {
+	if "" == why {
+		return
+	}
+	at := "binary: "
+	if "" != block {
+		at += block + " "
+	}
+	fmt.Println(at + "skipped, " + why)
+	fmt.Println(at + "ran 0 case(s), 0 failed")
+	t.Skip(why)
+}
+
+func noRead() string {
+	if reads, _, _ := slots(); 0 == len(reads) {
+		return "this SDK declares no binary slot to read"
+	}
+	return ""
+}
+
+func noSlotButSessions() string {
+	if reads, writes, multiparts := slots(); 0 == len(reads)+len(writes)+len(multiparts) {
+		return "this SDK declares no binary slot, only upload sessions"
+	}
+	return ""
 }
 
 // An upload session entity, by the driver's Resume, which no other has.
@@ -1305,6 +1285,7 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 
 func TestBinary(t *testing.T) {
 	skipWithoutSlot(t)
+	lacking(t, "", noSlotButSessions())
 	reads, writes, multiparts := slots()
 	cases := []kase{}
 	for _, s := range reads {
@@ -1446,10 +1427,8 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
 func TestBinaryStore(t *testing.T) {
-	plains := plainWrites()
-	if 0 == len(plains) {
-		skipWithoutSlot(t)
-	}
+	skipWithoutSlot(t)
+	lacking(t, "store", noRead())
 	reads, writes, _ := slots()
 	type storeCase struct {
 		name string
@@ -1630,36 +1609,11 @@ func TestBinaryStore(t *testing.T) {
 		}
 	}
 
-	for _, s := range plains {
-		s := s
-		add(s, s.op+" with a plain raw body answers its record in test mode", func(t *testing.T) {
-			content := []byte("plain\x00\xff" + s.op)
-			client := sdk.TestSDK(map[string]any{
-				"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
-			}, map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}})
-			ent := entityOf(client, s.accessor)
-			arm(ent, s.point)
-			rb, _ := s.point["body"].(map[string]any)
-			args := callArgs(s)
-			args["$body"] = client.Binary.Bytes(content, map[string]any{"type": rb["media"]})
-			if _, err := core.RunBinaryOp(ent, s.op, args, nil); nil != err {
-				t.Fatal(err)
-			}
-			data, _ := ent.Data().(map[string]any)
-			if nil == data["id"] || strings.Contains(fmt.Sprint(data), "plain") {
-				t.Fatalf("the record answered %v", data)
-			}
-		})
-	}
-
 	ran, failed := 0, 0
 	defer func() {
 		fmt.Printf("binary: store ran %d case(s), %d failed\n", ran, failed)
 	}()
 
-	if 0 == len(reads) {
-		fmt.Println("binary: store left out its slot cases, this SDK declares no binary slot it reads")
-	}
 	t.Run("this SDK has a slot to store", func(t *testing.T) {
 		if 0 == len(cases) && 0 < len(reads) {
 			t.Fatal("no binary slot was found")

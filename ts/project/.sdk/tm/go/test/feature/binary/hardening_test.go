@@ -1563,6 +1563,7 @@ func stallListener(t *testing.T, point map[string]any) string {
 
 func TestBinaryHardening(t *testing.T) {
 	skipWithoutSlot(t)
+	lacking(t, "hardening", noSlotButSessions())
 	reads, writes, multiparts := slots()
 	stall := ""
 	if 0 < len(reads) {
@@ -1573,6 +1574,7 @@ func TestBinaryHardening(t *testing.T) {
 
 func TestBinaryTransport(t *testing.T) {
 	skipWithoutSlot(t)
+	lacking(t, "transport", noSlotButSessions())
 	reads, writes, multiparts := slots()
 	runBlock(t, "transport", transportCases(reads, writes, multiparts))
 }

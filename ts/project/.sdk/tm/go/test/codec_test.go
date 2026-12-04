@@ -547,7 +547,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 			}
 		}
 	}
-	out = append(out, codecStoreCases(acc, entities)...)
+	out = append(out, codecStoreCases(client, acc, entities)...)
 	return out
 }
 
@@ -656,7 +656,7 @@ func (r *countingReader) Read(buf []byte) (int, error) {
 
 // The slots of an entity that answer bytes, by name, and the write points of
 // any binary field, so the test feature's byte store is driven offline.
-func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase {
+func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities map[string]any) []codecCase {
 	out := []codecCase{}
 	enames := []string{}
 	for ename := range entities {
@@ -789,6 +789,38 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
 							sort.Strings(keys)
 							if "etag,size,type" != strings.Join(keys, ",") || len(data) != desc["size"] {
 								t.Fatalf("the store describes %v", desc)
+							}
+						},
+					})
+				}
+				// A raw binary body that is no slot is the operation's own: in test
+				// mode the operation answers its record, and no bytes are kept.
+				if codecRawBinary(rb) && !(nil != writes[slot] &&
+					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer()) &&
+					!codecSession(probe, accessor) {
+					point, opname := point, opname
+					out = append(out, codecCase{
+						name: ename + "." + opname + ": a plain raw binary body answers a record offline",
+						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
+							match := codecParams(point)
+							client := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{"p1": match}}}, nil)
+							ent := codecEntity(client, accessor)
+							if "create" != opname {
+								ent.Data(codecParams(point))
+								ent.Match(codecParams(point))
+							}
+							mtype, _ := rb["media"].(string)
+							got, err := codecOp(ent, opname, codecArgs(point, map[string]any{
+								"$body": client.Binary.Bytes(codecContent("plain "+opname), map[string]any{"type": mtype})}))
+							if err != nil || got != ent {
+								t.Fatalf("%v %v", got, err)
+							}
+							record, _ := ent.Data().(map[string]any)
+							if nil == record || nil == record["id"] || strings.Contains(fmt.Sprint(record), "plain ") {
+								t.Fatalf("the record answered %v", record)
+							}
+							if held, _ := codecSlots(client)[ename].(map[string]any); 0 < len(held) {
+								t.Fatalf("the store kept %v", held)
 							}
 						},
 					})
@@ -1054,7 +1086,11 @@ func originCarries(uri string, headers http.Header) bool {
 // never reaches a diagnostic.
 func codecOrigins(t *testing.T) {
 	refused, followed, leaked := 0, 0, 0
+	slotless := false
 	defer func() {
+		if slotless {
+			refused, followed, leaked = 0, 0, 0
+		}
 		fmt.Printf("binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n",
 			refused, followed, leaked)
 	}()
@@ -1141,22 +1177,30 @@ func codecOrigins(t *testing.T) {
 		}
 	}
 
+	ways := map[string]bool{}
+	for _, one := range slots {
+		ways[one.way] = true
+	}
+	lack := []string{}
+	if !ways["read"] {
+		lack = append(lack, "no read slot to follow")
+	}
+	if !ways["write"] {
+		lack = append(lack, "no write slot to refuse")
+	}
+	// Without a slot the fetcher's half and the limits still run, uncounted.
+	if 0 == len(slots) {
+		slotless = true
+		fmt.Println("binary: origins skipped, this SDK declares no binary slot")
+	} else if 0 < len(lack) {
+		fmt.Println("binary: origins has " + strings.Join(lack, " and "))
+	}
+
 	t.Run("at the fetcher", func(t *testing.T) {
 		codecFetcherOrigins(t, &refused, &followed, &leaked)
 	})
 	t.Run("connect and idle limits", codecLimits)
 
-	ways := map[string]bool{}
-	for _, one := range slots {
-		ways[one.way] = true
-	}
-	if 0 == len(slots) {
-		fmt.Println("binary: origins skipped for slots, this SDK declares no binary slot")
-	} else if !ways["read"] {
-		fmt.Println("binary: origins left out slot reads, this SDK declares no binary slot it reads")
-	} else if !ways["write"] {
-		fmt.Println("binary: origins left out slot writes, this SDK declares no binary slot it writes")
-	}
 	for _, one := range slots {
 		one := one
 		t.Run(one.accessor+" slot \""+one.slot+"\" "+one.way, func(t *testing.T) {

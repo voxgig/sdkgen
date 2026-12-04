@@ -602,11 +602,11 @@ src/cmp/go/ReadmeTopHowto_go.ts 020fa0331574
 src/cmp/go/ReadmeTopQuick_go.ts e63baebb5f50
 src/cmp/go/ReadmeTopTest_go.ts 91b120dc85f3
 src/cmp/go/Schema_go.ts c6b7e375dbfc
-src/cmp/go/TestClean_go.ts d93e05460d47
+src/cmp/go/TestClean_go.ts 1d3b07c0e1b1
 src/cmp/go/TestDirect_go.ts 04412daca4a7
 src/cmp/go/TestEntity_go.ts b05dcebae6cd
 src/cmp/go/Test_go.ts 836686c64aee
-src/cmp/go/fileexample_go.ts c19ff8ad88af
+src/cmp/go/fileexample_go.ts 158f1db01e39
 src/cmp/go/fragment/Entity.fragment.go 35b779b7e9de
 src/cmp/go/fragment/EntityCreateOp.fragment.go 117bf3641e41
 src/cmp/go/fragment/EntityListOp.fragment.go e596b4b5f394
@@ -638,7 +638,7 @@ tm/go/feature/test_feature.go 5a56a8f85b4c
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
-tm/go/test/codec_test.go 7fb4426878c1
+tm/go/test/codec_test.go f67590548519
 tm/go/test/concurrency_test.go 99c5e9de0fa7
 tm/go/test/custom_utility_test.go eaa31da36d92
 tm/go/test/feature_corpus_test.go 36e9562d5651

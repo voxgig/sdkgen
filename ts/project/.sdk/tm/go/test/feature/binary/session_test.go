@@ -1436,10 +1436,9 @@ func sessionCases() []sessionCase {
 
 func TestBinarySession(t *testing.T) {
 	found := sessions()
+	skipWithoutSlot(t)
 	if 0 == len(found) {
-		fmt.Println("binary: session skipped, this SDK declares no upload session")
-		fmt.Println("binary: session ran 0 case(s), 0 failed")
-		t.Skip("this SDK declares no upload session")
+		lacking(t, "session", "this SDK declares no upload session")
 	}
 
 	net := &sessionListener{found: found, kept: map[string]*keptSession{}}

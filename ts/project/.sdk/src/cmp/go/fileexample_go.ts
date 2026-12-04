@@ -1,13 +1,19 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue } from './utility_go'
+
+
+// The names the file examples declare or call, which the entity's variable must not take.
+const LOCALS = ['any', 'byte', 'client', 'content', 'context', 'created', 'entity', 'err', 'errors',
+  'failed', 'fmt', 'handle', 'head', 'info', 'len', 'nil', 'panic', 'resumed', 'sdk', 'source', 'string',
+  'token', 'true']
 
 
 type Item = { name: string, code: string, value: any }
@@ -51,7 +57,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const Name = model.const.Name
   const slots = entitySlots(ent)
-  const eVar = goVarName(ent.name)
+  const camel = camelify(ent.name)
+  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString('go', slot)) + ')'
   const opened = feature ?

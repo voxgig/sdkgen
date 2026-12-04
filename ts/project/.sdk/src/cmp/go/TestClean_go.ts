@@ -1599,6 +1599,8 @@ func TestCleanCapabilitySweep(t *testing.T) {
 	defer cleanHarness(t)
 	slots := cleanSlots()
 	if 0 == len(slots) {
+		fmt.Println("clean: capability skipped, this SDK declares no binary slot")
+		fmt.Println("clean: capability swept 0 surface(s), 0 leak(s)")
 		t.Skip(cleanNoSlot)
 	}
 
