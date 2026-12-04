@@ -351,6 +351,42 @@ with a trailing underscore in Java and C++, which have no escaped form. An
 application reads such a field from the typed model under that spelling;
 the wire name is unchanged.
 
+## Upgrade to 4.62.0
+
+4.62.0 narrows the TS and JS `param` utility to a parameter record, and
+types the TS and JS pipeline utilities. [The safe path](#the-safe-path) is
+the whole upgrade. What follows is what a project then changes.
+
+### Pass `param` a parameter record
+
+The `param` utility took either a parameter record from a point's
+`args.params` or a bare parameter name. It now takes the record alone,
+`param(ctx, paramdef)`, and the string form is gone. A feature, hook or
+custom utility that looks a value up by name calls
+`paramValue(ctx, point, key)` instead, which reads the call's match, then
+its data, then the client's `params` option, as `param` does:
+
+```ts
+import { paramValue } from '../../utility/ParamUtility'
+
+const id = paramValue(ctx, ctx.point, 'id')
+```
+
+`param` still records a parameter the point aliases in `spec.alias`.
+`ts/test/paramcall.test.ts` fails on a TS or JS template that calls
+`param` with a name.
+
+### Read the utility types
+
+The TS utilities declare their parameters and results with the SDK's own
+types, `Context`, `Point`, `Spec`, `Result` and `Response`, in place of
+`any`, and `types.ts` exports `ParamDef`, the record a point declares for
+each parameter: `name`, `orig`, `type`, `kind`, `reqd` and `example`.
+Code that calls a utility directly and relied on its `any` result now
+reads the declared type, and may need a narrowing check, such as for the
+`Error` that `makeFetchDef` can return. The JS utilities carry the same types as JSDoc, and
+`tsc --allowJs --checkJs` reads them without errors.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
