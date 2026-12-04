@@ -145,7 +145,17 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### scala
 
-(pending)
+- (a) A case class, `core/ParamDef.scala`, with the field `` `type` ``
+  quoted, since `type` is a keyword: Scala has the escape, so the ts name
+  stays.
+- (b) The point stays a `JMap`. `ParamDef.list(point)` in the companion
+  is the one conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) scalac is the checker: `ParamFn` is `(Context, ParamDef) => Object`.
+  No scala toolchain was present for this change, so it was read against
+  the java and kotlin ports, which were compiled.
+- (d) `param` loses its `typify` test for a string. `Param.value` takes
+  the ts name, `Param.paramValue`, and the test feature calls it.
 
 ### swift
 
