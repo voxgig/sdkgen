@@ -89,9 +89,13 @@ extension BinaryPlugin {
 
     override var spent: Bool { used }
 
-    // The caller's stream is closed, read or not, and is spent.
+    // The caller's stream is closed, read or not, and is spent. Foundation
+    // outside Apple platforms leaves a stream never opened as it was on close.
     override func release() {
       used = true
+      if let input = input, input.streamStatus == .notOpen {
+        input.open()
+      }
       input?.close()
     }
 
