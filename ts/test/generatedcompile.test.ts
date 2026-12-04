@@ -5871,6 +5871,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'zig',
     runner: 'test/feature/hmac/hmac_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    tests: 13,
     command: () => {
       const zig = toolchain('zig')
       if (null == zig) return null

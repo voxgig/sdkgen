@@ -2402,7 +2402,7 @@ tm/zig/feature/cache.zig 3ccd9092932b
 tm/zig/feature/clienttrack.zig c83ed2b08d81
 tm/zig/feature/cost.zig aa8e82edd307
 tm/zig/feature/debug.zig a2393b464907
-tm/zig/feature/hmac.zig d16bfee6bec4
+tm/zig/feature/hmac.zig 2db87bc41e99
 tm/zig/feature/idempotency.zig 73f7630ca257
 tm/zig/feature/log.zig 9978fa6377bc
 tm/zig/feature/metrics.zig a508e72964ef
@@ -2476,7 +2476,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig e52cb96efbcf
-tm/zig/test/feature/hmac/hmac_test.zig 5733cc8bc09a
+tm/zig/test/feature/hmac/hmac_test.zig 8bed384a4c8b
 tm/zig/test/feature/secrets/secrets_test.zig c585afeafe14
 tm/zig/test/feature_test.zig 415e3afaf7d4
 tm/zig/test/fh.zig 83e6502924ee
