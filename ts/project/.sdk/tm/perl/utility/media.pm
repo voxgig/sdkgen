@@ -20,6 +20,7 @@ package ProjectNameUtilities;
 # declared argument name.
 our $RAW_BODY = '$body';
 
+# (Any $media) -> Bool
 sub is_json_media {
   my ($media) = @_;
   my ($m) = split /;/, (defined $media && !ref $media ? "$media" : '');
@@ -29,6 +30,7 @@ sub is_json_media {
 }
 
 # Text is no declared type, text/*, or a structured text format.
+# (Any $type) -> Bool
 sub is_text_media {
   my ($type) = @_;
   my ($media) = split /;/, (defined $type && !ref $type ? "$type" : ''), 2;
@@ -39,6 +41,7 @@ sub is_text_media {
 }
 
 # A response whose body is bytes: by the model, or by the type it declares.
+# (HashRef|undef $point, Any $type) -> Bool
 sub is_binary_response {
   my ($point, $type) = @_;
   my $response = ProjectNameHelpers::gp($point, 'response');
@@ -47,6 +50,7 @@ sub is_binary_response {
 }
 
 # A header's value, from a map in any spelling.
+# (HashRef|undef $headers, Str $name) -> Str
 sub header_value {
   my ($headers, $name) = @_;
   return '' unless Voxgig::Struct::ismap($headers);
@@ -60,6 +64,7 @@ sub header_value {
 # The declared JSON type alone, else every declared type in the model's
 # order; undef when no success response declares a body.
 # Every response type a point declares, in model order.
+# (HashRef|undef $point) -> ArrayRef[Str]
 sub declared_media {
   my ($point) = @_;
   my $res = ProjectNameHelpers::gp($point, 'response');
@@ -74,6 +79,7 @@ sub declared_media {
 }
 
 # The declared type a call names with ctrl.accept, in its declared spelling.
+# (HashRef|undef $point, Str $accept) -> Str|undef
 sub chosen_media {
   my ($point, $accept) = @_;
   my $want = lc($accept // '');
@@ -84,6 +90,7 @@ sub chosen_media {
   return undef;
 }
 
+# (HashRef|undef $point) -> Str|undef
 sub accept_of {
   my ($point) = @_;
   my $res = ProjectNameHelpers::gp($point, 'response');
@@ -100,12 +107,14 @@ sub accept_of {
   return join(', ', @types);
 }
 
+# (HashRef|undef $point) -> Bool
 sub is_raw_request {
   my ($point) = @_;
   my $kind = ProjectNameHelpers::gp(ProjectNameHelpers::gp($point, 'body'), 'kind');
   return defined $kind && 'raw' eq $kind;
 }
 
+# (HashRef|undef $point) -> Bool
 sub is_json_request {
   my ($point) = @_;
   my $kind = ProjectNameHelpers::gp(ProjectNameHelpers::gp($point, 'body'), 'kind');
@@ -114,6 +123,7 @@ sub is_json_request {
 
 # A stream goes as given. A hash or an array is JSON, and so is a scalar on a
 # point that declares a JSON body.
+# (HashRef|undef $point, Any $body) -> Any
 sub request_body {
   my ($point, $body) = @_;
   return $body if ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'));
@@ -128,6 +138,7 @@ sub _has_header {
 
 # A caller's accept wins. A declared request type replaces each JSON
 # content-type, the SDK default, and leaves any other the caller set.
+# (HashRef|undef $point, HashRef $headers) -> HashRef
 sub media_headers {
   my ($point, $headers) = @_;
   my $accept = accept_of($point);
@@ -149,6 +160,7 @@ sub media_headers {
 # A string of bytes, a character string (sent as UTF-8), or a filehandle. A
 # filehandle can be read once, so it is read here, before the first attempt,
 # and a retry sends the same bytes again.
+# (ArrayRef $values) -> Any
 sub raw_body {
   my ($values) = @_;
   my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;

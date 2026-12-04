@@ -34,7 +34,6 @@ const PENDING: Record<string, { files: string[], reason: string }> = {
   kotlin: { files: ['feature/TestFeature.kt'], reason: 'the test feature looks up the id by name' },
   lua: { files: ['feature/test_feature.lua'], reason: 'the test feature looks up the id by name' },
   ocaml: { files: ['sdk_features.ml'], reason: 'the test feature looks up the id by name' },
-  perl: { files: ['feature/test_feature.pm'], reason: 'the test feature looks up the id by name' },
   rust: { files: ['feature/test.rs'], reason: 'the test feature looks up the id by name' },
   scala: { files: ['feature/TestFeature.scala'], reason: 'the test feature looks up the id by name' },
   swift: { files: ['Sources/ProjectNameSDK/feature/TestFeature.swift'],

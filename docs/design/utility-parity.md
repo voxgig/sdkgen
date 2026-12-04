@@ -99,7 +99,12 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### perl
 
-(pending)
+(a) A hash ref, its keys documented once in `utility/param.pm`: Perl has no
+record type, and the struct port reads the config's own hashes. (b) The config
+is hash literals; nothing converts. (c) A one-line signature comment,
+`# (Type $arg, ...) -> Type`, above every utility; documentation, as Perl has
+no checker for it. (d) `param` loses its string branch; the test feature calls
+`ProjectNameUtilities::param_value($ctx, $ctx->{point}, $key)`.
 
 ### php
 

@@ -92,6 +92,7 @@ sub auth_scheme {
   return $found;
 }
 
+# (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{options} || {};

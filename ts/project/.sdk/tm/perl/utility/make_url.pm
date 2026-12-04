@@ -15,6 +15,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> (Str, ProjectNameError|undef)
 $REGISTRY{make_url} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};

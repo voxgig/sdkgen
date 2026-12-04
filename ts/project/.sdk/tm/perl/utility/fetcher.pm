@@ -32,6 +32,7 @@ our $GETONLY_ENV = 'VOXGIG_GETONLY_GUARD';
 
 # A GET-only live run refuses any other method before it is sent. The error
 # names the path alone: the query can carry a credential.
+# (Str $fullurl, Str $method) -> ProjectNameError|undef
 sub getonly_refusal {
   my ($fullurl, $method) = @_;
   return undef if ($ENV{$GETONLY_ENV} // '') ne 'TRUE' || 'GET' eq $method;
@@ -47,6 +48,7 @@ our @REDIRECT_STATUS = (301, 302, 303, 307, 308);
 our $REDIRECT_MAX = 5;
 
 # The Location resolved against the URL that answered with it (RFC 3986 5.2).
+# (Str $base, Str $loc) -> Str|undef
 sub resolve_location {
   my ($base, $loc) = @_;
   $loc =~ s/\s+//g;
@@ -313,6 +315,7 @@ sub _decode_body {
   return ($out, undef);
 }
 
+# (ProjectNameContext $ctx, Str $fullurl, HashRef $fetchdef) -> (HashRef|undef, ProjectNameError|undef)
 $REGISTRY{fetcher} = sub {
   my ($ctx, $fullurl, $fetchdef) = @_;
 
