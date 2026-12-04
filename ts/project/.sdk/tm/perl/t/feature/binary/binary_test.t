@@ -2293,7 +2293,8 @@ for my $block (['hardening', \&hardening_cases], ['transport', \&transport_cases
 
 # A broken save() asked again from where it stopped: a listener of its own
 # that cuts each answer where the case says, honours Range and If-Range, and
-# changes or misstates the file on request.
+# changes or misstates the file on request. An answer of no declared length
+# is chunked, and a cut one stops inside its chunk.
 my $RCTL = File::Temp::tempdir(CLEANUP => 1);
 my %RVERSION;
 
@@ -2305,7 +2306,7 @@ sub rversion {
 sub rplan {
   my (%plan) = @_;
   spew("$RCTL/plan", JSON::PP->new->encode({ cuts => [], weak => 0, norange => 0, lie => 0,
-    retagAfter => undef, %plan }));
+    retagAfter => undef, unsized => 0, shortRange => 0, starShort => undef, nodigest => 0, %plan }));
   spew("$RCTL/gets", '');
   return;
 }
@@ -2336,23 +2337,39 @@ sub ranswer {
   my $version = defined $plan->{retagAfter} && $plan->{retagAfter} < $count ? 2 : 1;
   my $body = rversion($version);
   my $tag = ($plan->{weak} ? 'W/' : '') . "\"r$version\"";
-  my %h = ('content-type' => $media, etag => $tag, 'accept-ranges' => 'bytes',
-    'repr-digest' => sha('sha-256', $body));
+  my %h = ('content-type' => $media, etag => $tag, 'accept-ranges' => 'bytes');
+  $h{'repr-digest'} = sha('sha-256', $body) unless $plan->{nodigest};
   my $status = 200;
   my $part = $body;
+  my $star = 0;
   my ($start, $end) = ($headers{range} // '') =~ /\Abytes=(\d+)-(\d*)\z/;
   my $if_range = $headers{'if-range'};
   my $honour = defined $start && !$plan->{norange} && (!defined $if_range || $if_range eq $tag);
   if ($honour || ($plan->{lie} && defined $start)) {
     $end = $SIZE - 1 if '' eq $end;
+    $end -= $plan->{shortRange};
     $part = substr($body, $start, $end - $start + 1);
     $status = 206;
-    $h{'content-range'} = "bytes $start-$end/$SIZE";
+    $star = defined $plan->{starShort};
+    $h{'content-range'} = "bytes $start-$end/" . ($star ? '*' : $SIZE);
+    if ($star) {
+      $part = substr($part, 0, length($part) - $plan->{starShort});
+      spew("$RCTL/plan", JSON::PP->new->encode({ %$plan, starShort => undef }));
+    }
   }
-  $h{'content-length'} = length $part;
+  my $chunked = $star || ($plan->{unsized} && 200 == $status);
+  if ($chunked) {
+    $h{'transfer-encoding'} = 'chunked';
+  }
+  else {
+    $h{'content-length'} = length $part;
+  }
   my $cut = $plan->{cuts}[ $count - 1 ];
+  my $sent = defined $cut ? substr($part, 0, $cut) : $part;
+  $sent = sprintf('%x', length $part) . "\r\n" . $sent . (defined $cut ? '' : "\r\n0\r\n\r\n")
+    if $chunked;
   print {$conn} "HTTP/1.1 $status X\r\n" . join('', map { "$_: $h{$_}\r\n" } sort keys %h)
-    . "Connection: close\r\n\r\n" . (defined $cut ? substr($part, 0, $cut) : $part);
+    . "Connection: close\r\n\r\n" . $sent;
   if (defined $cut) {
     $conn->flush;
     Time::HiRes::sleep(0.02);
@@ -2423,6 +2440,35 @@ sub resume_cases {
     is($seen[-1]{attempt}, 2, 'attempt');
     ok(!$seen[-1]{restarted}, 'not restarted');
     is_deeply(partials($dir), [], 'no partial');
+  });
+
+  $add->('a cut body of no declared length takes its length from the resume', sub {
+    rplan(cuts => [1000], unsized => 1);
+    my $dir = tmpdir();
+    my (undef, $h) = handle(client($base), $read);
+    my @seen;
+    $h->save("$dir/r.bin", undef, { progress => sub { push @seen, $_[0] } });
+    ok(slurp("$dir/r.bin") eq rversion(1), 'the file is version 1');
+    is(rgets()->[1]{range}, 'bytes=1000-', 'the rest asked, to an end not known');
+    is($seen[-1]{total}, $SIZE, 'the total from the resume');
+  });
+
+  $add->('a resume of no declared length that stops short of the file is refused', sub {
+    rplan(cuts => [1000], unsized => 1, shortRange => 100, nodigest => 1);
+    my $dir = tmpdir();
+    my (undef, $h) = handle(client($base), $read);
+    is(code_of(refused(sub { $h->save("$dir/r.bin") })), 'binary_truncated', 'refused');
+    is_deeply(listing($dir), [], 'nothing left');
+  });
+
+  $add->('a resume of unknown total is held to its own range, and asked again', sub {
+    rplan(cuts => [1000], unsized => 1, starShort => 2000, nodigest => 1);
+    my $dir = tmpdir();
+    (handle(client($base), $read))[1]->save("$dir/r.bin");
+    ok(slurp("$dir/r.bin") eq rversion(1), 'the file is version 1');
+    my $gets = rgets();
+    is_deeply([ map { $_->{range} } @$gets[1 .. $#$gets] ],
+      ['bytes=1000-', 'bytes=' . ($SIZE - 2000) . '-' . ($SIZE - 1)], 'its own range, then the rest');
   });
 
   $add->('three cuts at different offsets still make one whole file', sub {

@@ -47,16 +47,18 @@ sub _trim {
 }
 
 # A partial answer that continues a partial file: the same strong
-# validator, from the offset, to the end of the same total.
+# validator, from the offset, to the end of the file. The file's length, or
+# undef where it does not continue; one not yet known is the answer's.
 sub continues {
   my ($env, $res, $offset, $total, $etag) = @_;
-  return 0 unless ref $res && 206 == ($res->{status} // 0) && strong($etag);
+  return undef unless ref $res && 206 == ($res->{status} // 0) && strong($etag);
   my $range = ProjectNameUtilities::content_range($env->{header_value}->($res->{headers},
     'content-range'));
-  return _trim($env->{header_value}->($res->{headers}, 'etag')) eq $etag
-    && $range && $range->{first} == $offset
-    && (!defined $total || (defined $range->{total} && $range->{total} == $total
-      && $range->{last} == $total - 1)) ? 1 : 0;
+  return undef unless _trim($env->{header_value}->($res->{headers}, 'etag')) eq $etag
+    && $range && $range->{first} == $offset;
+  my $end = $total // $range->{total} // $range->{last} + 1;
+  return (!defined $total || (defined $range->{total} && $range->{total} == $total))
+    && $range->{last} == $end - 1 ? $end : undef;
 }
 
 sub _plain { JSON::PP->new->decode($CANONICAL->encode([$_[0]]))->[0] }
@@ -168,7 +170,7 @@ sub receive {
   # A token's partial takes only its continuation, or a whole file where a
   # restart is allowed; anything else leaves it as it was.
   if ($from) {
-    if (continues($env, $res, $from->{offset}, $from->{size}, $from->{etag})) {
+    if (defined continues($env, $res, $from->{offset}, $from->{size}, $from->{etag})) {
       $offset = $from->{offset};
       $total = $from->{size};
       $digest = $expect->{coded} ? undef
@@ -291,8 +293,11 @@ sub receive {
 
       if (206 == $next->{status}) {
         $res = $next;
+        my $end = continues($env, $next, $offset, $total, $etag);
         $fail->($ctx->make_error('binary_truncated', 'The server answered a resume with a range '
-          . 'other than the rest of the file.')) unless continues($env, $next, $offset, $total, $etag);
+          . 'other than the rest of the file.')) unless defined $end;
+        $total = $end;
+        $transfer->{total} = $total;
         eval { ProjectNameUtilities::answered_file($ctx, $next->{headers}, $identity); 1 }
           or $fail->($@);
         $part_of->($next);
