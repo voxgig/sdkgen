@@ -1060,6 +1060,10 @@ class _Plan:
         self.norange = False
         self.lie = False
         self.retag_after = None
+        self.unsized = False
+        self.short_range = 0
+        self.star_short = None
+        self.nodigest = False
         self.gets = []
 
     def tag(self, v):
@@ -1084,26 +1088,42 @@ class _ResumeHandler(http.server.BaseHTTPRequestHandler):
         body = _version(PLAN.version)
         read = FOUND["read"][0] if FOUND["read"] else None
         headers = {"content-type": _media(read) if read else "application/octet-stream",
-                   "etag": PLAN.tag(PLAN.version), "accept-ranges": "bytes",
-                   "repr-digest": _sha("sha-256", body)}
+                   "etag": PLAN.tag(PLAN.version), "accept-ranges": "bytes"}
+        if not PLAN.nodigest:
+            headers["repr-digest"] = _sha("sha-256", body)
         m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("range") or "")
         if_range = self.headers.get("if-range")
         honour = m is not None and not PLAN.norange and \
             (if_range is None or if_range == PLAN.tag(PLAN.version))
-        status, part = 200, body
+        status, part, star = 200, body, False
         if honour or (PLAN.lie and m is not None):
             start = int(m.group(1))
-            end = RSIZE - 1 if "" == m.group(2) else int(m.group(2))
+            end = (RSIZE - 1 if "" == m.group(2) else int(m.group(2))) - PLAN.short_range
             part = body[start:end + 1]
             status = 206
-            headers["content-range"] = "bytes " + str(start) + "-" + str(end) + "/" + str(RSIZE)
-        headers["content-length"] = str(len(part))
+            star = PLAN.star_short is not None
+            headers["content-range"] = "bytes " + str(start) + "-" + str(end) + "/" + \
+                ("*" if star else str(RSIZE))
+            if star:
+                part = part[:len(part) - PLAN.star_short]
+                PLAN.star_short = None
+        # A body of no declared length is one chunk, so that a cut in it
+        # still reads as a cut.
+        chunked = star or (PLAN.unsized and 200 == status)
+        if chunked:
+            headers["transfer-encoding"] = "chunked"
+        else:
+            headers["content-length"] = str(len(part))
         self.send_response(status)
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
+        if chunked:
+            self.wfile.write(("%x\r\n" % len(part)).encode("ascii"))
         if cut is None:
             self.wfile.write(part)
+            if chunked:
+                self.wfile.write(b"\r\n0\r\n\r\n")
             return
         self.wfile.write(part[:cut])
         self.wfile.flush()
@@ -1207,6 +1227,42 @@ def _resume_cases():
             directory = _tmpdir()
             _refused(lambda: h.save(file_in(directory)), "binary_truncated")
             assert [] == os.listdir(directory)
+
+        @add("a cut body of no declared length takes its length from the resume")
+        def _():
+            PLAN.cuts = [1000]
+            PLAN.unsized = True
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            seen = []
+            h.save(file, None, {"progress": seen.append})
+            assert _version(1) == content(file)
+            assert "bytes=1000-" == PLAN.gets[1].get("range"), PLAN.gets[1]
+            assert RSIZE == seen[-1]["total"], seen[-1]
+
+        @add("a resume of no declared length that stops short of the file is refused")
+        def _():
+            PLAN.cuts = [1000]
+            PLAN.unsized = True
+            PLAN.short_range = 100
+            PLAN.nodigest = True
+            _ent, h = _handle(client(), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory)), "binary_truncated")
+            assert [] == os.listdir(directory)
+
+        @add("a resume of unknown total is held to its own range, and asked again")
+        def _():
+            PLAN.cuts = [1000]
+            PLAN.unsized = True
+            PLAN.star_short = 2000
+            PLAN.nodigest = True
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            h.save(file)
+            assert _version(1) == content(file)
+            assert ["bytes=1000-", "bytes=" + str(RSIZE - 2000) + "-" + str(RSIZE - 1)] == \
+                [g.get("range") for g in PLAN.gets[1:]]
 
         @add("a weak validator means no resume: one request, and the failure is final")
         def _():

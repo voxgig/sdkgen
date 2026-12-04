@@ -34,14 +34,18 @@ def _whole(n):
 
 
 # A partial answer that continues a partial file: the same strong
-# validator, from the offset, to the end of the same total.
+# validator, from the offset, to the end of the file. The file's length, or
+# None where it does not continue; one not yet known is the answer's.
 def _continues(env, res, offset, total, etag):
     headers = getattr(res, "headers", None)
     rng = content_range(env["header_value"](headers, "content-range"))
-    return 206 == getattr(res, "status", None) and _strong(etag) and \
-        env["header_value"](headers, "etag").strip() == etag and \
-        rng is not None and rng["first"] == offset and \
-        (total is None or (rng["total"] == total and rng["last"] == total - 1))
+    if 206 != getattr(res, "status", None) or not _strong(etag) or \
+            env["header_value"](headers, "etag").strip() != etag or \
+            rng is None or rng["first"] != offset:
+        return None
+    end = total if total is not None else \
+        rng["total"] if rng["total"] is not None else rng["last"] + 1
+    return end if (total is None or rng["total"] == total) and rng["last"] == end - 1 else None
 
 
 def _sorted(value):
@@ -242,7 +246,7 @@ class _Receive:
         # where a restart is allowed; anything else leaves it as it was.
         if frm is not None:
             res = self.res
-            if _continues(env, res, frm["offset"], frm["size"], frm["etag"]):
+            if _continues(env, res, frm["offset"], frm["size"], frm["etag"]) is not None:
                 self.offset = frm["offset"]
                 self.total = frm["size"]
                 self.digest = None if self.expect.get("coded") else \
@@ -302,9 +306,12 @@ class _Receive:
 
                 if 206 == nxt.status:
                     self.res = nxt
-                    if not _continues(env, nxt, self.offset, self.total, self.etag):
+                    end = _continues(env, nxt, self.offset, self.total, self.etag)
+                    if end is None:
                         self.fail(ctx.make_error("binary_truncated", "The server answered a resume "
                                                  "with a range other than the rest of the file."))
+                    self.total = end
+                    transfer["total"] = self.total
                     try:
                         answered_file(ctx, nxt.headers, opts.get("identity") is not False)
                     except Exception as err:
