@@ -762,6 +762,9 @@ ${candidateLines}
     let feature = diagnostics(box)
     let hosts: [Value] = listed ? [.string(capHost)] : []
     feature.entries["binary"] = .map(vm(("active", .bool(false)), ("hosts", .list(VList(hosts)))))
+    if signs() {
+      feature.entries["hmac"] = .map(vm(("active", .bool(true))))
+    }
     let clean = VMap()
     clean.entries["values"] = .string(canaryValue)
     for (k, v) in cleanopts?.entries ?? [:] { clean.entries[k] = v }
