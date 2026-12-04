@@ -143,13 +143,14 @@ ${exampleIdLine}
     return { client, calls, live, idmap, transport }
   }
 
+  const body = JSON.stringify(null != mockres ? mockres : { id: 'direct01' })
   const mockFetch = async (url: string, init: any) => {
     calls.push({ url, init })
     return {
       status: 200,
       statusText: 'OK',
       headers: {},
-      json: async () => (null != mockres ? mockres : { id: 'direct01' }),
+      text: async () => body,
     }
   }
 
@@ -158,7 +159,7 @@ ${exampleIdLine}
     system: { fetch: mockFetch },
   })
 
-  return { client, calls, live, idmap: {} as any }
+  return { client, calls, live, idmap: {} as any, body }
 }
 
 // direct() returns the raw response body. List endpoints often wrap the
@@ -430,6 +431,7 @@ ${loadParams.map((p: any, i: number) => `      ${jsProp('params', p.n)} = 'direc
       assert(result.status === 200)
       assert(null != result.data)
       assert(result.data.id === 'direct01')
+      assert(result.text === setup.body)
       assert(calls.length === 1)
       assert(calls[0].init.method === 'GET')
 ${paramAsserts}`
@@ -525,6 +527,7 @@ ${mockLines}
       const listArr = unwrapListData(result.data)
       assert(Array.isArray(listArr))
       assert(listArr!.length === 2)
+      assert(result.text === setup.body)
       assert(calls.length === 1)
       assert(calls[0].init.method === 'GET')
 ${paramAsserts}`

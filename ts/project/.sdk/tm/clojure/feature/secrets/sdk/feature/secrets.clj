@@ -65,6 +65,12 @@
 
 (def ^:private REDIRECT-MAX 5)
 
+(def ^:private GRANT-CLIENT "client_credentials")
+
+;; An env store holds these as CLIENT_ID and CLIENT_SECRET.
+(def ^:private CLIENT-ID "client.id")
+(def ^:private CLIENT-SECRET "client.secret")
+
 
 ;; ---------------------------------------------------------------------------
 ;; Option reading. Options arrive as vendored struct nodes (LinkedHashMap /
@@ -246,23 +252,63 @@
         (catch Exception _ nil)))))
 
 
+;; Renewed a minute early, as sekreto renews its own tokens, and never within
+;; a second of the purchase. A response without expires_in sets no expiry.
+(defn- expiry [expires]
+  (let [seconds (cond
+                  (number? expires) expires
+                  (string? expires) (try (Double/parseDouble (str/trim expires))
+                                         (catch NumberFormatException _ 0))
+                  :else 0)]
+    (when (pos? seconds)
+      (+ (System/currentTimeMillis) (long (* 1000 (max (- seconds 60) 1)))))))
+
+
+;; The form codec ships only with a model whose points send a form body, and
+;; the grant is chosen at run time, so its serialisation is repeated here.
+(defn- form-part [value]
+  (java.net.URLEncoder/encode (str value) "UTF-8"))
+
+
+;; RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+(defn- clientpair! [fa]
+  (let [joined (str (form-part (st fa :clientid)) ":" (form-part (st fa :clientsecret)))
+        pair (.encodeToString (java.util.Base64/getEncoder) (.getBytes joined "UTF-8"))]
+    (register! fa pair)
+    pair))
+
+
+(defn- grantbody [x]
+  (str "grant_type=" GRANT-CLIENT
+       (when (seq (:scope x)) (str "&scope=" (form-part (:scope x))))))
+
+
 (defn- buy-once [fa]
   (let [x (st fa :exchange)
         refresh (st fa :refresh)]
 
-    (when (or (nil? refresh) (= "" refresh))
-      (throw (sekreto/sekretoerror
-              (str "secrets: no refresh token: the provider chain has no '"
-                   (st fa :secretname)
-                   "', and feature.secrets.exchange.refresh is unset"))))
+    (if (:client x)
+      (doseq [[held secret-name option] [[(st fa :clientid) CLIENT-ID "clientid"]
+                                         [(st fa :clientsecret) CLIENT-SECRET "clientsecret"]]]
+        (when (or (nil? held) (= "" held))
+          (throw (sekreto/sekretoerror
+                  (str "secrets: no client credentials: the provider chain has no '"
+                       secret-name "', and feature.secrets.exchange." option " is unset")))))
+      (when (or (nil? refresh) (= "" refresh))
+        (throw (sekreto/sekretoerror
+                (str "secrets: no refresh token: the provider chain has no '"
+                     (st fa :secretname)
+                     "', and feature.secrets.exchange.refresh is unset")))))
 
     (let [options (core/client-options-map (st fa :client))
-          ;; The token endpoint is RELATIVE to the base, which already
-          ;; carries whatever account or tenant segment the server URL
-          ;; declares.
+          ;; Without exchange.url the token endpoint is RELATIVE to the
+          ;; base, which already carries whatever account or tenant
+          ;; segment the server URL declares.
           base0 (let [b (vs/getprop options "base")] (if (string? b) b ""))
           base (str/replace base0 #"/+$" "")
-          url (str base "/" (str/replace (:path x) #"^/+" ""))
+          url (if (= "" (:url x))
+                (str base "/" (str/replace (:path x) #"^/+" ""))
+                (:url x))
           ;; The SDK's own transport, beneath every feature's wrapper: it
           ;; holds the test feature's block and the GET-only guard, and the
           ;; wrapped one would recurse on the first expiry.
@@ -270,10 +316,15 @@
           ;; The body is MARSHALLED, never concatenated: a refresh token (or
           ;; a configured request-field name) carrying a quote, backslash or
           ;; newline must arrive as that literal value, not as broken JSON.
-          body (vs/jsonify (vs/jm (:request x) refresh) (vs/jm "indent" 0))
+          body (if (:client x)
+                 (grantbody x)
+                 (vs/jsonify (vs/jm (:request x) refresh) (vs/jm "indent" 0)))
           ;; Never followed by the client: a redirect would carry the refresh token on.
           fetchdef (vs/jm "method" (:method x)
-                          "headers" (vs/jm "content-type" "application/json")
+                          "headers" (if (:client x)
+                                      (vs/jm "content-type" "application/x-www-form-urlencoded"
+                                             "authorization" (str "Basic " (clientpair! fa)))
+                                      (vs/jm "content-type" "application/json"))
                           "body" body
                           "redirect" "manual"
                           ;; Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -308,6 +359,7 @@
                     (str "secrets: token exchange returned no '" (:response x)
                          "' field from " url))))
           (register! fa token)
+          (swap! fa assoc :renewat (expiry (vs/getprop parsed "expires_in")))
           token)))))
 
 
@@ -340,40 +392,56 @@
 ;; Resolve once, answering whether a credential came out of it. That
 ;; boolean is the whole of what resolve! needs to tell a cacheable HIT from
 ;; a miss it must not keep.
+(defn- secret! [fa s secret-name]
+  (let [found (sekreto/tryget s secret-name)]
+    (register! fa found)
+    (if (string? found) found "")))
+
+
+(defn- hold! [fa]
+  (let [held (credential fa)
+        apikey (if (seq held)
+                 held
+                 (let [k (vs/getprop (liveopts fa) "apikey")]
+                   (if (string? k) k "")))]
+    (swap! fa assoc :cred apikey)
+    (cond
+      (seq apikey) true
+
+      :else
+      ;; No starting access token: buy one now. A failure here is a
+      ;; failure of the operation - fail closed.
+      (do (buy fa) true))))
+
+
 (defn- resolve-once [fa]
   (if-let [s (and (authon? fa) (st fa :sek))]
-    ;; tryget: nil for a MISS, THROWS for a provider ERROR.
-    (let [found (sekreto/tryget s (st fa :secretname))]
-      (register! fa found)
-      (if (nil? (st fa :exchange))
-        ;; An UNCACHED miss after an earlier hit is a revocation: the chain
-        ;; now says no provider has the secret, so the value must not keep
-        ;; going out on the wire. (An explicit apikey OPTION is never lost
-        ;; here - it seats FIRST in the chain as a memory store, so the
-        ;; chain HITS while one is set and this branch is unreachable.)
-        (do
-          (swap! fa assoc :cred (if (string? found) found ""))
-          (string? found))
+    (if (:client (st fa :exchange))
+      (do
+        (swap! fa assoc
+               :clientid (secret! fa s CLIENT-ID)
+               :clientsecret (secret! fa s CLIENT-SECRET))
+        (hold! fa))
+      ;; tryget: nil for a MISS, THROWS for a provider ERROR.
+      (let [found (sekreto/tryget s (st fa :secretname))]
+        (register! fa found)
+        (if (nil? (st fa :exchange))
+          ;; An UNCACHED miss after an earlier hit is a revocation: the chain
+          ;; now says no provider has the secret, so the value must not keep
+          ;; going out on the wire. (An explicit apikey OPTION is never lost
+          ;; here - it seats FIRST in the chain as a memory store, so the
+          ;; chain HITS while one is set and this branch is unreachable.)
+          (do
+            (swap! fa assoc :cred (if (string? found) found ""))
+            (string? found))
 
-        ;; Exchanging: what the chain resolved is the REFRESH token, kept
-        ;; for every later purchase. A miss is not fatal - an explicit
-        ;; `apikey` may already hold a usable access token, and the API is
-        ;; what gets to say whether it does.
-        (do
-          (swap! fa assoc :refresh (if (string? found) found ""))
-          (let [held (credential fa)
-                apikey (if (seq held)
-                         held
-                         (let [k (vs/getprop (liveopts fa) "apikey")]
-                           (if (string? k) k "")))]
-            (swap! fa assoc :cred apikey)
-            (cond
-              (seq apikey) true
-
-              :else
-              ;; No starting access token: buy one now. A failure here is a
-              ;; failure of the operation - fail closed.
-              (do (buy fa) true))))))
+          ;; Exchanging: what the chain resolved is the REFRESH token, kept
+          ;; for every later purchase. A miss is not fatal - an explicit
+          ;; `apikey` may already hold a usable access token, and the API is
+          ;; what gets to say whether it does.
+          (do
+            (swap! fa assoc :refresh (if (string? found) found ""))
+            (hold! fa)))))
     false))
 
 
@@ -482,6 +550,15 @@
                     (recur (inc attempt)))))))))))
 
 
+;; Replaces a token past the life its purchase stated. A failed purchase
+;; leaves the token held for the API to judge, as a failed purchase on a
+;; refusal does.
+(defn- renew! [fa]
+  (let [at (st fa :renewat)]
+    (when (and at (>= (System/currentTimeMillis) at))
+      (try (buy fa) (catch Throwable _ nil)))))
+
+
 (defn- transport [fa ctx url fetchdef inner]
   ;; FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   ;; direct, graphql and the exchange retries all come through here, so
@@ -496,6 +573,7 @@
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]
       :else
       (do
+        (renew! fa)
         (let [token (credential fa)]
           (when (seq token) (reauth! fa fetchdef token)))
         (if (nil? (st fa :exchange))
@@ -510,10 +588,13 @@
 (defn- read-exchange [options]
   (let [xopts (core/to-map (vs/getprop options "exchange"))]
     (when (and xopts (= true (vs/getprop xopts "active")))
-      {:path (sopt xopts "path" "auth/token")
+      {:client (= GRANT-CLIENT (vs/getprop xopts "grant"))
+       :path (sopt xopts "path" "auth/token")
+       :url (sopt xopts "url" "")
        :method (sopt xopts "method" "POST")
        :request (sopt xopts "request" "refresh_token")
        :response (sopt xopts "response" "access_token")
+       :scope (sopt xopts "scope" "")
        :statuses (let [s (vs/getprop xopts "statuses")]
                    (if (and (vs/islist s) (pos? (vs/size s)))
                      (mapv (fn [v] (core/to-int v)) (vec s))
@@ -550,19 +631,28 @@
             ;; WHICH option that is depends on the exchange. Without one,
             ;; the secret being resolved IS the credential the transport
             ;; sends, so `apikey` is it. With one, the secret is a REFRESH
-            ;; token and `apikey` means the opposite thing - an access
-            ;; token the caller already holds - so the explicit seat
-            ;; belongs to `exchange.refresh`, and apikey is left alone to
-            ;; serve as the starting access token (see resolve-once).
-            explicit (if (nil? exchange)
-                       (let [k (vs/getprop (core/oget ctx :options) "apikey")]
-                         (if (string? k) k ""))
-                       (sopt xopts "refresh" ""))
+            ;; token, or the client's own id and secret, and `apikey` means
+            ;; the opposite thing - an access token the caller already
+            ;; holds - so the explicit seats belong to the exchange's
+            ;; options, and apikey is left alone to serve as the starting
+            ;; access token (see hold!).
+            seated (filterv (fn [[_ v]] (seq v))
+                            (cond
+                              (nil? exchange)
+                              [[secretname (let [k (vs/getprop (core/oget ctx :options) "apikey")]
+                                             (if (string? k) k ""))]]
+
+                              (:client exchange)
+                              [[CLIENT-ID (sopt xopts "clientid" "")]
+                               [CLIENT-SECRET (sopt xopts "clientsecret" "")]]
+
+                              :else
+                              [[secretname (sopt xopts "refresh" "")]]))
 
             given (vec (or (vs/getprop options "providers") []))]
 
         (swap! fa assoc :secretname secretname :cache cache :exchange exchange)
-        (register! fa explicit)
+        (doseq [[_ v] seated] (register! fa v))
 
         ;; The plugin DEFINITIONS the model selected, handed in by the
         ;; generated sdk.config. Upstream sekreto's contract since the
@@ -570,9 +660,9 @@
         ;; Sekreto, so the model's choice of plugin groups IS the SDK's
         ;; provider vocabulary.
         (try
-          (let [specs (into (if (seq explicit)
+          (let [specs (into (if (seq seated)
                               [{:kind "memory" :name "options"
-                                :values {(sekreto/envkey secretname) explicit}}]
+                                :values (into {} (map (fn [[k v]] [(sekreto/envkey k) v]) seated))}]
                               [])
                             (map (fn [p] (checkspec (spec-of p))) given))]
             (swap! fa assoc :sek (sekreto/sekreto specs {:plugins (st fa :plugins)
@@ -587,8 +677,8 @@
 
         ;; Wrap the transport WHENEVER the feature is active: the
         ;; fail-closed gate needs the seam on every path, and the exchange
-        ;; (when on) additionally needs to SEE responses - expiry is only
-        ;; ever discovered from one.
+        ;; (when on) additionally needs to SEE responses - a spent token is
+        ;; only ever discovered from one.
         (let [utility (core/oget ctx :utility)
               inner (core/oget utility :fetcher)]
           (core/oset! utility :fetcher
@@ -604,7 +694,8 @@
                    :client nil :options (vs/jm) :liveopts nil :declared false :basic false
                    :plugins (vec (or plugins []))
                    :secretname "apikey" :cache true :sek nil
-                   :exchange nil :refresh "" :cred "" :initerr nil :resolved false
+                   :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
+                   :cred "" :initerr nil :resolved false
                    :lock (Object.) :buylock (Object.)})]
      (swap! fa assoc "init" (fn [ctx options] (init! fa ctx options)))
      fa)))

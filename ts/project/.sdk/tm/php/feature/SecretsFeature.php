@@ -96,6 +96,12 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 {
     private const REDIRECT_MAX = 5;
 
+    private const GRANT_CLIENT = 'client_credentials';
+
+    // An env store holds these as CLIENT_ID and CLIENT_SECRET.
+    private const CLIENT_ID = 'client.id';
+    private const CLIENT_SECRET = 'client.secret';
+
     private mixed $client = null;
 
     /** @var array<string,mixed> */
@@ -119,9 +125,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private ?\Throwable $initerr = null;
 
     // Exchange state: null config when off, so every later decision is a
-    // null check; `$refresh` is the credential the chain resolved.
+    // null check; `$refresh` is the credential the chain resolved, and the
+    // client grant holds the client's pair instead. `$renewat` is when a
+    // token that stated its life is bought again, in epoch seconds.
     private ?array $exchange = null;
     private ?string $refresh = null;
+    private ?string $clientid = null;
+    private ?string $clientsecret = null;
+    private ?float $renewat = null;
 
     // The RESOLVED credential, held in FEATURE STATE and injected into each
     // request at the transport seam - NEVER written into the client's
@@ -196,10 +207,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 $statuses = [401];
             }
             $this->exchange = [
+                'grant' => self::GRANT_CLIENT === ($xopts['grant'] ?? null)
+                    ? self::GRANT_CLIENT : 'refresh_token',
                 'path' => self::str($xopts['path'] ?? null, 'auth/token'),
+                'url' => self::str($xopts['url'] ?? null, ''),
                 'method' => self::str($xopts['method'] ?? null, 'POST'),
                 'request' => self::str($xopts['request'] ?? null, 'refresh_token'),
                 'response' => self::str($xopts['response'] ?? null, 'access_token'),
+                'scope' => is_string($xopts['scope'] ?? null) ? $xopts['scope'] : '',
                 'statuses' => $statuses,
                 'retries' => is_numeric($xopts['retries'] ?? null) ? (int)$xopts['retries'] : 1,
                 'redirect' => 'same-origin' === ($xopts['redirect'] ?? null) ? 'same-origin' : 'refuse',
@@ -215,22 +230,35 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // `apikey` means the opposite thing - an access token the caller
         // already holds - so the explicit seat belongs to
         // `exchange.refresh`, and apikey is left alone to serve as the
-        // starting access token (see resolve_once).
-        $explicit = null === $this->exchange
-            ? ($this->liveopts['apikey'] ?? null)
-            : ($xopts['refresh'] ?? null);
+        // starting access token (see resolve_once). The client grant seats
+        // its client id and secret there instead.
+        if (null === $this->exchange) {
+            $given = [$this->secretname => $this->liveopts['apikey'] ?? null];
+        } elseif (self::GRANT_CLIENT === $this->exchange['grant']) {
+            $given = [
+                self::CLIENT_ID => $xopts['clientid'] ?? null,
+                self::CLIENT_SECRET => $xopts['clientsecret'] ?? null,
+            ];
+        } else {
+            $given = [$this->secretname => $xopts['refresh'] ?? null];
+        }
 
         try {
             $specs = [];
 
-            if (is_string($explicit) && '' !== $explicit) {
-                $this->_register($explicit);
+            $values = [];
+            foreach ($given as $name => $explicit) {
+                if (is_string($explicit) && '' !== $explicit) {
+                    $this->_register($explicit);
+                    $values[\Voxgig\Sekreto\Name::envkey($name)] = $explicit;
+                }
+            }
+
+            if (0 < count($values)) {
                 $specs[] = [
                     'kind' => 'memory',
                     'name' => 'options',
-                    'values' => [
-                        \Voxgig\Sekreto\Name::envkey($this->secretname) => $explicit,
-                    ],
+                    'values' => $values,
                 ];
             }
 
@@ -323,6 +351,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return [null, $ctx->make_error('secrets_provider', $err->getMessage())];
         }
 
+        $this->renew();
+
         // Inject the resolved credential into THIS request's header, the
         // way prepare_auth built it, from the same options auth.prefix so
         // the two cannot drift. An EMPTY credential removes the header:
@@ -384,6 +414,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return false;
         }
 
+        // The client-credentials grant asks the chain for the client's pair,
+        // not for `name`.
+        if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
+            $this->clientid = $this->secret(self::CLIENT_ID);
+            $this->clientsecret = $this->secret(self::CLIENT_SECRET);
+            return $this->hold();
+        }
+
         // Miss-vs-error: `try` answers null for "no store has it" and
         // THROWS for "a store could not answer" - only the miss falls
         // through.
@@ -410,6 +448,21 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // what gets to say whether it does.
         $this->refresh = $found;
 
+        return $this->hold();
+    }
+
+    private function secret(string $name): ?string
+    {
+        $found = $this->sekreto->try($name);
+        if (!is_string($found)) {
+            $found = null;
+        }
+        $this->_register($found);
+        return $found;
+    }
+
+    private function hold(): bool
+    {
         $apikey = $this->cred;
         if ('' === $apikey) {
             $starting = $this->liveopts['apikey'] ?? null;
@@ -429,6 +482,20 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->buy();
 
         return true;
+    }
+
+    // A token past the life its purchase stated is replaced before it is
+    // sent. A failed purchase leaves it held for the API to judge, as a
+    // failed purchase on a refusal does.
+    private function renew(): void
+    {
+        if (null === $this->renewat || microtime(true) < $this->renewat) {
+            return;
+        }
+        try {
+            $this->buy();
+        } catch (\Throwable $e) {
+        }
     }
 
     // Buy a token and try the request again when the API says the current
@@ -499,7 +566,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return in_array((int)$status, $this->exchange['statuses'], true);
     }
 
-    // Buy an access token with the refresh token.
+    // Buy an access token by the exchange's grant.
     private function buy(): string
     {
         // TEST MODE BUYS NOTHING.
@@ -525,8 +592,20 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private function buy_once(): string
     {
         $x = $this->exchange;
+        $client = self::GRANT_CLIENT === $x['grant'];
 
-        if (null === $this->refresh || '' === $this->refresh) {
+        if ($client) {
+            foreach ([
+                [$this->clientid, self::CLIENT_ID, 'clientid'],
+                [$this->clientsecret, self::CLIENT_SECRET, 'clientsecret'],
+            ] as [$value, $name, $option]) {
+                if (null === $value || '' === $value) {
+                    throw new \Voxgig\Sekreto\SekretoError(
+                        "secrets: no client credentials: the provider chain has no '" .
+                        $name . "', and feature.secrets.exchange." . $option . ' is unset');
+                }
+            }
+        } elseif (null === $this->refresh || '' === $this->refresh) {
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: no refresh token: the provider chain has no '" .
                 $this->secretname . "', and feature.secrets.exchange.refresh is unset");
@@ -534,11 +613,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $options = $this->client->options_map();
 
-        // The token endpoint is RELATIVE to the base, which already carries
-        // whatever account or tenant segment the server URL declares.
+        // Without exchange.url the token endpoint is RELATIVE to the base, which
+        // already carries whatever account or tenant segment the server URL declares.
         $base = $options['base'] ?? '';
         $base = is_string($base) ? rtrim($base, '/') : '';
-        $url = $base . '/' . ltrim($x['path'], '/');
+        $url = '' !== $x['url'] ? $x['url'] : $base . '/' . ltrim($x['path'], '/');
 
         // The SDK's own transport, beneath every feature's wrapper: it holds
         // the test feature's block and the GET-only guard.
@@ -548,7 +627,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // The body is ENCODED, never concatenated: a refresh token (or a
         // configured request-field name) carrying a quote, backslash or
         // newline must arrive as that literal value, not as malformed JSON.
-        $body = json_encode([$x['request'] => $this->refresh]);
+        $body = $client ? $this->grantbody() : json_encode([$x['request'] => $this->refresh]);
         if (false === $body) {
             throw new \Voxgig\Sekreto\SekretoError(
                 'secrets: token exchange request could not be encoded');
@@ -560,7 +639,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // about it.
         $fetchdef = [
             'method' => $x['method'],
-            'headers' => ['content-type' => 'application/json'],
+            'headers' => $client ? [
+                'content-type' => 'application/x-www-form-urlencoded',
+                'authorization' => 'Basic ' . $this->clientpair(),
+            ] : ['content-type' => 'application/json'],
             'body' => $body,
             // Never followed by the client: a redirect would carry the refresh token on.
             'redirect' => 'manual',
@@ -617,7 +699,42 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 "' field from " . $url);
         }
 
+        $this->renewat = self::expiry($payload['expires_in'] ?? null);
+
         return $token;
+    }
+
+    // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+    private function clientpair(): string
+    {
+        $pair = base64_encode(self::formpart((string)$this->clientid) . ':' .
+            self::formpart((string)$this->clientsecret));
+        $this->_register($pair);
+        return $pair;
+    }
+
+    private function grantbody(): string
+    {
+        $scope = $this->exchange['scope'];
+        return 'grant_type=' . self::GRANT_CLIENT .
+            ('' === $scope ? '' : '&scope=' . self::formpart($scope));
+    }
+
+    // Renewed a minute early, as sekreto renews its own tokens, and never
+    // within a second of the purchase. No expires_in sets no expiry.
+    private static function expiry(mixed $expires): ?float
+    {
+        if (!is_numeric($expires) || 0 >= (float)$expires) {
+            return null;
+        }
+        return microtime(true) + max((float)$expires - 60, 1);
+    }
+
+    // The form codec's serialisation, repeated: that codec ships only with a
+    // model whose points send a form body, and the grant is chosen at run time.
+    private static function formpart(string $value): string
+    {
+        return str_replace('%2A', '*', urlencode($value));
     }
 
     // The resolved credential goes to FEATURE STATE and nowhere else - see

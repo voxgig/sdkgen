@@ -18,9 +18,20 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
   protected var matchState: JMap[String, Object] = new LinkedHashMap[String, Object]()
   protected var entctx: Context = null
 
+  // `active` is the one entity option; any other member of the accessor's
+  // argument starts the match, so `client.Moon(map("planet_id" -> ...))` names the parent.
   locally {
-    var eo = entopts0
-    if (eo == null) eo = new LinkedHashMap[String, Object]()
+    val eo = new LinkedHashMap[String, Object]()
+    val start = new LinkedHashMap[String, Object]()
+    if (entopts0 != null) {
+      val it = entopts0.entrySet().iterator()
+      while (it.hasNext) {
+        val e = it.next()
+        if ("active" == e.getKey) eo.put(e.getKey, e.getValue) else start.put(e.getKey, e.getValue)
+      }
+    }
+    val cloned = Helpers.toMapAny(Struct.clone(start))
+    this.matchState = if (cloned == null) start else cloned
     if (!eo.containsKey("active")) eo.put("active", java.lang.Boolean.TRUE)
     else if (java.lang.Boolean.FALSE == eo.get("active")) { /* keep false */ }
     else eo.put("active", java.lang.Boolean.TRUE)

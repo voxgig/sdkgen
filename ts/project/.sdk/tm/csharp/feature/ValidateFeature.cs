@@ -22,6 +22,8 @@ using ProjectNameSdk.Util;
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -213,7 +215,7 @@ public class ValidateFeature : BaseFeature
         // Nor is `$body`, the raw request body.
         outmap.Remove("$body");
 
-        return outmap;
+        return body ? SdkUtility.CanonicalRequest(ctx.Point, outmap) : outmap;
     }
 
     private static readonly string ANY = ((char)96) + "$ANY" + ((char)96);

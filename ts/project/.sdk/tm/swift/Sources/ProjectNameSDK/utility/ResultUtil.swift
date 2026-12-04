@@ -112,7 +112,90 @@ func transformRequestUtil(_ ctx: Context) -> Value {
   let reqform = gp(tfm, "req")
   if isNil(reqform) { return stripAction(reqdata) }
 
-  return stripAction(transformKept(.map(vm(("reqdata", reqdata))), reqform))
+  let fields = bodyFields(reqform)
+  let body = transformKept(.map(vm(("reqdata", canonicalData(reqdata, fields)))), reqform)
+  return stripAction(passThrough(ctx, reqdata, body, fields))
+}
+
+// The field a `reqdata.<name>` reference reads, where the name is an identifier.
+private func fieldRef(_ val: Value) -> String? {
+  guard let ref = val.asString, ref.hasPrefix("`reqdata."), ref.hasSuffix("`") else { return nil }
+  let name = ref.dropFirst("`reqdata.".count).dropLast()
+  guard let first = name.first, first == "_" || (first.isASCII && first.isLetter),
+    name.allSatisfy({ $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) }) else { return nil }
+  return String(name)
+}
+
+// The (original, canonical) name pairs of a request transform that maps each
+// top-level body field to one request data field; nil for any other shape.
+private func bodyFields(_ reqform: Value) -> [(String, String)]? {
+  guard let form = reqform.asMap, !form.entries.isEmpty else { return nil }
+  var fields: [(String, String)] = []
+  for (key, val) in form.entries {
+    guard let canon = fieldRef(val) else { return nil }
+    fields.append((key, canon))
+  }
+  return fields
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+private func canonicalData(_ data: Value, _ fields: [(String, String)]?) -> Value {
+  guard let fields = fields, let src = data.asMap else { return data }
+  var out: VMap? = nil
+  for (orig, canon) in fields {
+    if orig != canon && isNil(src.entries[canon] ?? .noval), let val = src.entries[orig], !isNil(val) {
+      if out == nil { out = VMap(src.entries) }
+      out!.entries[canon] = val
+    }
+  }
+  return out == nil ? data : .map(out!)
+}
+
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+func canonicalRequest(_ point: VMap?, _ data: Value) -> Value {
+  guard let tfm = gp(point, "transform").asMap, let fields = bodyFields(gp(tfm, "req")),
+    let src = canonicalData(data, fields).asMap else { return data }
+  let out = VMap(src.entries)
+  let canons = Set(fields.map { $0.1 })
+  for (orig, _) in fields where !canons.contains(orig) {
+    out.entries.removeValue(forKey: orig)
+  }
+  return .map(out)
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+private func passThrough(_ ctx: Context, _ data: Value, _ body: Value, _ fields: [(String, String)]?) -> Value {
+  let kind = gpath(ctx.point, "body", "kind").asString
+  guard let fields = fields, let src = data.asMap, let out = body.asMap,
+    kind != "form", kind != "multipart" else { return body }
+  var known = pointNames(ctx.point)
+  for (orig, canon) in fields {
+    known.insert(orig)
+    known.insert(canon)
+  }
+  for (key, val) in src.entries where out.entries[key] == nil && !known.contains(key) && !key.hasPrefix("$") {
+    out.entries[key] = val
+  }
+  return body
+}
+
+// Every name, in either spelling, of a point's arguments and its id alias.
+private func pointNames(_ point: VMap?) -> Set<String> {
+  var names = Set<String>()
+  for kind in ["params", "header", "cookie", "query"] {
+    for ad in gpath(point, "args", kind).asList?.items ?? [] {
+      for key in ["name", "orig"] {
+        if let n = gp(ad, key).asString { names.insert(n) }
+      }
+    }
+  }
+  for (key, val) in gp(point, "alias").asMap?.entries ?? [:] {
+    names.insert(key)
+    if let n = val.asString { names.insert(n) }
+  }
+  return names
 }
 
 func transformResponseUtil(_ ctx: Context) -> Value {

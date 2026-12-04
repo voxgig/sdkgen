@@ -57,7 +57,8 @@ private func testRespond(_ ctx: Context, _ status: Int, _ data: Value, _ extra: 
   res.entries["statusText"] = .string("OK")
   let captured = testEnvelope(ctx, data)
   res.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-  res.entries["body"] = .string("not-used")
+  // Bytes, not text: the mock offers no text.
+  res.entries["body"] = .nat(Data("not-used".utf8))
   if let extra = extra {
     for (k, v) in extra.entries { res.entries[k] = v }
   }
@@ -797,7 +798,7 @@ public final class TestFeature: BaseFeature {
         let r = VMap()
         r.entries["status"] = .int(Int64(status))
         r.entries["statusText"] = .string("Simulated Failure")
-        r.entries["body"] = .string("not-used")
+        r.entries["body"] = .nat(Data("not-used".utf8))
         r.entries["json"] = .nat({ () -> Value in .noval } as NativeCall0)
         r.entries["headers"] = .map(VMap())
         return .map(r)

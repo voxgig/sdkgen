@@ -1194,6 +1194,66 @@
         (.put ^java.util.Map out orig v)))
     out))
 
+;; The [original canonical] name pairs of a request transform that maps each
+;; top-level body field to one request data field; nil for any other shape.
+(defn- body-fields [reqform]
+  (when (and (vs/ismap reqform) (pos? (.size ^java.util.Map reqform)))
+    (let [pairs (mapv (fn [item]
+                        (let [k (vs/getprop item 0) v (vs/getprop item 1)
+                              ref (when (string? v) (re-matches #"`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`" v))]
+                          (when ref [(str k) (second ref)])))
+                      (or (vs/items reqform) []))]
+      (when (every? some? pairs) pairs))))
+
+;; The request data with each field given only under its original name copied
+;; to its canonical name, which the transform reads.
+(defn- canonical-data [data fields]
+  (if (or (nil? fields) (not (vs/ismap data)))
+    data
+    (let [src ^java.util.Map data
+          given (filter (fn [[orig canon]]
+                          (and (not= orig canon) (nil? (.get src canon)) (some? (.get src orig))))
+                        fields)]
+      (if (empty? given)
+        data
+        (let [out (vs/jm)]
+          (.putAll ^java.util.Map out src)
+          (doseq [[orig canon] given] (.put ^java.util.Map out canon (.get src orig)))
+          out)))))
+
+;; Every name, in either spelling, of a point's arguments and its id alias.
+(defn- arg-alias-names [point]
+  (let [args (when point (vs/getprop point "args"))
+        alias (when point (vs/getprop point "alias"))]
+    (set (concat
+          (for [kind ["params" "header" "cookie" "query"]
+                :let [defs (when (vs/ismap args) (vs/getprop args kind))]
+                :when (vs/islist defs)
+                ad (vec defs)
+                key ["name" "orig"]
+                :let [n (when (vs/ismap ad) (vs/getprop ad key))]
+                :when (string? n)]
+            n)
+          (when (vs/ismap alias)
+            (mapcat (fn [item]
+                      (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+                        (if (string? v) [k v] [k])))
+                    (or (vs/items alias) [])))))))
+
+;; A field the point neither sends nor routes keeps the name the caller gave.
+(defn- pass-through [point data body fields]
+  (let [rb (when point (vs/getprop point "body"))
+        kind (when (vs/ismap rb) (vs/getprop rb "kind"))]
+    (if (or (nil? fields) (not (vs/ismap data)) (not (vs/ismap body)) (#{"form" "multipart"} kind))
+      body
+      (let [known (into (arg-alias-names point) (mapcat identity fields))]
+        (doseq [item (or (vs/items data) [])]
+          (let [k (vs/getprop item 0) v (vs/getprop item 1)]
+            (when (and (string? k) (not (str/starts-with? k "$")) (not (contains? known k))
+                       (not (.containsKey ^java.util.Map body k)))
+              (.put ^java.util.Map body k v))))
+        body))))
+
 (defn- omit-keys [reqdata names]
   (if (and (vs/ismap reqdata) (some #(.containsKey ^java.util.Map reqdata %) names))
     (let [body (vs/jm)]
@@ -1230,6 +1290,20 @@
        (remove (partial field-arg? ctx))
        vec))
 
+;; The request data read the way the transform reads it, as a copy holding each
+;; field of a flat transform under its canonical name only.
+(defn canonical-request [point data]
+  (let [transform (when point (to-map (vs/getprop point "transform")))
+        fields (when transform (body-fields (vs/getprop transform "req")))]
+    (if (or (nil? fields) (not (vs/ismap data)))
+      data
+      (let [out (vs/jm)
+            canons (set (map second fields))]
+        (.putAll ^java.util.Map out ^java.util.Map (canonical-data data fields))
+        (doseq [[orig _] fields :when (not (contains? canons orig))]
+          (.remove ^java.util.Map out orig))
+        out))))
+
 (defn u-transform-request [ctx]
   (let [spec (oget ctx :spec) point (oget ctx :point)
         data (omit-keys (oget ctx :reqdata) (routed-arg-names ctx))]
@@ -1239,7 +1313,10 @@
        (if (nil? transform) data
            (let [reqform (vs/getprop transform "req")]
              (if (nil? reqform) data
-                 (vs/transform (vs/jm "reqdata" data) reqform))))))))
+                 (let [fields (body-fields reqform)]
+                   (pass-through point data
+                                 (vs/transform (vs/jm "reqdata" (canonical-data data fields)) reqform)
+                                 fields)))))))))
 
 ;; A list, load or remove routed to a method with a body sends the match
 ;; fields that body declares, never a path parameter, and never a header,
@@ -1895,7 +1972,7 @@
 
 (def ^:private preview-length 160)
 
-(defn- header-value [headers name]
+(defn header-value [headers name]
   (or (some (fn [item]
               (when (= name (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
             (or (when (vs/ismap headers) (vs/items headers)) []))
@@ -2149,6 +2226,44 @@
                 (.put ^java.util.Map out fname merged)))))
         (.put ^java.util.Map opts "feature" out)))))
 
+;; [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+(defn- optional-entry? [spec]
+  (let [cnt (vs/getelem spec 1)
+        least (vs/getprop cnt "min")]
+    (boolean (and (vs/islist spec) (= "`$NOF`" (vs/getelem spec 0))
+                  (= "`$NIL`" (vs/getelem spec -1)) (vs/ismap cnt)
+                  (= 1 (count (vs/keysof cnt))) (number? least) (== 1 least)))))
+
+;; An absent value gives no keys. A map spec left with no named key validates
+;; as open, unless its `$CHILD` names every given key anyway.
+(defn- unused-optional [spec given]
+  (let [given (if (nil? given) (vs/jm) given)]
+    (if (and (vs/ismap spec) (vs/ismap given))
+      (let [names (set (vs/keysof given))
+            ks (vs/keysof spec)
+            out (filterv #(and (not (str/includes? % "$")) (not (contains? names %))
+                               (optional-entry? (vs/getprop spec %)))
+                         ks)
+            named (some #(and (not (str/includes? % "$")) (not (some #{%} out))) ks)]
+        (if (or named (vs/haskey spec "`$CHILD`")) out []))
+      [])))
+
+;; The spec less the optional entries the options leave out, one per set:
+;; validating their alternatives is the bulk of a client's construction.
+(defonce ^:private given-optspecs (atom {}))
+
+(defn- given-optspec [optspec opts]
+  (let [top (unused-optional optspec opts)
+        named (unused-optional (vs/getprop optspec "feature") (vs/getprop opts "feature"))]
+    (if (and (empty? top) (empty? named))
+      optspec
+      (or (get @given-optspecs [top named])
+          (let [spec (vs/clone optspec)]
+            (doseq [name top] (vs/delprop spec name))
+            (doseq [name named] (vs/delprop (vs/getprop spec "feature") name))
+            (swap! given-optspecs assoc [top named] spec)
+            spec)))))
+
 (defn u-make-options [ctx]
   (let [options (or (oget ctx :options) (vs/jm))
         custom-utils (vs/getprop options "utility")]
@@ -2233,7 +2348,7 @@
           sys-fetch (vs/getpath opts0 "system.fetch")
           ;; Cloned: merge writes through the nested maps of what it reads.
           merged (vs/merge (vs/jt (vs/jm) (vs/clone cfgopts) opts0))
-          validated (try (vs/validate merged optspec)
+          validated (try (vs/validate merged (given-optspec optspec merged))
                          (catch RuntimeException e
                            (throw (RuntimeException. ^String (u-clean cleanctx (str (.getMessage e)))))))
           opts (if (vs/ismap validated) validated (vs/jm))

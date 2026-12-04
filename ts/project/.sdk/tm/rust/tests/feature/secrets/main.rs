@@ -36,6 +36,8 @@ struct Call {
     values: String,
     body: Option<String>,
     redirect: Option<String>,
+    ctype: Option<String>,
+    authz: Option<String>,
 }
 
 /// A `system.fetch` that records every call it is handed, so "sent" is a
@@ -54,6 +56,8 @@ struct Wire {
     tokenfield: String,
     /// Statuses for the token endpoint itself (the last repeating).
     tokenstatus: Rc<Vec<i64>>,
+    /// The expires_in each token states, when set.
+    expires: Option<f64>,
     issued: Rc<RefCell<usize>>,
     apicalls: Rc<RefCell<usize>>,
 }
@@ -71,9 +75,15 @@ impl Wire {
             tokenpath: "auth/token".to_string(),
             tokenfield: "access_token".to_string(),
             tokenstatus: Rc::new(vec![200]),
+            expires: None,
             issued: Rc::new(RefCell::new(0)),
             apicalls: Rc::new(RefCell::new(0)),
         }
+    }
+
+    fn expires(mut self, seconds: f64) -> Wire {
+        self.expires = Some(seconds);
+        self
     }
 
     fn apistatus(mut self, statuses: &[i64]) -> Wire {
@@ -123,6 +133,8 @@ impl Wire {
                 values,
                 body: get_str(&fetchdef, "body"),
                 redirect: get_str(&fetchdef, "redirect"),
+                ctype: get_str(&getp(&fetchdef, "headers"), "content-type"),
+                authz: get_str(&getp(&fetchdef, "headers"), "authorization"),
             });
 
             if w.istoken(&url) {
@@ -130,10 +142,14 @@ impl Wire {
                 *w.issued.borrow_mut() = n + 1;
                 let status = pick(&w.tokenstatus, n);
                 let body = if (200..300).contains(&status) {
-                    jo(vec![(
+                    let body = jo(vec![(
                         w.tokenfield.as_str(),
                         Value::str(pickstr(&w.tokens, n)),
-                    )])
+                    )]);
+                    if let Some(seconds) = w.expires {
+                        RUSTCRATE::core::helpers::setp(&body, "expires_in", Value::Num(seconds));
+                    }
+                    body
                 } else {
                     jo(vec![("error", Value::str("nope"))])
                 };
@@ -274,6 +290,14 @@ fn sdk(wire: &Wire, secrets: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
 
 // `extra` is client options beside the feature's own.
 fn sdk_with(wire: &Wire, secrets: Vec<(&str, Value)>, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    try_sdk_with(wire, secrets, extra).unwrap()
+}
+
+fn try_sdk_with(
+    wire: &Wire,
+    secrets: Vec<(&str, Value)>,
+    extra: Vec<(&str, Value)>,
+) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
     let fopts = jo(vec![("active", Value::Bool(true))]);
     for (k, v) in secrets {
         RUSTCRATE::core::helpers::setp(&fopts, k, v);
@@ -289,7 +313,7 @@ fn sdk_with(wire: &Wire, secrets: Vec<(&str, Value)>, extra: Vec<(&str, Value)>)
         RUSTCRATE::core::helpers::setp(&opts, k, v);
     }
 
-    ProjectNameSDK::new(opts).unwrap()
+    ProjectNameSDK::new(opts)
 }
 
 fn providers(list: Vec<Value>) -> (&'static str, Value) {
@@ -1391,6 +1415,125 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     assert_eq!(wire.api().len(), 2, "expected the request to be retried");
     paired_is(call_auth(&wire.api(), 0), "ACCESS01", "PASS01");
     paired_is(call_auth(&wire.api(), 1), "ACCESS02", "PASS01");
+
+    // Under Basic the secret's own encoded form masks the pair's tail and
+    // leaves the token's half in view, so half the pair is a leak.
+    let basic_on = cred_form().1;
+    let held = if basic_on { basic("ACCESS02:PASS01") } else { "ACCESS02".to_string() };
+    let pieces: Vec<&str> = if basic_on {
+        vec![&held[..held.len() / 2], &held[held.len() / 2..]]
+    } else {
+        vec![held.as_str()]
+    };
+    let rootctx = client.get_root_ctx();
+    let cleaned = client
+        .get_utility()
+        .clean(&rootctx, &Value::str(format!("credential {}", held)));
+    let surfaces = [
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
+    ];
+    let leaks = surfaces
+        .iter()
+        .filter(|s| pieces.iter().any(|piece| s.contains(piece)))
+        .count();
+    println!(
+        "secrets: the token bought on a refusal was placed {}, {} leak(s)",
+        if basic_on { "as a Basic pair" } else { "bare" },
+        leaks
+    );
+    assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
+}
+
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+#[test]
+fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
+    if skipped_without_auth() {
+        return;
+    }
+    let wire = Wire::new().expires(3600.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
+
+    let wire = Wire::new().expires(1.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    let before = wire.token().len();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    let renewed = wire.token().len() - before;
+    assert!(renewed > 0, "an expired token went out instead of a new one");
+    for call in wire.token() {
+        assert_eq!(getp(&bodyof(&call), "refresh_token"), Value::str(REFRESH));
+    }
+    assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
+    credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
+    println!("secrets: refresh grant renewed {} token(s) on expiry", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+#[test]
+fn the_exchange_url_is_the_token_endpoint_and_one_not_absolute_http_is_refused() {
+    if skipped_without_auth() {
+        return;
+    }
+    let url = "https://auth.example.com/auth/token";
+    let wire = Wire::new();
+    let client = exchange_sdk(
+        &wire,
+        vec![exchange(vec![("url", Value::str(url)), ("path", Value::str("not/here"))])],
+    );
+    client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
+
+    let bought: Vec<String> = wire.token().iter().map(|c| c.url.clone()).collect();
+    assert_eq!(bought, vec![url.to_string()], "the purchase did not go to exchange.url");
+    assert_eq!(wire.api().len(), 1, "expected one API call");
+    assert!(
+        wire.api()[0].url.starts_with(&format!("{}/", BASE)),
+        "the API left the base: {}",
+        wire.api()[0].url
+    );
+    credential_is(call_auth(&wire.api(), 0), "ACCESS01");
+
+    let mut refused = 0;
+    for bad in [
+        "auth/token",
+        "/auth/token",
+        "ftp://auth.example.com/token",
+        "https://",
+        "auth.example.com/token",
+        "http://?x",
+    ] {
+        let built = try_sdk_with(
+            &Wire::new(),
+            vec![
+                ("name", Value::str("refresh_token")),
+                providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
+                exchange(vec![("url", Value::str(bad))]),
+            ],
+            vec![],
+        );
+        let message = match built {
+            Ok(_) => String::new(),
+            Err(err) => err.to_string(),
+        };
+        assert!(
+            message.contains("feature.secrets") && message.contains(&format!("url:{}", bad)),
+            "exchange.url {} was not refused at construction: {}",
+            bad,
+            message
+        );
+        refused += 1;
+    }
+    println!(
+        "secrets: exchange.url bought {} token(s) at its endpoint, and construction refused {} url(s)",
+        wire.token().len(),
+        refused
+    );
 }
 
 #[test]
@@ -1664,6 +1807,7 @@ fn the_exchange_goes_through_the_sdk_transport_when_no_system_fetch_is_given() {
     if skipped_without_auth() {
         return;
     }
+    let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
     // Port 1 is reserved and never listening, so the connection is refused
     // immediately rather than hanging on a timeout.
     let client = ProjectNameSDK::new(jo(vec![
@@ -1863,6 +2007,7 @@ fn a_redirect_answering_the_exchange_is_a_failure_and_nothing_follows_it() {
     if skipped_without_auth() {
         return;
     }
+    let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
     let o = Origins::start();
     let cases: Vec<(i64, String)> = vec![
         (307, o.away.clone()),
@@ -1910,6 +2055,7 @@ fn with_the_option_a_redirect_on_the_exchanges_own_origin_is_followed_and_no_oth
     if skipped_without_auth() {
         return;
     }
+    let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
     use std::sync::atomic::Ordering;
 
     let o = Origins::start();
@@ -2053,6 +2199,214 @@ fn helpers_are_the_ones_the_seam_uses() {
     }
     assert_eq!(to_int(&Value::Num(401.0)), 401);
     assert!(matches!(ja(vec![Value::Noval]), Value::List(_)));
+}
+
+// The GET-only guard is read from the environment, which every test thread
+// shares: held by the test that sets it and by each sending a POST over the
+// SDK's own transport.
+static GETONLY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const CLIENTID: &str = "CLIENT01";
+// Each half is form-encoded before the pair is joined: the colon, the slash
+// and the space must not reach the Basic value as they are.
+const CLIENTSECRET: &str = "S3CR:ET/01 x";
+const GRANT: &str = "grant_type=client_credentials";
+
+fn basic(pair: &str) -> String {
+    RUSTCRATE::utility::clean::base64_encode(pair.as_bytes())
+}
+
+// A callable store, so the options the caller set do not carry the pair.
+fn client_store() -> Value {
+    callable(|name| match name {
+        "client.id" => Value::str(CLIENTID),
+        "client.secret" => Value::str(CLIENTSECRET),
+        _ => Value::Noval,
+    })
+}
+
+fn grant(extra: Vec<(&str, Value)>) -> Vec<(&'static str, Value)> {
+    let mut x: Vec<(&str, Value)> = vec![("grant", Value::str("client_credentials"))];
+    x.extend(extra);
+    let (key, value) = exchange(x);
+    vec![providers(vec![client_store()]), (key, value)]
+}
+
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials.
+fn granted(wire: &Wire, body: &str, pair: &str) -> usize {
+    for call in wire.token() {
+        assert_eq!(call.ctype.as_deref(), Some("application/x-www-form-urlencoded"));
+        assert_eq!(call.authz, Some(format!("Basic {}", pair)));
+        assert_eq!(call.body.as_deref(), Some(body));
+        assert_eq!(call.redirect.as_deref(), Some("manual"));
+    }
+    wire.token().len()
+}
+
+// The client-credentials grant: a form body, the client's own Basic
+// credentials, and the token renewed on a refusal or once its life is spent.
+#[test]
+fn the_client_credentials_grant() {
+    if skipped_without_auth() {
+        return;
+    }
+    let pair = basic("CLIENT01:S3CR%3AET%2F01+x");
+    let thing = || jo(vec![("path", Value::str("/thing"))]);
+    let (mut bought, mut refusal, mut expiry, mut getonly) = (0, 0, 0, 0);
+
+    // The grant posts a form body with Basic client authentication, and the
+    // request carries the token.
+    let wire = Wire::new();
+    sdk(&wire, grant(vec![("scope", Value::str("payments:read accounts"))]))
+        .direct(thing())
+        .expect("direct");
+    assert_eq!(wire.token().len(), 1);
+    bought += granted(&wire, &format!("{}&scope=payments%3Aread+accounts", GRANT), &pair);
+    assert_eq!(wire.api().len(), 1);
+    credential_is(call_auth(&wire.api(), 0), "ACCESS01");
+
+    // Without a scope the body is the grant alone, and a token with a life
+    // serves the next request.
+    let wire = Wire::new().expires(3600.0);
+    let client = sdk(&wire, grant(vec![]));
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
+    bought += granted(&wire, GRANT, &pair);
+    credential_is(call_auth(&wire.api(), 1), "ACCESS01");
+
+    // An explicit clientid and clientsecret win over the chain.
+    let wire = Wire::new();
+    let client = sdk(
+        &wire,
+        grant(vec![
+            ("clientid", Value::str("EXPLICITID01")),
+            ("clientsecret", Value::str("EXPLICITSECRET01")),
+        ]),
+    );
+    client.direct(thing()).expect("direct");
+    bought += granted(&wire, GRANT, &basic("EXPLICITID01:EXPLICITSECRET01"));
+    assert_eq!(
+        secrets_call(
+            &client,
+            vec![Value::str("getfrom"), Value::str("options"), Value::str("client.id")]
+        ),
+        Value::str("EXPLICITID01")
+    );
+
+    // A refusal buys another token with the grant, and the request is retried.
+    let wire = Wire::new().apistatus(&[401, 200]);
+    let res = sdk(&wire, grant(vec![])).direct(thing()).expect("direct");
+    assert_eq!(wire.token().len(), 2, "expected a second purchase");
+    bought += granted(&wire, GRANT, &pair);
+    assert_eq!(wire.api().len(), 2, "expected the request to be retried");
+    credential_is(call_auth(&wire.api(), 1), "ACCESS02");
+    assert_eq!(getp(&res, "ok"), Value::Bool(true));
+    refusal += 1;
+
+    // A token past its expires_in is renewed before it is sent.
+    let wire = Wire::new().expires(1.0);
+    let client = sdk(&wire, grant(vec![]));
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    let before = wire.token().len();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    assert!(wire.token().len() > before, "an expired token went out instead of a new one");
+    bought += granted(&wire, GRANT, &pair);
+    assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
+    credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
+    expiry += 1;
+
+    // No client credentials anywhere is an error, not an unauthenticated call.
+    let wire = Wire::new();
+    let res = sdk(
+        &wire,
+        vec![providers(vec![]), exchange(vec![("grant", Value::str("client_credentials"))])],
+    )
+    .direct(thing())
+    .expect("direct");
+    assert_eq!(getp(&res, "ok"), Value::Bool(false));
+    let err = get_str(&res, "err").unwrap_or_default();
+    assert!(
+        err.contains("no client credentials: the provider chain has no 'client.id'"),
+        "expected the missing client id as the failure, got: {}",
+        err
+    );
+    assert_eq!(wire.sent(), 0, "a request went out without the client credentials");
+
+    // A GET-only run refuses the purchase before anything is sent. No
+    // system.fetch: a supplied one is the caller's, and is not guarded.
+    // Nothing listens on port 9, so a purchase the guard let through fails there.
+    {
+        let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
+        let fopts = jo(vec![("active", Value::Bool(true))]);
+        for (k, v) in grant(vec![]) {
+            RUSTCRATE::core::helpers::setp(&fopts, k, v);
+        }
+        let client = ProjectNameSDK::new(jo(vec![
+            ("base", Value::str("http://127.0.0.1:9/api")),
+            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("feature", jo(vec![("secrets", fopts)])),
+        ]))
+        .unwrap();
+        let prior = std::env::var("VOXGIG_GETONLY_GUARD").ok();
+        std::env::set_var("VOXGIG_GETONLY_GUARD", "TRUE");
+        let res = client.direct(thing());
+        match prior {
+            Some(v) => std::env::set_var("VOXGIG_GETONLY_GUARD", v),
+            None => std::env::remove_var("VOXGIG_GETONLY_GUARD"),
+        }
+        let res = res.expect("direct");
+        assert_eq!(getp(&res, "ok"), Value::Bool(false));
+        let err = get_str(&res, "err").unwrap_or_default();
+        assert!(
+            err.contains("[GET-ONLY GUARD] blocked POST /api/auth/token"),
+            "expected the GET-only refusal of the purchase, got: {}",
+            err
+        );
+        getonly += 1;
+    }
+
+    // The client credentials stay in the feature: options_map and an error
+    // hold none of them. Bought, refused, and the second purchase fails: the
+    // refusal is the answer. Then the first purchase fails.
+    let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
+    let client = sdk(&wire, grant(vec![]));
+    let failed = client.direct(thing()).expect("direct");
+    assert_eq!(wire.token().len(), 2);
+    assert_eq!(getp(&failed, "ok"), Value::Bool(false));
+
+    let brokenwire = Wire::new().tokenstatus(&[500]);
+    let broken = sdk(&brokenwire, grant(vec![])).direct(thing()).expect("direct");
+    assert_eq!(getp(&broken, "ok"), Value::Bool(false));
+    let brokenerr = get_str(&broken, "err").unwrap_or_default();
+    assert!(brokenerr.contains("token exchange failed: 500"), "{}", brokenerr);
+
+    let rootctx = client.get_root_ctx();
+    let cleaned = client.get_utility().clean(
+        &rootctx,
+        &Value::str(format!("id {}, secret {}, basic {}", CLIENTID, CLIENTSECRET, pair)),
+    );
+    let surfaces = vec![
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&failed, None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&broken, None, false),
+        brokenerr,
+        RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
+    ];
+    let leaked: Vec<&String> = surfaces
+        .iter()
+        .filter(|s| [CLIENTID, CLIENTSECRET, pair.as_str()].iter().any(|held| s.contains(held)))
+        .collect();
+    let leaks = leaked.len();
+    assert!(leaked.is_empty(), "a client credential was carried out: {:?}", leaked);
+
+    println!(
+        "secrets: client credentials grant bought {} token(s), renewed {} on a refusal and {} \
+         on expiry, refused {} under GET-only, {} leak(s)",
+        bought, refusal, expiry, getonly, leaks
+    );
 }
 
 // Off by the config where it declares no auth, else by `auth: null`: either

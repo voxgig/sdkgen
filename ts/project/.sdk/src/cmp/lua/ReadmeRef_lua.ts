@@ -126,10 +126,9 @@ local client = sdk.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data)\`
 
-Return this client's \`${ent.Name}\` entity instance: with \`nil\`, the same
-instance on every call. A table makes a new instance instead, and is the
-entity's options, such as \`{ active = false }\`, not its data: set the data
-with \`data_set\`.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

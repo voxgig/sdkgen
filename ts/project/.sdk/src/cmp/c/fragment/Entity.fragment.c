@@ -50,8 +50,18 @@ static Context* entyvar_ent_ctx(entyvar_entity* self) {
   return self->entctx;
 }
 
-Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entopts) {
-  entopts = voxgig_is_map(entopts) ? entopts : voxgig_new_map();
+// `active` is the one entity option; any other member of the accessor's
+// argument starts the match, so an argument holding `planet_id` names the parent.
+Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entarg) {
+  voxgig_value* entopts = voxgig_new_map();
+  voxgig_value* mtch = voxgig_new_map();
+  if (voxgig_is_map(entarg)) {
+    voxgig_map* m = voxgig_as_map(entarg);
+    for (size_t i = 0; i < m->len; i++) {
+      const char* key = m->entries[i].key;
+      setp(0 == strcmp(key, "active") ? entopts : mtch, key, voxgig_clone(m->entries[i].value));
+    }
+  }
 
   bool act;
   if (!get_bool(entopts, "active", &act)) {
@@ -67,7 +77,7 @@ Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entopts) {
   self->utility = sdk_get_utility(client);
   self->entopts = entopts;
   self->data = voxgig_new_map();
-  self->mtch = voxgig_new_map();
+  self->mtch = mtch;
   self->entctx = NULL;
 
   CtxSpec cs;

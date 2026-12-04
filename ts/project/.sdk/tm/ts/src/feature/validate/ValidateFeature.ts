@@ -3,6 +3,8 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { ENTITYSPEC } from '../../Schema'
 
+import { canonicalRequest } from '../../utility/TransformRequestUtility'
+
 import { BaseFeature } from '../base/BaseFeature'
 import { isBytes, isSource } from '../../utility/BinaryUtility'
 import { RAW_BODY, isStream } from '../../utility/MediaUtility'
@@ -130,7 +132,7 @@ class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     delete out.$body
 
-    return out
+    return body ? canonicalRequest(ctx.point, out) : out
   }
 
 

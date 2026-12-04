@@ -430,8 +430,9 @@
                                             :else data)))
                              respond (fn [status data extra]
                                        (let [payload (envelope data)
+                                             ;; Bytes, not text: the mock offers no text.
                                              out (vs/jm "status" status "statusText" "OK"
-                                                        "json" (fn [] payload) "body" "not-used")]
+                                                        "json" (fn [] payload) "body" (.getBytes "not-used" "UTF-8"))]
                                          (when extra (doseq [item (or (vs/items extra) [])]
                                                        (.put ^java.util.Map out (vs/getprop item 0) (vs/getprop item 1))))
                                          [out nil]))
@@ -601,7 +602,7 @@
           (<= call (long (mget net "failTimes" 0)))
           (if (do-sleep (pick-latency)) (aborted fctx)
               [(vs/jm "status" (mget net "failStatus" 503) "statusText" "Simulated Failure"
-                      "body" "not-used" "json" (fn [] nil) "headers" (vs/jm)) nil])
+                      "body" (.getBytes "not-used" "UTF-8") "json" (fn [] nil) "headers" (vs/jm)) nil])
           :else (if (do-sleep (pick-latency)) (aborted fctx) (inner fctx fullurl fetchdef)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -870,11 +871,14 @@
                          data (when (fn? jf) (try (jf) (catch Throwable _ nil)))
                          headers (if (vs/ismap (vs/getprop res "headers")) (vs/clone (vs/getprop res "headers")) (vs/jm))]
                      (vs/jm "status" (vs/getprop res "status") "statusText" (vs/getprop res "statusText")
-                            "data" data "headers" headers)))
+                            "data" data "headers" headers
+                            "text" (let [body (vs/getprop res "body")] (when (string? body) body)))))
+        ;; The text the transport read, or bytes when it read none: a replay
+        ;; offers no text the original did not.
         replay (fn [snap]
                  (let [data (mget snap "data")]
                    (vs/jm "status" (mget snap "status") "statusText" (mget snap "statusText")
-                          "body" "not-used" "json" (fn [] data)
+                          "body" (or (mget snap "text") (.getBytes "not-used" "UTF-8")) "json" (fn [] data)
                           "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
         evict! (fn []
                  (let [max (opt fa "max" 256)]
@@ -1859,7 +1863,7 @@
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (long (Math/floor (* (lcg-rand) (- mx mn))))))))))
         respond (fn [status data extra]
-                  (let [out (vs/jm "status" status "statusText" "OK" "json" (fn [] data) "body" "not-used" "headers" (vs/jm))]
+                  (let [out (vs/jm "status" status "statusText" "OK" "json" (fn [] data) "body" (.getBytes "not-used" "UTF-8") "headers" (vs/jm))]
                     (when (vs/ismap extra)
                       (doseq [item (or (vs/items extra) [])]
                         (let [k (vs/getprop item 0) v (vs/getprop item 1)]
@@ -2078,7 +2082,7 @@
                     (.remove ^java.util.Map out "$action")
                     ;; Nor is `$body`, the raw request body.
                     (.remove ^java.util.Map out "$body")
-                    out))]
+                    (if body (core/canonical-request (core/oget ctx :point) out) out)))]
     (swap! fa assoc :spec (vs/jm) :request true :response false :mode "throw")
     (swap! fa assoc
            "init"

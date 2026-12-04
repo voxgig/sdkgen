@@ -9,6 +9,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
+import JAVAPACKAGE.utility.TransformRequest;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Payload validation against the model's own field types. The java port of
@@ -282,7 +283,7 @@ public class ValidateFeature extends BaseFeature {
     // Nor is `$body`, the raw request body.
     out.remove("$body");
 
-    return out;
+    return body ? TransformRequest.canonicalRequest(ctx.point, out) : out;
   }
 
   private Map<String, Object> entitySpec(Context ctx) {

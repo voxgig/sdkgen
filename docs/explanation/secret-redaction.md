@@ -103,7 +103,7 @@ carried into every target by the generated `Schema` module:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `true` | The one opt-out, for secrets and for bodies of bytes alike. Off means raw diagnostics, for local debugging only. |
-| `keys` | `key,secret,token,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
+| `keys` | `key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
 | `values` | `''` | Extra literal values to register, comma-separated. |
 | `mask` | `[redacted]` | The replacement text. |
 | `hint` | `'0'` | Trailing characters of a masked value left visible. |
@@ -152,10 +152,10 @@ The `debug` feature's `redact` option adds header names on top of
   registry that masks it, in the `secrets` feature and in each request
   built from it, beside the copies the language runtime makes of its own.
   Against that reader, keep the credential short-lived or keep it out of
-  the process. The `secrets` feature can exchange a refresh token for
-  short-lived access tokens, so an access token read from memory is worth
-  its remaining lifetime, though the refresh token stays held for the life
-  of the client. A broker that replaces the key with a placeholder keeps
+  the process. The `secrets` feature can exchange a refresh token, or a
+  client id and secret, for short-lived access tokens, so an access token
+  read from memory is worth its remaining lifetime, though the refresh token
+  or the client secret stays held for the life of the client. A broker that replaces the key with a placeholder keeps
   the credential out of the process altogether, and the SDK then holds
   none to read.
 - Raw values are also visible to a tool that annotates an exception where

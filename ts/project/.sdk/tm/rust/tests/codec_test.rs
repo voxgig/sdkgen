@@ -430,9 +430,12 @@ fn cases() -> Vec<Case> {
                             } else {
                                 let text = format!("café {}", label2);
                                 net.answer(&media, text.as_bytes());
-                                let data = (e.op)("load", args(&point), Value::Noval, OpWith::default())
+                                let explain = jo(vec![]);
+                                let ctrl = jo(vec![("explain", explain.clone())]);
+                                let data = (e.op)("load", args(&point), ctrl, OpWith::default())
                                     .expect("the operation");
-                                assert_eq!(getp(&data, "$body"), Value::str(text));
+                                assert_eq!(getp(&data, "$body"), Value::str(text.clone()));
+                                assert_eq!(getp(&getp(&explain, "result"), "text"), Value::str(text));
                             }
                         }),
                     });

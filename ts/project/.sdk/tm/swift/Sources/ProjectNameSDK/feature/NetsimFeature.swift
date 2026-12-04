@@ -164,7 +164,7 @@ public final class NetsimFeature: BaseFeature {
     res.entries["statusText"] = .string("OK")
     let captured = data
     res.entries["json"] = .nat({ () -> Value in captured } as NativeCall0)
-    res.entries["body"] = .string("not-used")
+    res.entries["body"] = .nat(Data("not-used".utf8))
     res.entries["headers"] = .map(VMap())
     if let extra = extra {
       for (k, v) in extra.entries {

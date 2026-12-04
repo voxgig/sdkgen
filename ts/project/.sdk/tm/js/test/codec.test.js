@@ -266,9 +266,11 @@ function cases() {
               }
               else {
                 net.answer({ type: rs.media, body: 'café ' + label })
-                const got = await ent.load(data)
+                const explain = {}
+                const got = await ent.load(data, { explain })
                 strictEqual(got, ent)
                 strictEqual(ent.data().$body, 'café ' + label)
+                strictEqual(explain.result.text, 'café ' + label)
               }
             },
           })

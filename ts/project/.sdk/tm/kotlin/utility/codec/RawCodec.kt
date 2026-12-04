@@ -107,8 +107,8 @@ object RawCodec {
     return out.toByteArray()
   }
 
-  // A raw success body: text into the record under `$body`; bytes only into a
-  // binary handle's read, never into the record.
+  // A raw success body: text into the record under `$body`, and as the result's
+  // text; bytes only into a binary handle's read, never into the record.
   fun readRaw(ctx: Context) {
     val response = ctx.response
     val result = ctx.result!!
@@ -144,6 +144,8 @@ object RawCodec {
     }
 
     val bytes = readBounded(ctx, response, max, "response_too_large")
-    result.body = linkedMapOf<String, Any?>(RAW_BODY to String(bytes, Charsets.UTF_8))
+    val text = String(bytes, Charsets.UTF_8)
+    result.body = linkedMapOf<String, Any?>(RAW_BODY to text)
+    result.text = text
   }
 }

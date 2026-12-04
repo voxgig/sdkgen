@@ -7,6 +7,8 @@
 // are reproducible without mocking timers. `failRate` adds optional
 // pseudo-random failures via a seeded LCG for coverage-style testing.
 
+using System.Text;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -187,7 +189,7 @@ public class NetsimFeature : BaseFeature
             ["status"] = status,
             ["statusText"] = "OK",
             ["json"] = (Func<object?>)(() => data),
-            ["body"] = "not-used",
+            ["body"] = Encoding.UTF8.GetBytes("not-used"),
             ["headers"] = new Dictionary<string, object?>(),
         };
         if (extra != null)

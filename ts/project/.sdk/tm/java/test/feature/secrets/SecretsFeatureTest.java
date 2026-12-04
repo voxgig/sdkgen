@@ -108,14 +108,19 @@ public class SecretsFeatureTest {
     final String values;
     final String body;
     final Object redirect;
+    final Object ctype;
+    final Object authz;
 
-    Call(String url, String auth, boolean has, String values, String body, Object redirect) {
+    Call(String url, String auth, boolean has, String values, String body, Object redirect,
+        Object ctype, Object authz) {
       this.url = url;
       this.auth = auth;
       this.has = has;
       this.values = values;
       this.body = body;
       this.redirect = redirect;
+      this.ctype = ctype;
+      this.authz = authz;
     }
   }
 
@@ -127,6 +132,10 @@ public class SecretsFeatureTest {
     String respfield = "access_token";
     int issued = 0;
     int apicalls = 0;
+    // expires_in on each token, when set; past `tokenok` purchases the token
+    // endpoint answers 500.
+    Integer expires = null;
+    Integer tokenok = null;
 
     @Override
     public synchronized Object apply(String url, Map<String, Object> fetchdef) {
@@ -134,8 +143,12 @@ public class SecretsFeatureTest {
       boolean has = false;
       List<String> values = new ArrayList<>();
       Object headers = fetchdef == null ? null : fetchdef.get("headers");
+      Object ctype = null;
+      Object authz = null;
       if (headers instanceof Map) {
         Map<String, Object> hm = (Map<String, Object>) headers;
+        ctype = hm.get("content-type");
+        authz = hm.get("authorization");
         if (hm.containsKey(CREDHEADER)) {
           has = true;
           Object v = hm.get(CREDHEADER);
@@ -148,13 +161,19 @@ public class SecretsFeatureTest {
       Object bodyRaw = fetchdef == null ? null : fetchdef.get("body");
       calls.add(new Call(url, auth, has, String.join("\n", values),
           bodyRaw instanceof String ? (String) bodyRaw : "",
-          fetchdef == null ? null : fetchdef.get("redirect")));
+          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz));
 
       if (url.endsWith("/" + tokenpath)) {
+        if (tokenok != null && tokenok <= issued) {
+          return response(500, new LinkedHashMap<>());
+        }
         String token = tokens.get(Math.min(issued, tokens.size() - 1));
         issued++;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put(respfield, token);
+        if (expires != null) {
+          payload.put("expires_in", expires);
+        }
         return response(200, payload);
       }
 
@@ -1053,6 +1072,68 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  @Test
+  public void exchange_aTokenPastItsExpiresInIsRenewedBeforeItIsSent() throws Exception {
+    Wire wire = new Wire();
+    wire.expires = 3600;
+    ProjectNameSDK client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    int renewed = wire.token().size() - before;
+    assertTrue(renewed > 0, "an expired token went out instead of a new one");
+    for (Call call : wire.token()) {
+      assertTrue(call.body.contains("REFRESH01"), "the renewal sends the refresh token: " + call.body);
+    }
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+  }
+
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  @Test
+  public void exchange_theUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    String url = "https://auth.example.com/auth/token";
+    Wire wire = new Wire();
+    ProjectNameSDK client = liveClient(wire, exchangeOpts("url", url, "path", "not/here"));
+    client.direct(map("path", "/thing"));
+
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    assertEquals(url, wire.token().get(0).url, "the purchase did not go to exchange.url");
+    assertEquals(1, wire.api().size(), "expected one API call");
+    assertTrue(wire.api().get(0).url.startsWith(BASE + "/"),
+        "the API left the base: " + wire.api().get(0).url);
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+
+    int refused = 0;
+    for (String bad : List.of("auth/token", "/auth/token", "ftp://auth.example.com/token",
+        "https://", "auth.example.com/token", "http://?x")) {
+      String message = "";
+      try {
+        liveClient(new Wire(), exchangeOpts("url", bad));
+      }
+      catch (RuntimeException err) {
+        message = String.valueOf(err.getMessage());
+      }
+      assertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
+          "exchange.url " + bad + " was not refused at construction: " + message);
+      refused++;
+    }
+    System.out.println("secrets: exchange.url bought " + wire.token().size()
+        + " token(s) at its endpoint, and construction refused " + refused + " url(s)");
+  }
+
   @Test
   public void exchange_reachesTheRawPathsAndOnePurchaseServesMany() {
     Wire wire = new Wire();
@@ -1328,6 +1409,190 @@ public class SecretsFeatureTest {
       // A redirect to itself stops at the hop limit.
       assertEquals(6, looped);
     });
+  }
+
+  // ------------------------------------------------------------------
+  // The client-credentials grant: a form body, the client's own Basic
+  // credentials, and the token renewed on a refusal or once its life is
+  // spent.
+
+  static final String CLIENTID = "CLIENT01";
+  // Each half is form-encoded before the pair is joined: the colon, the
+  // slash and the space must not reach the Basic value as they are.
+  static final String CLIENTSECRET = "S3CR:ET/01 x";
+  static final String GRANT = "grant_type=client_credentials";
+
+  static String basic(String pair) {
+    return Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static Map<String, Object> grantOpts(Object... extra) {
+    Map<String, Object> x = map("active", true, "grant", "client_credentials");
+    for (int i = 0; i + 1 < extra.length; i += 2) {
+      x.put((String) extra[i], extra[i + 1]);
+    }
+    // A provider object, so the options the caller set do not carry the pair.
+    Provider vault = new TestProvider((name) ->
+        "client.id".equals(name) ? CLIENTID : "client.secret".equals(name) ? CLIENTSECRET : null);
+    return secretsOpts(List.of(vault), "exchange", x);
+  }
+
+  @Test
+  public void exchange_theClientCredentialsGrant() throws Exception {
+    String pair = basic("CLIENT01:S3CR%3AET%2F01+x");
+    int[] seen = {0, 0, 0, 0, 0};
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials.
+    BiFunction<Wire, String[], Void> granted = (wire, want) -> {
+      for (Call call : wire.token()) {
+        assertEquals("application/x-www-form-urlencoded", call.ctype);
+        assertEquals("Basic " + want[1], call.authz);
+        assertEquals(want[0], call.body);
+        assertEquals("manual", call.redirect);
+      }
+      seen[0] += wire.token().size();
+      return null;
+    };
+
+    // The grant posts a form body with Basic client authentication, and
+    // the request carries the token.
+    Wire wire = new Wire();
+    liveClient(wire, grantOpts("scope", "payments:read accounts")).direct(map("path", "/thing"));
+    assertEquals(1, wire.token().size());
+    granted.apply(wire, new String[] {GRANT + "&scope=payments%3Aread+accounts", pair});
+    assertEquals(1, wire.api().size());
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+
+    // Without a scope the body is the grant alone, and a token with a life
+    // serves the next request.
+    wire = new Wire();
+    wire.expires = 3600;
+    ProjectNameSDK client = liveClient(wire, grantOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+    granted.apply(wire, new String[] {GRANT, pair});
+    credentialIs(wire.api().get(1).auth, "ACCESS01");
+
+    // An explicit clientid and clientsecret win over the chain.
+    wire = new Wire();
+    client = liveClient(wire,
+        grantOpts("clientid", "EXPLICITID01", "clientsecret", "EXPLICITSECRET01"));
+    client.direct(map("path", "/thing"));
+    granted.apply(wire, new String[] {GRANT, basic("EXPLICITID01:EXPLICITSECRET01")});
+    assertEquals("EXPLICITID01", requireFeature(client).sekreto().getfrom("options", "client.id"));
+
+    // A 401 buys another token with the grant and retries the request.
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 200));
+    Map<String, Object> res = liveClient(wire, grantOpts()).direct(map("path", "/thing"));
+    assertEquals(2, wire.token().size(), "expected a second purchase");
+    granted.apply(wire, new String[] {GRANT, pair});
+    assertEquals(2, wire.api().size(), "expected the request to be retried");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+    assertTrue(Boolean.TRUE.equals(res.get("ok")), "the caller sees the successful retry");
+    seen[1]++;
+
+    // A token past its expires_in is renewed before it is sent.
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, grantOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    assertTrue(wire.token().size() > before, "an expired token went out instead of a new one");
+    granted.apply(wire, new String[] {GRANT, pair});
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    seen[2]++;
+
+    // No client credentials anywhere is an error, not an unauthenticated call.
+    wire = new Wire();
+    res = liveClient(wire, secretsOpts(List.of(), "exchange",
+        map("active", true, "grant", "client_credentials"))).direct(map("path", "/thing"));
+    assertFalse(Boolean.TRUE.equals(res.get("ok")));
+    assertTrue(errMessage(res).contains(
+        "no client credentials: the provider chain has no 'client.id'"), errMessage(res));
+    assertEquals(0, wire.calls.size(), "a request went out without the client credentials");
+
+    // A GET-only run refuses the purchase before anything is sent. A JVM
+    // cannot set its own environment, so the probe runs in a child JVM.
+    String out;
+    if ("TRUE".equals(System.getenv("VOXGIG_GETONLY_GUARD"))) {
+      out = getOnlyGrantProbe();
+    }
+    else {
+      ProcessBuilder pb = new ProcessBuilder(
+          ProcessHandle.current().info().command().orElse("java"),
+          "-cp", System.getProperty("java.class.path"), SecretsFeatureTest.class.getName());
+      pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE");
+      pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+      Process proc = pb.start();
+      out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      assertEquals(0, proc.waitFor(), out);
+    }
+    assertTrue(out.startsWith("fetch_getonly_block [GET-ONLY GUARD] blocked POST /api/auth/token"),
+        out);
+    seen[3]++;
+
+    // The client credentials stay in the feature: optionsMap() and an error
+    // hold none of them. Bought, refused, and the second purchase fails:
+    // the refusal is the answer. Then the first purchase fails.
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    wire.tokenok = 1;
+    client = liveClient(wire, grantOpts());
+    Map<String, Object> failed = client.direct(map("path", "/thing"));
+    assertEquals(2, wire.token().size());
+    assertFalse(Boolean.TRUE.equals(failed.get("ok")));
+
+    Wire brokenwire = new Wire();
+    brokenwire.tokenok = 0;
+    Map<String, Object> broken = liveClient(brokenwire, grantOpts()).direct(map("path", "/thing"));
+    assertFalse(Boolean.TRUE.equals(broken.get("ok")));
+    assertTrue(errMessage(broken).contains("token exchange failed: 500"), errMessage(broken));
+
+    List<String> surfaces = List.of(
+        String.valueOf(client.optionsMap()),
+        String.valueOf(failed),
+        String.valueOf(broken),
+        errMessage(broken),
+        String.valueOf(client.getUtility().clean.apply(client.getRootCtx(),
+            "id " + CLIENTID + ", secret " + CLIENTSECRET + ", basic " + pair)));
+    List<String> leaked = new ArrayList<>();
+    for (String surface : surfaces) {
+      if (surface.contains(CLIENTID) || surface.contains(CLIENTSECRET) || surface.contains(pair)) {
+        leaked.add(surface);
+      }
+    }
+    seen[4] += leaked.size();
+    assertEquals(List.of(), leaked, "a client credential was carried out");
+
+    System.out.println("secrets: client credentials grant bought " + seen[0] + " token(s), renewed "
+        + seen[1] + " on a refusal and " + seen[2] + " on expiry, refused " + seen[3]
+        + " under GET-only, " + seen[4] + " leak(s)");
+  }
+
+  public static void main(String[] args) {
+    System.out.print(getOnlyGrantProbe());
+  }
+
+  // Nothing listens on port 9, so a purchase the guard let through fails
+  // there; and no system.fetch, as a supplied one is the caller's and is
+  // not guarded.
+  static String getOnlyGrantProbe() {
+    Map<String, Object> opts = grantOpts();
+    opts.put("base", "http://127.0.0.1:9/api");
+    opts.put("allow", map("op", "direct"));
+    ProjectNameSDK client = withSecrets(opts, ProjectNameSDK::new);
+    Object err = client.direct(map("path", "/thing")).get("err");
+    if (err instanceof JAVAPACKAGE.core.SdkError) {
+      JAVAPACKAGE.core.SdkError se = (JAVAPACKAGE.core.SdkError) err;
+      return se.code + " " + se.msg + "\n";
+    }
+    return "sent " + err + "\n";
   }
 
   // ------------------------------------------------------------------

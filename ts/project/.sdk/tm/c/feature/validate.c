@@ -131,7 +131,7 @@ static voxgig_value* validate_payload(Context* ctx, const char* opname) {
   // Nor is `$body`, the raw request body.
   voxgig_map_erase(voxgig_as_map(out), "$body");
 
-  return out;
+  return body ? canonical_request(ctx->point, out) : out;
 }
 
 // Join the collected failures into one message. Returns a malloc'd string the

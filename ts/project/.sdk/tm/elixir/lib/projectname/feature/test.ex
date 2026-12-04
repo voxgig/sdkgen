@@ -119,7 +119,8 @@ defmodule ProjectName.Feature.Test do
         "status", status,
         "statusText", "OK",
         "json", fn -> payload end,
-        "body", "not-used"
+        # Chunks, not text: the mock offers no text.
+        "body", ["not-used"]
       ])
 
     if S.ismap(extra) do

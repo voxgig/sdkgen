@@ -1986,6 +1986,12 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
     map_put(out, "status", Value(status));
     map_put(out, "headers", headers);
     map_put(out, "data", jsonData);
+    // Bytes are not text: decoding them would invent characters.
+    Value body = getp(fetched, "body");
+    if ((noBody || body.is_string()) &&
+        !isBinaryResponse(Value::undef(), headerValue(headers, "content-type"))) {
+      map_put(out, "text", noBody ? Value("") : body);
+    }
     if (bodyErr) map_put(out, "err", vmap({{"message", u->clean(ctx, Value(bodyErr->msg))}}));
     return out;
   }
@@ -1997,9 +2003,17 @@ inline Value SdkClient::rawRequest(const Value& fetchargs_) {
 }
 
 // ---- EntityBase ----
-inline EntityBase::EntityBase(const std::string& name, SdkClient* client_, const Value& entopts_)
+// `active` is the one entity option; any other member of the accessor's
+// argument starts the match, so an argument holding `planet_id` names the parent.
+inline EntityBase::EntityBase(const std::string& name, SdkClient* client_, const Value& entarg)
     : name_(name), client(client_) {
-  Value eo = entopts_.is_map() ? entopts_ : vmap();
+  Value eo = vmap();
+  Value start = vmap();
+  if (entarg.is_map()) {
+    for (const auto& kv : *entarg.as_map()) {
+      map_put("active" == kv.first ? eo : start, kv.first, kv.second);
+    }
+  }
   if (!map_contains(eo, "active")) {
     map_put(eo, "active", Value(true));
   } else if (is_false(getp(eo, "active"))) {
@@ -2011,7 +2025,7 @@ inline EntityBase::EntityBase(const std::string& name, SdkClient* client_, const
   utility = client_->getUtility();
   entopts = eo;
   data_ = vmap();
-  match_ = vmap();
+  match_ = Struct::clone(start);
 
   CtxSpec cs;
   cs.entity = this;

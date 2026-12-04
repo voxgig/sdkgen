@@ -106,6 +106,8 @@ const Call = struct {
     values: []const u8 = "",
     body: ?[]const u8,
     redirect: ?[]const u8,
+    ctype: ?[]const u8 = null,
+    authz: ?[]const u8 = null,
 };
 
 /// A `system.fetch` that records every call it is handed, so "sent" is a
@@ -121,6 +123,8 @@ const Wire = struct {
     tokenpath: []const u8 = "auth/token",
     tokenfield: []const u8 = "access_token",
     tokenstatus: []const i64 = &.{200},
+    /// The expires_in each token answer states, when set.
+    expires: ?i64 = null,
     issued: usize = 0,
     apicalls: usize = 0,
 
@@ -151,14 +155,24 @@ const Wire = struct {
                 }
             }
         }
-        self.calls.append(h.A(), .{ .url = h.A().dupe(u8, url) catch url, .auth = auth, .values = values.items, .body = body, .redirect = redirect }) catch {};
+        self.calls.append(h.A(), .{
+            .url = h.A().dupe(u8, url) catch url,
+            .auth = auth,
+            .values = values.items,
+            .body = body,
+            .redirect = redirect,
+            .ctype = h.get_str(headers, "content-type"),
+            .authz = h.get_str(headers, "authorization"),
+        }) catch {};
 
         const suffix = std.fmt.allocPrint(h.A(), "/{s}", .{self.tokenpath}) catch "/auth/token";
         if (std.mem.endsWith(u8, url, suffix)) {
             const token = self.tokens[@min(self.issued, self.tokens.len - 1)];
             const status = self.tokenstatus[@min(self.issued, self.tokenstatus.len - 1)];
             self.issued += 1;
-            return response(status, h.jo(&.{.{ self.tokenfield, h.vstr(token) }}));
+            const answer = h.jo(&.{.{ self.tokenfield, h.vstr(token) }});
+            if (self.expires) |seconds| h.setp(answer, "expires_in", h.vnum(seconds));
+            return response(status, answer);
         }
 
         const status = self.apistatus[@min(self.apicalls, self.apistatus.len - 1)];
@@ -848,6 +862,77 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
     try paired_is(w.api()[1].auth, "ACCESS02", "PASS01");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+test "secrets exchange: a token past its expires_in is renewed before it is sent" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var w = Wire.new();
+    w.expires = 3600;
+    var client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+
+    w = Wire.new();
+    w.expires = 1;
+    client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+    _ = direct_probe(client);
+    const before = w.token_calls();
+    h.sleep_ms(1100);
+    _ = direct_probe(client);
+    const renewed = w.token_calls() - before;
+    try testing.expect(0 < renewed);
+    for (w.calls.items) |c| {
+        if (!std.mem.endsWith(u8, c.url, "/auth/token")) continue;
+        try testing.expect(contains(c.body orelse "", "\"refresh_token\":\"REFRESH01\""));
+    }
+    try testing.expect(w.api().len == 2);
+    const want = try std.fmt.allocPrint(h.A(), "ACCESS0{d}", .{w.token_calls()});
+    try credential_is(w.api()[1].auth, want);
+    std.debug.print("\nsecrets: refresh grant renewed {d} token(s) on expiry\n", .{renewed});
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+test "secrets exchange: exchange.url is the token endpoint, and one not absolute http(s) is refused" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    const url = "https://auth.example.com/auth/token";
+    const w = Wire.new();
+    const client = secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{
+        .{ "url", h.vstr(url) },
+        .{ "path", h.vstr("not/here") },
+    })));
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+    for (w.calls.items) |c| {
+        if (std.mem.endsWith(u8, c.url, "/auth/token")) try testing.expectEqualStrings(url, c.url);
+    }
+    try testing.expect(w.api().len == 1);
+    try testing.expect(std.mem.startsWith(u8, w.api()[0].url, BASE ++ "/"));
+    try credential_is(w.api()[0].auth, "ACCESS01");
+
+    const bad = [_][]const u8{ "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://", "auth.example.com/token", "http://?x" };
+    var refused: usize = 0;
+    for (bad) |b| {
+        const opts = h.jo(&.{
+            .{ "base", h.vstr(BASE) },
+            .{ "system", h.jo(&.{.{ "fetch", Wire.new().fetch_fn() }}) },
+            .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "url", h.vstr(b) }})) }}) },
+        });
+        const msg: []const u8 = switch (sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()})) {
+            .ok => "",
+            .err => |e| e.msg,
+        };
+        const want = try std.fmt.allocPrint(h.A(), "url:{s}", .{b});
+        if (!contains(msg, "feature.secrets") or !contains(msg, want)) {
+            std.debug.print("\nexchange.url {s} was not refused at construction: {s}\n", .{ b, msg });
+            return error.TestUnexpectedResult;
+        }
+        refused += 1;
+    }
+    std.debug.print("\nsecrets: exchange.url bought {d} token(s) at its endpoint, and construction refused {d} url(s)\n", .{ w.token_calls(), refused });
+}
+
 test "secrets exchange: the retry happens once, not in a loop" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
@@ -1235,6 +1320,185 @@ test "secrets exchange: with the option, a redirect on the exchange's own origin
     try testing.expect(3 == refused);
     // A redirect to itself is followed five times and no more.
     try testing.expect(6 == looped);
+}
+
+// ---- the client-credentials grant -------------------------------------------
+
+const CLIENTID = "CLIENT01";
+// Each half is form-encoded before the pair is joined: the colon, the slash
+// and the space must not reach the Basic value as they are.
+const CLIENTSECRET = "S3CR:ET/01 x";
+const CLIENTPAIR = "CLIENT01:S3CR%3AET%2F01+x";
+const GRANTFORM = "grant_type=client_credentials";
+
+// A store of its own, so the options the caller set do not carry the pair.
+const ClientStore = struct {
+    var anchor: u8 = 0;
+
+    fn call(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const name: []const u8 = if (arg == .string) arg.string else "";
+        if (std.mem.eql(u8, name, "client.id")) return h.vstr(CLIENTID);
+        if (std.mem.eql(u8, name, "client.secret")) return h.vstr(CLIENTSECRET);
+        return vnull();
+    }
+
+    fn fn_val() Value {
+        return h.callable(@ptrCast(&anchor), call);
+    }
+};
+
+fn grant_opts(extra: Value, providers: Value) Value {
+    const xo = h.jo(&.{ .{ "active", h.vbool(true) }, .{ "grant", h.vstr("client_credentials") } });
+    if (extra == .object) {
+        var it = extra.object.iterator();
+        while (it.next()) |kv| h.setp(xo, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    const chain = if (providers == .array) providers else h.ja(&.{ClientStore.fn_val()});
+    return secrets_opts(chain, h.jo(&.{.{ "exchange", xo }}));
+}
+
+fn basic_of(pair: []const u8) []const u8 {
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(pair.len)) catch unreachable;
+    return std.fmt.allocPrint(h.A(), "Basic {s}", .{enc.encode(buf, pair)}) catch unreachable;
+}
+
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials. Answers how many there were.
+fn granted(w: *Wire, body: []const u8, pair: []const u8) !usize {
+    var n: usize = 0;
+    for (w.calls.items) |c| {
+        if (!std.mem.endsWith(u8, c.url, "/auth/token")) continue;
+        try testing.expectEqualStrings("application/x-www-form-urlencoded", c.ctype orelse "");
+        try testing.expectEqualStrings(basic_of(pair), c.authz orelse "");
+        try testing.expectEqualStrings(body, c.body orelse "");
+        try testing.expectEqualStrings("manual", c.redirect orelse "");
+        n += 1;
+    }
+    return n;
+}
+
+test "secrets client credentials: the grant buys a token with the client's own credentials, renewed on a refusal and on expiry" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var bought: usize = 0;
+
+    var w = Wire.new();
+    var res = direct_probe(secrets_client(w, h.omap(), grant_opts(h.jo(&.{.{ "scope", h.vstr("payments:read accounts") }}), vnull())));
+    try testing.expect(h.get_bool(res, "ok") orelse false);
+    try testing.expect(w.token_calls() == 1);
+    bought += try granted(w, GRANTFORM ++ "&scope=payments%3Aread+accounts", CLIENTPAIR);
+    try credential_is(w.api()[0].auth, "ACCESS01");
+
+    w = Wire.new();
+    w.expires = 3600;
+    var client = secrets_client(w, h.omap(), grant_opts(vnull(), vnull()));
+    _ = direct_probe(client);
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 1);
+    bought += try granted(w, GRANTFORM, CLIENTPAIR);
+    try credential_is(w.api()[1].auth, "ACCESS01");
+
+    w = Wire.new();
+    client = secrets_client(w, h.omap(), grant_opts(h.jo(&.{
+        .{ "clientid", h.vstr("EXPLICITID01") },
+        .{ "clientsecret", h.vstr("EXPLICITSECRET01") },
+    }), vnull()));
+    _ = direct_probe(client);
+    bought += try granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01");
+    const sf = secrets_of(client) orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("EXPLICITID01", switch (sf.getfrom("options", "client.id")) {
+        .ok => |v| v,
+        .err => |m| m,
+    });
+
+    w = Wire.new();
+    w.apistatus = &.{ 401, 200 };
+    res = direct_probe(secrets_client(w, h.omap(), grant_opts(vnull(), vnull())));
+    try testing.expect(h.get_bool(res, "ok") orelse false);
+    try testing.expect(w.token_calls() == 2);
+    try testing.expect(w.api().len == 2);
+    try credential_is(w.api()[1].auth, "ACCESS02");
+    bought += try granted(w, GRANTFORM, CLIENTPAIR);
+    const refusal = w.token_calls() - 1;
+
+    w = Wire.new();
+    w.expires = 1;
+    client = secrets_client(w, h.omap(), grant_opts(vnull(), vnull()));
+    _ = direct_probe(client);
+    h.sleep_ms(1100);
+    _ = direct_probe(client);
+    try testing.expect(w.token_calls() == 2);
+    try testing.expect(w.api().len == 2);
+    try credential_is(w.api()[1].auth, "ACCESS02");
+    bought += try granted(w, GRANTFORM, CLIENTPAIR);
+    const expiry = w.token_calls() - 1;
+
+    w = Wire.new();
+    res = direct_probe(secrets_client(w, h.omap(), grant_opts(vnull(), h.ja(&.{}))));
+    try testing.expect(!(h.get_bool(res, "ok") orelse true));
+    try testing.expect(contains(h.get_str(res, "err") orelse "", "no client credentials: the provider chain has no " ++
+        "'client.id', and feature.secrets.exchange.clientid is unset"));
+    try testing.expect(w.calls.items.len == 0);
+
+    // No system.fetch: a supplied one is the caller's, and is not guarded.
+    // Nothing listens on port 9, so a purchase the guard let through fails
+    // there. The environment std captured at startup is swapped for one that
+    // sets the flag.
+    var getonly: usize = 0;
+    const threaded = std.Io.Threaded.global_single_threaded;
+    const saved = threaded.environ.process_environ;
+    if (@TypeOf(saved.block) == std.process.Environ.PosixBlock) {
+        const flagged = [_:null]?[*:0]const u8{"VOXGIG_GETONLY_GUARD=TRUE"};
+        threaded.environ.process_environ = .{ .block = .{ .slice = &flagged } };
+        defer threaded.environ.process_environ = saved;
+        const opts = h.jo(&.{
+            .{ "base", h.vstr("http://127.0.0.1:9/api") },
+            .{ "feature", h.jo(&.{.{ "secrets", grant_opts(vnull(), vnull()) }}) },
+        });
+        res = direct_probe(sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok);
+        try testing.expect(!(h.get_bool(res, "ok") orelse true));
+        try testing.expect(contains(h.get_str(res, "err") orelse "", "[GET-ONLY GUARD] blocked POST /api/auth/token"));
+        getonly += 1;
+    }
+
+    // Bought, refused, and the second purchase fails: the refusal is the
+    // answer. Then the first purchase fails.
+    w = Wire.new();
+    w.apistatus = &.{401};
+    w.tokenstatus = &.{ 200, 500 };
+    client = secrets_client(w, h.omap(), grant_opts(vnull(), vnull()));
+    const failed = direct_probe(client);
+    try testing.expect(w.token_calls() == 2);
+    try testing.expect(!(h.get_bool(failed, "ok") orelse true));
+    const wb = Wire.new();
+    wb.tokenstatus = &.{500};
+    const broken = direct_probe(secrets_client(wb, h.omap(), grant_opts(vnull(), vnull())));
+    try testing.expect(contains(h.get_str(broken, "err") orelse "", "token exchange failed: 500"));
+
+    const basic = basic_of(CLIENTPAIR)["Basic ".len..];
+    const said = std.fmt.allocPrint(h.A(), "id {s}, secret {s}, basic {s}", .{ CLIENTID, CLIENTSECRET, basic }) catch unreachable;
+    const cleaned = client.get_utility().clean(client.get_root_ctx(), h.vstr(said));
+    const surfaces = [_][]const u8{
+        h.stringify(client.options_map()),
+        h.stringify(failed),
+        h.stringify(broken),
+        h.stringify(cleaned),
+    };
+    var leaks: usize = 0;
+    for (surfaces) |text| {
+        for ([_][]const u8{ CLIENTID, CLIENTSECRET, basic }) |held| {
+            if (contains(text, held)) {
+                std.debug.print("a client credential was carried out: {s}\n", .{text});
+                leaks += 1;
+                break;
+            }
+        }
+    }
+    try testing.expect(leaks == 0);
+
+    std.debug.print("\nsecrets: client credentials grant bought {d} token(s), renewed {d} on a refusal and {d} on expiry, refused {d} under GET-only, {d} leak(s)\n", .{
+        bought, refusal, expiry, getonly, leaks,
+    });
 }
 
 // ---- auth off ----------------------------------------------------------------

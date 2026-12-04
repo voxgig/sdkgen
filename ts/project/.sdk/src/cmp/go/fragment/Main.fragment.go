@@ -368,6 +368,14 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			"headers": headers,
 			"data":    jsonData,
 		}
+		// Bytes are not text: decoding them would invent characters.
+		text, isText := vs.GetProp(fm, "body").(string)
+		if noBody {
+			text, isText = "", true
+		}
+		if isText && !IsBinaryResponse(nil, HeaderValue(headers, "content-type")) {
+			out["text"] = text
+		}
 		if bodyErr != nil {
 			out["err"] = sdk.cleanErr(ctx, bodyErr)
 		}

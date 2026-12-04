@@ -285,7 +285,8 @@ sub init {
       'status' => $status,
       'statusText' => 'OK',
       'json' => sub { $payload },
-      'body' => 'not-used',
+      # A stream, not text: the mock offers no text.
+      'body' => do { open(my $fh, '<', \'not-used'); $fh },
     };
     if (Voxgig::Struct::ismap($extra)) {
       $out->{$_} = $extra->{$_} for keys %$extra;
@@ -466,7 +467,7 @@ sub make_netsim {
       return ({
         'status' => $status,
         'statusText' => 'Simulated Failure',
-        'body' => 'not-used',
+        'body' => do { open(my $fh, '<', \'not-used'); $fh },
         'json' => sub { undef },
         'headers' => {},
       }, undef);

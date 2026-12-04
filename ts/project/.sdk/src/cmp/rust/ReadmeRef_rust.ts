@@ -136,9 +136,9 @@ let client = test_sdk(Value::Noval, Value::Noval);
     publishedEntities.map((ent: any) => {
       Content(`#### \`${rustMethodName(ent.name)}(entopts: Value) -> Rc<${entityClassName(ent, entityCollection(model))}>\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. The argument is a \`Value\` map of entity
-options, which \`make()\` passes on to the instances it creates; it is not the
-entity's data, which \`data(Some(&map))\` sets. Pass \`Value::Noval\` for no options.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`Value::Noval\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -155,7 +155,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs: Value) -> Result<Value, ${errType}>\`
 
 Make a direct HTTP request to any API endpoint. \`Ok\` is a result \`Value::Map\`
-with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This
+with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This
 escape hatch resolves to \`Ok\` even on a non-2xx response — branch on
 \`getp(&result, "ok")\`.
 

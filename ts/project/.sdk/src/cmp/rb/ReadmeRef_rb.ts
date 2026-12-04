@@ -130,9 +130,9 @@ client = ${model.const.Name}SDK.test
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data = nil)\`
 
-Create a new \`${ent.Name}\` entity instance. The optional argument is the entity's
-options, such as \`{ "active" => false }\`, not its data: set the data with
-\`data_set\`. Pass \`nil\` for none.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -149,7 +149,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs = {}) -> Hash\`
 
 Make a direct HTTP request to any API endpoint. Returns a result hash
-(\`{ "ok" => ..., "status" => ..., "data" => ..., "err" => ... }\`); it
+(\`{ "ok" => ..., "status" => ..., "data" => ..., "text" => ..., "err" => ... }\`); it
 does not raise — inspect \`result["ok"]\`.
 
 **Parameters:**

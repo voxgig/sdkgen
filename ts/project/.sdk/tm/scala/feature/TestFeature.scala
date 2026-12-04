@@ -126,7 +126,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     out.put("status", java.lang.Integer.valueOf(status))
     out.put("statusText", "OK")
     out.put("json", js)
-    out.put("body", "not-used")
+    // Bytes, not text: the mock offers no text.
+    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8))
     if (extra != null) out.putAll(extra)
     out
   }
@@ -390,7 +391,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         val out = new LinkedHashMap[String, Object]()
         out.put("status", java.lang.Integer.valueOf(status))
         out.put("statusText", "Simulated Failure")
-        out.put("body", "not-used")
+        out.put("body", "not-used".getBytes(StandardCharsets.UTF_8))
         out.put("json", js)
         out.put("headers", new LinkedHashMap[String, Object]())
         out

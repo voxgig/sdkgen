@@ -86,8 +86,9 @@ module ProjectNameUtilities
     short.nil? ? out : short
   end
 
-  # A raw success body: text into the record under `$body`; bytes only into a
-  # binary handle's read, never into the record. A refusal is the result's error.
+  # A raw success body: text into the record under `$body`, and as the result's
+  # text; bytes only into a binary handle's read, never into the record. A
+  # refusal is the result's error.
   ReadRaw = ->(ctx) {
     response = ctx.response
     result = ctx.result
@@ -127,7 +128,9 @@ module ProjectNameUtilities
 
     bytes = ProjectNameUtilities.read_bounded(ctx, response, max, "response_too_large")
     return result.err = bytes if bytes.is_a?(ProjectNameError)
-    result.body = { RAW_BODY => bytes.force_encoding(Encoding::UTF_8).scrub("�") }
+    text = bytes.force_encoding(Encoding::UTF_8).scrub("�")
+    result.body = { RAW_BODY => text }
+    result.text = text
     nil
   }
 end

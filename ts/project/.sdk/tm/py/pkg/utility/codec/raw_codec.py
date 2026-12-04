@@ -87,8 +87,8 @@ def read_bounded(ctx, response, limit, code, file=False):
     return b"".join(parts)
 
 
-# A raw success body: text into the record under `$body`; bytes only into a
-# binary handle's read, never into the record.
+# A raw success body: text into the record under `$body`, and as the result's
+# text; bytes only into a binary handle's read, never into the record.
 def read_raw(ctx):
     response = ctx.response
     result = ctx.result
@@ -120,4 +120,6 @@ def read_raw(ctx):
         return
 
     data = read_bounded(ctx, response, limit, "response_too_large")
-    result.body = {RAW_BODY: data.decode("utf-8", errors="replace")}
+    text = data.decode("utf-8", errors="replace")
+    result.body = {RAW_BODY: text}
+    result.text = text

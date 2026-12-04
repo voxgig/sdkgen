@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact, fileContentDigest } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, fileContentDigest, routeParams } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -249,7 +249,7 @@ ${hasList ? `
       assert_equal 3, got.length
     end
   end
-${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${filetest}
+${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${routeTest(model, entity)}${filetest}
   def test_basic_flow
     setup = ${entity.name}_basic_setup(nil)
     # Per-op sdk-test-control.json skip.
@@ -1028,6 +1028,24 @@ function validateTest(model: Model, entity: ModelEntity): string {
       client.${entity.Name}(nil).${bad.op}({ ${args} }, nil)
     end
     assert_equal "validate_failed", err.code
+  end
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = '{ ' + params.map((p) => JSON.stringify(p.name) + ' => ' + formatRubyValue(p.value)).join(', ') + ' }'
+  return `
+  def test_create_route
+    client = ${model.const.Name}SDK.test(nil, nil)
+    [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}]].each do |ent, data|
+      assert_same ent, ent.create(data, nil)
+    end
   end
 `
 }

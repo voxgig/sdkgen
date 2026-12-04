@@ -6,7 +6,8 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { unreadableBody } from './utility/ResultBodyUtility'
+import { noBody, unreadableBody } from './utility/ResultBodyUtility'
+import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { allowed } from './utility/PrepareMethodUtility'
 import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
@@ -23,8 +24,8 @@ const stdutil = new Utility()
 // A request's outcome: ok is false alone on an error with no response, so a
 // caller narrowing on it reaches the status and the data.
 type DirectResult =
-  | { ok: false, err: any, status?: undefined, headers?: undefined, data?: undefined }
-  | { ok: boolean, status: number, headers: any, data: any, err?: any }
+  | { ok: false, err: any, status?: undefined, headers?: undefined, data?: undefined, text?: undefined }
+  | { ok: boolean, status: number, headers: any, data: any, text?: string, err?: any }
 
 
 class ProjectNameSDK {
@@ -248,15 +249,12 @@ class ProjectNameSDK {
       // zero content-length must skip JSON parsing — fetched.json() would
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
-      const contentLength = headers && 'function' === typeof headers.get
-        ? headers.get('content-length')
-        : (headers || {})['content-length']
-      const noBody = 204 === status || 304 === status || '0' === String(contentLength)
+      const empty = noBody(status, headers)
 
       let json: any = undefined
+      let text: any = empty ? '' : undefined
       let err: any = undefined
-      if (!noBody) {
-        let text: any = undefined
+      if (!empty) {
         try {
           const raw: any = fetched
           if ('function' === typeof raw.text) {
@@ -271,19 +269,25 @@ class ProjectNameSDK {
           if ('SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
+          text = text ?? parseErr.text
           err = unreadableBody(ctx, {
-            status, headers, text: text ?? parseErr.text, sent: fetchdef.headers,
+            status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
           })
         }
       }
 
+      // Bytes are not text: decoding them would invent characters.
+      const verbatim = 'string' === typeof text &&
+        !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
         data: json,
+        ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }
     }
@@ -324,7 +328,10 @@ class ProjectNameSDK {
       const err: any = new Error('ProjectNameSDK: graphql: ' +
         (first.message || 'graphql error'))
       err.graphql = errors
-      return { ok: false, status: res.status, headers: res.headers, err, data: res.data }
+      return {
+        ok: false, status: res.status, headers: res.headers, err, data: res.data,
+        ...(null == res.text ? {} : { text: res.text }),
+      }
     }
 
     return res

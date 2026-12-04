@@ -73,8 +73,8 @@ pub fn read_bounded(
     Ok(bytes)
 }
 
-// A raw success body: text into the record under `$body`; bytes only into a
-// binary handle's read, never into the record.
+// A raw success body: text into the record under `$body`, and as the result's
+// text; bytes only into a binary handle's read, never into the record.
 pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
     let response = match ctx.response.borrow().clone() {
         Some(r) => r,
@@ -125,8 +125,11 @@ pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
     }
 
     let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "response_too_large", false)?;
+    let text = String::from_utf8_lossy(&bytes).to_string();
     let out = jo(vec![]);
-    setp(&out, RAW_BODY, Value::str(String::from_utf8_lossy(&bytes).to_string()));
-    result.borrow_mut().body = out;
+    setp(&out, RAW_BODY, Value::str(text.clone()));
+    let mut result = result.borrow_mut();
+    result.body = out;
+    result.text = Value::str(text);
     Ok(())
 }

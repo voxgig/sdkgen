@@ -268,9 +268,11 @@ def _cases():
                             assert "binary_sink_required" == getattr(refused.value, "code", None)
                         else:
                             net.answer(rs.get("media"), ("café " + label).encode("utf-8"))
-                            got = ent.load({**_params(point), **_select(point)})
+                            explain = {}
+                            got = ent.load({**_params(point), **_select(point)}, {"explain": explain})
                             assert got is ent
                             assert ent.data_get().get("$body") == "café " + label
+                            assert explain["result"]["text"] == "café " + label
                     kind = "binary" if rs.get("binary") is True else "text"
                     out.append((label + " reads a raw " + kind + " body", run))
     return out + _store_cases(acc, entities)

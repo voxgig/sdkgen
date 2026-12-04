@@ -121,9 +121,9 @@ val client = ${SDK}.testSDK(null, null)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${scalaVarName(ent.name)}(entopts)\`
 
-Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`).
-\`entopts\` is a \`java.util.Map[String, Object]\` of entity options, which
-the entity's context holds and \`make()\` copies; pass \`null\` for none.
+Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
+\`null\` for none. Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -140,8 +140,8 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs) -> Map\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`java.util.Map[String, Object]\` with \`ok\`, \`status\`, \`headers\`, and
-\`data\` (or \`err\` on failure). This escape hatch never raises — branch on
+\`java.util.Map[String, Object]\` with \`ok\`, \`status\`, \`headers\`,
+\`data\`, and \`text\` (or \`err\` on failure). This escape hatch never raises — branch on
 \`result.get("ok")\`.
 
 **Parameters:**

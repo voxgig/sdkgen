@@ -636,11 +636,13 @@ local function cases()
               local net = serve({ type = rs.media, body = "caf\195\169 " .. label })
               local client = sdk.new({ base = net.base })
               local ent = client[accessor](client)
-              local got, err = ent:load(merge(params(point), select_of(point)))
+              local explain = {}
+              local got, err = ent:load(merge(params(point), select_of(point)), { explain = explain })
               net.arrived()
               assert.is_nil(err)
               assert.are.equal(ent, got)
               assert.are.equal("caf\195\169 " .. label, ent:data_get()["$body"])
+              assert.are.equal("caf\195\169 " .. label, explain.result.text)
             end
           end }
         end

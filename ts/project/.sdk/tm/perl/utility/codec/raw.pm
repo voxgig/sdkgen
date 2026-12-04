@@ -89,8 +89,9 @@ sub read_bounded {
   return $short ? (undef, $short) : ($out, undef);
 }
 
-# A raw success body: text into the record under `$body`; bytes only into a
-# binary handle's read, never into the record. Answers an error, else undef.
+# A raw success body: text into the record under `$body`, and as the result's
+# text; bytes only into a binary handle's read, never into the record. Answers
+# an error, else undef.
 sub read_raw {
   my ($ctx) = @_;
   my $response = $ctx->{response};
@@ -129,6 +130,7 @@ sub read_raw {
   return $err if $err;
   utf8::decode($bytes);
   $result->{body} = { $ProjectNameUtilities::RAW_BODY => $bytes };
+  $result->{text} = $bytes;
   return undef;
 }
 

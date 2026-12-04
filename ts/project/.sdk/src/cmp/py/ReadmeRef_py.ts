@@ -128,9 +128,9 @@ client = ${model.const.Name}SDK.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data=None)\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. The argument is a \`dict\` of entity options,
-which \`make()\` passes on to the instances it creates; it is not the
-entity's data, which \`data_set()\` sets. Pass \`None\` for no options.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -146,7 +146,7 @@ Return a copy of the SDK utility object.
 
 #### \`direct(fetchargs=None) -> dict\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never raises — branch on \`result["ok"]\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never raises — branch on \`result["ok"]\`.
 
 **Parameters:**
 

@@ -107,13 +107,22 @@ const Environ = std.process.Environ;
 const ERRCODE = "secrets";
 const HEADER_AUTH = "authorization";
 
+const GRANT_CLIENT = "client_credentials";
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID = "client.id";
+const CLIENT_SECRET = "client.secret";
+
 /// The access-token exchange, normalised once at init. Null when off, so
 /// every later decision is one optional check.
 const Exchange = struct {
+    client: bool,
     path: []const u8,
+    url: []const u8,
     method: []const u8,
     request: []const u8,
     response: []const u8,
+    scope: []const u8,
     statuses: []const i64,
     retries: i64,
     sameorigin: bool,
@@ -149,6 +158,11 @@ pub const State = struct {
     cred: []const u8 = "",
     /// The refresh token the chain resolved, when exchanging.
     refresh: []const u8 = "",
+    /// The client's own id and secret, under the client-credentials grant.
+    clientid: []const u8 = "",
+    clientsecret: []const u8 = "",
+    /// When the token bought is to be renewed, in milliseconds.
+    renewat: ?i64 = null,
 
     /// A settled SUCCESSFUL resolution. Kept only while caching is on
     /// (`cache: false` means every request asks the chain again), and never
@@ -269,7 +283,8 @@ pub const SecretsFeature = struct {
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
         // and the raw paths run none - and the exchange additionally needs
-        // to SEE responses, since expiry is only ever discovered from one.
+        // to SEE responses, since a spent token is only ever discovered from
+        // one.
         // Installed before the chain is built so that nothing below can
         // leave an active feature with an unguarded transport.
         const util = ctx.util();
@@ -289,10 +304,13 @@ pub const SecretsFeature = struct {
             }
             if (0 == statuses.items.len) statuses.append(h.A(), 401) catch {};
             st.exchange = .{
+                .client = std.mem.eql(u8, sup.fopt_str(xopts, "grant", "refresh_token"), GRANT_CLIENT),
                 .path = sup.fopt_str(xopts, "path", "auth/token"),
+                .url = sup.fopt_str(xopts, "url", ""),
                 .method = sup.fopt_str(xopts, "method", "POST"),
                 .request = sup.fopt_str(xopts, "request", "refresh_token"),
                 .response = sup.fopt_str(xopts, "response", "access_token"),
+                .scope = sup.fopt_str(xopts, "scope", ""),
                 .statuses = statuses.items,
                 .retries = sup.fopt_int(xopts, "retries", 1),
                 .sameorigin = std.mem.eql(u8, sup.fopt_str(xopts, "redirect", "refuse"), "same-origin"),
@@ -306,33 +324,46 @@ pub const SecretsFeature = struct {
         //
         // WHICH option that is depends on the exchange. Without one, the
         // secret being resolved IS the credential the transport sends, so
-        // `apikey` is it. With one, the secret is a REFRESH token and
-        // `apikey` means the opposite thing - an access token the caller
-        // already holds - so the explicit seat belongs to
-        // `exchange.refresh`, and apikey is left alone to serve as the
-        // starting access token (see resolve_once).
-        const explicit: []const u8 = if (st.exchange == null)
-            (h.get_str(st.liveopts, "apikey") orelse "")
-        else
-            sup.fopt_str(xopts, "refresh", "");
+        // `apikey` is it. With one, the secret is a REFRESH token, or the
+        // client's own id and secret, and `apikey` means the opposite thing
+        // - an access token the caller already holds - so the explicit
+        // seats belong to the exchange's options, and apikey is left alone
+        // to serve as the starting access token (see hold).
+        var seats: [2]sekreto.KeyValue = undefined;
+        var nseats: usize = 1;
+        if (st.exchange) |x| {
+            if (x.client) {
+                seats[0] = .{ .key = CLIENT_ID, .value = sup.fopt_str(xopts, "clientid", "") };
+                seats[1] = .{ .key = CLIENT_SECRET, .value = sup.fopt_str(xopts, "clientsecret", "") };
+                nseats = 2;
+            } else {
+                seats[0] = .{ .key = st.secretname, .value = sup.fopt_str(xopts, "refresh", "") };
+            }
+        } else {
+            seats[0] = .{ .key = st.secretname, .value = h.get_str(st.liveopts, "apikey") orelse "" };
+        }
 
         var specs: std.ArrayList(sekreto.ProviderSpec) = .empty;
+        var seated: std.ArrayList(sekreto.KeyValue) = .empty;
 
-        if (0 != explicit.len) {
+        for (seats[0..nseats]) |seat| {
+            if (0 == seat.value.len) continue;
             // Every value this feature resolves or buys is a secret the SDK
             // handles, and none arrives under an option key the intake
             // registration saw.
-            util.clean_add(ctx, explicit);
-            const keyed = sekreto.envkey(alloc, st.secretname, "") catch
+            util.clean_add(ctx, seat.value);
+            const keyed = sekreto.envkey(alloc, seat.key, "") catch
                 sekreto.Answer([]const u8){ .err = "secrets: out of memory" };
             switch (keyed) {
-                .ok => |key| {
-                    const values = alloc.alloc(sekreto.KeyValue, 1) catch unreachable;
-                    values[0] = .{ .key = key, .value = explicit };
-                    specs.append(alloc, .{ .kind = "memory", .name = "options", .values = values }) catch {};
+                .ok => |key| seated.append(alloc, .{ .key = key, .value = seat.value }) catch {},
+                .err => |message| {
+                    if (st.initerr == null) st.initerr = message;
                 },
-                .err => |message| st.initerr = message,
             }
+        }
+
+        if (0 != seated.items.len) {
+            specs.append(alloc, .{ .kind = "memory", .name = "options", .values = seated.items }) catch {};
         }
 
         const providers = sup.fopt_list(options, "providers");
@@ -555,6 +586,7 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     if (st.initerr) |message| return ctx.fail(ERRCODE, message);
 
     try resolve(st, ctx);
+    renew(st, ctx);
 
     // Inject the resolved credential into THIS request's header. The
     // header was built by prepare_auth from the options apikey; the
@@ -597,25 +629,15 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     const s = st.sek orelse return;
     if (!auth_on(st)) return;
 
-    st.guarded = null;
-    const found = s.trysecret(st.secretname) catch
-        return ctx.fail(ERRCODE, "secrets: out of memory");
+    if (st.exchange) |x| {
+        if (x.client) {
+            st.clientid = (try lookup(st, ctx, s, CLIENT_ID)) orelse "";
+            st.clientsecret = (try lookup(st, ctx, s, CLIENT_SECRET)) orelse "";
+            return hold(st, ctx);
+        }
+    }
 
-    const value: ?[]const u8 = switch (found) {
-        // A provider ERROR fails the op (via the transport gate); only a
-        // MISS falls through. The message is copied out: sekreto owns and
-        // replaces it on the next failure. The guard's refusal is the SDK's
-        // own error.
-        .err => |message| {
-            if (st.guarded) |msg| {
-                st.guarded = null;
-                return ctx.fail("fetch_getonly_block", msg);
-            }
-            return ctx.fail(ERRCODE, h.A().dupe(u8, message) catch message);
-        },
-        .ok => |v| v,
-    };
-    if (value) |v| ctx.util().clean_add(ctx, v);
+    const value = try lookup(st, ctx, s, st.secretname);
 
     if (st.exchange == null) {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
@@ -634,6 +656,33 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     // say whether it does.
     st.refresh = value orelse "";
 
+    return hold(st, ctx);
+}
+
+fn lookup(st: *State, ctx: *Context, s: *sekreto.Sekreto, name: []const u8) E!?[]const u8 {
+    st.guarded = null;
+    const found = s.trysecret(name) catch
+        return ctx.fail(ERRCODE, "secrets: out of memory");
+
+    const value: ?[]const u8 = switch (found) {
+        // A provider ERROR fails the op (via the transport gate); only a
+        // MISS falls through. The message is copied out: sekreto owns and
+        // replaces it on the next failure. The guard's refusal is the SDK's
+        // own error.
+        .err => |message| {
+            if (st.guarded) |msg| {
+                st.guarded = null;
+                return ctx.fail("fetch_getonly_block", msg);
+            }
+            return ctx.fail(ERRCODE, h.A().dupe(u8, message) catch message);
+        },
+        .ok => |v| v,
+    };
+    if (value) |v| ctx.util().clean_add(ctx, v);
+    return value;
+}
+
+fn hold(st: *State, ctx: *Context) E!void {
     if (0 == st.cred.len) {
         // A starting access token supplied as the OPTION: read from the
         // frozen options map (no feature ever writes it).
@@ -647,6 +696,17 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     }
 
     _ = try buy(st, ctx);
+}
+
+// Replaces a token past the life its purchase stated. A failed purchase
+// leaves the token held for the API to judge, as a failed purchase on a
+// refusal does.
+fn renew(st: *State, ctx: *Context) void {
+    const at = st.renewat orelse return;
+    if (h.now_ms() < at) return;
+    if (buy(st, ctx)) |_| {} else |_| {
+        _ = ctx.take_err();
+    }
 }
 
 // Buy a token and try the request again when the API says the current one
@@ -799,7 +859,21 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
         return token;
     }
 
-    if (0 == st.refresh.len) {
+    if (x.client) {
+        const held = [_][3][]const u8{
+            .{ st.clientid, CLIENT_ID, "clientid" },
+            .{ st.clientsecret, CLIENT_SECRET, "clientsecret" },
+        };
+        for (held) |one| {
+            if (0 == one[0].len) {
+                return ctx.fail(ERRCODE, std.fmt.allocPrint(
+                    h.A(),
+                    "secrets: no client credentials: the provider chain has no '{s}', and feature.secrets.exchange.{s} is unset",
+                    .{ one[1], one[2] },
+                ) catch "secrets: no client credentials");
+            }
+        }
+    } else if (0 == st.refresh.len) {
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
             "secrets: no refresh token: the provider chain has no '{s}', and feature.secrets.exchange.refresh is unset",
@@ -809,27 +883,34 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     const options: Value = if (ctx.client) |client| client.options_map() else st.liveopts;
 
-    // The token endpoint is RELATIVE to the base, which already carries
-    // whatever account or tenant segment the server URL declares.
+    // Without exchange.url the token endpoint is RELATIVE to the base, which
+    // already carries whatever account or tenant segment the server URL declares.
     const base = std.mem.trimEnd(u8, h.get_str(options, "base") orelse "", "/");
     const path = std.mem.trimStart(u8, x.path, "/");
-    const url = std.fmt.allocPrint(h.A(), "{s}/{s}", .{ base, path }) catch x.path;
+    const url = if (0 < x.url.len) x.url else std.fmt.allocPrint(h.A(), "{s}/{s}", .{ base, path }) catch x.path;
 
     // The body is SERIALISED, never concatenated: a refresh token (or a
     // configured request-field name) carrying a quote, backslash or newline
     // must arrive as that literal value, not as malformed JSON.
-    const body = h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(st.refresh) }}));
+    const body = if (x.client) grantbody(x) else h.jsonify_compact(h.jo(&.{.{ x.request, h.vstr(st.refresh) }}));
+
+    const headers: []const std.http.Header = if (x.client) h.A().dupe(std.http.Header, &.{
+        .{ .name = "content-type", .value = "application/x-www-form-urlencoded" },
+        .{ .name = "authorization", .value = std.fmt.allocPrint(h.A(), "Basic {s}", .{clientpair(st, ctx)}) catch "" },
+    }) catch return ctx.fail(ERRCODE, "secrets: out of memory") else &.{
+        .{ .name = "content-type", .value = "application/json" },
+    };
 
     const sysfetch = h.getpath(&.{ "system", "fetch" }, options);
 
-    var res = try send(ctx, sysfetch, url, x.method, body);
+    var res = try send(ctx, sysfetch, url, x.method, headers, body);
 
     // By option alone, and only while the exchange stays on its own origin.
     var at = url;
     var hops: usize = 0;
     while (x.sameorigin and hops < REDIRECT_MAX) : (hops += 1) {
         at = moved(url, at, res) orelse break;
-        res = try send(ctx, sysfetch, at, x.method, body);
+        res = try send(ctx, sysfetch, at, x.method, headers, body);
     }
 
     const status = h.to_int(h.getp(res, "status"));
@@ -855,23 +936,72 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     ctx.util().clean_add(ctx, token);
 
+    st.renewat = expiry(h.getp(payload, "expires_in"));
+
     st.cred = token;
     return token;
+}
+
+// RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+fn clientpair(st: *State, ctx: *Context) []const u8 {
+    const text = std.fmt.allocPrint(h.A(), "{s}:{s}", .{ form_part(st.clientid), form_part(st.clientsecret) }) catch return "";
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return "";
+    const out = enc.encode(buf, text);
+    ctx.util().clean_add(ctx, out);
+    return out;
+}
+
+fn grantbody(x: Exchange) []const u8 {
+    if (0 == x.scope.len) return "grant_type=" ++ GRANT_CLIENT;
+    return std.fmt.allocPrint(h.A(), "grant_type=" ++ GRANT_CLIENT ++ "&scope={s}", .{form_part(x.scope)}) catch
+        "grant_type=" ++ GRANT_CLIENT;
+}
+
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+fn form_part(value: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (value) |b| {
+        switch (b) {
+            '0'...'9', 'A'...'Z', 'a'...'z', '*', '-', '.', '_' => out.append(h.A(), b) catch {},
+            ' ' => out.append(h.A(), '+') catch {},
+            else => out.print(h.A(), "%{X:0>2}", .{b}) catch {},
+        }
+    }
+    return out.items;
+}
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+fn expiry(expires: Value) ?i64 {
+    const seconds: f64 = switch (expires) {
+        .integer => |n| @floatFromInt(n),
+        .float => |f| f,
+        .string => |s| std.fmt.parseFloat(f64, std.mem.trim(u8, s, " ")) catch return null,
+        else => return null,
+    };
+    if (!(0 < seconds)) return null;
+    // A float beyond i64 would trap the conversion.
+    const ms = @min(@max(seconds - 60, 1), 1e12) * 1000;
+    return h.now_ms() + @as(i64, @intFromFloat(ms));
 }
 
 const REDIRECT_MAX = 5;
 
 // One request of the exchange.
-fn send(ctx: *Context, sysfetch: Value, url: []const u8, method: []const u8, body: []const u8) E!Value {
+fn send(ctx: *Context, sysfetch: Value, url: []const u8, method: []const u8, headers: []const std.http.Header, body: []const u8) E!Value {
     if (sysfetch == .function) {
         // The caller's transport, when there is one - the same seam the SDK
         // itself uses for every request. Never followed: a redirect would
         // carry the refresh token on.
+        const given = h.omap();
+        for (headers) |header| h.setp(given, header.name, h.vstr(header.value));
         const res = h.call_vfn(sysfetch, h.ja(&.{
             h.vstr(url),
             h.jo(&.{
                 .{ "method", h.vstr(method) },
-                .{ "headers", h.jo(&.{.{ "content-type", h.vstr("application/json") }}) },
+                .{ "headers", given },
                 .{ "body", h.vstr(body) },
                 .{ "redirect", h.vstr("manual") },
             }),
@@ -886,7 +1016,7 @@ fn send(ctx: *Context, sysfetch: Value, url: []const u8, method: []const u8, bod
     if (utility.getonly_refusal(url, h.jo(&.{.{ "method", h.vstr(method) }}))) |msg| {
         return ctx.fail("fetch_getonly_block", msg);
     }
-    return raw_exchange_fetch(ctx, url, method, body);
+    return raw_exchange_fetch(ctx, url, method, headers, body);
 }
 
 // Where a 307 or 308 points, when that is on the exchange's own origin. Any
@@ -925,13 +1055,10 @@ fn port_of(uri: std.Uri) ?u16 {
 // made. It does NOT go through sekreto's checkaddr: a plaintext loopback
 // token endpoint is the caller's business, exactly as it is for go's
 // net/http path.
-fn raw_exchange_fetch(ctx: *Context, url: []const u8, method_name: []const u8, body: []const u8) E!Value {
+fn raw_exchange_fetch(ctx: *Context, url: []const u8, method_name: []const u8, headers: []const std.http.Header, body: []const u8) E!Value {
     const method = std.meta.stringToEnum(std.http.Method, method_name) orelse .POST;
-    const headers = [_]std.http.Header{
-        .{ .name = "content-type", .value = "application/json" },
-    };
 
-    const result = sekplugins.httpjson.fetchjson(h.A(), h.IO(), method, url, &headers, body, null) catch
+    const result = sekplugins.httpjson.fetchjson(h.A(), h.IO(), method, url, headers, body, null) catch
         return ctx.fail(ERRCODE, "secrets: out of memory");
 
     return switch (result) {

@@ -125,9 +125,9 @@ client := sdk.TestSDK(testopts, sdkopts)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data map[string]any) ${model.const.Name}EntityBase\`
 
-Create a new \`${ent.Name}\` entity instance bound to this client. The
-argument is the entity's options, not its data: it sets nothing that
-\`Data()\` reads. Pass \`nil\` for none.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })

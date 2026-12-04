@@ -2,6 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core.{BinarySourceBase, Context, Entity, Schema, SdkClient}
+import SCALAPACKAGE.utility.TransformRequest
 import SCALAPACKAGE.utility.struct.Struct
 
 // Payload validation against the model's own field types. The scala port of
@@ -175,7 +176,7 @@ class ValidateFeature extends BaseFeature("validate", "0.0.1", true) {
     // Nor is `$body`, the raw request body.
     out.remove("$body")
 
-    out
+    if (body) TransformRequest.canonicalRequest(ctx.point, out) else out
   }
 
   private def entitySpec(ctx: Context): JMap[String, Object] = {

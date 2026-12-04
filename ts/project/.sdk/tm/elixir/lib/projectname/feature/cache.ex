@@ -251,14 +251,19 @@ defmodule ProjectName.Feature.Cache do
       end)
     end
 
+    body = S.getprop(res, "body")
+
     S.jm([
       "status", S.getprop(res, "status"),
       "statusText", S.getprop(res, "statusText"),
       "data", data,
-      "headers", headers
+      "headers", headers,
+      "text", if(is_binary(body), do: body, else: nil)
     ])
   end
 
+  # The text the transport read, or chunks when it read none: a replay offers
+  # no text the original did not.
   defp replay(snap) do
     data = S.getprop(snap, "data")
     headers = S.getprop(snap, "headers")
@@ -267,7 +272,7 @@ defmodule ProjectName.Feature.Cache do
     S.jm([
       "status", S.getprop(snap, "status"),
       "statusText", S.getprop(snap, "statusText"),
-      "body", "not-used",
+      "body", S.getprop(snap, "text") || ["not-used"],
       "json", fn -> data end,
       "headers", headers
     ])

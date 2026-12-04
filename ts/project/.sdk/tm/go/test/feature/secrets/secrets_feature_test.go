@@ -4,6 +4,7 @@ package secretstest
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +72,8 @@ type wirecall struct {
 	values   string
 	body     string
 	redirect string
+	ctype    string
+	authz    string
 }
 
 type wire struct {
@@ -82,6 +85,10 @@ type wire struct {
 	respfield string
 	issued    int
 	apicalls  int
+	// expires_in on each token, when set; tokenok purchases succeed, the
+	// rest answer 500, when not negative.
+	expires int
+	tokenok int
 }
 
 func makewire() *wire {
@@ -90,6 +97,7 @@ func makewire() *wire {
 		tokens:    []string{"ACCESS01", "ACCESS02", "ACCESS03"},
 		tokenpath: "auth/token",
 		respfield: "access_token",
+		tokenok:   -1,
 	}
 }
 
@@ -100,6 +108,8 @@ func (w *wire) fetch(url string, fetchdef map[string]any) (map[string]any, error
 	auth := ""
 	has := false
 	values := ""
+	ctype := ""
+	authz := ""
 	if headers, is := fetchdef["headers"].(map[string]any); is {
 		if v, found := headers[credheader]; found {
 			auth, _ = v.(string)
@@ -108,16 +118,28 @@ func (w *wire) fetch(url string, fetchdef map[string]any) (map[string]any, error
 		for _, v := range headers {
 			values += fmt.Sprint(v) + "\n"
 		}
+		ctype, _ = headers["content-type"].(string)
+		authz, _ = headers["authorization"].(string)
 	}
 	body, _ := fetchdef["body"].(string)
 	redirect, _ := fetchdef["redirect"].(string)
-	w.calls = append(w.calls,
-		wirecall{url: url, auth: auth, has: has, values: values, body: body, redirect: redirect})
+	w.calls = append(w.calls, wirecall{url: url, auth: auth, has: has, values: values,
+		body: body, redirect: redirect, ctype: ctype, authz: authz})
 
 	if strings.HasSuffix(url, "/"+w.tokenpath) {
+		if 0 <= w.tokenok && w.tokenok <= w.issued {
+			return map[string]any{
+				"status": 500, "statusText": "X",
+				"headers": map[string]any{},
+				"json":    (func() any)(func() any { return map[string]any{} }),
+			}, nil
+		}
 		token := w.tokens[min(w.issued, len(w.tokens)-1)]
 		w.issued++
 		payload := map[string]any{w.respfield: token}
+		if 0 != w.expires {
+			payload["expires_in"] = float64(w.expires)
+		}
 		return map[string]any{
 			"status": 200, "statusText": "OK",
 			"headers": map[string]any{},
@@ -758,6 +780,100 @@ func TestSecretsExchange(t *testing.T) {
 		pairedIs(t, api[1].auth, "ACCESS02", "PASS01")
 	})
 
+	t.Run("a token past its expires_in is renewed before it is sent, and one in its life is not", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		exchangeClient := func(w *wire) *sdk.ProjectNameSDK {
+			return secretsClient(w, map[string]any{
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true},
+				}),
+			})
+		}
+		direct := func(client *sdk.ProjectNameSDK, path string) {
+			client.Direct(map[string]any{"path": path})
+		}
+
+		lasting := makewire()
+		lasting.expires = 3600
+		held := exchangeClient(lasting)
+		direct(held, "/one")
+		direct(held, "/two")
+		if 1 != len(lasting.token()) {
+			t.Fatalf("a token still in its life was rebought: %d purchases", len(lasting.token()))
+		}
+
+		w := makewire()
+		w.expires = 1
+		client := exchangeClient(w)
+		direct(client, "/one")
+		before := len(w.token())
+
+		time.Sleep(1100 * time.Millisecond)
+		direct(client, "/two")
+
+		renewed := len(w.token()) - before
+		if renewed <= 0 {
+			t.Fatalf("an expired token went out instead of a new one")
+		}
+		for _, call := range w.token() {
+			if !strings.Contains(call.body, "REFRESH01") {
+				t.Fatalf("every purchase spends the refresh token, got %q", call.body)
+			}
+		}
+		if 2 != len(w.api()) {
+			t.Fatalf("the renewal waited for a refusal: %d calls", len(w.api()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS0"+strconv.Itoa(len(w.token())))
+		fmt.Printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed)
+	})
+
+	t.Run("exchange.url is the token endpoint and path is not read, and construction refuses a url that is not absolute http(s)", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		url := "https://auth.example.com/auth/token"
+		w := makewire()
+		client := secretsClient(w, map[string]any{
+			"feature": secretsOpts(map[string]any{
+				"name":     "refresh_token",
+				"exchange": map[string]any{"active": true, "url": url, "path": "not/here"},
+			}),
+		})
+		client.Direct(map[string]any{"path": "/thing"})
+
+		if 1 != len(w.token()) || url != w.token()[0].url {
+			t.Fatalf("expected one purchase at %s, got %v", url, w.token())
+		}
+		api := w.api()
+		if 1 != len(api) || !strings.HasPrefix(api[0].url, "http://secrets.test/api/") {
+			t.Fatalf("expected one API call on the base, got %v", api)
+		}
+		credentialIs(t, api[0].auth, "ACCESS01")
+
+		refused := 0
+		for _, bad := range []string{"auth/token", "/auth/token", "ftp://auth.example.com/token",
+			"https://", "auth.example.com/token", "http://?x"} {
+			_, err := sdk.NewProjectNameSDK(map[string]any{
+				"base":   "http://secrets.test/api",
+				"system": map[string]any{"fetch": makewire().fetch},
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true, "url": bad},
+				}),
+			})
+			if nil == err || !strings.Contains(err.Error(), "feature.secrets") ||
+				!strings.Contains(err.Error(), "url:"+bad) {
+				t.Fatalf("exchange.url %q was not refused at construction: %v", bad, err)
+			}
+			refused++
+		}
+		fmt.Printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+			len(w.token()), refused)
+	})
+
 	t.Run("auth nil buys no token at all", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
@@ -1386,6 +1502,234 @@ func authoff() (string, map[string]any) {
 		return "config", map[string]any{}
 	}
 	return "option", map[string]any{"auth": nil}
+}
+
+// The client-credentials grant: a form body, the client's own Basic
+// credentials, and the token renewed on a refusal or once its life is spent.
+func TestSecretsClientCredentials(t *testing.T) {
+	skipWithoutAuth(t)
+
+	const clientid = "CLIENT01"
+	// Each half is form-encoded before the pair is joined: the colon, the
+	// slash and the space must not reach the Basic value as they are.
+	const clientsecret = "S3CR:ET/01 x"
+	pair := base64.StdEncoding.EncodeToString([]byte("CLIENT01:S3CR%3AET%2F01+x"))
+	const grant = "grant_type=client_credentials"
+
+	os.Setenv(envprefix+"CLIENT_ID", clientid)
+	os.Setenv(envprefix+"CLIENT_SECRET", clientsecret)
+	defer os.Unsetenv(envprefix + "CLIENT_ID")
+	defer os.Unsetenv(envprefix + "CLIENT_SECRET")
+
+	bought, refusal, expiry, getonly, leaks := 0, 0, 0, 0, 0
+
+	grantClient := func(w *wire, base string, extra map[string]any) *sdk.ProjectNameSDK {
+		exchange := map[string]any{"active": true, "grant": "client_credentials"}
+		for k, v := range extra {
+			exchange[k] = v
+		}
+		opts := map[string]any{"feature": secretsOpts(map[string]any{"exchange": exchange})}
+		if nil == w {
+			opts["base"] = base
+			return withSecrets(func(extend bool) *sdk.ProjectNameSDK {
+				if extend {
+					opts["extend"] = []any{feat.NewSecretsFeature()}
+				}
+				client, err := sdk.NewProjectNameSDK(opts)
+				if err != nil {
+					panic(err)
+				}
+				return client
+			})
+		}
+		return secretsClient(w, opts)
+	}
+
+	direct := func(client *sdk.ProjectNameSDK, path string) map[string]any {
+		res, _ := client.Direct(map[string]any{"path": path})
+		return res
+	}
+
+	// Every purchase was the grant: this form body, and the client's own Basic credentials.
+	granted := func(t *testing.T, w *wire, body string, basic string) {
+		t.Helper()
+		for _, call := range w.token() {
+			if "application/x-www-form-urlencoded" != call.ctype {
+				t.Fatalf("the grant is sent form-encoded, got content-type %q", call.ctype)
+			}
+			if "Basic "+basic != call.authz {
+				t.Fatalf("the grant carries the client's Basic credentials %q, got %q", basic, call.authz)
+			}
+			if body != call.body {
+				t.Fatalf("the grant body is %q, got %q", body, call.body)
+			}
+			if "manual" != call.redirect {
+				t.Fatalf("the grant must ask for redirect manual, got %q", call.redirect)
+			}
+		}
+		bought += len(w.token())
+	}
+
+	t.Run("the grant posts a form body with Basic client authentication, and the request carries the token", func(t *testing.T) {
+		w := makewire()
+		direct(grantClient(w, "", map[string]any{"scope": "payments:read accounts"}), "/thing")
+
+		if 1 != len(w.token()) {
+			t.Fatalf("expected one purchase, got %d", len(w.token()))
+		}
+		granted(t, w, grant+"&scope=payments%3Aread+accounts", pair)
+		if 1 != len(w.api()) {
+			t.Fatalf("expected one API call, got %d", len(w.api()))
+		}
+		credentialIs(t, w.api()[0].auth, "ACCESS01")
+	})
+
+	t.Run("without a scope the body is the grant alone, and a token with a life serves the next request", func(t *testing.T) {
+		w := makewire()
+		w.expires = 3600
+		client := grantClient(w, "", nil)
+		direct(client, "/one")
+		direct(client, "/two")
+
+		if 1 != len(w.token()) {
+			t.Fatalf("a token still in its life must not be rebought, got %d purchases", len(w.token()))
+		}
+		granted(t, w, grant, pair)
+		credentialIs(t, w.api()[1].auth, "ACCESS01")
+	})
+
+	t.Run("an explicit clientid and clientsecret win over the chain", func(t *testing.T) {
+		w := makewire()
+		client := grantClient(w, "", map[string]any{
+			"clientid": "EXPLICITID01", "clientsecret": "EXPLICITSECRET01"})
+		direct(client, "/thing")
+
+		granted(t, w, grant, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
+		if v, _ := secretsFeatureOf(client).Sekreto().GetFrom("options", "client.id"); "EXPLICITID01" != v {
+			t.Fatalf("the explicit client id is not the options store's: %q", v)
+		}
+	})
+
+	t.Run("a 401 buys another token with the grant and retries the request", func(t *testing.T) {
+		w := makewire()
+		w.apistatus = []int{401, 200}
+		res := direct(grantClient(w, "", nil), "/thing")
+
+		if 2 != len(w.token()) {
+			t.Fatalf("expected a second purchase, got %d", len(w.token()))
+		}
+		granted(t, w, grant, pair)
+		if 2 != len(w.api()) {
+			t.Fatalf("expected the request to be retried, got %d calls", len(w.api()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS02")
+		if true != res["ok"] {
+			t.Fatalf("the caller sees the successful retry, got %v", res)
+		}
+		refusal++
+	})
+
+	t.Run("a token past its expires_in is renewed before it is sent", func(t *testing.T) {
+		w := makewire()
+		w.expires = 1
+		client := grantClient(w, "", nil)
+		direct(client, "/one")
+		before := len(w.token())
+
+		time.Sleep(1100 * time.Millisecond)
+		direct(client, "/two")
+
+		if len(w.token()) <= before {
+			t.Fatalf("an expired token went out instead of a new one")
+		}
+		granted(t, w, grant, pair)
+		if 2 != len(w.api()) {
+			t.Fatalf("the renewal waited for a refusal: %d calls", len(w.api()))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS0"+strconv.Itoa(len(w.token())))
+		expiry++
+	})
+
+	t.Run("no client credentials anywhere is an error, not an unauthenticated call", func(t *testing.T) {
+		os.Unsetenv(envprefix + "CLIENT_SECRET")
+		defer os.Setenv(envprefix+"CLIENT_SECRET", clientsecret)
+
+		w := makewire()
+		res := direct(grantClient(w, "", nil), "/thing")
+
+		err, _ := res["err"].(error)
+		if false != res["ok"] || nil == err ||
+			!strings.Contains(err.Error(), "no client credentials: the provider chain has no 'client.secret'") {
+			t.Fatalf("expected the missing client secret as the failure, got %v", res)
+		}
+		if 0 != len(w.calls) {
+			t.Fatalf("a request went out without the client credentials: %d calls", len(w.calls))
+		}
+	})
+
+	t.Run("a GET-only run refuses the purchase before anything is sent", func(t *testing.T) {
+		t.Setenv("VOXGIG_GETONLY_GUARD", "TRUE")
+
+		// No system.fetch: a supplied one is the caller's, and is not guarded.
+		// Nothing listens on port 9, so a purchase the guard let through fails there.
+		res := direct(grantClient(nil, "http://127.0.0.1:9/api", nil), "/thing")
+
+		var se *sdk.ProjectNameError
+		err, _ := res["err"].(error)
+		if false != res["ok"] || !errors.As(err, &se) || "fetch_getonly_block" != se.Code ||
+			!strings.Contains(se.Msg, "blocked POST /api/auth/token") {
+			t.Fatalf("expected the GET-only refusal of the purchase, got %v", res)
+		}
+		getonly++
+	})
+
+	t.Run("the client credentials stay in the feature: options() and an error hold none of them", func(t *testing.T) {
+		// Bought, refused, and the second purchase fails: the refusal is the answer.
+		w := makewire()
+		w.apistatus = []int{401}
+		w.tokenok = 1
+		client := grantClient(w, "", nil)
+		failed := direct(client, "/thing")
+		if 2 != len(w.token()) || false != failed["ok"] {
+			t.Fatalf("expected a refusal after a failed purchase, got %v", failed)
+		}
+
+		// The first purchase fails: that error is the answer.
+		broken := makewire()
+		broken.tokenok = 0
+		brokenres := direct(grantClient(broken, "", nil), "/thing")
+		brokenerr, _ := brokenres["err"].(error)
+		if nil == brokenerr || !strings.Contains(brokenerr.Error(), "token exchange failed: 500") {
+			t.Fatalf("expected the failed purchase as the error, got %v", brokenres)
+		}
+
+		optsjson, _ := json.Marshal(client.OptionsMap())
+		failedjson, _ := json.Marshal(failed)
+		brokenjson, _ := json.Marshal(brokenres)
+		rootctx := client.GetRootCtx()
+		cleaned := fmt.Sprint(rootctx.Utility.Clean(rootctx,
+			"id "+clientid+", secret "+clientsecret+", basic "+pair))
+
+		surfaces := []string{string(optsjson), string(failedjson), string(brokenjson),
+			brokenerr.Error(), cleaned}
+		leaked := []string{}
+		for _, surface := range surfaces {
+			for _, held := range []string{clientid, clientsecret, pair} {
+				if strings.Contains(surface, held) {
+					leaked = append(leaked, surface)
+					break
+				}
+			}
+		}
+		leaks += len(leaked)
+		if 0 != len(leaked) {
+			t.Fatalf("a client credential was carried out: %q", leaked)
+		}
+	})
+
+	fmt.Printf("secrets: client credentials grant bought %d token(s), renewed %d on a refusal "+
+		"and %d on expiry, refused %d under GET-only, %d leak(s)\n",
+		bought, refusal, expiry, getonly, leaks)
 }
 
 func TestAuthOff(t *testing.T) {

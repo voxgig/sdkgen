@@ -100,8 +100,8 @@ func readBounded(ctx *core.Context, response *core.Response, max int64, code str
 	return data, nil
 }
 
-// A raw success body: text into the record under `$body`; bytes only into a
-// binary handle's read, never into the record.
+// A raw success body: text into the record under `$body`, and as the result's
+// text; bytes only into a binary handle's read, never into the record.
 func ReadRaw(ctx *core.Context) error {
 	response := ctx.Response
 	result := ctx.Result
@@ -147,6 +147,8 @@ func ReadRaw(ctx *core.Context) error {
 	if err != nil {
 		return err
 	}
-	result.Body = map[string]any{"$body": strings.ToValidUTF8(string(data), "�")}
+	text := strings.ToValidUTF8(string(data), "�")
+	result.Body = map[string]any{"$body": text}
+	result.Text = text
 	return nil
 }

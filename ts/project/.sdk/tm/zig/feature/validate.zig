@@ -25,6 +25,7 @@ const schema = @import("../core/schema.zig");
 const sup = @import("support.zig");
 const vs = @import("voxgig-struct");
 const binary = @import("../core/binary.zig");
+const utility = @import("../core/utility.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -130,7 +131,7 @@ pub const ValidateFeature = struct {
         // Nor is `$body`, the raw request body.
         _ = out.object.fetchOrderedRemove("$body");
 
-        return out;
+        return if (body) utility.canonical_request(ctx.point, out) else out;
     }
 
     // One validate call. THE JOINED MESSAGE, not a list: this port's

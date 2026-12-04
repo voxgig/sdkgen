@@ -195,7 +195,7 @@ sub _respond {
     'status' => $status,
     'statusText' => 'OK',
     'json' => sub { $data },
-    'body' => 'not-used',
+    'body' => do { open(my $fh, '<', \'not-used'); $fh },
     'headers' => {},
   };
   if (Voxgig::Struct::ismap($extra)) {

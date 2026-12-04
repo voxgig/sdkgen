@@ -28,6 +28,7 @@ async function resultBody(ctx: Context) {
     if (null != response && 'raw' === ctx.point?.response?.kind && 'function' === typeof raw &&
       null == result.err && null == response.err && result.status < 400) {
       await raw(ctx)
+      return result
     }
     else if (null != response && true === ctx.point?.response?.binary && 400 <= result.status) {
       const text = await boundedText(response, ERROR_BODY_MAX)
@@ -56,6 +57,9 @@ async function resultBody(ctx: Context) {
           sent: ctx.spec?.headers, failed: result.err,
         })
       }
+    }
+    if (null != response && noBody(result.status, response.headers)) {
+      result.text = ''
     }
   }
 
@@ -104,6 +108,12 @@ async function boundedText(response: any, max: number): Promise<string> {
     at += chunk.byteLength
   }
   return new TextDecoder().decode(out)
+}
+
+
+// A response that has no body: a 204, a 304, or a zero content-length.
+function noBody(status: any, headers: any): boolean {
+  return 204 === status || 304 === status || '0' === headerValue(headers, 'content-length')
 }
 
 
@@ -167,6 +177,7 @@ function preview(ctx: Context, text: any): string {
 
 
 export {
+  noBody,
   resultBody,
   unreadableBody,
 }

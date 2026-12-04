@@ -16,9 +16,20 @@ package EntyClass;
 
 # #BinaryImport
 
+# `active` is the one entity option; any other member of the accessor's
+# argument starts the match, so `$client->Moon({ planet_id => ... })` names the parent.
 sub new {
-  my ($class, $client, $entopts) = @_;
-  $entopts = {} unless defined $entopts;
+  my ($class, $client, $entarg) = @_;
+  my $entopts = {};
+  my $match = {};
+  for my $k (keys %{ $entarg || {} }) {
+    if ('active' eq $k) {
+      $entopts->{$k} = $entarg->{$k};
+    }
+    else {
+      $match->{$k} = $entarg->{$k};
+    }
+  }
   if (!defined $entopts->{active}) {
     $entopts->{active} = Voxgig::Struct::JTRUE();
   }
@@ -36,7 +47,7 @@ sub new {
     _entopts => $entopts,
     _data => {},
     _deleted => 0,
-    _match => {},
+    _match => ProjectNameHelpers::to_map(Voxgig::Struct::clone($match)) || {},
   }, $class;
 
   $self->{_entctx} = $self->{_utility}{make_context}->({

@@ -11,9 +11,16 @@ from projectname_sdk.core.binary_source import source_at
 
 class EntyClass:
 
-    def __init__(self, client, entopts=None):
-        if entopts is None:
-            entopts = {}
+    # `active` is the one entity option; any other member of the accessor's
+    # argument starts the match, so `client.Moon({"planet_id": ...})` names the parent.
+    def __init__(self, client, entarg=None):
+        entopts = {}
+        match = {}
+        for k, v in (entarg or {}).items():
+            if "active" == k:
+                entopts[k] = v
+            else:
+                match[k] = v
         if "active" not in entopts:
             entopts["active"] = True
         elif entopts["active"] is False:
@@ -27,7 +34,7 @@ class EntyClass:
         self._entopts = entopts
         self._data = {}
         self._deleted = False
-        self._match = {}
+        self._match = vs.clone(match)
 
         self._entctx = self._utility.make_context({
             "entity": self,

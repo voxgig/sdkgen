@@ -46,7 +46,7 @@ is no runtime to install and no service to call.
 | [`debug`](#debug) | Captures a ring buffer of traces with redacted headers | `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | [`clienttrack`](#clienttrack) | Stamps `User-Agent`, client-session and per-request ids | `PostConstruct`, `PreRequest` |
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
-| [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token for short-lived access tokens | `PreSpec` + transport |
+| [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token or client credentials for short-lived access tokens | `PreSpec` + transport |
 | [`validate`](#validate) | Checks payloads against the entity field types the model already carries | `PreSpec`, `PreDone` |
 | [`binary`](#binary) | Moves an entity's file content through its binary handle: ranges, conditional requests, verified downloads, streams and files | `PreRequest`, `PreDone` |
 
@@ -1582,25 +1582,27 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. Uses [pino](https://getpino.io) with pretty printing by default,
-and takes any pino-compatible logger instead.
+logger. The logger is the `logger` option if given, else a built-in logger
+that writes one JSON line per record to standard output, with the level
+numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
+method, which the feature calls with each cleaned record; to log through
+pino, pass `logger: pino()`.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `level` | `'info'` | Log level. |
-| `logger` | pino + pino-pretty | Supply your own logger instead. |
+| `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `logger` | the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
 
-**Notes.** This is the one feature with runtime dependencies: it declares
-`pino` and `pino-pretty` as peers for the `ts` and `js` targets, and
-`collectDeps` flows them into the generated `package.json`. It is verbose
-by design, so it is a development and diagnosis tool rather than a
+**Notes.** It needs no package: every target writes its log lines with its
+standard library alone, so an SDK installed alone can load, log, and pass
+its own tests. It is verbose by design, so it is a development and diagnosis tool rather than a
 production logger; for production, prefer [`telemetry`](#telemetry),
 [`metrics`](#metrics) or [`audit`](#audit), which emit structured records
 at a rate you control.
@@ -1610,7 +1612,7 @@ at a rate you control.
 ## `secrets`
 
 > Secret access: resolve the API credential through a provider chain, and
-> exchange a refresh token for short-lived access tokens
+> exchange a refresh token or client credentials for short-lived access tokens
 
 Two jobs, one concern — *obtain the credential the transport sends*.
 
@@ -1625,24 +1627,40 @@ in order, and moving a credential out of code becomes a configuration change.
 **Exchange.** Some APIs will not take a long-lived credential at all: what
 the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
 from a token endpoint, and the access token expires. With
-`exchange.active`, the resolved secret is POSTed to `exchange.path` (relative
-to `base` — so a templated server URL's account or tenant segment is already
-in it), the feature holds the access token that comes back and every request
-carries it, and a response in `exchange.statuses` buys another and retries
-the request once.
+`exchange.active`, the resolved secret is POSTed to the token endpoint, the
+feature holds the access token that comes back and every request carries it,
+and a response in `exchange.statuses` buys another and retries the request
+once.
+
+The token endpoint is `exchange.path`, relative to `base`, so a templated
+server URL's account or tenant segment is already in it. A token server on
+another host is named by `exchange.url` instead, an absolute `http` or
+`https` URL: when it is set it is the endpoint, and `exchange.path` is not
+read. Any other `url` is refused when the client is constructed, with an
+error that names `feature.secrets` and quotes the `url`, so no token
+request goes to a relative address.
+
+When the token response states `expires_in`, the feature renews the token
+a minute before it expires, and no sooner than a second after the purchase:
+the first request at or past that point buys the next token before it is
+sent, so the API is not asked to refuse one first. A response in
+`exchange.statuses` still buys another, and a renewal that fails leaves the
+token in place for the API to judge. Without `expires_in` a token is
+replaced only on a refusal. Both grants renew this way.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
 307 from <url>`, and nothing is sent to its `Location`, whichever origin
 that names. The refresh token is the longest-lived credential the SDK
-holds, so it goes to the token endpoint under `base` and nowhere else. A
+holds, so it goes to the token endpoint and nowhere else. A
 `system.fetch` the caller supplies is handed `redirect: 'manual'` in the
 fetch definition.
 
 A token endpoint that answers with a redirect to its own origin needs
 `exchange.redirect: 'same-origin'`. A `307` or `308` whose `Location`
-resolves to the exchange's own origin is then asked again there, with the
-same request, for five hops at most. Nothing else is followed: a redirect
+resolves to the exchange's own origin, which is the origin of `exchange.url`
+when that is set and of `base` otherwise, is then asked again there, with
+the same request, for five hops at most. Nothing else is followed: a redirect
 to another origin stays a failed exchange, and so does a `301`, `302` or
 `303`, which would turn the request into a `GET` without the token. In a
 browser the option has no effect, since a script cannot read where a
@@ -1671,6 +1689,38 @@ sent, and that refusal is the operation's error as well.
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
 
+**Client credentials.** With `exchange.grant: 'client_credentials'` the
+exchange makes the client-credentials grant that RFC 6749 defines in section
+4.4, in place of the refresh token. The chain is asked for `client.id` and
+`client.secret`, which an `env` store reads as `CLIENT_ID` and
+`CLIENT_SECRET` under its prefix, and `exchange.clientid` and
+`exchange.clientsecret` given in code are seated first, as
+`exchange.refresh` is. The purchase sends the pair as HTTP Basic client
+authentication: each half form-encoded, the two joined by a colon, and the
+result base64-encoded, as section 2.3.1 says. Its body is form-encoded:
+`grant_type=client_credentials`, and `scope` when `exchange.scope` is set.
+The access token comes back in `exchange.response`, as for the refresh
+grant, and `name` is not asked for. The renewal on `expires_in`, the
+redirect rule, the GET-only guard, the `test` feature's block and test mode
+apply to this grant as they do to the refresh grant. The client id, the
+client secret and the Basic value join the clean registry, so none of them
+reaches `options()`, an error, or a log line.
+
+**From the definition.** An API definition whose `oauth2` security scheme
+declares a client-credentials flow sets the exchange up in the generated
+config: `grant: 'client_credentials'`, the flow's scopes in `scope`, and its
+token URL in `path` when that URL lies under the server URL and in `url`
+when it does not. A definition that declares no flow, but whose token
+operation apidef recognises by its shape, sets `path`, `method` and
+`response` the same way, with `request` when apidef recognises the
+credential field. Either way the exchange stays off: the project switches
+it on with `exchange.active: true` under
+`main: kit: feature: secrets: config: options:` in its own model, so a
+regeneration never starts an exchange the project did not choose. A caller
+then supplies the client id and secret alone. An `exchange` passed in code
+replaces the configured one whole, so a caller who passes one names every
+field it needs, the endpoint among them.
+
 **Auth off.** The feature places a credential only where `prepareAuth`
 places one: the generated config declares auth, and the caller has not
 passed `auth: null`. The config declares none for an API whose spec declares
@@ -1687,7 +1737,8 @@ a token bought on a refusal.
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
 synchronously inside `makeSpec`, so `PreSpec` is the one place a lookup can
-happen and still land in time. Expiry, by contrast, is only ever discovered
+happen and still land in time, and the one place a token past its
+`expires_in` is renewed. A refusal, by contrast, is only ever discovered
 from a RESPONSE, which is why the exchange needs the transport seam as well.
 
 **Applicability:** `needs: { sekreto: true }` — the feature is a thin layer
@@ -1760,14 +1811,19 @@ rather than hidden.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `providers` | `[]` | The chain, in first-hit order. Each entry is a sekreto `ProviderSpec` (`{ kind, name, ... }`) or a provider object. A kind outside the built-in four needs its plugin group activated too — see [Provider kinds](#provider-kinds-the-built-ins-and-the-plugin-groups). |
-| `name` | `'apikey'` | The secret to resolve. Set to the refresh secret when exchanging. |
+| `name` | `'apikey'` | The secret to resolve. Set to the refresh secret when exchanging with the refresh grant. |
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
-| `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. |
+| `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |
+| `exchange.path` | `'auth/token'` | Token endpoint, RELATIVE to `base`. Not read when `exchange.url` is set. |
+| `exchange.url` | `''` | Token endpoint on another host, an absolute `http` or `https` URL, used in place of `exchange.path`. Construction refuses any other value. |
 | `exchange.method` | `'POST'` | |
-| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in. |
+| `exchange.request` | `'refresh_token'` | JSON field the refresh credential is sent in, under the refresh grant. |
 | `exchange.response` | `'access_token'` | JSON field the access token comes back in. |
 | `exchange.refresh` | `''` | An explicit refresh token, given in code. First in the chain, so it wins. `apikey` cannot serve here: with an exchange configured it means "an access token already held". |
+| `exchange.clientid` | `''` | The client id of the client-credentials grant, given in code. First in the chain, so it wins over `client.id`. |
+| `exchange.clientsecret` | `''` | The client secret of the client-credentials grant, given in code. First in the chain, so it wins over `client.secret`. |
+| `exchange.scope` | `''` | The `scope` the client-credentials grant asks for, sent only when set. |
 | `exchange.statuses` | `[401]` | Statuses meaning "your access token is spent". |
 | `exchange.retries` | `1` | Purchases-and-retries per request. One: a second refusal on a token bought moments ago is a real failure. |
 | `exchange.redirect` | `'refuse'` | What the exchange does with a redirect. `'refuse'`: a redirect is a failed exchange. `'same-origin'`: a `307` or `308` is followed while it stays on the exchange's own origin. |
@@ -1779,6 +1835,19 @@ feature: {
     name: 'refresh_token',
     providers: [{ kind: 'dotenv', file: '.env' }, { kind: 'env' }],
     exchange: { active: true, path: 'auth/token' },
+  },
+}
+```
+
+The client-credentials grant, with `ACME_CLIENT_ID` and `ACME_CLIENT_SECRET`
+in the environment:
+
+```ts
+feature: {
+  secrets: {
+    active: true,
+    providers: [{ kind: 'env', prefix: 'ACME_' }],
+    exchange: { active: true, grant: 'client_credentials', path: 'oauth/token', scope: 'read' },
   },
 }
 ```
@@ -1848,6 +1917,18 @@ nested object schemas, and no enums, string formats or numeric bounds — so
 neither does this. It catches a number where a string belongs, a required
 field left out, and — with `strict` — a misspelled key. It is not a
 substitute for the server's own validation.
+
+A body field may be given under its canonical name or under the API's
+original name, and the check reads it the way the request body does. Where
+the point's request transform maps each body field to one field of the
+request data, a field given only under its original name is checked as its
+canonical field, and given both ways the canonical value is the one
+checked. So a required field given under its original name is present, its
+type is checked, and `strict` accepts the original spelling of a declared
+field while it still refuses a key that is neither spelling of one. The
+check reads a copy, so neither the caller's data nor the request it sends
+changes. A point whose transform has another shape is checked by the
+canonical names alone.
 
 **A binary field is file content.** In `ts` and `js` the value of a field
 the operation declares binary has left the data before this check, so it is

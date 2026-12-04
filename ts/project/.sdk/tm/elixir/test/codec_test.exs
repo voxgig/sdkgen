@@ -224,9 +224,11 @@ defmodule ProjectName.CodecTest do
       assert err.code == "binary_sink_required"
     else
       answer(net, S.getprop(rs, "media"), "café " <> label)
-      got = apply(mod, String.to_atom(opname), [ent, reqmatch])
+      explain = S.jm([])
+      got = apply(mod, String.to_atom(opname), [ent, reqmatch, S.jm(["explain", explain])])
       assert got == ent
       assert S.getprop(apply(mod, :data_get, [ent]), "$body") == "café " <> label
+      assert S.getprop(S.getprop(explain, "result"), "text") == "café " <> label
     end
   end
 

@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../schema.php';
 require_once __DIR__ . '/../utility/BinaryUtility.php';
+require_once __DIR__ . '/../utility/TransformRequest.php';
 
 // Payload validation against the model's own field types. The php port of
 // tm/ts/src/feature/validate/ValidateFeature.ts.
@@ -221,7 +222,7 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         // Nor is `$body`, the raw request body.
         unset($out['$body']);
 
-        return $out;
+        return $body ? ProjectNameTransformRequest::canonical_request($ctx->point ?? null, $out) : $out;
     }
 
     // A binary field's value was lifted out of the data before this hook: it

@@ -338,8 +338,10 @@ class CodecTest {
               } else {
                 answer = Answer(200, rs["media"] as String,
                   "café $label".toByteArray(Charsets.UTF_8))
-                assertSame(ent, ent.load(req, null))
+                val explain = mutableMapOf<String, Any?>()
+                assertSame(ent, ent.load(req, mutableMapOf("explain" to explain)))
                 assertEquals("café $label", (ent.data() as Map<String, Any?>)["\$body"])
+                assertEquals("café $label", (explain["result"] as Map<String, Any?>)["text"])
               }
             })
           }

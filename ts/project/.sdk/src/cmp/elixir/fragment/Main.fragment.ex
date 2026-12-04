@@ -309,6 +309,13 @@ defmodule ProjectName do
               S.jm(["ok", body_err == nil and status >= 200 and status < 300,
                     "status", status, "headers", headers, "data", json_data])
 
+            # Bytes are not text: decoding them would invent characters.
+            text = if no_body, do: "", else: S.getprop(fetched, "body")
+            ctype = ProjectName.Feature.header_get(headers, "content-type")
+
+            if is_binary(text) and not Utility.binary_response?(nil, ctype),
+              do: S.setprop(out, "text", text)
+
             if body_err != nil, do: S.setprop(out, "err", Utility.clean(ctx, body_err))
             out
 

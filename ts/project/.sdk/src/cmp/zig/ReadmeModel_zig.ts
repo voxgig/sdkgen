@@ -115,7 +115,10 @@ error union) — even on a non-2xx response — that you branch on via
 | \`status\` | \`number\` | HTTP status code. |
 | \`headers\` | \`map\` | Response headers. |
 | \`data\` | \`any\` | Parsed JSON response body. |
+| \`text\` | \`string\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`false\` and \`err\` carries the error message.
 
 `)

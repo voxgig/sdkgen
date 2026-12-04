@@ -161,7 +161,7 @@ def make_options_util(ctx):
     # ...) would contaminate every instance constructed after it.
     merged = vs.merge([{}, vs.clone(cfgopts), opts])
     try:
-        validated = vs.validate(merged, optspec)
+        validated = vs.validate(merged, _given_optspec(optspec, merged))
     except Exception as err:
         # The message quotes the offending value.
         clean_util(cleanctx, err)
@@ -267,6 +267,52 @@ def _feature_defaults(cfgfeature, feature):
         merged.update(given or {})
         out[name] = merged
     return out
+
+
+# The spec less the optional entries the options leave out, one per set:
+# validating their alternatives is the bulk of a client's construction.
+_GIVEN_OPTSPEC = {}
+
+
+def _given_optspec(optspec, opts):
+    top = _unused_optional(optspec, opts)
+    named = _unused_optional(vs.getprop(optspec, "feature", None),
+                             vs.getprop(opts, "feature", None))
+    if not top and not named:
+        return optspec
+    key = (tuple(top), tuple(named))
+    spec = _GIVEN_OPTSPEC.get(key)
+    if spec is None:
+        spec = vs.clone(optspec)
+        for name in top:
+            vs.delprop(spec, name)
+        for name in named:
+            vs.delprop(vs.getprop(spec, "feature"), name)
+        _GIVEN_OPTSPEC[key] = spec
+    return spec
+
+
+# An absent value gives no keys. A map spec left with no named key validates
+# as open, unless its `$CHILD` names every given key anyway.
+def _unused_optional(spec, given):
+    given = {} if given is None else given
+    if not vs.ismap(spec) or not vs.ismap(given):
+        return []
+    names = vs.keysof(given)
+    keys = vs.keysof(spec)
+    drop = [key for key in keys if "$" not in key and key not in names
+            and _optional_entry(vs.getprop(spec, key))]
+    named = any("$" not in key and key not in drop for key in keys)
+    return drop if named or vs.haskey(spec, "`$CHILD`") else []
+
+
+# [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+def _optional_entry(spec):
+    count = vs.getelem(spec, 1)
+    least = vs.getprop(count, "min")
+    return (vs.islist(spec) and "`$NOF`" == vs.getelem(spec, 0)
+            and "`$NIL`" == vs.getelem(spec, -1) and vs.ismap(count)
+            and 1 == len(vs.keysof(count)) and type(least) in (int, float) and 1 == least)
 
 
 # A feature's name is not a field name: only the sensitive names inside its

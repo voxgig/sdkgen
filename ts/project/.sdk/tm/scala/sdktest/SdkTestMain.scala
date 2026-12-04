@@ -961,6 +961,16 @@ object SdkTestMain {
       h.op(fhOp("load")); check("proxy.inactive", rec.fetchdef(0).get("proxy") == null, "inactive must not route") }
   }
 
+  private def testMockOffersNoText(): Unit = {
+    val clients = Seq(
+      ProjectNameSDK.testSDK(),
+      ProjectNameSDK.testSDK(om("net" -> om("failTimes" -> I(1), "failStatus" -> I(503))), null))
+    clients.foreach { client =>
+      val res = client.direct(om("path" -> "/ping"))
+      check("netsim.mockOffersNoText", !res.containsKey("text"), "a test-mode result has no text: " + res)
+    }
+  }
+
   private def testComposition(): Unit = {
     val nf = new NetsimFeature()
     val h = fhMake(null, fhF(nf, om("failEvery" -> I(2))), fhF(new CacheFeature(), om("ttl" -> I(10000))))
@@ -1393,6 +1403,7 @@ object SdkTestMain {
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,
       "paging" -> testPaging, "streaming" -> testStreaming, "proxy" -> testProxy,
+      "mockOffersNoText" -> testMockOffersNoText,
       "composition" -> testComposition, "featureAdd" -> testFeatureAdd,
       "featureOrder" -> testFeatureOrder, "entityCrud" -> testEntityCrud,
       "entityStream" -> testEntityStream, "getOnlyGuard" -> testGetOnlyGuard,

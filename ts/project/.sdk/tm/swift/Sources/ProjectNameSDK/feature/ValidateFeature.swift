@@ -90,8 +90,8 @@ public final class ValidateFeature: BaseFeature {
     }
 
     let data = payload(ctx, opname)
-    let content = liftedContent(ctx, opspec, data)
-    let errs = content.errs + check(ctx, .map(data), content.spec, "request")
+    let content = liftedContent(ctx, opspec, data.asMap ?? VMap())
+    let errs = content.errs + check(ctx, data, content.spec, "request")
     if errs.isEmpty || "report" == mode {
       return
     }
@@ -172,7 +172,7 @@ public final class ValidateFeature: BaseFeature {
   // reading `reqdata` for every op would check a `load(["id": ...])` against
   // the entity's STALE stored match and reject it for the id the caller had
   // just supplied.
-  private func payload(_ ctx: Context, _ opname: String) -> VMap {
+  private func payload(_ ctx: Context, _ opname: String) -> Value {
     let body = "create" == opname || "update" == opname || "patch" == opname
 
     let base = body ? ctx.data : ctx.match
@@ -194,7 +194,7 @@ public final class ValidateFeature: BaseFeature {
     // Nor is `$body`, the raw request body.
     out.entries.removeValue(forKey: "$body")
 
-    return out
+    return body ? canonicalRequest(ctx.point, .map(out)) : .map(out)
   }
 
   private static let ANY = String(UnicodeScalar(96)) + "$ANY" + String(UnicodeScalar(96))

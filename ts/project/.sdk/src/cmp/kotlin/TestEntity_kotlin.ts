@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -323,6 +323,7 @@ ${liveExcludedLines(plan).map((line) => '      println(' + kotlinLit(line) + ')\
     if (dobasic) {
       Content(failureTests(SDK, entity, accessor))
     }
+    Content(routeTest(SDK, entity, accessor))
 
     // Setup function (companion object).
     Content(`  companion object {
@@ -1060,6 +1061,27 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string): strin
   }
 
   return out
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = 'linkedMapOf<String, Any?>(' +
+    params.map((p) => JSON.stringify(p.name) + ' to ' + JSON.stringify(p.value)).join(', ') + ')'
+  return `  @Test
+  fun createRoute() {
+    val client = ${SDK}.testSDK(null, null)
+    val onEntity = client.${accessor}(${given})
+    assertTrue(onEntity === onEntity.create(linkedMapOf<String, Any?>(), null))
+    val inData = client.${accessor}(null)
+    assertTrue(inData === inData.create(${given}, null))
+  }
+
+`
 }
 
 

@@ -342,6 +342,12 @@ class ProjectNameSDK implements \JsonSerializable
                 "headers" => Struct::getprop($fetched, "headers"),
                 "data" => $json_data,
             ];
+            // Bytes are not text: decoding them would invent characters.
+            $text = $no_body ? "" : Struct::getprop($fetched, "body");
+            if (is_string($text) && !ProjectNameMedia::isBinaryResponse(null,
+                ProjectNameMedia::headerValue($headers, "content-type"))) {
+                $out["text"] = $text;
+            }
             if (null !== $body_err) {
                 $out["err"] = ($utility->clean)($ctx, $body_err);
             }

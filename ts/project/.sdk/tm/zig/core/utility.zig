@@ -200,7 +200,7 @@ const CLEAN_CIRCULAR = "[circular]";
 const CLEAN_BINARY_KEY = "binary$";
 // The schema's own default, for a context that reaches clean before any
 // options exist.
-const CLEAN_DEFAULT_KEYS = "key,secret,token,password,passwd,authorization,cookie,credential,signature";
+const CLEAN_DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature";
 
 const CleanCfg = struct {
     active: bool,
@@ -807,6 +807,72 @@ fn mo_without(opts: Value, keys: []const []const u8) Value {
     return out;
 }
 
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+// Per thread, so no lock.
+threadlocal var mo_given_optspecs: ?std.StringHashMap(Value) = null;
+
+fn mo_given_optspec(optspec: Value, opts: Value) Value {
+    const top = mo_unused_optional(optspec, opts);
+    const named = mo_unused_optional(h.getp(optspec, "feature"), h.getp(opts, "feature"));
+    if (0 == top.len and 0 == named.len) return optspec;
+    var key: std.ArrayList(u8) = .empty;
+    for (top) |name| {
+        key.appendSlice(h.A(), name) catch {};
+        key.append(h.A(), 0x1f) catch {};
+    }
+    key.append(h.A(), 0x1e) catch {};
+    for (named) |name| {
+        key.appendSlice(h.A(), name) catch {};
+        key.append(h.A(), 0x1f) catch {};
+    }
+    if (null == mo_given_optspecs) mo_given_optspecs = std.StringHashMap(Value).init(h.A());
+    const memo = &mo_given_optspecs.?;
+    if (memo.get(key.items)) |spec| return spec;
+    const spec = h.clone(optspec);
+    for (top) |name| h.del_prop(spec, h.vstr(name));
+    const feature = h.getp(spec, "feature");
+    for (named) |name| h.del_prop(feature, h.vstr(name));
+    memo.put(key.items, spec) catch {};
+    return spec;
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+fn mo_unused_optional(spec: Value, given_in: Value) []const []const u8 {
+    const given = if (given_in == .null) h.omap() else given_in;
+    if (spec != .object or given != .object) return &.{};
+    const keys = vs.keysof(h.A(), spec) catch return &.{};
+    var drop: std.ArrayList([]const u8) = .empty;
+    var named = false;
+    for (keys.array.data.items) |k| {
+        if (null != std.mem.indexOfScalar(u8, k.string, '$')) continue;
+        if (null == given.object.get(k.string) and mo_optional_entry(h.getp(spec, k.string))) {
+            drop.append(h.A(), k.string) catch {};
+        } else {
+            named = true;
+        }
+    }
+    const child = vs.haskey(h.A(), spec, h.vstr("`$CHILD`")) catch false;
+    return if (named or child) drop.items else &.{};
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+fn mo_optional_entry(spec: Value) bool {
+    const count = h.get_elem(spec, .{ .integer = 1 }, h.vnull());
+    const first = h.get_elem(spec, .{ .integer = 0 }, h.vnull());
+    const last = h.get_elem(spec, .{ .integer = -1 }, h.vnull());
+    const nkeys = if (vs.keysof(h.A(), count)) |keys| keys.array.data.items.len else |_| 0;
+    const least = h.getp(count, "min");
+    return spec == .array and first == .string and std.mem.eql(u8, "`$NOF`", first.string) and
+        last == .string and std.mem.eql(u8, "`$NIL`", last.string) and count == .object and
+        1 == nkeys and switch (least) {
+        .integer => |n| 1 == n,
+        .float => |n| 1 == n,
+        else => false,
+    };
+}
+
 pub fn make_options_util(ctx: *Context) E!Value {
     const options: Value = switch (ctx.options) {
         .object => ctx.options,
@@ -910,7 +976,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // so without this one client's options (headers, server, ...) are written
     // into the shared config and inherited by every client built after it.
     const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
-    const vres = vs.validate(h.A(), merged, optspec) catch null;
+    const vres = vs.validate(h.A(), merged, mo_given_optspec(optspec, merged)) catch null;
     if (vres) |vr| {
         if (vr.err) |msg| {
             return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));
@@ -2583,7 +2649,7 @@ pub fn unreadable_body(
     return ctx.make_error("response_content_type", fmt("response: expected JSON, got {s} ({s})", .{ ctype, detail }));
 }
 
-fn body_header(headers: Value, name: []const u8) []const u8 {
+pub fn body_header(headers: Value, name: []const u8) []const u8 {
     if (headers == .object) {
         var it = headers.object.iterator();
         while (it.next()) |kv| {
@@ -2701,11 +2767,12 @@ pub fn transform_request_util(ctx: *Context) Value {
     const reqform = h.getp(transform, "req");
     if (h.is_noval(reqform)) return strip_action(reqdata);
 
-    const store = h.jo(&.{.{ "reqdata", reqdata }});
+    const fields = body_fields(reqform);
+    const store = h.jo(&.{.{ "reqdata", canonical_data(reqdata, fields) }});
     // transform now reports collected injection errors beside the value; .out
     // is what it used to return on its own, errors or not.
     const tres = vs.transform(h.A(), store, reqform) catch return strip_action(reqdata);
-    return strip_action(tres.out);
+    return strip_action(pass_through(point, reqdata, tres.out, fields));
 }
 
 fn field_arg(ctx: *Context, name: []const u8) bool {
@@ -2719,6 +2786,124 @@ fn field_arg(ctx: *Context, name: []const u8) bool {
         }
     }
     return false;
+}
+
+const BodyField = struct { orig: []const u8, canon: []const u8 };
+
+// The field a `reqdata.<name>` reference reads, where the name is an identifier.
+fn field_ref(val: Value) ?[]const u8 {
+    if (val != .string) return null;
+    const ref = val.string;
+    const prefix = "`reqdata.";
+    if (ref.len < prefix.len + 2 or !std.mem.startsWith(u8, ref, prefix) or ref[ref.len - 1] != '`') return null;
+    const name = ref[prefix.len .. ref.len - 1];
+    if (std.ascii.isDigit(name[0])) return null;
+    for (name) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return null;
+    }
+    return name;
+}
+
+// The (original, canonical) name pairs of a request transform that maps each
+// top-level body field to one request data field; null for any other shape.
+fn body_fields(reqform: Value) ?[]const BodyField {
+    if (reqform != .object or reqform.object.count() == 0) return null;
+    var fields: std.ArrayList(BodyField) = .empty;
+    var it = reqform.object.iterator();
+    while (it.next()) |kv| {
+        const canon = field_ref(kv.value_ptr.*) orelse return null;
+        fields.append(h.A(), .{ .orig = kv.key_ptr.*, .canon = canon }) catch {};
+    }
+    return fields.toOwnedSlice(h.A()) catch null;
+}
+
+// The request data with each field given only under its original name copied
+// to its canonical name, which the transform reads.
+fn canonical_data(data: Value, fields: ?[]const BodyField) Value {
+    const list = fields orelse return data;
+    if (data != .object) return data;
+    var out: ?Value = null;
+    for (list) |f| {
+        const given = h.getp(data, f.orig);
+        if (!std.mem.eql(u8, f.orig, f.canon) and h.getp(data, f.canon) == .null and given != .null) {
+            if (out == null) {
+                const copy = h.omap();
+                var it = data.object.iterator();
+                while (it.next()) |kv| h.setp(copy, kv.key_ptr.*, kv.value_ptr.*);
+                out = copy;
+            }
+            h.setp(out.?, f.canon, given);
+        }
+    }
+    return out orelse data;
+}
+
+// The request data read the way the transform reads it, as a copy holding each
+// field of a flat transform under its canonical name only.
+pub fn canonical_request(point: Value, data: Value) Value {
+    const list = body_fields(h.getp(h.to_map(h.getp(point, "transform")), "req")) orelse return data;
+    if (data != .object) return data;
+    const src = canonical_data(data, list);
+    const out = h.omap();
+    var it = src.object.iterator();
+    while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    for (list) |f| {
+        if (!canon_name(list, f.orig)) _ = out.object.fetchOrderedRemove(f.orig);
+    }
+    return out;
+}
+
+fn canon_name(fields: []const BodyField, key: []const u8) bool {
+    for (fields) |f| {
+        if (std.mem.eql(u8, f.canon, key)) return true;
+    }
+    return false;
+}
+
+// Whether a key is a name, in either spelling, of a point's arguments or its
+// id alias.
+fn point_name(point: Value, key: []const u8) bool {
+    for ([_][]const u8{ "params", "header", "cookie", "query" }) |kind| {
+        const defs: Value = h.getpath(&.{ "args", kind }, point);
+        if (defs != .array) continue;
+        for (defs.array.data.items) |ad| {
+            for ([_][]const u8{ "name", "orig" }) |prop| {
+                const n = h.getp(ad, prop);
+                if (n == .string and std.mem.eql(u8, n.string, key)) return true;
+            }
+        }
+    }
+    const alias = h.getp(point, "alias");
+    if (alias != .object) return false;
+    var it = alias.object.iterator();
+    while (it.next()) |kv| {
+        if (std.mem.eql(u8, kv.key_ptr.*, key)) return true;
+        const v = kv.value_ptr.*;
+        if (v == .string and std.mem.eql(u8, v.string, key)) return true;
+    }
+    return false;
+}
+
+fn field_name(fields: []const BodyField, key: []const u8) bool {
+    for (fields) |f| {
+        if (std.mem.eql(u8, f.orig, key) or std.mem.eql(u8, f.canon, key)) return true;
+    }
+    return false;
+}
+
+// A field the point neither sends nor routes keeps the name the caller gave.
+fn pass_through(point: Value, data: Value, body: Value, fields: ?[]const BodyField) Value {
+    const list = fields orelse return body;
+    const kind = h.getpath(&.{ "body", "kind" }, point);
+    if (kind == .string and (std.mem.eql(u8, kind.string, "form") or std.mem.eql(u8, kind.string, "multipart"))) return body;
+    if (data != .object or body != .object) return body;
+    var it = data.object.iterator();
+    while (it.next()) |kv| {
+        const key = kv.key_ptr.*;
+        if (key.len == 0 or key[0] == '$' or field_name(list, key) or point_name(point, key)) continue;
+        if (body.object.get(key) == null) h.setp(body, key, kv.value_ptr.*);
+    }
+    return body;
 }
 
 pub fn transform_response_util(ctx: *Context) Value {

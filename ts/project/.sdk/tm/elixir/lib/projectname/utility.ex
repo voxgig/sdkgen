@@ -838,7 +838,7 @@ defmodule ProjectName.Utility do
 
     validated =
       try do
-        S.validate(merged, optspec)
+        S.validate(merged, given_optspec(optspec, merged))
       rescue
         e in Voxgig.Struct.Error ->
           reraise %Voxgig.Struct.Error{message: clean_impl(cleanctx, Exception.message(e))},
@@ -949,6 +949,59 @@ defmodule ProjectName.Utility do
     clean_add_sensitive(cleanctx, secret_scan(opts, ["clean", "__derived__"]))
 
     opts
+  end
+
+  # The spec less the optional entries the options leave out, one per set:
+  # validating their alternatives is the bulk of a client's construction.
+  defp given_optspec(optspec, opts) do
+    top = unused_optional(optspec, opts)
+    named = unused_optional(S.getprop(optspec, "feature"), S.getprop(opts, "feature"))
+
+    if top == [] and named == [] do
+      optspec
+    else
+      key = {__MODULE__, :given_optspec, top, named}
+
+      case :persistent_term.get(key, nil) do
+        nil ->
+          spec = S.clone(optspec)
+          Enum.each(top, &S.delprop(spec, &1))
+          Enum.each(named, &S.delprop(S.getprop(spec, "feature"), &1))
+          :persistent_term.put(key, spec)
+          spec
+
+        spec ->
+          spec
+      end
+    end
+  end
+
+  # An absent value gives no keys. A map spec left with no named key validates
+  # as open, unless its `$CHILD` names every given key anyway.
+  defp unused_optional(spec, given) do
+    if S.ismap(spec) and (given == nil or S.ismap(given)) do
+      names = if given == nil, do: [], else: S.keysof(given)
+      keys = S.keysof(spec)
+
+      drop =
+        Enum.filter(keys, fn key ->
+          not String.contains?(key, "$") and key not in names and
+            optional_entry?(S.getprop(spec, key))
+        end)
+
+      named = Enum.any?(keys, &(not String.contains?(&1, "$") and &1 not in drop))
+      if named or S.haskey(spec, "`$CHILD`"), do: drop, else: []
+    else
+      []
+    end
+  end
+
+  # [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+  defp optional_entry?(spec) do
+    count = S.getelem(spec, 1)
+
+    S.islist(spec) and S.getelem(spec, 0) == "`$NOF`" and S.getelem(spec, -1) == "`$NIL`" and
+      S.ismap(count) and length(S.keysof(count)) == 1 and S.getprop(count, "min") == 1
   end
 
   # The options to scan for secrets. The feature map is keyed by feature
@@ -2914,11 +2967,123 @@ defmodule ProjectName.Utility do
         if reqform == nil do
           data
         else
-          S.transform(S.jm(["reqdata", data]), reqform)
+          fields = body_fields(reqform)
+          body = S.transform(S.jm(["reqdata", canonical_data(data, fields)]), reqform)
+          pass_through(point, data, body, fields)
         end
       end
 
     strip_action(reqdata)
+  end
+
+  # The request data read the way the transform reads it, as a copy holding
+  # each field of a flat transform under its canonical name only.
+  def canonical_request(point, data) do
+    transform = if point != nil, do: H.to_map(S.getprop(point, "transform"))
+    fields = if transform != nil, do: body_fields(S.getprop(transform, "req"))
+
+    if fields == nil or not S.ismap(data) do
+      data
+    else
+      out = S.jm([])
+      Enum.each(H.entries(canonical_data(data, fields)), fn {key, val} -> S.setprop(out, key, val) end)
+      canons = MapSet.new(fields, fn {_, canon} -> canon end)
+
+      Enum.each(fields, fn {orig, _} ->
+        if not MapSet.member?(canons, orig), do: S.delprop(out, orig)
+      end)
+
+      out
+    end
+  end
+
+  # The {original, canonical} name pairs of a request transform that maps each
+  # top-level body field to one request data field; nil for any other shape.
+  defp body_fields(reqform) do
+    pairs =
+      if S.ismap(reqform) do
+        Enum.map(H.entries(reqform), fn {key, val} ->
+          case is_binary(val) && Regex.run(~r/\A`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`\z/, val) do
+            [_, canon] -> {key, canon}
+            _ -> nil
+          end
+        end)
+      else
+        []
+      end
+
+    if pairs != [] and Enum.all?(pairs, &(&1 != nil)), do: pairs, else: nil
+  end
+
+  # The request data with each field given only under its original name copied
+  # to its canonical name, which the transform reads.
+  defp canonical_data(data, fields) do
+    given =
+      if fields != nil and S.ismap(data) do
+        Enum.filter(fields, fn {orig, canon} ->
+          orig != canon and S.getprop(data, canon) == nil and S.getprop(data, orig) != nil
+        end)
+      else
+        []
+      end
+
+    if given == [] do
+      data
+    else
+      out = S.jm([])
+      Enum.each(H.entries(data), fn {key, val} -> S.setprop(out, key, val) end)
+      Enum.each(given, fn {orig, canon} -> S.setprop(out, canon, S.getprop(data, orig)) end)
+      out
+    end
+  end
+
+  # Every name, in either spelling, of a point's arguments and its id alias.
+  defp arg_alias_names(point) do
+    args =
+      Enum.flat_map(["params", "header", "cookie", "query"], fn kind ->
+        defs = if point != nil, do: S.getpath(point, "args." <> kind)
+
+        if S.islist(defs) and S.size(defs) > 0 do
+          Enum.flat_map(0..(S.size(defs) - 1), fn i ->
+            ad = S.getelem(defs, i)
+            [S.getprop(ad, "name"), S.getprop(ad, "orig")]
+          end)
+        else
+          []
+        end
+      end)
+
+    alias_map = if point != nil, do: S.getprop(point, "alias")
+
+    aliases =
+      if S.ismap(alias_map),
+        do: Enum.flat_map(H.entries(alias_map), fn {key, val} -> [key, val] end),
+        else: []
+
+    MapSet.new(Enum.filter(args ++ aliases, &is_binary/1))
+  end
+
+  # A field the point neither sends nor routes keeps the name the caller gave.
+  defp pass_through(point, data, body, fields) do
+    kind = if point != nil, do: S.getpath(point, "body.kind")
+
+    if fields == nil or not S.ismap(data) or not S.ismap(body) or kind in ["form", "multipart"] do
+      body
+    else
+      known =
+        Enum.reduce(fields, arg_alias_names(point), fn {orig, canon}, acc ->
+          acc |> MapSet.put(orig) |> MapSet.put(canon)
+        end)
+
+      Enum.each(H.entries(data), fn {key, val} ->
+        if is_binary(key) and not String.starts_with?(key, "$") and
+             not MapSet.member?(known, key) and not S.haskey(body, key) do
+          S.setprop(body, key, val)
+        end
+      end)
+
+      body
+    end
   end
 
   def transform_response_impl(ctx) do

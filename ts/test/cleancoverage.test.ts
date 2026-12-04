@@ -24,6 +24,8 @@ type Row = {
   done: string
   log: string
   debug: string
+  // The secrets feature, whose client-credentials grant builds a credential.
+  secrets: string
   // How a call to clean is spelled in this target.
   call: RegExp
 }
@@ -32,47 +34,67 @@ const CLEAN_CALL = /clean\w*\s*\(|\bclean_\w+\s*\(|\bClean\.\w*clean\w*\s*\(|\(:
 
 const FIXED: Row[] = [
   { target: 'ts', error: 'ts/src/utility/MakeErrorUtility.ts', done: 'ts/src/utility/DoneUtility.ts',
-    log: 'ts/src/feature/log/LogFeature.ts', debug: 'ts/src/feature/debug/DebugFeature.ts', call: CLEAN_CALL },
+    log: 'ts/src/feature/log/LogFeature.ts', debug: 'ts/src/feature/debug/DebugFeature.ts',
+    secrets: 'ts/src/feature/secrets/SecretsFeature.ts', call: CLEAN_CALL },
   { target: 'js', error: 'js/src/utility/MakeErrorUtility.js', done: 'js/src/utility/DoneUtility.js',
-    log: 'js/src/feature/log/LogFeature.js', debug: 'js/src/feature/debug/DebugFeature.js', call: CLEAN_CALL },
+    log: 'js/src/feature/log/LogFeature.js', debug: 'js/src/feature/debug/DebugFeature.js',
+    secrets: 'js/src/feature/secrets/SecretsFeature.js', call: CLEAN_CALL },
   { target: 'py', error: 'py/pkg/utility/make_error.py', done: 'py/pkg/utility/done.py',
-    log: 'py/pkg/feature/log_feature.py', debug: 'py/pkg/feature/debug_feature.py', call: CLEAN_CALL },
+    log: 'py/pkg/feature/log_feature.py', debug: 'py/pkg/feature/debug_feature.py',
+    secrets: 'py/pkg/feature/secrets_feature.py', call: CLEAN_CALL },
   { target: 'rb', error: 'rb/utility/make_error.rb', done: 'rb/utility/done.rb',
-    log: 'rb/feature/log_feature.rb', debug: 'rb/feature/debug_feature.rb', call: CLEAN_CALL },
+    log: 'rb/feature/log_feature.rb', debug: 'rb/feature/debug_feature.rb',
+    secrets: 'rb/feature/secrets_feature.rb', call: CLEAN_CALL },
   { target: 'java', error: 'java/utility/MakeError.java', done: 'java/utility/Done.java',
-    log: 'java/feature/LogFeature.java', debug: 'java/feature/DebugFeature.java', call: CLEAN_CALL },
+    log: 'java/feature/LogFeature.java', debug: 'java/feature/DebugFeature.java',
+    secrets: 'java/feature/SecretsFeature.java', call: CLEAN_CALL },
   { target: 'php', error: 'php/utility/MakeError.php', done: 'php/utility/Done.php',
-    log: 'php/feature/LogFeature.php', debug: 'php/feature/DebugFeature.php', call: CLEAN_CALL },
+    log: 'php/feature/LogFeature.php', debug: 'php/feature/DebugFeature.php',
+    secrets: 'php/feature/SecretsFeature.php', call: CLEAN_CALL },
   { target: 'cpp', error: 'cpp/utility/pipeline.hpp', done: 'cpp/utility/pipeline.hpp',
-    log: 'cpp/feature/log.hpp', debug: 'cpp/feature/debug.hpp', call: CLEAN_CALL },
+    log: 'cpp/feature/log.hpp', debug: 'cpp/feature/debug.hpp',
+    secrets: 'cpp/feature/secrets.hpp', call: CLEAN_CALL },
   { target: 'go', error: 'go/utility/make_error.go', done: 'go/utility/done.go',
-    log: 'go/feature/log_feature.go', debug: 'go/feature/debug_feature.go', call: CLEAN_CALL },
+    log: 'go/feature/log_feature.go', debug: 'go/feature/debug_feature.go',
+    secrets: 'go/feature/secrets_feature.go', call: CLEAN_CALL },
   { target: 'c', error: 'c/utility/make_error.c', done: 'c/utility/done.c',
-    log: 'c/feature/log.c', debug: 'c/feature/debug.c', call: CLEAN_CALL },
+    log: 'c/feature/log.c', debug: 'c/feature/debug.c',
+    secrets: 'c/feature/secrets.c', call: CLEAN_CALL },
   { target: 'rust', error: 'rust/utility/make_error.rs', done: 'rust/utility/done.rs',
-    log: 'rust/feature/log.rs', debug: 'rust/feature/debug.rs', call: CLEAN_CALL },
+    log: 'rust/feature/log.rs', debug: 'rust/feature/debug.rs',
+    secrets: 'rust/feature/secrets.rs', call: CLEAN_CALL },
   { target: 'lua', error: 'lua/utility/make_error.lua', done: 'lua/utility/done.lua',
-    log: 'lua/feature/log_feature.lua', debug: 'lua/feature/debug_feature.lua', call: CLEAN_CALL },
+    log: 'lua/feature/log_feature.lua', debug: 'lua/feature/debug_feature.lua',
+    secrets: 'lua/feature/secrets_feature.lua', call: CLEAN_CALL },
   { target: 'zig', error: 'zig/core/utility.zig', done: 'zig/core/utility.zig',
-    log: 'zig/feature/log.zig', debug: 'zig/feature/debug.zig', call: CLEAN_CALL },
+    log: 'zig/feature/log.zig', debug: 'zig/feature/debug.zig',
+    secrets: 'zig/feature/secrets.zig', call: CLEAN_CALL },
   { target: 'perl', error: 'perl/utility/make_error.pm', done: 'perl/utility/done.pm',
-    log: 'perl/feature/log_feature.pm', debug: 'perl/feature/debug_feature.pm', call: CLEAN_CALL },
+    log: 'perl/feature/log_feature.pm', debug: 'perl/feature/debug_feature.pm',
+    secrets: 'perl/feature/secrets_feature.pm', call: CLEAN_CALL },
   { target: 'csharp', error: 'csharp/utility/MakeError.cs', done: 'csharp/utility/Done.cs',
-    log: 'csharp/feature/LogFeature.cs', debug: 'csharp/feature/DebugFeature.cs', call: CLEAN_CALL },
+    log: 'csharp/feature/LogFeature.cs', debug: 'csharp/feature/DebugFeature.cs',
+    secrets: 'csharp/feature/SecretsFeature.cs', call: CLEAN_CALL },
   { target: 'swift', error: 'swift/Sources/ProjectNameSDK/utility/MakeError.swift',
     done: 'swift/Sources/ProjectNameSDK/utility/ResultUtil.swift',
     log: 'swift/Sources/ProjectNameSDK/feature/LogFeature.swift',
-    debug: 'swift/Sources/ProjectNameSDK/feature/DebugFeature.swift', call: CLEAN_CALL },
+    debug: 'swift/Sources/ProjectNameSDK/feature/DebugFeature.swift',
+    secrets: 'swift/Sources/ProjectNameSDK/feature/SecretsFeature.swift', call: CLEAN_CALL },
   { target: 'kotlin', error: 'kotlin/utility/CoreUtil.kt', done: 'kotlin/utility/CoreUtil.kt',
-    log: 'kotlin/feature/LogFeature.kt', debug: 'kotlin/feature/DebugFeature.kt', call: CLEAN_CALL },
+    log: 'kotlin/feature/LogFeature.kt', debug: 'kotlin/feature/DebugFeature.kt',
+    secrets: 'kotlin/feature/SecretsFeature.kt', call: CLEAN_CALL },
   { target: 'scala', error: 'scala/utility/Make.scala', done: 'scala/utility/Misc.scala',
-    log: 'scala/feature/LogFeature.scala', debug: 'scala/feature/DebugFeature.scala', call: CLEAN_CALL },
+    log: 'scala/feature/LogFeature.scala', debug: 'scala/feature/DebugFeature.scala',
+    secrets: 'scala/feature/SecretsFeature.scala', call: CLEAN_CALL },
   { target: 'clojure', error: 'clojure/src/sdk/core.clj', done: 'clojure/src/sdk/core.clj',
-    log: 'clojure/src/sdk/features.clj', debug: 'clojure/src/sdk/features.clj', call: CLEAN_CALL },
+    log: 'clojure/src/sdk/features.clj', debug: 'clojure/src/sdk/features.clj',
+    secrets: 'clojure/feature/secrets/sdk/feature/secrets.clj', call: CLEAN_CALL },
   { target: 'elixir', error: 'elixir/lib/projectname/utility.ex', done: 'elixir/lib/projectname/utility.ex',
-    log: 'elixir/lib/projectname/feature/log.ex', debug: 'elixir/lib/projectname/feature/debug.ex', call: CLEAN_CALL },
+    log: 'elixir/lib/projectname/feature/log.ex', debug: 'elixir/lib/projectname/feature/debug.ex',
+    secrets: 'elixir/lib/projectname/feature/secrets.ex', call: CLEAN_CALL },
   { target: 'ocaml', error: 'ocaml/sdk_runtime.ml', done: 'ocaml/sdk_runtime.ml',
-    log: 'ocaml/sdk_features.ml', debug: 'ocaml/sdk_features.ml', call: CLEAN_CALL },
+    log: 'ocaml/sdk_features.ml', debug: 'ocaml/sdk_features.ml',
+    secrets: 'ocaml/feature/secrets_feature.ml', call: CLEAN_CALL },
 ]
 
 // Not yet ported, with the reason; empty before a fleet-wide release.
@@ -118,6 +140,28 @@ describe('secret redaction coverage is honest', () => {
       const aggregator = Path.join(CMP, row.target, 'Test_' + row.target + '.ts')
       ok(Fs.readFileSync(aggregator, 'utf8').includes('TestClean'),
         row.target + ': Test_' + row.target + '.ts does not register TestClean')
+    })
+  }
+})
+
+
+// The client-credentials grant builds a Basic value from the client's id and
+// secret, which no option or provider ever held, so the code that joins the
+// form-encoded halves registers the result with clean before it leaves.
+const PAIR_JOIN = /form[_-]?part\W[\s\S]{0,100}?form[_-]?part\W/i
+
+const REGISTERS = /register|clean[_-]?add/i
+
+describe('the client-credentials grant registers the Basic value it builds', () => {
+
+  for (const row of FIXED) {
+    test(row.target + ': the pair is registered where it is joined', () => {
+      const src = Fs.readFileSync(Path.join(TM, row.secrets), 'utf8')
+      const join = PAIR_JOIN.exec(src)
+      ok(null != join, row.target + ': ' + row.secrets + ' never joins the form-encoded halves')
+      const after = src.slice(join!.index + join![0].length, join!.index + join![0].length + 300)
+      ok(REGISTERS.test(after),
+        row.target + ': ' + row.secrets + ' does not register the Basic value it joins')
     })
   }
 })

@@ -10,8 +10,17 @@ defmodule ProjectName.EntityBase do
   alias ProjectName.Helpers, as: H
   alias ProjectName.{Context, Utility, Pipeline}
 
-  def construct(module, client, name, entopts \\ nil) do
-    entopts = if S.ismap(entopts), do: entopts, else: S.jm([])
+  # `active` is the one entity option; any other member of the accessor's
+  # argument starts the match, so `S.jm(["planet_id", ...])` names the parent.
+  def construct(module, client, name, entarg \\ nil) do
+    entopts = S.jm([])
+    start = S.jm([])
+
+    if S.ismap(entarg) do
+      Enum.each(H.entries(entarg), fn {k, v} ->
+        S.setprop(if("active" == k, do: entopts, else: start), k, v)
+      end)
+    end
 
     if S.getprop(entopts, "active") == false do
       :ok
@@ -26,7 +35,7 @@ defmodule ProjectName.EntityBase do
     S.setprop(ent, "_utility", ProjectName.get_utility(client))
     S.setprop(ent, "_entopts", entopts)
     S.setprop(ent, "_data", S.jm([]))
-    S.setprop(ent, "_match", S.jm([]))
+    S.setprop(ent, "_match", H.or_(H.to_map(S.clone(start)), S.jm([])))
 
     entctx =
       Context.new(S.jm(["entity", ent, "entopts", entopts]), ProjectName.get_root_ctx(client))

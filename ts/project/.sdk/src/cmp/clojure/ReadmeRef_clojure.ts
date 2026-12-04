@@ -141,7 +141,9 @@ Create a test client with mock features active. Both arguments may be \`nil\`.
     publishedEntities.map((ent: any) => {
       Content(`#### \`(api/${ent.name} client data)\`
 
-Create a new \`${ent.Name}\` entity instance, with empty data and match. \`data\` is the entity's options, a map in which \`"active"\` defaults to \`true\`, not its record; pass \`nil\` for none.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -157,7 +159,7 @@ Return a copy of the SDK utility object.
 
 #### \`(api/direct client fetchargs) -> map\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`map\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never raises — branch on \`(vs/getprop result "ok")\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`map\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never raises — branch on \`(vs/getprop result "ok")\`.
 
 **Fetch args:**
 

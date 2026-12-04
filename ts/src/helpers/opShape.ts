@@ -296,6 +296,26 @@ function opReachableAt(op: any, given: string[], action: string): boolean {
 }
 
 
+// The path parameters of an operation's first plain route, each with a test
+// value that a URL shows, when its path is all a call needs to reach it.
+function routeParams(op: any): { name: string, type: any, value: string | number }[] {
+  const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
+  const params: any[] = pt?.g?.params ? each(pt.g.params) : []
+  const query: any[] = pt?.g?.query ? each(pt.g.query) : []
+  if (null == pt || query.some((q: any) => false !== q?.r) ||
+    pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n))) {
+    return []
+  }
+  return params.filter((p: any) => null != p?.n).map((p: any, i: number) => {
+    const key = canonScalarKey(p.t)
+    return {
+      name: p.n, type: p.t,
+      value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
+    }
+  })
+}
+
+
 // A point whose response is bytes is read through its slot's handle: a plain
 // call of it is refused.
 function answersBytes(pt: any): boolean {
@@ -992,6 +1012,7 @@ export {
   entitySession,
   opReachable,
   opReachableAt,
+  routeParams,
   opNeedsHandle,
   opNeedsAction,
   ownPoint,

@@ -125,8 +125,8 @@ public static partial class SdkUtility
         }
     }
 
-    // A raw success body: text into the record under `$body`; bytes only into
-    // a binary handle's read, never into the record.
+    // A raw success body: text into the record under `$body`, and as the
+    // result's text; bytes only into a binary handle's read, never into the record.
     internal static void ReadRawUtil(Context ctx)
     {
         var response = ctx.Response;
@@ -163,10 +163,12 @@ public static partial class SdkUtility
             return;
         }
 
-        var text = Encoding.UTF8.GetString(ReadBounded(ctx, response, max, "response_too_large"));
+        var read = Encoding.UTF8.GetString(ReadBounded(ctx, response, max, "response_too_large"));
+        var text = read.StartsWith('﻿') ? read.Substring(1) : read;
         result.Body = new Dictionary<string, object?>
         {
-            [RawBody] = text.StartsWith('﻿') ? text.Substring(1) : text,
+            [RawBody] = text,
         };
+        result.Text = text;
     }
 }

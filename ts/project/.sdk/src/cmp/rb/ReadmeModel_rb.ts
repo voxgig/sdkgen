@@ -101,7 +101,11 @@ returns a result \`Hash\` with these keys:
 | \`status\` | \`Integer\` | HTTP status code. |
 | \`headers\` | \`Hash\` | Response headers. |
 | \`data\` | \`any\` | Parsed JSON response body. |
+| \`text\` | \`String\` | Response body as received, before parsing. |
 | \`err\` | \`Error\` | Present when \`ok\` is \`false\`. |
+
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text or the client is in test mode.
 
 `)
 

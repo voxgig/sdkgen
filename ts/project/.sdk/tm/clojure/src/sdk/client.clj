@@ -177,7 +177,12 @@
                                (core/ctx-error ctx "request_status"
                                                (str "request: " status ": " (or (vs/getprop fetched "statusText") ""))))))
                 out (vs/jm "ok" (and (nil? body-err) (>= status 200) (< status 300))
-                           "status" status "headers" headers "data" json-data)]
+                           "status" status "headers" headers "data" json-data)
+                ;; Bytes are not text: decoding them would invent characters.
+                text (if no-body "" (vs/getprop fetched "body"))]
+            (when (and (string? text)
+                       (not (core/binary-response? nil (core/header-value headers "content-type"))))
+              (vs/setprop out "text" text))
             (when body-err (vs/setprop out "err" (core/ucall ctx :clean body-err)))
             out)
           :else (vs/jm "ok" false "err" (core/ctx-error ctx "direct_invalid" "invalid response type")))))))

@@ -145,8 +145,8 @@ public final class RawCodec {
     out.write(chunk, 0, n);
   }
 
-  // A raw success body: text into the record under `$body`; bytes only into a
-  // binary handle's read, never into the record.
+  // A raw success body: text into the record under `$body`, and as the result's
+  // text; bytes only into a binary handle's read, never into the record.
   public static void readRaw(Context ctx) {
     Response response = ctx.response;
     Result result = ctx.result;
@@ -185,8 +185,10 @@ public final class RawCodec {
     }
 
     byte[] bytes = readBounded(ctx, response, max, "response_too_large");
+    String text = new String(bytes, StandardCharsets.UTF_8);
     Map<String, Object> body = new LinkedHashMap<>();
-    body.put(RAW_BODY, new String(bytes, StandardCharsets.UTF_8));
+    body.put(RAW_BODY, text);
     result.body = body;
+    result.text = text;
   }
 }

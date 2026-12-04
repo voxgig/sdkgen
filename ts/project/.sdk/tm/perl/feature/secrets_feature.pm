@@ -55,6 +55,7 @@ use File::Basename ();
 use Cwd ();
 use MIME::Base64 ();
 use Scalar::Util ();
+use Time::HiRes ();
 
 my $__dir;
 
@@ -86,6 +87,12 @@ our @ISA = ('ProjectNameBaseFeature');
 
 my $REDIRECT_MAX = 5;
 
+my $GRANT_CLIENT = 'client_credentials';
+
+# An env store holds these as CLIENT_ID and CLIENT_SECRET.
+my $CLIENT_ID = 'client.id';
+my $CLIENT_SECRET = 'client.secret';
+
 sub new {
   my ($class) = @_;
   my $self = ProjectNameBaseFeature::new($class);
@@ -112,9 +119,14 @@ sub new {
   $self->{resolved} = 0;
 
   # Exchange state: undef config when off, the refresh credential the
-  # chain resolved, and the access token bought with it.
+  # chain resolved, and the access token bought with it. The client grant
+  # holds the client's pair instead; `renewat` is when a token that stated
+  # its life is bought again, in epoch seconds.
   $self->{exchange} = undef;
   $self->{refresh} = '';
+  $self->{clientid} = '';
+  $self->{clientsecret} = '';
+  $self->{renewat} = undef;
 
   # A configuration error that init could not raise (an unknown provider
   # kind, a provider given in a shape this port cannot carry). Held rather
@@ -164,8 +176,9 @@ sub init {
 
   # WRAP THE TRANSPORT. The fail-closed gate needs the seam whenever the
   # feature is active, and the exchange (when on) additionally needs to
-  # SEE responses - expiry is only ever discovered from one, and this is
-  # the one place a response can be seen and the request tried again.
+  # SEE responses - a spent token is only ever discovered from one, and
+  # this is the one place a response can be seen and the request tried
+  # again.
   my $feature = $self;
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
@@ -207,10 +220,13 @@ sub _build {
     @statuses = (401) unless @statuses;
 
     $self->{exchange} = {
+      'grant' => ($GRANT_CLIENT eq _str($xopts->{grant}, '') ? $GRANT_CLIENT : 'refresh_token'),
       'path' => _str($xopts->{path}, 'auth/token'),
+      'url' => _str($xopts->{url}, ''),
       'method' => _str($xopts->{method}, 'POST'),
       'request' => _str($xopts->{request}, 'refresh_token'),
       'response' => _str($xopts->{response}, 'access_token'),
+      'scope' => _str($xopts->{scope}, ''),
       'statuses' => \@statuses,
       'retries' => (defined $xopts->{retries}
         ? ProjectNameHelpers::to_int($xopts->{retries}) : 1),
@@ -226,22 +242,31 @@ sub _build {
   # it. With one, the secret is a REFRESH token and `apikey` means the
   # opposite thing - an access token the caller already holds - so the
   # explicit seat belongs to `exchange.refresh`, and apikey is left alone
-  # to serve as the starting access token (see _resolve_once).
-  my $explicit = !defined $self->{exchange}
-    ? ProjectNameHelpers::gp($self->{liveopts}, 'apikey')
-    : ($xopts ? $xopts->{refresh} : undef);
-  $explicit = '' unless defined $explicit && !ref $explicit;
+  # to serve as the starting access token (see _resolve_once). The client
+  # grant seats its client id and secret there instead.
+  my @given = !defined $self->{exchange}
+    ? ([$self->{secretname}, ProjectNameHelpers::gp($self->{liveopts}, 'apikey')])
+    : $GRANT_CLIENT eq $self->{exchange}{grant}
+    ? ([$CLIENT_ID, $xopts->{clientid}], [$CLIENT_SECRET, $xopts->{clientsecret}])
+    : ([$self->{secretname}, $xopts->{refresh}]);
 
   my @providers;
+  my %values;
 
-  if ('' ne $explicit) {
+  for my $given (@given) {
+    my ($name, $explicit) = @$given;
+    next unless defined $explicit && !ref $explicit && '' ne $explicit;
     $self->_register($explicit);
-    my $key = eval { Voxgig::Sekreto::envkey($self->{secretname}, '') };
+    my $key = eval { Voxgig::Sekreto::envkey($name, '') };
     return _trim("$@") if !defined $key;
+    $values{$key} = "$explicit";
+  }
+
+  if (%values) {
     push @providers, {
       'kind' => 'memory',
       'name' => 'options',
-      'values' => { $key => "$explicit" },
+      'values' => \%values,
     };
   }
 
@@ -341,6 +366,8 @@ sub transport {
     return (undef, $ctx->make_error('secrets_resolve', $err));
   }
 
+  $self->_renew();
+
   # Inject the resolved credential into THIS request's header. The header
   # was built by prepare_auth from the options apikey; the chain-resolved
   # value lives in feature state instead, so the wrapper writes it here -
@@ -388,17 +415,20 @@ sub _resolve_once {
 
   return (undef, 0) unless defined $self->{sek} && $self->_authon();
 
-  # sekreto's miss-vs-error rule, inherited: `try` returns undef on a MISS
-  # and dies on a provider ERROR.
-  my $found;
-  my $ok = eval { $found = $self->{sek}->try($self->{secretname}); 1 };
-  if (!$ok) {
-    my $e = $@;
-    # The guard's refusal, which sekreto dies with as the guard returned it.
-    return ($e, 0) if Scalar::Util::blessed($e) && $e->isa('ProjectNameError');
-    return (_trim(defined $e && '' ne "$e" ? "$e" : 'secrets: provider failed'), 0);
+  # The client-credentials grant asks the chain for the client's pair, not
+  # for `name`.
+  if (defined $self->{exchange} && $GRANT_CLIENT eq $self->{exchange}{grant}) {
+    my ($id, $iderr) = $self->_secret($CLIENT_ID);
+    return ($iderr, 0) if defined $iderr;
+    my ($secret, $secreterr) = $self->_secret($CLIENT_SECRET);
+    return ($secreterr, 0) if defined $secreterr;
+    $self->{clientid} = defined $id ? "$id" : '';
+    $self->{clientsecret} = defined $secret ? "$secret" : '';
+    return $self->_hold();
   }
-  $self->_register($found);
+
+  my ($found, $err) = $self->_secret($self->{secretname});
+  return ($err, 0) if defined $err;
 
   if (!defined $self->{exchange}) {
     # An UNCACHED miss after an earlier hit is a REVOCATION: the chain now
@@ -416,6 +446,30 @@ sub _resolve_once {
   # say whether it does.
   $self->{refresh} = defined $found ? "$found" : '';
 
+  return $self->_hold();
+}
+
+
+# sekreto's miss-vs-error rule, inherited: `try` returns undef on a MISS and
+# dies on a provider ERROR. Answers ($value, $err).
+sub _secret {
+  my ($self, $name) = @_;
+  my $found;
+  my $ok = eval { $found = $self->{sek}->try($name); 1 };
+  if (!$ok) {
+    my $e = $@;
+    # The guard's refusal, which sekreto dies with as the guard returned it.
+    return (undef, $e) if Scalar::Util::blessed($e) && $e->isa('ProjectNameError');
+    return (undef, _trim(defined $e && '' ne "$e" ? "$e" : 'secrets: provider failed'));
+  }
+  $self->_register($found);
+  return ($found, undef);
+}
+
+
+sub _hold {
+  my ($self) = @_;
+
   if ('' eq $self->{cred}) {
     # A starting access token supplied as the OPTION.
     my $apikey = ProjectNameHelpers::gp($self->{liveopts}, 'apikey');
@@ -432,6 +486,18 @@ sub _resolve_once {
 
   $self->{cred} = $token;
   return (undef, 1);
+}
+
+
+# A token past the life its purchase stated is replaced before it is sent.
+# A failed purchase leaves it held for the API to judge, as a failed
+# purchase on a refusal does.
+sub _renew {
+  my ($self) = @_;
+  return if !defined $self->{renewat} || Time::HiRes::time() < $self->{renewat};
+  my ($token, $err) = $self->_buy();
+  $self->{cred} = $token if !defined $err;
+  return;
 }
 
 
@@ -546,7 +612,7 @@ sub _pair {
 }
 
 
-# Buy an access token with the refresh token. Returns (token, undef) or
+# Buy an access token by the exchange's grant. Returns (token, undef) or
 # (undef, message).
 sub _buy {
   my ($self) = @_;
@@ -583,23 +649,33 @@ sub _register {
 sub _buy_once {
   my ($self) = @_;
   my $x = $self->{exchange};
+  my $client = $GRANT_CLIENT eq $x->{grant};
 
-  return (undef,
-    "secrets: no refresh token: the provider chain has no '"
-      . $self->{secretname}
-      . "', and feature.secrets.exchange.refresh is unset")
-    if '' eq $self->{refresh};
+  if ($client) {
+    for my $held ([$self->{clientid}, $CLIENT_ID, 'clientid'],
+      [$self->{clientsecret}, $CLIENT_SECRET, 'clientsecret']) {
+      return (undef, "secrets: no client credentials: the provider chain has no '"
+        . $held->[1] . "', and feature.secrets.exchange." . $held->[2] . ' is unset')
+        if '' eq $held->[0];
+    }
+  }
+  elsif ('' eq $self->{refresh}) {
+    return (undef,
+      "secrets: no refresh token: the provider chain has no '"
+        . $self->{secretname}
+        . "', and feature.secrets.exchange.refresh is unset");
+  }
 
   my $options = $self->{client}->options_map;
 
-  # The token endpoint is RELATIVE to the base, which already carries
-  # whatever account or tenant segment the server URL declares.
+  # Without exchange.url the token endpoint is RELATIVE to the base, which
+  # already carries whatever account or tenant segment the server URL declares.
   my $base = ProjectNameHelpers::gp($options, 'base');
   $base = '' unless defined $base && !ref $base;
   $base =~ s{/+\z}{};
   my $path = $x->{path};
   $path =~ s{\A/+}{};
-  my $url = "$base/$path";
+  my $url = '' ne $x->{url} ? $x->{url} : "$base/$path";
 
   # The SDK's own transport, beneath every feature's wrapper: it holds the
   # test feature's block and the GET-only guard, and the wrapped one would
@@ -611,11 +687,15 @@ sub _buy_once {
   # The body is MARSHALLED, never concatenated: a refresh token (or a
   # configured request-field name) carrying a quote, backslash or newline
   # must arrive as that literal value, not as malformed JSON.
-  my $body = Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} });
+  my $body = $client ? $self->_grantbody()
+    : Voxgig::Struct::jsonify({ $x->{request} => $self->{refresh} });
 
   my $fetchdef = {
     'method' => $x->{method},
-    'headers' => { 'content-type' => 'application/json' },
+    'headers' => $client ? {
+      'content-type' => 'application/x-www-form-urlencoded',
+      'authorization' => 'Basic ' . $self->_clientpair(),
+    } : { 'content-type' => 'application/json' },
     'body' => $body,
     # Never followed by the client: a redirect would carry the refresh token on.
     'redirect' => 'manual',
@@ -669,7 +749,49 @@ sub _buy_once {
     "secrets: token exchange returned no '" . $x->{response} . "' field from $url")
     if !(defined $token && !ref $token && '' ne "$token");
 
+  $self->{renewat} = _expiry($data->{expires_in});
+
   return ("$token", undef);
+}
+
+
+# RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.
+sub _clientpair {
+  my ($self) = @_;
+  my $pair = MIME::Base64::encode_base64(
+    _form_part($self->{clientid}) . ':' . _form_part($self->{clientsecret}), '');
+  $self->_register($pair);
+  return $pair;
+}
+
+
+sub _grantbody {
+  my ($self) = @_;
+  my $scope = $self->{exchange}{scope};
+  return 'grant_type=' . $GRANT_CLIENT . ('' eq $scope ? '' : '&scope=' . _form_part($scope));
+}
+
+
+# Renewed a minute early, as sekreto renews its own tokens, and never
+# within a second of the purchase. No expires_in sets no expiry.
+sub _expiry {
+  my ($expires) = @_;
+  return undef unless defined $expires && !ref $expires
+    && $expires =~ /\A\s*\d+(?:\.\d+)?\s*\z/ && 0 < $expires;
+  my $life = $expires - 60;
+  return Time::HiRes::time() + ($life < 1 ? 1 : $life);
+}
+
+
+# The form codec's serialisation, repeated: that codec ships only with a
+# model whose points send a form body, and the grant is chosen at run time.
+sub _form_part {
+  my ($value) = @_;
+  my $out = "$value";
+  utf8::encode($out) if utf8::is_utf8($out);
+  $out =~ s/([^A-Za-z0-9*\-._ ])/sprintf('%%%02X', ord($1))/ge;
+  $out =~ tr/ /+/;
+  return $out;
 }
 
 

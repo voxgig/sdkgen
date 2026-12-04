@@ -1120,6 +1120,7 @@ bool binary_raw_response(voxgig_value* point);
 const BinarySource* binary_lifted_source(Context* ctx, const char* name);
 SdkResult* result_headers_util(Context* ctx);
 voxgig_value* transform_request_util(Context* ctx);
+voxgig_value* canonical_request(voxgig_value* point, voxgig_value* data);
 voxgig_value* transform_response_util(Context* ctx);
 
 // A file transfer, wherever the transport sees one (utility/transfer.c).

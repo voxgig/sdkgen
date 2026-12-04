@@ -5,6 +5,7 @@ use crate::core::context::Context;
 use crate::core::helpers::{getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
+use crate::utility::transform_request::canonical_request;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{InjectDef, Value};
 
@@ -68,6 +69,9 @@ impl ValidateFeature {
             m.borrow_mut().shift_remove("$body");
         }
 
+        if body {
+            return canonical_request(&ctx.point.borrow(), &out);
+        }
         out
     }
 

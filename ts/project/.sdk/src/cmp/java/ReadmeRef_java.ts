@@ -119,7 +119,8 @@ ${SDK} client = ${SDK}.testSDK(null, null);
       Content(`#### \`${javaVarName(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
-\`null\` for no initial options.
+\`null\` for none. Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -136,7 +137,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs) -> Map\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`Map<String, Object>\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or
+\`Map<String, Object>\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or
 \`err\` on failure). This escape hatch never raises — branch on
 \`result.get("ok")\`.
 

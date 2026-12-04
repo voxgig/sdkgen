@@ -131,7 +131,7 @@ fn respond(status: i64, data: Value, extra: []const h.Pair) Value {
         .{ "status", h.vnum(status) },
         .{ "statusText", h.vstr("OK") },
         .{ "json", h.json_thunk(data) },
-        .{ "body", h.vstr("not-used") },
+        .{ "body", h.ja(&.{h.vstr("not-used")}) },
         .{ "headers", h.omap() },
     });
     for (extra) |kv| h.setp(out, kv[0], kv[1]);

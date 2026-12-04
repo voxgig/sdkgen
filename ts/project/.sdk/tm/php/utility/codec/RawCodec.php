@@ -106,9 +106,9 @@ class ProjectNameRawCodec
         return $short ?? $out;
     }
 
-    // A raw success body: text into the record under `$body`; bytes only
-    // into a binary handle's read, never into the record. A refusal is the
-    // result's error.
+    // A raw success body: text into the record under `$body`, and as the
+    // result's text; bytes only into a binary handle's read, never into the
+    // record. A refusal is the result's error.
     public static function read(ProjectNameContext $ctx): void
     {
         $response = $ctx->response;
@@ -160,5 +160,6 @@ class ProjectNameRawCodec
         }
         $text = function_exists('mb_scrub') ? mb_scrub($bytes, 'UTF-8') : $bytes;
         $result->body = [ProjectNameMedia::RAW_BODY => $text];
+        $result->text = $text;
     }
 }

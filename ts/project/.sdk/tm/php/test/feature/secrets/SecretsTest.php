@@ -62,6 +62,10 @@ class ProjectNameSecretsWire
     public array $tokens = ['ACCESS01', 'ACCESS02', 'ACCESS03'];
     public string $tokenpath = 'auth/token';
     public string $respfield = 'access_token';
+    // expires_in on each token, when set; past `tokenok` purchases the token
+    // endpoint answers 500.
+    public ?int $expires = null;
+    public ?int $tokenok = null;
 
     private int $issued = 0;
     private int $apicalls = 0;
@@ -84,12 +88,23 @@ class ProjectNameSecretsWire
             'values' => implode("\n", array_map(fn($v) => is_scalar($v) ? (string)$v : '', $headers)),
             'body' => $fetchdef['body'] ?? null,
             'redirect' => $fetchdef['redirect'] ?? null,
+            'ctype' => $headers['content-type'] ?? null,
+            'authz' => $headers['authorization'] ?? null,
         ];
 
         if ($this->istoken($fullurl)) {
+            if (null !== $this->tokenok && $this->tokenok <= $this->issued) {
+                return [[
+                    'status' => 500, 'statusText' => 'X', 'headers' => [],
+                    'json' => function () { return []; },
+                ], null];
+            }
             $token = $this->tokens[min($this->issued, count($this->tokens) - 1)];
             $this->issued++;
             $payload = [$this->respfield => $token];
+            if (null !== $this->expires) {
+                $payload['expires_in'] = $this->expires;
+            }
             return [[
                 'status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () use ($payload) { return $payload; },
@@ -866,6 +881,89 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($api[1]['auth'], 'ACCESS02', 'PASS01');
     }
 
+    // The refresh grant renews a token past its expires_in before it is sent,
+    // as the client grant does, and keeps one still in its life.
+    public function testATokenPastItsExpiresInIsRenewedBeforeItIsSent(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $exchange = fn(ProjectNameSecretsWire $wire) => $this->secretsClient($wire, [
+            'feature' => $this->secretsOpts([
+                'name' => 'refresh_token',
+                'exchange' => ['active' => true],
+            ]),
+        ]);
+
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 3600;
+        $client = $exchange($wire);
+        $client->direct(['path' => '/one']);
+        $client->direct(['path' => '/two']);
+        $this->assertCount(1, $wire->token(), 'a token still in its life was rebought');
+
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 1;
+        $client = $exchange($wire);
+        $client->direct(['path' => '/one']);
+        $before = count($wire->token());
+        usleep(1100000);
+        $client->direct(['path' => '/two']);
+        $renewed = count($wire->token()) - $before;
+        $this->assertGreaterThan(0, $renewed, 'an expired token went out instead of a new one');
+        foreach ($wire->token() as $call) {
+            $this->assertStringContainsString('REFRESH01', (string)$call['body']);
+        }
+        $this->assertCount(2, $wire->api(), 'the renewal waited for a refusal');
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS0' . count($wire->token()));
+        print("\nsecrets: refresh grant renewed " . $renewed . " token(s) on expiry\n");
+    }
+
+    public function testExchangeUrlIsTheTokenEndpointAndARelativeOneIsRefused(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        $opts = fn(ProjectNameSecretsWire $wire, array $exchange) => [
+            'base' => 'http://secrets.test/api',
+            'system' => ['fetch' => $wire->fetch()],
+            'feature' => $this->secretsOpts([
+                'name' => 'refresh_token',
+                'exchange' => array_merge(['active' => true], $exchange),
+            ]),
+        ];
+
+        $url = 'https://auth.example.com/auth/token';
+        $wire = new ProjectNameSecretsWire();
+        $client = $this->withSecrets(function (bool $adopt) use ($opts, $wire, $url) {
+            $o = $opts($wire, ['url' => $url, 'path' => 'not/here']);
+            if ($adopt) {
+                $o['extend'] = [new ProjectNameSecretsFeature()];
+            }
+            return new ProjectNameSDK($o);
+        });
+        $client->direct(['path' => '/thing']);
+
+        $this->assertSame([$url], array_map(fn(array $c) => $c['url'], $wire->token()));
+        $this->assertCount(1, $wire->api());
+        $this->assertStringStartsWith('http://secrets.test/api/', (string)$wire->api()[0]['url']);
+        $this->assertCredential($wire->api()[0]['auth'], 'ACCESS01');
+
+        $refused = 0;
+        foreach (['auth/token', '/auth/token', 'ftp://auth.example.com/token', 'https://',
+            'auth.example.com/token', 'http://?x'] as $bad) {
+            $message = '';
+            try {
+                new ProjectNameSDK($opts(new ProjectNameSecretsWire(), ['url' => $bad]));
+            } catch (\Throwable $err) {
+                // The struct port's stringify escapes a slash, as json_encode does.
+                $message = str_replace('\\/', '/', $err->getMessage());
+            }
+            $this->assertTrue(str_contains($message, 'feature.secrets') && str_contains($message, 'url:' . $bad),
+                'exchange.url ' . json_encode($bad) . ' was not refused at construction: ' . $message);
+            $refused++;
+        }
+
+        print("\nsecrets: exchange.url bought " . count($wire->token()) .
+            " token(s) at its endpoint, and construction refused " . $refused . " url(s)\n");
+    }
+
     // `auth: null` SUPPRESSES THE PURCHASE, not just the retry.
     //
     // resolve() runs before with_refresh's suppression check, so the
@@ -972,6 +1070,198 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertFalse($res['ok']);
         $this->assertSame(401, $res['status']);
         $this->assertCount(1, $wire->api());
+    }
+
+    // The client-credentials grant: a form body, the client's own Basic
+    // credentials, and the token renewed on a refusal or once its life is spent.
+    public function testTheClientCredentialsGrant(): void
+    {
+        $clientid = 'CLIENT01';
+        // Each half is form-encoded before the pair is joined: the colon,
+        // the slash and the space must not reach the Basic value as they are.
+        $clientsecret = 'S3CR:ET/01 x';
+        $pair = base64_encode('CLIENT01:S3CR%3AET%2F01+x');
+        $grant = 'grant_type=client_credentials';
+        $this->setenv('CLIENT_ID', $clientid);
+        $this->setenv('CLIENT_SECRET', $clientsecret);
+        $seen = ['bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0];
+
+        $grantClient = function (?ProjectNameSecretsWire $wire, array $exchange = [],
+            string $base = 'http://grant.test/api') {
+            $opts = [
+                'base' => $base,
+                'feature' => $this->secretsOpts([
+                    'exchange' => array_merge(
+                        ['active' => true, 'grant' => 'client_credentials'], $exchange),
+                ]),
+            ];
+            if (null !== $wire) {
+                $opts['system'] = ['fetch' => $wire->fetch()];
+            }
+            return $this->withSecrets(function (bool $adopt) use ($opts) {
+                if ($adopt) {
+                    $opts['extend'] = [new ProjectNameSecretsFeature()];
+                }
+                return new ProjectNameSDK($opts);
+            });
+        };
+
+        // Every purchase was the grant: this form body, and the client's own
+        // Basic credentials.
+        $granted = function (ProjectNameSecretsWire $wire, string $body, ?string $basic = null)
+            use ($pair, &$seen) {
+            foreach ($wire->token() as $call) {
+                $this->assertSame('application/x-www-form-urlencoded', $call['ctype']);
+                $this->assertSame('Basic ' . ($basic ?? $pair), $call['authz']);
+                $this->assertSame($body, $call['body']);
+                $this->assertSame('manual', $call['redirect']);
+            }
+            $seen['bought'] += count($wire->token());
+        };
+
+        // The grant posts a form body with Basic client authentication, and
+        // the request carries the token.
+        $wire = new ProjectNameSecretsWire();
+        $grantClient($wire, ['scope' => 'payments:read accounts'])->direct(['path' => '/thing']);
+        $this->assertCount(1, $wire->token());
+        $granted($wire, $grant . '&scope=payments%3Aread+accounts');
+        $this->assertCount(1, $wire->api());
+        $this->assertCredential($wire->api()[0]['auth'], 'ACCESS01');
+
+        // Without a scope the body is the grant alone, and a token with a
+        // life serves the next request.
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 3600;
+        $client = $grantClient($wire);
+        $client->direct(['path' => '/one']);
+        $client->direct(['path' => '/two']);
+        $this->assertCount(1, $wire->token(), 'a token still in its life was rebought');
+        $granted($wire, $grant);
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS01');
+
+        // An explicit clientid and clientsecret win over the chain.
+        $wire = new ProjectNameSecretsWire();
+        $client = $grantClient($wire,
+            ['clientid' => 'EXPLICITID01', 'clientsecret' => 'EXPLICITSECRET01']);
+        $client->direct(['path' => '/thing']);
+        $granted($wire, $grant, base64_encode('EXPLICITID01:EXPLICITSECRET01'));
+        $this->assertSame('EXPLICITID01',
+            $this->secretsFeatureOf($client)->sekreto()->getfrom('options', 'client.id'));
+
+        // A 401 buys another token with the grant and retries the request.
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401, 200];
+        $res = $grantClient($wire)->direct(['path' => '/thing']);
+        $this->assertCount(2, $wire->token(), 'expected a second purchase');
+        $granted($wire, $grant);
+        $this->assertCount(2, $wire->api(), 'expected the request to be retried');
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
+        $this->assertTrue($res['ok']);
+        $seen['refusal']++;
+
+        // A token past its expires_in is renewed before it is sent.
+        $wire = new ProjectNameSecretsWire();
+        $wire->expires = 1;
+        $client = $grantClient($wire);
+        $client->direct(['path' => '/one']);
+        $before = count($wire->token());
+        usleep(1100000);
+        $client->direct(['path' => '/two']);
+        $this->assertGreaterThan($before, count($wire->token()),
+            'an expired token went out instead of a new one');
+        $granted($wire, $grant);
+        $this->assertCount(2, $wire->api(), 'the renewal waited for a refusal');
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS0' . count($wire->token()));
+        $seen['expiry']++;
+
+        // No client credentials anywhere is an error, not an unauthenticated call.
+        $this->clearenv('CLIENT_SECRET');
+        $wire = new ProjectNameSecretsWire();
+        $res = $grantClient($wire)->direct(['path' => '/thing']);
+        $this->assertFalse($res['ok']);
+        $this->assertStringContainsString(
+            "no client credentials: the provider chain has no 'client.secret'",
+            $res['err']->getMessage());
+        $this->assertCount(0, $wire->calls, 'a request went out without the client credentials');
+        $this->setenv('CLIENT_SECRET', $clientsecret);
+
+        // A GET-only run refuses the purchase before anything is sent. No
+        // system.fetch: a supplied one is the caller's, and is not guarded.
+        // Nothing listens on port 9, so a purchase the guard let through
+        // fails there. The guard writes to STDERR, so it runs in a child.
+        if (function_exists('proc_open')) {
+            $code = 'require ' . var_export(realpath(__DIR__ . '/../../../projectname_sdk.php'), true) . ';'
+                . ' $opts = ["base" => "http://127.0.0.1:9/api", "feature" => ["secrets" => ['
+                . ' "active" => true, "providers" => [["kind" => "env", "prefix" => '
+                . var_export(self::ENVPREFIX, true) . ']],'
+                . ' "exchange" => ["active" => true, "grant" => "client_credentials"]]]];'
+                . ' $client = new ProjectNameSDK($opts);'
+                . ' $has = false; foreach ($client->features as $f) {'
+                . ' $has = $has || $f instanceof ProjectNameSecretsFeature; }'
+                . ' if (!$has) { $opts["extend"] = [new ProjectNameSecretsFeature()];'
+                . ' $client = new ProjectNameSDK($opts); }'
+                . ' $res = $client->direct(["path" => "/thing"]);'
+                . ' echo $res["err"] instanceof ProjectNameError'
+                . ' ? $res["err"]->sdk_code . " " . $res["err"]->msg : "sent";';
+            $env = array_merge(getenv(), [
+                'VOXGIG_GETONLY_GUARD' => 'TRUE',
+                self::ENVPREFIX . 'CLIENT_ID' => $clientid,
+                self::ENVPREFIX . 'CLIENT_SECRET' => $clientsecret,
+            ]);
+            $proc = proc_open([PHP_BINARY, '-r', $code],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+            $out = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($proc);
+            $this->assertStringStartsWith(
+                'fetch_getonly_block [GET-ONLY GUARD] blocked POST /api/auth/token', (string)$out);
+            $seen['getonly']++;
+        }
+
+        // The client credentials stay in the feature: options_map and an
+        // error hold none of them. Bought, refused, and the second purchase
+        // fails: the refusal is the answer. Then the first purchase fails.
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401];
+        $wire->tokenok = 1;
+        $client = $grantClient($wire);
+        $failed = $client->direct(['path' => '/thing']);
+        $this->assertCount(2, $wire->token());
+        $this->assertFalse($failed['ok']);
+
+        $brokenwire = new ProjectNameSecretsWire();
+        $brokenwire->tokenok = 0;
+        $broken = $grantClient($brokenwire)->direct(['path' => '/thing']);
+        $this->assertFalse($broken['ok']);
+        $this->assertStringContainsString('token exchange failed: 500', $broken['err']->getMessage());
+
+        // Unescaped, or a slash in a leaked value would hide it from the search.
+        $json = fn(mixed $v): string => (string)json_encode($v,
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $rootctx = $client->get_root_ctx();
+        $surfaces = [
+            $json($client->options_map()),
+            $json($failed),
+            $json($broken),
+            $broken['err']->getMessage(),
+            (string)($rootctx->utility->clean)($rootctx,
+                'id ' . $clientid . ', secret ' . $clientsecret . ', basic ' . $pair),
+        ];
+        $leaked = array_values(array_filter($surfaces, function (string $surface) use ($clientid, $clientsecret, $pair) {
+            foreach ([$clientid, $clientsecret, $pair] as $held) {
+                if (str_contains($surface, $held)) {
+                    return true;
+                }
+            }
+            return false;
+        }));
+        $seen['leaks'] += count($leaked);
+        $this->assertSame([], $leaked, 'a client credential was carried out');
+
+        print("\nsecrets: client credentials grant bought " . $seen['bought'] . ' token(s), renewed ' .
+            $seen['refusal'] . ' on a refusal and ' . $seen['expiry'] . ' on expiry, refused ' .
+            $seen['getonly'] . ' under GET-only, ' . $seen['leaks'] . " leak(s)\n");
     }
 
     // The exchange with NO system.fetch: the raw fallback transport carries

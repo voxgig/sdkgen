@@ -560,11 +560,15 @@ static void raw_read_case(const char* ename, voxgig_value* point, const char* la
     char text[256];
     snprintf(text, sizeof(text), "caf\xC3\xA9 %s", label);
     serve(media, text, strlen(text));
-    Entity* got = e->vt->load(e, call_data(point), NULL, &err);
+    voxgig_value* explain = v_map();
+    Entity* got = e->vt->load(e, call_data(point), cmap(1, "explain", explain), &err);
     Arrived a = arrived();
     voxgig_value* body = getp(e->vt->data(e, NULL), "$body");
+    voxgig_value* rtext = getpath2(explain, "result", "text");
     ok = got == e && voxgig_is_string(body) &&
-      bytes_eq(voxgig_as_string(body), voxgig_string_len(body), text, strlen(text));
+      bytes_eq(voxgig_as_string(body), voxgig_string_len(body), text, strlen(text)) &&
+      voxgig_is_string(rtext) &&
+      bytes_eq(voxgig_as_string(rtext), voxgig_string_len(rtext), text, strlen(text));
     arrived_free(&a);
   }
   report(ok, label, err);

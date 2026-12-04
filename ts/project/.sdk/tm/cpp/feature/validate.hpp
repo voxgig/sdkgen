@@ -27,6 +27,7 @@
 
 #include "../core/schema.hpp"
 #include "../core/types.hpp"
+#include "../utility/pipeline.hpp"
 #include "base.hpp"
 #include "options.hpp"
 
@@ -190,7 +191,7 @@ private:
     // Nor is `$body`, the raw request body.
     map_remove(out, "$body");
 
-    return out;
+    return body ? util::canonicalRequest(ctx->point, out) : out;
   }
 
   // A lifted value as file content, described: a string's bytes, or a list of

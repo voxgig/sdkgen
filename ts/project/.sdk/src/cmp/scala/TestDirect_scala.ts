@@ -122,11 +122,12 @@ import ${scalapackage}.core.{Helpers, SdkEntity, ${SDK}}
 
 object ${EntityName}DirectTest {
 
-  private class DirectSetup(val client: ${SDK}, val calls: JList[JMap[String, Object]])
+  private class DirectSetup(val client: ${SDK}, val calls: JList[JMap[String, Object]], val body: String)
 
   private def directSetup(mockres: Object): DirectSetup = {
     val calls = new ArrayList[JMap[String, Object]]()
     val mockdata: Object = if (mockres != null) mockres else SdkTestSupport.om("id" -> "direct01")
+    val body = ${scalapackage}.utility.struct.Struct.jsonify(mockdata)
     val mockFetch: BiFunction[String, JMap[String, Object], Object] =
       (url, init) => {
         calls.add(SdkTestSupport.om("url" -> url, "init" -> init))
@@ -135,12 +136,13 @@ object ${EntityName}DirectTest {
           "status" -> SdkTestSupport.I(200),
           "statusText" -> "OK",
           "headers" -> new LinkedHashMap[String, Object](),
-          "json" -> js)
+          "json" -> js,
+          "body" -> body)
       }
     val client = new ${SDK}(SdkTestSupport.om(
       "base" -> "http://localhost:8080",
       "system" -> SdkTestSupport.om("fetch" -> mockFetch)))
-    new DirectSetup(client, calls)
+    new DirectSetup(client, calls, body)
   }
 
   def run(rep: SdkTestReport): Unit = {
@@ -175,6 +177,7 @@ object ${EntityName}DirectTest {
       rep.check("direct-list-${ENTLOWER}.islist", result.get("data").isInstanceOf[JList[?]], "expected data to be an array, got " + result.get("data"))
       val listData = result.get("data").asInstanceOf[JList[Object]]
       rep.eqI("direct-list-${ENTLOWER}.size", 2, listData.size())
+      rep.eq("direct-list-${ENTLOWER}.text", setup.body, result.get("text"))
       rep.eqI("direct-list-${ENTLOWER}.calls", 1, setup.calls.size())
 `)
       if (listParams.length > 0) {
@@ -217,6 +220,7 @@ object ${EntityName}DirectTest {
       rep.check("direct-load-${ENTLOWER}.data", result.get("data") != null, "expected data to be non-null")
       val dataMap = Helpers.toMapAny(result.get("data"))
       if (dataMap != null) rep.eq("direct-load-${ENTLOWER}.dataId", "direct01", dataMap.get("id"))
+      rep.eq("direct-load-${ENTLOWER}.text", setup.body, result.get("text"))
       rep.eqI("direct-load-${ENTLOWER}.calls", 1, setup.calls.size())
 `)
       if (loadParams.length > 0) {

@@ -132,9 +132,9 @@ $client = ${model.const.Name}SDK::test();
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}($data = null)\`
 
-With no argument, the client's own \`${className(ent)}\` instance, the same one
-on every call. Given an array, a new instance that keeps the array as its
-entity options, not as its data: set its record with \`data_set()\`.
+Create a new \`${className(ent)}\` instance. Pass \`null\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -152,7 +152,7 @@ Return a copy of the SDK utility object.
 
 Make a direct HTTP request to any API endpoint. This is the raw-HTTP escape
 hatch: it does **not** throw. It returns a result array
-\`["ok" => bool, "status" => int, "headers" => array, "data" => mixed]\`, or
+\`["ok" => bool, "status" => int, "headers" => array, "data" => mixed, "text" => string]\`, or
 \`["ok" => false, "err" => \\Exception]\` on failure. Branch on \`$result["ok"]\`.
 
 **Parameters:**

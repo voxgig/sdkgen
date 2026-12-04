@@ -32,6 +32,15 @@ fn too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize) err.
     return ctx.fail(code, msg catch "response: body exceeds maxBuffer");
 }
 
+// A body in chunks, as one slice: each chunk's bytes, in order.
+fn joined(chunks: []const Value) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (chunks) |chunk| {
+        out.appendSlice(h.A(), if (chunk == .string) chunk.string else h.stringify(chunk)) catch {};
+    }
+    return out.toOwnedSlice(h.A()) catch "";
+}
+
 // The whole body, refused past the bound: by its declared length before a
 // byte is taken, else by the count. A file is also held to its declared
 // length, and a read that fails is a truncated transfer.
@@ -66,6 +75,7 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
     } else switch (response.body) {
         .null => "",
         .string => |s| s,
+        .array => |chunks| joined(chunks.data.items),
         else => |v| h.stringify(v),
     };
     if (max < body.len) return too_large(ctx, code, max, null);
@@ -75,8 +85,8 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
     return body;
 }
 
-// A raw success body: text into the record under `$body`; bytes only into a
-// binary handle's read, never into the record.
+// A raw success body: text into the record under `$body`, and as the result's
+// text; bytes only into a binary handle's read, never into the record.
 pub fn read_raw(ctx: *Context) err.E!void {
     const response = ctx.response orelse return;
     const result = ctx.result orelse return;
@@ -117,4 +127,5 @@ pub fn read_raw(ctx: *Context) err.E!void {
 
     const bytes = try read_bounded(ctx, response, max, "response_too_large", false);
     result.body = h.jo(&.{.{ binary.RAW_BODY, h.vstr(bytes) }});
+    result.text = h.vstr(bytes);
 }

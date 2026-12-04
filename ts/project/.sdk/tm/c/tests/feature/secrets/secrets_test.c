@@ -102,6 +102,8 @@ typedef struct {
   int64_t tokenstatus; // 0 means 200
   const char* tokenpath;  // substring that marks the token endpoint
   const char* tokenfield; // the response field name
+  int64_t expires;  // expires_in on each token; 0 means none
+  int tokenfail;    // purchases from this one (1-based) answer 500; 0 means none
 } Rec;
 
 static Rec* rec_new(void) {
@@ -139,7 +141,10 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
     snprintf(buf, sizeof(buf), "ACCESS0%d", n + 1);
     const char* tok = (n < MAX_CALLS && r->tokens[n]) ? r->tokens[n] : buf;
     int64_t st = 0 == r->tokenstatus ? 200 : r->tokenstatus;
-    return respond(st, cmap(1, r->tokenfield, v_str(tok)));
+    if (0 < r->tokenfail && r->tokenfail <= n + 1) st = 500;
+    voxgig_value* body = cmap(1, r->tokenfield, v_str(tok));
+    if (0 != r->expires) setp(body, "expires_in", v_num((double)r->expires));
+    return respond(st, body);
   }
 
   int n = r->api++;
@@ -205,7 +210,8 @@ static bool credential_is(const char* header, const char* token) {
 // the feature's option map (active is forced true unless the map says
 // otherwise); `extra` entries are merged into the top-level options
 // (apikey, auth, ...).
-static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
+static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* extra,
+                               PNError** err) {
   voxgig_value* fopts = voxgig_is_map(secretsopts) ? secretsopts : v_map();
   if (v_is_noval(getp(fopts, "active"))) setp(fopts, "active", v_bool(true));
   voxgig_value* opts = cmap(3,
@@ -216,7 +222,11 @@ static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* ext
     voxgig_map* m = voxgig_as_map(extra);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  return projectname_sdk_new(opts, NULL);
+  return projectname_sdk_new(opts, err);
+}
+
+static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
+  return live_or(r, secretsopts, extra, NULL);
 }
 
 static voxgig_value* direct(ProjectNameSDK* sdk) {
@@ -704,6 +714,75 @@ static void t_exchange_retry_paired(void) {
         "paired 401: a token bought on a refusal is placed as prepare_auth places it");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+static void t_exchange_renews_on_expiry(void) {
+  Rec* r = rec_new();
+  r->expires = 3600;
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "expiry: a token still in its life is not rebought");
+
+  r = rec_new();
+  r->expires = 1;
+  sdk = live(r, exchange_opts(refresh_store(), v_undef()), v_map());
+  direct(sdk);
+  int before = r->token;
+  sleep_ms(1100);
+  direct(sdk);
+  int renewed = r->token - before;
+  CHECK(0 < renewed, "expiry: an expired token went out instead of a new one");
+  for (int i = 0; i < r->api + r->token; i++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
+    if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
+    CHECK(NULL != strstr(call_body(r, i), "\"refresh_token\":\"REFRESH01\""),
+          "expiry: the renewal is bought with the refresh token");
+  }
+  CHECK_INT_EQ(r->api, 2, "expiry: the renewal waited for no refusal");
+  char want[32];
+  snprintf(want, sizeof(want), "ACCESS0%d", r->token);
+  CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
+        "expiry: the renewed token is sent");
+  printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+static void t_exchange_url(void) {
+  const char* url = "https://auth.example.com/auth/token";
+  Rec* r = rec_new();
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(),
+    cmap(2, "url", v_str(url), "path", v_str("not/here"))), v_map());
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "url: one token was bought");
+  CHECK_INT_EQ(r->api, 1, "url: one API call");
+  // calls: 0 token, 1 api
+  CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(0), voxgig_new_undef()), "url"), url,
+               "url: the purchase went to exchange.url");
+  const char* apiurl = get_str(voxgig_getelem(r->calls, v_int(1), voxgig_new_undef()), "url");
+  CHECK(NULL != apiurl && 0 == strncmp(apiurl, "http://api.test/", 16), "url: the API stays on the base");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "url: the token bought there is sent");
+
+  const char* bad[] = { "auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+                        "auth.example.com/token", "http://?x" };
+  int refused = 0;
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    PNError* err = NULL;
+    ProjectNameSDK* built = live_or(rec_new(),
+      exchange_opts(refresh_store(), cmap(1, "url", v_str(bad[i]))), v_map(), &err);
+    const char* msg = (NULL != err && NULL != err->msg) ? err->msg : "";
+    char want[64];
+    snprintf(want, sizeof(want), "url:%s", bad[i]);
+    bool ok = NULL == built && NULL != strstr(msg, "feature.secrets") && NULL != strstr(msg, want);
+    if (!ok) fprintf(stderr, "exchange.url %s was not refused at construction: %s\n", bad[i], msg);
+    CHECK(ok, "url: construction refuses a url that is not absolute http(s)");
+    refused++;
+  }
+  printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+         r->token, refused);
+}
+
 static void t_exchange_retry_once_not_loop(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
@@ -1145,6 +1224,204 @@ static void t_exchange_redirect_same_origin(void) {
 
 #endif
 
+// ---- the client-credentials grant -----------------------------------------
+//
+// A form body, the client's own Basic credentials, and the token renewed on
+// a refusal or once its life is spent.
+
+#define GRANT "grant_type=client_credentials"
+#define CLIENTID "CLIENT01"
+// Each half is form-encoded before the pair is joined: the colon, the slash
+// and the space must not reach the Basic value as they are.
+#define CLIENTSECRET "S3CR:ET/01 x"
+
+static voxgig_value* client_lookup(void* ud, voxgig_value* arg) {
+  (void)ud;
+  const char* name = voxgig_is_string(arg) ? voxgig_as_string(arg) : "";
+  if (0 == strcmp(name, "client.id")) return v_str(CLIENTID);
+  if (0 == strcmp(name, "client.secret")) return v_str(CLIENTSECRET);
+  return v_undef();
+}
+
+// A custom store, so the options the caller set do not carry the pair.
+static voxgig_value* grant_opts(voxgig_value* xextra) {
+  voxgig_value* store = cmap(2, "kind", v_str("custom"), "lookup", vfn(client_lookup, NULL));
+  voxgig_value* x = cmap(2, "active", v_bool(true), "grant", v_str("client_credentials"));
+  if (voxgig_is_map(xextra)) {
+    voxgig_map* m = voxgig_as_map(xextra);
+    for (size_t i = 0; i < m->len; i++) setp(x, m->entries[i].key, m->entries[i].value);
+  }
+  return cmap(2, "providers", clist(1, store), "exchange", x);
+}
+
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials. Answers the purchases counted.
+static int granted(Rec* r, const char* body, const char* pair, const char* what) {
+  char* basic = clean_base64(pair);
+  char authz[256];
+  snprintf(authz, sizeof(authz), "Basic %s", NULL == basic ? "" : basic);
+  free(basic);
+  int bought = 0;
+  for (int i = 0; i < r->api + r->token; i++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
+    if (NULL == url || NULL == strstr(url, r->tokenpath)) continue;
+    voxgig_value* fetchdef = call_fetchdef(r, i);
+    voxgig_value* headers = getp(fetchdef, "headers");
+    CHECK_STR_EQ(get_str(headers, "content-type"), "application/x-www-form-urlencoded", what);
+    CHECK_STR_EQ(get_str(headers, "authorization"), authz, what);
+    CHECK_STR_EQ(get_str(fetchdef, "body"), body, what);
+    CHECK_STR_EQ(get_str(fetchdef, "redirect"), "manual", what);
+    bought++;
+  }
+  return bought;
+}
+
+static int surfaced(const char* text) {
+  if (NULL == text) return 0;
+  return NULL != strstr(text, CLIENTID) || NULL != strstr(text, CLIENTSECRET) ||
+    NULL != strstr(text, "Q0xJRU5UMDE6UzNDUiUzQUVUJTJGMDEreA==");
+}
+
+static void t_exchange_client_credentials(void) {
+  const char* pair = "CLIENT01:S3CR%3AET%2F01+x";
+  int bought = 0;
+  int refusal = 0;
+  int expiry = 0;
+  int getonly = 0;
+  int leaks = 0;
+
+  // The grant posts a form body with Basic client authentication, and the
+  // request carries the token.
+  Rec* r = rec_new();
+  ProjectNameSDK* sdk = live(r, grant_opts(cmap(1, "scope", v_str("payments:read accounts"))), v_map());
+  CHECK(res_ok(direct(sdk)), "grant: the request succeeds");
+  CHECK_INT_EQ(r->token, 1, "grant: one purchase");
+  bought += granted(r, GRANT "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
+  CHECK_INT_EQ(r->api, 1, "grant: one API call");
+  CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "grant: the request carries the token");
+
+  // Without a scope the body is the grant alone, and a token with a life
+  // serves the next request.
+  r = rec_new();
+  r->expires = 3600;
+  sdk = live(r, grant_opts(v_undef()), v_map());
+  direct(sdk);
+  direct(sdk);
+  CHECK_INT_EQ(r->token, 1, "grant: a token still in its life is not rebought");
+  bought += granted(r, GRANT, pair, "grant: without a scope");
+  CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
+
+  // An explicit clientid and clientsecret win over the chain.
+  r = rec_new();
+  sdk = live(r, grant_opts(cmap(2, "clientid", v_str("EXPLICITID01"),
+                                "clientsecret", v_str("EXPLICITSECRET01"))), v_map());
+  direct(sdk);
+  bought += granted(r, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  char* seated = NULL;
+  sek_err serr = sek_getfrom(feature_secrets_sekreto(sdk_feature_secrets(sdk)), "options", "client.id", &seated);
+  CHECK(NULL == serr, "grant: the options store can be read");
+  CHECK_STR_EQ(seated, "EXPLICITID01", "grant: the explicit client id is the options store's");
+
+  // A 401 buys another token with the grant and retries the request.
+  r = rec_new();
+  r->script[0] = 401;
+  sdk = live(r, grant_opts(v_undef()), v_map());
+  CHECK(res_ok(direct(sdk)), "grant 401: the retried request succeeds");
+  CHECK_INT_EQ(r->token, 2, "grant 401: a second purchase");
+  bought += granted(r, GRANT, pair, "grant 401: the purchases");
+  CHECK_INT_EQ(r->api, 2, "grant 401: the request was retried");
+  // calls: 0 token, 1 api(401), 2 token, 3 api(200)
+  CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "grant 401: the retry carries the new token");
+  refusal++;
+
+  // A token past its expires_in is renewed before it is sent.
+  r = rec_new();
+  r->expires = 1;
+  sdk = live(r, grant_opts(v_undef()), v_map());
+  direct(sdk);
+  int before = r->token;
+  sleep_ms(1100);
+  direct(sdk);
+  CHECK(r->token > before, "grant expiry: an expired token went out instead of a new one");
+  bought += granted(r, GRANT, pair, "grant expiry: the purchases");
+  CHECK_INT_EQ(r->api, 2, "grant expiry: the renewal waited for no refusal");
+  char want[32];
+  snprintf(want, sizeof(want), "ACCESS0%d", r->token);
+  CHECK(credential_is(call_auth(r, r->api + r->token - 1, NULL), want),
+        "grant expiry: the renewed token is sent");
+  expiry++;
+
+  // No client credentials anywhere is an error, not an unauthenticated call.
+  r = rec_new();
+  sdk = live(r, cmap(2, "providers", v_list(),
+                     "exchange", cmap(2, "active", v_bool(true), "grant", v_str("client_credentials"))),
+             v_map());
+  voxgig_value* res = direct(sdk);
+  CHECK(!res_ok(res), "grant: no client credentials fails the request");
+  CHECK(NULL != strstr(res_err(res), "no client credentials: the provider chain has no 'client.id'"),
+        "grant: with the feature's own message");
+  CHECK_INT_EQ(r->api + r->token, 0, "grant: nothing went out without the client credentials");
+
+  // A GET-only run refuses the purchase before anything is sent. No
+  // system.fetch: a supplied one is the caller's, and is not guarded.
+  // Nothing listens on port 9, so a purchase the guard let through fails there.
+#if defined(_WIN32)
+  _putenv_s("VOXGIG_GETONLY_GUARD", "TRUE");
+#else
+  setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1);
+#endif
+  voxgig_value* guardopts = grant_opts(v_undef());
+  setp(guardopts, "active", v_bool(true));
+  ProjectNameSDK* guarded = projectname_sdk_new(cmap(2,
+    "base", v_str("http://127.0.0.1:9/api"),
+    "feature", cmap(1, "secrets", guardopts)), NULL);
+  res = direct(guarded);
+#if defined(_WIN32)
+  _putenv_s("VOXGIG_GETONLY_GUARD", "");
+#else
+  unsetenv("VOXGIG_GETONLY_GUARD");
+#endif
+  CHECK(!res_ok(res), "grant: a GET-only run fails the request");
+  CHECK(NULL != strstr(res_err(res), "[GET-ONLY GUARD] blocked POST /api/auth/token"),
+        "grant: a GET-only run refuses the purchase before anything is sent");
+  getonly++;
+
+  // The client credentials stay in the feature: the options and an error
+  // hold none of them. Bought, refused, and the second purchase fails: the
+  // refusal is the answer. Then the first purchase fails.
+  r = rec_new();
+  r->script[0] = 401;
+  r->script[1] = 401;
+  r->tokenfail = 2;
+  sdk = live(r, grant_opts(v_undef()), v_map());
+  voxgig_value* failed = direct(sdk);
+  CHECK_INT_EQ(r->token, 2, "grant: bought, then the second purchase failed");
+  CHECK(!res_ok(failed), "grant: the refusal is the answer");
+
+  Rec* rb = rec_new();
+  rb->tokenfail = 1;
+  voxgig_value* broken = direct(live(rb, grant_opts(v_undef()), v_map()));
+  CHECK(!res_ok(broken), "grant: a failed first purchase fails the request");
+  CHECK(NULL != strstr(res_err(broken), "token exchange failed: 500"), "grant: with the exchange's message");
+
+  char* shown[4] = {
+    voxgig_stringify(sdk_options_map(sdk), 0),
+    voxgig_stringify(failed, 0),
+    voxgig_stringify(broken, 0),
+    clean_str(sdk->rootctx, "id " CLIENTID ", secret " CLIENTSECRET
+              ", basic Q0xJRU5UMDE6UzNDUiUzQUVUJTJGMDEreA=="),
+  };
+  for (int i = 0; i < 4; i++) {
+    leaks += surfaced(shown[i]);
+    free(shown[i]);
+  }
+  CHECK_INT_EQ(leaks, 0, "grant: no client credential is carried out");
+
+  printf("secrets: client credentials grant bought %d token(s), renewed %d on a refusal and %d "
+         "on expiry, refused %d under GET-only, %d leak(s)\n",
+         bought, refusal, expiry, getonly, leaks);
+}
+
 // ---- auth off ----------------------------------------------------------------
 
 // Off by the config where it declares no auth, else by `auth: null`: either
@@ -1242,6 +1519,8 @@ int main(void) {
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
   RUN(t_exchange_retry_paired);
+  RUN(t_exchange_renews_on_expiry);
+  RUN(t_exchange_url);
   RUN(t_exchange_retry_once_not_loop);
   RUN(t_exchange_other_status_not_expiry);
   RUN(t_exchange_statuses_configurable);
@@ -1256,6 +1535,7 @@ int main(void) {
   RUN(t_exchange_redirect_refused);
   RUN(t_exchange_redirect_same_origin);
   RUN(t_exchange_redirect_query_supplied);
+  RUN(t_exchange_client_credentials);
   RUN(t_auth_off);
 
   // The generator's runtime lane reads this line: a suite that RAN fewer

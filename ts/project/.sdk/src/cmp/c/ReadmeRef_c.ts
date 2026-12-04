@@ -140,9 +140,9 @@ ${Name}SDK* client = test_sdk(NULL, NULL);
     publishedEntities.map((ent: any) => {
       Content(`#### \`Entity* ${ident}_${cVarName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
 
-Create a new \`${ent.Name}\` entity instance, with empty data and match.
-\`entopts\` is a map of the instance's options, such as \`active\`, kept on
-its context; pass \`NULL\` for none.
+Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -151,7 +151,7 @@ its context; pass \`NULL\` for none.
     Content(`#### \`voxgig_value* sdk_direct(${Name}SDK* client, voxgig_value* fetchargs, PNError** err)\`
 
 Make a direct HTTP request to any API endpoint. Returns a result map with
-\`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape
+\`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape
 hatch never sets \`*err\` for a non-2xx response — branch on
 \`getp(result, "ok")\`.
 

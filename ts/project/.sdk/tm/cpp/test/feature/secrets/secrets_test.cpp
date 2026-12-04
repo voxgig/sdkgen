@@ -49,11 +49,13 @@
 #include "../../../feature/secrets.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -100,6 +102,8 @@ struct Rec {
   int tokenstatus = 0;        // 0 means 200
   std::string tokenpath = "/auth/token";
   std::string tokenfield = "access_token";
+  int expires = 0;            // expires_in on each token; 0 means none
+  int tokenfail = 0;          // purchases from this one (1-based) answer 500; 0 means none
 
   Value fetch(const std::string& url, const Value& fetchdef) {
     // SNAPSHOT the fetchdef: the exchange retry rewrites the credential
@@ -112,7 +116,10 @@ struct Rec {
       std::string tok = (n <= (int)tokens.size() && !tokens[n - 1].empty())
         ? tokens[n - 1] : "ACCESS0" + std::to_string(n);
       int status = 0 == tokenstatus ? 200 : tokenstatus;
-      return fhResponse(status, vmap({{tokenfield, Value(tok)}}), Value::undef());
+      if (0 < tokenfail && tokenfail <= n) status = 500;
+      Value body = vmap({{tokenfield, Value(tok)}});
+      if (0 != expires) map_put(body, "expires_in", Value(int64_t(expires)));
+      return fhResponse(status, body, Value::undef());
     }
 
     int n = ++api;
@@ -681,6 +688,74 @@ static void t_exchange_retry_paired() {
             "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+static void t_exchange_renews_on_expiry() {
+  auto rec = std::make_shared<Rec>();
+  rec->expires = 3600;
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})));
+  direct(client);
+  direct(client);
+  ASSERT_EQ(rec->token, 1, "expiry: a token still in its life is not rebought");
+
+  rec = std::make_shared<Rec>();
+  rec->expires = 1;
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                       vmap({{"exchange", exchangeOn()}})));
+  direct(client);
+  int before = rec->token;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  direct(client);
+  int renewed = rec->token - before;
+  ASSERT_TRUE(0 < renewed, "expiry: an expired token went out instead of a new one");
+  for (size_t i = 0; i < rec->calls.size(); i++) {
+    if (!contains(rec->url(i), rec->tokenpath)) continue;
+    ASSERT_TRUE(contains(rec->body(i), "\"refresh_token\":\"REFRESH1\""),
+                "expiry: the renewal is bought with the refresh token: " + rec->body(i));
+  }
+  ASSERT_EQ(rec->api, 2, "expiry: the renewal waited for no refusal");
+  ASSERT_EQ(rec->auth(rec->calls.size() - 1),
+            expectAuth(client.get(), "ACCESS0" + std::to_string(rec->token)),
+            "expiry: the renewed token is sent");
+  std::printf("secrets: refresh grant renewed %d token(s) on expiry\n", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+static void t_exchange_url() {
+  const std::string url = "https://auth.example.com/auth/token";
+  auto rec = std::make_shared<Rec>();
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+    vmap({{"exchange", exchangeOn(vmap({{"url", Value(url)},
+                                        {"path", Value(std::string("not/here"))}}))}})));
+  direct(client);
+  ASSERT_EQ(rec->token, 1, "url: one token was bought");
+  ASSERT_EQ(rec->api, 1, "url: one API call");
+  // calls: token, api
+  ASSERT_EQ(rec->url(0), url, "url: the purchase went to exchange.url");
+  ASSERT_TRUE(0 == rec->url(1).rfind("http://api.test/", 0),
+              "url: the API stays on the base: " + rec->url(1));
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "url: the token bought there is sent");
+
+  int refused = 0;
+  for (const std::string& bad : std::vector<std::string>{"auth/token", "/auth/token",
+         "ftp://auth.example.com/token", "https://", "auth.example.com/token", "http://?x"}) {
+    std::string message;
+    try {
+      liveClient(std::make_shared<Rec>(), secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+        vmap({{"exchange", exchangeOn(vmap({{"url", Value(bad)}}))}})));
+    } catch (const SdkErrorPtr& err) {
+      message = err->msg;
+    }
+    ASSERT_TRUE(contains(message, "feature.secrets") && contains(message, "url:" + bad),
+                "url: exchange.url " + bad + " was not refused at construction: " + message);
+    refused++;
+  }
+  std::printf("secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n",
+              rec->token, refused);
+}
+
 static void t_exchange_retry_once_not_loop() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 401, 401};
@@ -1099,6 +1174,192 @@ static void t_exchange_redirect_same_origin() {
   ASSERT_EQ(looped, (size_t)6, "same-origin: a redirect to itself is followed five times");
 }
 
+// ---- the client-credentials grant -----------------------------------------
+//
+// A form body, the client's own Basic credentials, and the token renewed on
+// a refusal or once its life is spent.
+
+static const std::string GRANT = "grant_type=client_credentials";
+static const std::string CLIENTID = "CLIENT01";
+// Each half is form-encoded before the pair is joined: the colon, the slash
+// and the space must not reach the Basic value as they are.
+static const std::string CLIENTSECRET = "S3CR:ET/01 x";
+
+// A custom store, so the options the caller set do not carry the pair.
+static Value grantOpts(const Value& more = Value::undef()) {
+  vs::Injector fn = [](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    std::string name = as_str(vs::getelem(args, Value(int64_t(0))));
+    if ("client.id" == name) return Value(CLIENTID);
+    if ("client.secret" == name) return Value(CLIENTSECRET);
+    return Value::undef();
+  };
+  Value store = vmap({{"kind", Value(std::string("custom"))}, {"lookup", Value(fn)}});
+  Value x = exchangeOn(vmap({{"grant", Value(std::string("client_credentials"))}}));
+  if (more.is_map()) for (const auto& kv : *more.as_map()) map_put(x, kv.first, kv.second);
+  return secretsOpts(vlist({store}), vmap({{"exchange", x}}));
+}
+
+// Every purchase was the grant: this form body, and the client's own Basic
+// credentials. Answers the purchases counted.
+static int granted(const Rec& rec, const std::string& body, const std::string& pair,
+                   const std::string& what) {
+  int bought = 0;
+  for (size_t i = 0; i < rec.calls.size(); i++) {
+    if (!contains(rec.url(i), rec.tokenpath)) continue;
+    Value fd = getp(rec.calls[i], "fetchdef");
+    Value headers = getp(fd, "headers");
+    ASSERT_EQ(as_str(getp(headers, "content-type")), std::string("application/x-www-form-urlencoded"), what);
+    ASSERT_EQ(as_str(getp(headers, "authorization")), "Basic " + util::cleanBase64(pair), what);
+    ASSERT_EQ(rec.body(i), body, what);
+    ASSERT_EQ(as_str(getp(fd, "redirect")), std::string("manual"), what);
+    bought++;
+  }
+  return bought;
+}
+
+static void t_exchange_client_credentials() {
+  const std::string pair = "CLIENT01:S3CR%3AET%2F01+x";
+  int bought = 0;
+  int refusal = 0;
+  int expiry = 0;
+  int getonly = 0;
+  int leaks = 0;
+
+  // The grant posts a form body with Basic client authentication, and the
+  // request carries the token.
+  auto rec = std::make_shared<Rec>();
+  auto client = liveClient(rec, grantOpts(vmap({{"scope", Value(std::string("payments:read accounts"))}})));
+  Value res = direct(client);
+  ASSERT_TRUE(okOf(res), "grant: the request succeeds: " + errOf(res));
+  ASSERT_EQ(rec->token, 1, "grant: one purchase");
+  bought += granted(*rec, GRANT + "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
+  ASSERT_EQ(rec->api, 1, "grant: one API call");
+  ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "grant: the request carries the token");
+
+  // Without a scope the body is the grant alone, and a token with a life
+  // serves the next request.
+  rec = std::make_shared<Rec>();
+  rec->expires = 3600;
+  client = liveClient(rec, grantOpts());
+  direct(client);
+  direct(client);
+  ASSERT_EQ(rec->token, 1, "grant: a token still in its life is not rebought");
+  bought += granted(*rec, GRANT, pair, "grant: without a scope");
+  ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");
+
+  // An explicit clientid and clientsecret win over the chain.
+  rec = std::make_shared<Rec>();
+  client = liveClient(rec, grantOpts(vmap({{"clientid", Value(std::string("EXPLICITID01"))},
+                                           {"clientsecret", Value(std::string("EXPLICITSECRET01"))}})));
+  direct(client);
+  bought += granted(*rec, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  auto f = SecretsFeature::of(client.get());
+  auto chain = nullptr == f ? nullptr : f->chain();
+  ASSERT_NOTNULL(chain, "grant: the chain built");
+  if (chain) {
+    ASSERT_EQ(chain->getfrom("options", "client.id"), std::string("EXPLICITID01"),
+              "grant: the explicit client id is the options store's");
+  }
+
+  // A 401 buys another token with the grant and retries the request.
+  rec = std::make_shared<Rec>();
+  rec->script = {401, 200};
+  client = liveClient(rec, grantOpts());
+  res = direct(client);
+  ASSERT_TRUE(okOf(res), "grant 401: the retried request succeeds: " + errOf(res));
+  ASSERT_EQ(rec->token, 2, "grant 401: a second purchase");
+  bought += granted(*rec, GRANT, pair, "grant 401: the purchases");
+  ASSERT_EQ(rec->api, 2, "grant 401: the request was retried");
+  // calls: token, api(401), token, api(200)
+  ASSERT_EQ(rec->auth(3), expectAuth(client.get(), "ACCESS02"), "grant 401: the retry carries the new token");
+  refusal++;
+
+  // A token past its expires_in is renewed before it is sent.
+  rec = std::make_shared<Rec>();
+  rec->expires = 1;
+  client = liveClient(rec, grantOpts());
+  direct(client);
+  int before = rec->token;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  direct(client);
+  ASSERT_TRUE(rec->token > before, "grant expiry: an expired token went out instead of a new one");
+  bought += granted(*rec, GRANT, pair, "grant expiry: the purchases");
+  ASSERT_EQ(rec->api, 2, "grant expiry: the renewal waited for no refusal");
+  ASSERT_EQ(rec->auth(rec->calls.size() - 1),
+            expectAuth(client.get(), "ACCESS0" + std::to_string(rec->token)),
+            "grant expiry: the renewed token is sent");
+  expiry++;
+
+  // No client credentials anywhere is an error, not an unauthenticated call.
+  rec = std::make_shared<Rec>();
+  client = liveClient(rec, secretsOpts(vlist({}), vmap({{"exchange",
+    exchangeOn(vmap({{"grant", Value(std::string("client_credentials"))}}))}})));
+  res = direct(client);
+  ASSERT_FALSE(okOf(res), "grant: no client credentials fails the request");
+  ASSERT_TRUE(contains(errOf(res), "no client credentials: the provider chain has no 'client.id'"),
+              "grant: with the feature's own message: " + errOf(res));
+  ASSERT_EQ((int)rec->calls.size(), 0, "grant: nothing went out without the client credentials");
+
+  // A GET-only run refuses the purchase before anything is sent. No
+  // system.fetch: a supplied one is the caller's, and is not guarded.
+  // Nothing listens on port 9, so a purchase the guard let through fails there.
+#if defined(_WIN32)
+  _putenv_s("VOXGIG_GETONLY_GUARD", "TRUE");
+#else
+  setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1);
+#endif
+  auto guarded = std::make_shared<ProjectNameSDK>(vmap({
+    {"base", Value(std::string("http://127.0.0.1:9/api"))},
+    {"feature", vmap({{"secrets", grantOpts()}})}}));
+  res = direct(guarded);
+#if defined(_WIN32)
+  _putenv_s("VOXGIG_GETONLY_GUARD", "");
+#else
+  unsetenv("VOXGIG_GETONLY_GUARD");
+#endif
+  ASSERT_FALSE(okOf(res), "grant: a GET-only run fails the request");
+  ASSERT_TRUE(contains(errOf(res), "[GET-ONLY GUARD] blocked POST /api/auth/token"),
+              "grant: a GET-only run refuses the purchase before anything is sent: " + errOf(res));
+  getonly++;
+
+  // The client credentials stay in the feature: the options and an error
+  // hold none of them. Bought, refused, and the second purchase fails: the
+  // refusal is the answer. Then the first purchase fails.
+  rec = std::make_shared<Rec>();
+  rec->script = {401, 401};
+  rec->tokenfail = 2;
+  client = liveClient(rec, grantOpts());
+  Value failed = direct(client);
+  ASSERT_EQ(rec->token, 2, "grant: bought, then the second purchase failed");
+  ASSERT_FALSE(okOf(failed), "grant: the refusal is the answer");
+
+  auto brokenrec = std::make_shared<Rec>();
+  brokenrec->tokenfail = 1;
+  Value broken = direct(liveClient(brokenrec, grantOpts()));
+  ASSERT_FALSE(okOf(broken), "grant: a failed first purchase fails the request");
+  ASSERT_TRUE(contains(errOf(broken), "token exchange failed: 500"), "grant: with the exchange's message");
+
+  const std::string basic = util::cleanBase64(pair);
+  std::vector<std::string> surfaces = {
+    Struct::stringify(client->options),
+    Struct::stringify(failed),
+    Struct::stringify(broken),
+    errOf(broken),
+    as_str(util::clean(client->rootctx, Value("id " + CLIENTID + ", secret " + CLIENTSECRET +
+                                             ", basic " + basic))),
+  };
+  for (const auto& surface : surfaces) {
+    if (contains(surface, CLIENTID) || contains(surface, CLIENTSECRET) || contains(surface, basic)) {
+      leaks++;
+    }
+  }
+  ASSERT_EQ(leaks, 0, "grant: no client credential is carried out");
+
+  std::printf("secrets: client credentials grant bought %d token(s), renewed %d on a refusal and %d "
+              "on expiry, refused %d under GET-only, %d leak(s)\n",
+              bought, refusal, expiry, getonly, leaks);
+}
+
 // ---- auth off ----------------------------------------------------------------
 
 // Off by the config where it declares no auth, else by `auth: null`: either
@@ -1195,6 +1456,8 @@ int main() {
   RUN(t_exchange_one_purchase_many_requests);
   RUN(t_exchange_401_rebuys_and_retries);
   RUN(t_exchange_retry_paired);
+  RUN(t_exchange_renews_on_expiry);
+  RUN(t_exchange_url);
   RUN(t_exchange_retry_once_not_loop);
   RUN(t_exchange_other_status_not_expiry);
   RUN(t_exchange_statuses_configurable);
@@ -1207,6 +1470,7 @@ int main() {
   RUN(t_exchange_test_mode_buys_nothing);
   RUN(t_exchange_redirect_refused);
   RUN(t_exchange_redirect_same_origin);
+  RUN(t_exchange_client_credentials);
   RUN(t_auth_off);
 
   std::printf("secrets: ran %d case(s)\n", CASES);

@@ -89,6 +89,12 @@ defmodule ProjectName.Feature.Secrets do
 
   @redirect_max 5
 
+  @grant_client "client_credentials"
+
+  # An env store holds these as CLIENT_ID and CLIENT_SECRET.
+  @client_id "client.id"
+  @client_secret "client.secret"
+
   def new do
     f = F.base("secrets", "0.1.0")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -118,6 +124,8 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_cache", S.getprop(options, "cache") != false)
       S.setprop(f, "_cred", "")
       S.setprop(f, "_refresh", "")
+      S.setprop(f, "_clientid", "")
+      S.setprop(f, "_clientsecret", "")
       S.setprop(f, "_resolved", false)
 
       # Exchange config, normalised once. nil when off, so every later
@@ -127,10 +135,14 @@ defmodule ProjectName.Feature.Secrets do
       exchange =
         if xopts != nil and S.getprop(xopts, "active") == true do
           %{
+            grant:
+              if(S.getprop(xopts, "grant") == @grant_client, do: @grant_client, else: "refresh_token"),
             path: H.str_or(S.getprop(xopts, "path"), "auth/token"),
+            url: H.str_or(S.getprop(xopts, "url"), ""),
             method: H.str_or(S.getprop(xopts, "method"), "POST"),
             request: H.str_or(S.getprop(xopts, "request"), "refresh_token"),
             response: H.str_or(S.getprop(xopts, "response"), "access_token"),
+            scope: H.str_or(S.getprop(xopts, "scope"), ""),
             statuses: statuses(S.getprop(xopts, "statuses")),
             retries: intor(S.getprop(xopts, "retries"), 1),
             redirect:
@@ -227,26 +239,33 @@ defmodule ProjectName.Feature.Secrets do
     #
     # WHICH option that is depends on the exchange. Without one, the secret
     # being resolved IS the credential the transport sends, so `apikey` is
-    # it. With one, the secret is a REFRESH token and `apikey` means the
-    # opposite thing - an access token the caller already holds - so the
-    # explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    # to serve as the starting access token (see settle/2).
-    explicit =
-      if exchange == nil do
-        S.getprop(liveopts, "apikey")
-      else
-        if xopts == nil, do: nil, else: S.getprop(xopts, "refresh")
+    # it. With one, the secret is a REFRESH token, or the client's own id and
+    # secret, and `apikey` means the opposite thing - an access token the
+    # caller already holds - so the explicit seats belong to the exchange's
+    # options, and apikey is left alone to serve as the starting access token
+    # (see hold/1).
+    given =
+      cond do
+        exchange == nil ->
+          [{name, S.getprop(liveopts, "apikey")}]
+
+        exchange.grant == @grant_client ->
+          [{@client_id, S.getprop(xopts, "clientid")},
+           {@client_secret, S.getprop(xopts, "clientsecret")}]
+
+        true ->
+          [{name, S.getprop(xopts, "refresh")}]
       end
 
-    register(f, explicit)
+    seated =
+      for {key, value} <- given, is_binary(value) and value != "" do
+        register(f, value)
+        {Sekreto.envkey(key), value}
+      end
 
     first =
-      if is_binary(explicit) and explicit != "" do
-        [%Sekreto.ProviderSpec{
-           kind: "memory",
-           name: "options",
-           values: [{Sekreto.envkey(name), explicit}]
-         }]
+      if seated != [] do
+        [%Sekreto.ProviderSpec{kind: "memory", name: "options", values: seated}]
       else
         []
       end
@@ -413,14 +432,27 @@ defmodule ProjectName.Feature.Secrets do
 
   defp resolve_once(f) do
     sek = S.getprop(f, "_sekreto")
+    x = S.getprop(f, "_exchange")
 
-    if sek == nil do
-      :ok
-    else
-      case tryget(f, sek, S.getprop(f, "_secretname")) do
-        {:error, err} -> {:error, err}
-        {:ok, found} -> settle(f, found)
-      end
+    cond do
+      sek == nil ->
+        :ok
+
+      x != nil and x.grant == @grant_client ->
+        with {:ok, id} <- tryget(f, sek, @client_id),
+             {:ok, secret} <- tryget(f, S.getprop(f, "_sekreto"), @client_secret) do
+          register(f, id)
+          register(f, secret)
+          S.setprop(f, "_clientid", tostr(id))
+          S.setprop(f, "_clientsecret", tostr(secret))
+          hold(f, x)
+        end
+
+      true ->
+        case tryget(f, sek, S.getprop(f, "_secretname")) do
+          {:error, err} -> {:error, err}
+          {:ok, found} -> settle(f, found)
+        end
     end
   end
 
@@ -489,27 +521,30 @@ defmodule ProjectName.Feature.Secrets do
       # `apikey` may already hold a usable access token, and the API is what
       # gets to say whether it does.
       S.setprop(f, "_refresh", tostr(found))
+      hold(f, x)
+    end
+  end
 
-      cred = held(f)
+  defp hold(f, x) do
+    cred = held(f)
 
-      if cred != "" do
-        # A starting access token was supplied. Spend it: if it is stale the
-        # API answers with an expiry status and the wrapper buys another,
-        # which is the same path expiry takes anyway.
-        keep(f)
-        :ok
-      else
-        # No suppression check here: transport/5 returns before resolve/1
-        # when auth is off, so a suppressed request never reaches this
-        # purchase at all.
-        case buy(f, x) do
-          {:ok, _token} ->
-            keep(f)
-            :ok
+    if cred != "" do
+      # A starting access token was supplied. Spend it: if it is stale the
+      # API answers with an expiry status and the wrapper buys another,
+      # which is the same path expiry takes anyway.
+      keep(f)
+      :ok
+    else
+      # No suppression check here: transport/5 returns before resolve/1
+      # when auth is off, so a suppressed request never reaches this
+      # purchase at all.
+      case buy(f, x) do
+        {:ok, _token} ->
+          keep(f)
+          :ok
 
-          {:error, err} ->
-            {:error, err}
-        end
+        {:error, err} ->
+          {:error, err}
       end
     end
   end
@@ -536,6 +571,18 @@ defmodule ProjectName.Feature.Secrets do
 
   defp getcred(f), do: tostr(S.getprop(f, "_cred"))
 
+  defp expired?(f) do
+    at = S.getprop(f, "_renewat")
+    is_integer(at) and System.monotonic_time(:millisecond) >= at
+  end
+
+  # A failed renewal leaves the token held for the API to judge, as a failed
+  # purchase on a refusal does.
+  defp renew(f, x) do
+    if x != nil and expired?(f), do: buy(f, x)
+    nil
+  end
+
   # ---- the transport seam --------------------------------------------------
 
   # Fail-closed at the ONE seam every wire path crosses. Entity ops,
@@ -559,6 +606,8 @@ defmodule ProjectName.Feature.Secrets do
           {nil, err}
 
         :ok ->
+          renew(f, x)
+
           # Inject the resolved credential into THIS request's header. The
           # header was built by prepare_auth from the options apikey; the
           # chain-resolved value lives in feature state instead, so the
@@ -706,20 +755,18 @@ defmodule ProjectName.Feature.Secrets do
 
   defp buy_once(f, x) do
     refresh = tostr(S.getprop(f, "_refresh"))
+    clientgrant = x.grant == @grant_client
+    lacking = lacking(f, clientgrant, refresh)
 
-    if refresh == "" do
-      {:error,
-       err("secrets_no_refresh",
-         "secrets: no refresh token: the provider chain has no '" <>
-           tostr(S.getprop(f, "_secretname")) <>
-           "', and feature.secrets.exchange.refresh is unset")}
+    if lacking != nil do
+      {:error, lacking}
     else
       options = ProjectName.options_map(S.getprop(f, "client"))
 
-      # The token endpoint is RELATIVE to the base, which already carries
-      # whatever account or tenant segment the server URL declares.
+      # Without exchange.url the token endpoint is RELATIVE to the base, which
+      # already carries whatever account or tenant segment the server URL declares.
       base = String.replace(tostr(S.getprop(options, "base")), ~r{/+$}, "")
-      url = base <> "/" <> String.replace(x.path, ~r{^/+}, "")
+      url = if x.url == "", do: base <> "/" <> String.replace(x.path, ~r{^/+}, ""), else: x.url
 
       # The body is MARSHALLED, never concatenated: a refresh token (or a
       # configured request-field name) carrying a quote, backslash or
@@ -727,8 +774,17 @@ defmodule ProjectName.Feature.Secrets do
       fetchdef =
         S.jm([
           "method", x.method,
-          "headers", S.jm(["content-type", "application/json"]),
-          "body", S.jsonify(S.jm([x.request, refresh]), S.jm(["indent", 0])),
+          "headers",
+          if(clientgrant,
+            do: S.jm([
+              "content-type", "application/x-www-form-urlencoded",
+              "authorization", "Basic " <> clientpair(f)
+            ]),
+            else: S.jm(["content-type", "application/json"])),
+          "body",
+          if(clientgrant,
+            do: grantbody(x),
+            else: S.jsonify(S.jm([x.request, refresh]), S.jm(["indent", 0]))),
           # Never followed by the client: a redirect would carry the refresh token on.
           "redirect", "manual",
           # Its own bound, in milliseconds: the timeout feature's wrapper is above it.
@@ -777,11 +833,78 @@ defmodule ProjectName.Feature.Secrets do
                err("secrets_exchange_failed",
                  "secrets: token exchange returned no '" <> x.response <> "' field from " <> url)}
             else
+              S.setprop(f, "_renewat", expiry(bodyfield(res, "expires_in")))
               {:ok, token}
             end
           end
       end
     end
+  end
+
+  # The error naming what a purchase lacks, or nil.
+  defp lacking(f, true, _refresh) do
+    Enum.find_value(
+      [{"_clientid", @client_id, "clientid"}, {"_clientsecret", @client_secret, "clientsecret"}],
+      fn {key, name, option} ->
+        if tostr(S.getprop(f, key)) == "",
+          do: err("secrets_no_client",
+                "secrets: no client credentials: the provider chain has no '" <> name <>
+                  "', and feature.secrets.exchange." <> option <> " is unset")
+      end
+    )
+  end
+
+  defp lacking(f, false, "") do
+    err("secrets_no_refresh",
+      "secrets: no refresh token: the provider chain has no '" <>
+        tostr(S.getprop(f, "_secretname")) <>
+        "', and feature.secrets.exchange.refresh is unset")
+  end
+
+  defp lacking(_f, false, _refresh), do: nil
+
+  # RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  defp clientpair(f) do
+    pair =
+      Base.encode64(
+        form_part(tostr(S.getprop(f, "_clientid"))) <> ":" <>
+          form_part(tostr(S.getprop(f, "_clientsecret"))))
+
+    register(f, pair)
+    pair
+  end
+
+  defp grantbody(x) do
+    "grant_type=" <> @grant_client <> if(x.scope == "", do: "", else: "&scope=" <> form_part(x.scope))
+  end
+
+  # Renewed a minute early, as sekreto renews its own tokens, and never within
+  # a second of the purchase. A response without expires_in sets no expiry.
+  defp expiry(expires) do
+    seconds =
+      cond do
+        is_number(expires) ->
+          expires
+
+        is_binary(expires) ->
+          case Float.parse(String.trim(expires)) do
+            {parsed, ""} -> parsed
+            _ -> 0
+          end
+
+        true ->
+          0
+      end
+
+    if seconds > 0, do: System.monotonic_time(:millisecond) + trunc(max(seconds - 60, 1) * 1000)
+  end
+
+  # The form codec ships only with a model whose points send a form body, and
+  # the grant is chosen at run time, so its serialisation is repeated here.
+  defp form_part(value) do
+    value
+    |> URI.encode(&(&1 in ?0..?9 or &1 in ?A..?Z or &1 in ?a..?z or &1 in ~c"*-._"))
+    |> String.replace("%20", "+")
   end
 
   defp follow(url, at, {res, nil} = got, ask, hops) when hops > 0 do

@@ -466,9 +466,12 @@ final class CodecTest: XCTestCase {
                 try check(code == "binary_sink_required", "the plain load was not refused: " + code)
               } else {
                 net.answer(media, Data(("café " + label).utf8))
-                let got = try ent.load(merge(params(point), select(point)), nil)
+                let explain = VMap()
+                let got = try ent.load(merge(params(point), select(point)), vm(("explain", .map(explain))))
                 try check((got.asNative as? ProjectNameEntityBase) === ent, "load did not resolve to the entity")
                 try check(gp(ent.data(nil), "$body").asString == "café " + label, "the text read differs")
+                try check(gp(explain.entries["result"] ?? .noval, "text").asString == "café " + label,
+                  "the result's text differs")
               }
             })
           }

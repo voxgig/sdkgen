@@ -136,8 +136,8 @@ auto client = ${model.const.Name}SDK::testSDK();
       Content(`#### \`${acc}(entopts = Value::undef()) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\`
 
 Create a new \`${entityClassName(ent, entityCollection(model))}\` instance bound to this client.
-\`entopts\` is the instance's options, a \`Value\` map, not its data: the
-instance starts with no data, which \`data()\` sets.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -153,7 +153,7 @@ Return a copy of the SDK utility object.
 
 #### \`direct(fetchargs) -> Value\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never throws — branch on \`getp(result, "ok")\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`Value\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never throws — branch on \`getp(result, "ok")\`.
 
 **Parameters:**
 

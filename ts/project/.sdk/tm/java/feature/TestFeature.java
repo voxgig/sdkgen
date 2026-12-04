@@ -1,5 +1,6 @@
 package JAVAPACKAGE.feature;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -211,7 +212,8 @@ public class TestFeature extends BaseFeature {
     out.put("status", status);
     out.put("statusText", "OK");
     out.put("json", (Supplier<Object>) () -> payload);
-    out.put("body", "not-used");
+    // Bytes, not text: the mock offers no text.
+    out.put("body", "not-used".getBytes(StandardCharsets.UTF_8));
     if (extra != null) {
       out.putAll(extra);
     }
@@ -732,7 +734,7 @@ public class TestFeature extends BaseFeature {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", status);
         out.put("statusText", "Simulated Failure");
-        out.put("body", "not-used");
+        out.put("body", "not-used".getBytes(StandardCharsets.UTF_8));
         out.put("json", (Supplier<Object>) () -> null);
         out.put("headers", new LinkedHashMap<String, Object>());
         return out;

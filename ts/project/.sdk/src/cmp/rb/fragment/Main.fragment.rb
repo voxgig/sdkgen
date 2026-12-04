@@ -294,6 +294,12 @@ class ProjectNameSDK
         "headers" => headers,
         "data" => json_data,
       }
+      # Bytes are not text: decoding them would invent characters.
+      text = no_body ? "" : ProjectNameStruct.getprop(fetched, "body")
+      if text.is_a?(String) &&
+          !ProjectNameUtilities.binary_response?(nil, ProjectNameUtilities.header_value(headers, "content-type"))
+        out["text"] = text
+      end
       out["err"] = utility.clean.call(ctx, body_err) unless body_err.nil?
       return out
     end

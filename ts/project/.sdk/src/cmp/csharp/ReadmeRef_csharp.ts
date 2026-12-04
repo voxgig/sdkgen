@@ -121,8 +121,9 @@ var client = ${model.const.Name}SDK.TestSDK(null, null);
       Content(`#### \`${ent.Name}(entopts = null)\`
 
 Create a new \`${ent.Name}\` entity instance (returns
-\`${model.const.Name}EntityBase\`). \`entopts\` is the entity's own options, a
-\`Dictionary<string, object?>\` that \`Make()\` passes on; pass \`null\` for none.
+\`${model.const.Name}EntityBase\`). Pass \`null\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -139,7 +140,7 @@ Return a copy of the SDK utility object.
 #### \`Direct(fetchargs = null) -> Dictionary\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`Dictionary<string, object?>\` with \`ok\`, \`status\`, \`headers\`, and \`data\`
+\`Dictionary<string, object?>\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\`
 (or \`err\` on failure). This escape hatch never raises — branch on
 \`result["ok"]\`.
 

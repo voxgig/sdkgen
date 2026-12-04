@@ -11,8 +11,18 @@ EntyClass.__index = EntyClass
 -- #BinaryImport
 
 
-function EntyClass.new(client, entopts)
-  entopts = entopts or {}
+-- `active` is the one entity option; any other member of the accessor's
+-- argument starts the match, so `client:Moon({ planet_id = ... })` names the parent.
+function EntyClass.new(client, entarg)
+  local entopts = {}
+  local match = {}
+  for k, v in pairs(entarg or {}) do
+    if k == "active" then
+      entopts[k] = v
+    else
+      match[k] = v
+    end
+  end
   if entopts["active"] == nil then
     entopts["active"] = true
   elseif entopts["active"] == false then
@@ -28,7 +38,7 @@ function EntyClass.new(client, entopts)
   self._entopts = entopts
   self._data = {}
   self._deleted = false
-  self._match = {}
+  self._match = helpers.to_map(vs.clone(match)) or {}
 
   self._entctx = self._utility.make_context({
     entity = self,

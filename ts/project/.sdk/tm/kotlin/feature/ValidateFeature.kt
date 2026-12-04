@@ -4,6 +4,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.canonicalRequest
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Payload validation against the model's own field types. The kotlin port of
@@ -240,7 +241,7 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     // Nor is `$body`, the raw request body.
     out.remove("\$body")
 
-    return out
+    return if (body) canonicalRequest(ctx.point, out) else out
   }
 
   private fun entitySpec(ctx: Context): MutableMap<String, Any?>? {

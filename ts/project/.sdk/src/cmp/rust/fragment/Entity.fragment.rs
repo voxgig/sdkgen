@@ -31,11 +31,16 @@ pub struct EntyClass {
 }
 
 impl EntyClass {
-    pub fn new(client: &Rc<ProjectNameSDK>, entopts: Value) -> Rc<EntyClass> {
-        let entopts = match entopts {
-            Value::Map(m) => Value::Map(m),
-            _ => Value::empty_map(),
-        };
+    // `active` is the one entity option; any other member of the accessor's
+    // argument starts the match, so `client.Moon(planet_id_map)` names the parent.
+    pub fn new(client: &Rc<ProjectNameSDK>, entarg: Value) -> Rc<EntyClass> {
+        let entopts = Value::empty_map();
+        let start = Value::empty_map();
+        if let Value::Map(m) = &entarg {
+            for (k, v) in m.borrow().iter() {
+                setp(if k.as_str() == "active" { &entopts } else { &start }, k, v.clone());
+            }
+        }
         if get_bool(&entopts, "active").is_none() {
             setp(&entopts, "active", Value::Bool(true));
         } else if get_bool(&entopts, "active") != Some(false) {
@@ -48,7 +53,7 @@ impl EntyClass {
             utility: client.get_utility(),
             entopts: entopts.clone(),
             data: RefCell::new(Value::empty_map()),
-            mtch: RefCell::new(Value::empty_map()),
+            mtch: RefCell::new(vs::clone(&start)),
             entctx: RefCell::new(None),
             deleted: RefCell::new(false),
             binary_info: Default::default(),

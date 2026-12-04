@@ -85,8 +85,9 @@ function M.read_bounded(ctx, response, max, code, file)
 end
 
 
--- A raw success body: text into the record under `$body`; bytes only into a
--- binary handle's read, never into the record. Answers an error, else nil.
+-- A raw success body: text into the record under `$body`, and as the result's
+-- text; bytes only into a binary handle's read, never into the record. Answers
+-- an error, else nil.
 function M.read_raw(ctx)
   local response = ctx.response
   local result = ctx.result
@@ -130,6 +131,7 @@ function M.read_raw(ctx)
     return err
   end
   result.body = { [media.RAW_BODY] = text }
+  result.text = text
   return nil
 end
 

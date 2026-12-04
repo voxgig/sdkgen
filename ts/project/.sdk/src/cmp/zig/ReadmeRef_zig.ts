@@ -149,9 +149,9 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
     publishedEntities.map((ent: any) => {
       Content(`#### \`${zigVarName(ent.name)}(entopts: Value) *${entityClassName(ent, entityCollection(model))}\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance, with empty data and match.
-\`entopts\` is a \`Value\` map of the entity's options, not its data; pass
-\`h.vnull()\` for none.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`h.vnull()\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -168,7 +168,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs: Value) Value\`
 
 Make a direct HTTP request to any API endpoint. Returns a result \`Value\`
-map with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure).
+map with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure).
 This escape hatch returns a map even on a non-2xx response — branch on
 \`h.get_bool(result, "ok")\`.
 

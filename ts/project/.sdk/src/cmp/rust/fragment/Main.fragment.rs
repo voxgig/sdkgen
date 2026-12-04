@@ -340,12 +340,25 @@ impl ProjectNameSDK {
                 None
             };
 
+            // Bytes are not text: decoding them would invent characters.
+            let bytes = crate::core::response::is_binary_response(&Value::Noval,
+                &crate::core::response::header_value(&headers, "content-type"));
+            let text = match getp(&fetched, "body") {
+                _ if bytes => None,
+                _ if no_body => Some(String::new()),
+                Value::Str(text) => Some(text),
+                _ => None,
+            };
+
             let mut out = vec![
                 ("ok", Value::Bool(body_err.is_none() && (200..300).contains(&status))),
                 ("status", Value::Num(status as f64)),
                 ("headers", headers),
                 ("data", json_data),
             ];
+            if let Some(text) = text {
+                out.push(("text", Value::Str(text)));
+            }
             if let Some(err) = body_err {
                 out.push(("err", Value::str(utility.clean_str(&ctx, &err.msg))));
             }

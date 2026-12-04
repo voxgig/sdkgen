@@ -20,7 +20,7 @@ inline SdkErrorPtr rawTooLarge(CtxPtr ctx, const std::string& code, std::size_t 
 }
 
 // The whole body, refused past the bound: by its declared length, then by
-// its count.
+// its count. A list is the body in chunks.
 inline Value rawReadBounded(CtxPtr ctx, std::size_t max, const std::string& code) {
   ResponsePtr response = ctx->response;
   std::string length = headerValue(response->headers, "content-length");
@@ -37,8 +37,17 @@ inline Value rawReadBounded(CtxPtr ctx, std::size_t max, const std::string& code
     }
   }
   const Value& body = response->body;
-  std::string bytes = body.is_string() ? body.as_string()
-    : is_nullish(body) ? std::string() : Struct::jsonify(body);
+  std::string bytes;
+  if (body.is_list()) {
+    auto chunks = body.as_list();
+    for (const Value& chunk : *chunks) {
+      bytes += chunk.is_string() ? chunk.as_string() : Struct::jsonify(chunk);
+    }
+  } else if (body.is_string()) {
+    bytes = body.as_string();
+  } else if (!is_nullish(body)) {
+    bytes = Struct::jsonify(body);
+  }
   if (max < bytes.size()) throw rawTooLarge(ctx, code, max, "");
   return Value(bytes);
 }
@@ -93,8 +102,8 @@ inline Value rawReadFile(CtxPtr ctx, std::size_t max) {
   }
 }
 
-// Text into the record under `$body`; bytes only into a binary handle's
-// read, never into the record.
+// Text into the record under `$body`, and as the result's text; bytes only
+// into a binary handle's read, never into the record.
 inline void readRaw(CtxPtr ctx) {
   if (ctx->transfer && ctx->transfer->receive) {
     ctx->transfer->receive(ctx);
@@ -112,7 +121,9 @@ inline void readRaw(CtxPtr ctx) {
     return;
   }
 
-  result->body = vmap({ { rawBodyKey(), rawReadBounded(ctx, max, "response_too_large") } });
+  Value text = rawReadBounded(ctx, max, "response_too_large");
+  result->body = vmap({ { rawBodyKey(), text } });
+  result->text = text;
 }
 
 }  // namespace util

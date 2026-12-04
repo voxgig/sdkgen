@@ -6,6 +6,7 @@ local Utility = require("core.utility_type")
 local Spec = require("core.spec")
 local helpers = require("core.helpers")
 local unreadable_body = require("utility.unreadable_body")
+local media = require("utility.media")
 
 -- Load utility registration (populates Utility._registrar)
 require("utility.register")
@@ -402,6 +403,12 @@ function ProjectNameSDK:_raw_request(fetchargs)
       headers = headers,
       data = json_data,
     }
+    -- Bytes are not text: decoding them would invent characters.
+    local text = no_body and "" or vs.getprop(fetched, "body")
+    if type(text) == "string" and
+        not media.is_binary_response(nil, media.header_value(headers, "content-type")) then
+      out.text = text
+    end
     if body_err ~= nil then
       out.err = utility.clean(ctx, body_err)
     end

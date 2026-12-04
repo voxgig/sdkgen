@@ -17,6 +17,7 @@ import {
   entityRecordIdField,
   fileContentDigest,
   flowSteps,
+  routeParams,
 } from '@voxgig/sdkgen'
 
 
@@ -93,6 +94,7 @@ int main(void) {
     }
 
     Content(failureTests(ident, evar, entity, hasList))
+    Content(routeTest(Name, ident, evar, entity))
 
     if (dofile) {
       Content(fileFlowCase(Name, ident, evar, entity, fileflow))
@@ -316,6 +318,30 @@ ${lines.join('\n')}
     (void)record;
     printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline);
     CHECK(0 < moved, "file: the flow moved content");
+  }
+`
+}
+
+
+// A create's path parameters are given on the entity or in the data.
+function routeTest(Name: string, ident: string, evar: string, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = 'cmap(' + params.length + ', ' + params.map((p) => JSON.stringify(p.name) + ', ' +
+    ('number' === typeof p.value ? 'v_num(' + p.value + ')' : 'v_str(' + JSON.stringify(p.value) + ')')).join(', ') + ')'
+  return `
+  {
+    ${Name}SDK* rsdk = test_sdk(NULL, NULL);
+    Entity* onent = ${ident}_${evar}(rsdk, ${given});
+    PNError* oerr = NULL;
+    CHECK(onent == onent->vt->create(onent, voxgig_new_map(), NULL, &oerr) && NULL == oerr,
+      "create takes its route parameters from the entity");
+    Entity* indata = ${ident}_${evar}(rsdk, NULL);
+    PNError* derr = NULL;
+    CHECK(indata == indata->vt->create(indata, ${given}, NULL, &derr) && NULL == derr,
+      "create takes its route parameters from the data");
   }
 `
 }

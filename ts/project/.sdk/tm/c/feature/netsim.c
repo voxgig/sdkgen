@@ -87,7 +87,7 @@ static void track_applied(NetsimState* st, Context* ctx, voxgig_value* applied) 
 // mock) that the result pipeline understands.
 static voxgig_value* respond(int64_t status, voxgig_value* data) {
   return cmap(5, "status", v_num((double)status), "statusText", v_str("OK"), "json",
-              json_thunk(data), "body", v_str("not-used"), "headers", v_map());
+              json_thunk(data), "body", clist(1, v_str("not-used")), "headers", v_map());
 }
 
 static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,

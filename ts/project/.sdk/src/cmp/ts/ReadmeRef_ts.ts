@@ -126,7 +126,7 @@ Create a new \`${ent.Name}\` entity instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`data\` | \`object\` | Initial entity data. |
+| \`data\` | \`object\` | Entity option \`active\`; any other member starts the entity's match, such as a parent path parameter. |
 
 **Returns:** \`${entityClassName(ent, entityCollection(model))}\` instance.
 
@@ -163,7 +163,7 @@ Make a direct HTTP request to any API endpoint.
 | \`fetchargs.ctrl\` | \`object\` | Control options (e.g. \`{ explain: true }\`). |
 | \`fetchargs.ctrl.signal\` | \`AbortSignal\` | Aborts the request in flight: \`ok\` is then \`false\` and \`err.code\` is \`request_aborted\`. |
 
-**Returns:** \`Promise<{ ok, status, headers, data }>\`. On a failure
+**Returns:** \`Promise<{ ok, status, headers, data, text }>\`. On a failure
 \`ok\` is \`false\` and \`err\` holds the error.
 
 #### \`prepare(fetchargs?: object)\`

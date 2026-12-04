@@ -103,7 +103,10 @@ you branch on via \`$result["ok"]\`:
 | \`status\` | \`int\` | HTTP status code. |
 | \`headers\` | \`array\` | Response headers. |
 | \`data\` | \`mixed\` | Parsed JSON response body. |
+| \`text\` | \`string\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`false\` and \`$err\` contains the error value.
 
 `)

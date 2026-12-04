@@ -69,8 +69,8 @@
                        [nil e]
                        [(.toByteArray out) nil])))))))))
 
-;; Text into the record under `$body`; bytes only into a binary handle's
-;; read, never into the record.
+;; Text into the record under `$body`, and as the result's text; bytes only
+;; into a binary handle's read, never into the record.
 (defn read [ctx]
   (let [response (core/oget ctx :response)
         result (core/oget ctx :result)
@@ -99,5 +99,7 @@
       (let [[bs err] (read-bounded ctx response max "response_too_large")]
         (if err
           (core/oset! result :err err)
-          (core/oset! result :body (vs/jm "$body" (String. ^bytes bs "UTF-8"))))))
+          (let [text (String. ^bytes bs "UTF-8")]
+            (core/oset! result :body (vs/jm "$body" text))
+            (core/oset! result :text text)))))
     result))

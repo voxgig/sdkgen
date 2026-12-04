@@ -3,8 +3,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 
 
-const Pino = require('pino')
-const PinoPretty = require('pino-pretty')
+const LEVELS = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 }
 
 
 
@@ -27,14 +26,7 @@ class LogFeature extends BaseFeature {
       let logger = this._options.logger
 
       if (null == logger) {
-        let pretty = PinoPretty({
-          sync: true,
-          ignore: 'ctx',
-        })
-
-        let level = this._options.level || 'info'
-
-        logger = Pino({ name: 'log', level }, pretty)
+        logger = consoleLogger(this._options.level || 'info')
       }
 
       this._logger = logger
@@ -98,6 +90,45 @@ class LogFeature extends BaseFeature {
       }))
     }
   }
+}
+
+
+// One JSON line per record on stdout, with the conventional level numbers.
+function consoleLogger(level) {
+  const floor = LEVELS[level]
+  if (null == floor && 'silent' !== level) {
+    throw new Error('log: unknown level: ' + level)
+  }
+
+  const logger = { level }
+  for (const [name, num] of Object.entries(LEVELS)) {
+    logger[name] = (null == floor || num < floor) ? () => { } :
+      (rec) => console.log(jsonLine({ level: num, time: Date.now(), name: 'log', ...rec }))
+  }
+  return logger
+}
+
+
+// A value repeated off its own ancestor chain is not a cycle, so only the
+// chain is checked.
+function jsonLine(rec) {
+  const ancestors = []
+  return JSON.stringify(rec, function (_key, val) {
+    if ('bigint' === typeof val) {
+      return String(val)
+    }
+    if (null == val || 'object' !== typeof val) {
+      return val
+    }
+    while (0 < ancestors.length && ancestors[ancestors.length - 1] !== this) {
+      ancestors.pop()
+    }
+    if (ancestors.includes(val)) {
+      return '[Circular]'
+    }
+    ancestors.push(val)
+    return val
+  })
 }
 
 

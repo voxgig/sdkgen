@@ -122,10 +122,14 @@ The \`direct()\` method returns:
   ok: true,
   status: 200,
   headers: {},
-  data: {}
+  data: {},
+  text: '{}'
 }
 \`\`\`
 
+\`text\` is the response body as it arrived, before parsing: empty when the
+response has no body, and absent when the body is bytes rather than text or
+the client is in test mode.
 On error, \`ok\` is \`false\` and an \`err\` property contains the error.
 
 ### FetchDef shape

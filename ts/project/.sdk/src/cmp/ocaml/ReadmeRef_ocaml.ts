@@ -149,9 +149,9 @@ let client = Sdk_client.test ()
       const fn = ocamlVarName(ent.name)
       Content(`#### \`Sdk_client.${fn} client entopts : entity_obj\`
 
-Create a \`${ent.Name}\` entity instance. The \`entopts\` are the entity's
-options, a \`value\` map, not its data: set the data with \`e_data_set\`.
-Pass \`Noval\` for none.
+Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -160,7 +160,7 @@ Pass \`Noval\` for none.
     Content(`#### \`Sdk_client.direct client fetchargs : value\`
 
 Make a direct HTTP request to any API endpoint. Returns a result \`value\` map
-with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This
+with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This
 escape hatch never raises — branch on \`getp result "ok"\`.
 
 **Parameters:**

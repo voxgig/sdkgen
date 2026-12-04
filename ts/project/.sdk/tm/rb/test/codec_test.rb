@@ -289,8 +289,10 @@ class ProjectNameCodecTest < Minitest::Test
                 t.assert_equal "binary_sink_required", refused&.code
               else
                 @@answer = { "type" => rs["media"], "body" => "café #{label}" }
-                t.assert_same ent, ent.load(params(point).merge(select(point)))
+                explain = {}
+                t.assert_same ent, ent.load(params(point).merge(select(point)), { "explain" => explain })
                 t.assert_equal "café #{label}", ent.data_get["$body"]
+                t.assert_equal "café #{label}", explain["result"]["text"]
               end
             end]
           end

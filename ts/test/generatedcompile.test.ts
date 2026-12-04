@@ -13,6 +13,7 @@ import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 import { memfs } from 'memfs'
 
 import { SdkGen } from '../dist/sdkgen.js'
+import { npmCommand } from '../dist/helpers/npm'
 
 
 const PKG = Path.resolve(__dirname, '..')
@@ -88,16 +89,14 @@ function linkDeps(sdkroot: string) {
   const nm = Path.join(sdkroot, 'node_modules')
 
   // Symlink sdkgen's whole node_modules: the generated package resolves
-  // `@voxgig/struct` and friends, and the `log` feature's pino/pino-pretty,
-  // which sdkgen carries as devDependencies purely so this check can
-  // type-check the feature source a generated SDK ships.
+  // `@voxgig/struct` and friends.
   const from = Path.join(PKG, 'node_modules')
   if (Fs.existsSync(from) && !Fs.existsSync(nm)) {
     Fs.symlinkSync(from, nm, 'dir')
     return
   }
 
-  for (const dep of ['@voxgig', '@types', 'dotenv', 'pino', 'pino-pretty']) {
+  for (const dep of ['@voxgig', '@types', 'dotenv']) {
     const from = Path.join(PKG, 'node_modules', dep)
     if (!Fs.existsSync(from)) continue
     const to = Path.join(nm, dep)
@@ -2045,6 +2044,9 @@ describe('auth null', () => {
       '\n' + tail(probe.out))
     exchangeRefused('js', probe.out)
     authOff('js', probe.out, 'option')
+    clientGrant('js', probe.out)
+    refreshExpiry('js', probe.out)
+    exchangeUrl('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2142,6 +2144,9 @@ describe('auth null', () => {
       ' failures, ' + errors + ' errors (vault group, native helper built)')
 
     authOff('lua', out, 'option')
+    clientGrant('lua', out)
+    refreshExpiry('lua', out)
+    exchangeUrl('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2198,6 +2203,9 @@ describe('auth null', () => {
       '\n' + tail(probe.out))
     exchangeRefused('rb', probe.out)
     authOff('rb', probe.out, 'option')
+    clientGrant('rb', probe.out)
+    refreshExpiry('rb', probe.out)
+    exchangeUrl('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2304,6 +2312,9 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       exchangeRefused('c', out)
     }
     authOff('c', out, 'option')
+    clientGrant('c', out)
+    refreshExpiry('c', out)
+    exchangeUrl('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2707,6 +2718,9 @@ int main(void) {
       '\n' + tail(probe.out))
     exchangeRefused('perl', probe.out)
     authOff('perl', probe.out, 'option')
+    clientGrant('perl', probe.out)
+    refreshExpiry('perl', probe.out)
+    exchangeUrl('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -2772,6 +2786,9 @@ int main(void) {
       '\n' + tail(out))
     exchangeRefused('zig', out)
     authOff('zig', out, 'option')
+    clientGrant('zig', out)
+    refreshExpiry('zig', out)
+    exchangeUrl('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -2838,6 +2855,9 @@ int main(void) {
       '\n' + tail(probe.out))
     exchangeRefused('swift', probe.out)
     authOff('swift', probe.out, 'option')
+    clientGrant('swift', probe.out)
+    refreshExpiry('swift', probe.out)
+    exchangeUrl('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -2989,6 +3009,9 @@ func TestTypesProbe(t *testing.T) {
       ' tests - it was trimmed, not run:\n' + tail(probe.out))
     exchangeRefused('csharp', probe.out)
     authOff('csharp', probe.out, 'option')
+    clientGrant('csharp', probe.out)
+    refreshExpiry('csharp', probe.out)
+    exchangeUrl('csharp', probe.out)
   })
 
 
@@ -3037,6 +3060,9 @@ func TestTypesProbe(t *testing.T) {
     ok(probe.ok, 'cpp secrets suite failed:\n' + failed.join('\n') + '\n' + tail(out))
     exchangeRefused('cpp', out)
     authOff('cpp', out, 'option')
+    clientGrant('cpp', out)
+    refreshExpiry('cpp', out)
+    exchangeUrl('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3383,6 +3409,9 @@ echo get_class($client->ContactsField(null)), ' ',
       '\n' + tail(probe.out))
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
+    clientGrant('clojure', probe.out)
+    refreshExpiry('clojure', probe.out)
+    exchangeUrl('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3449,6 +3478,9 @@ echo get_class($client->ContactsField(null)), ' ',
     ok(probe.ok, 'ocaml secrets suite failed:\n' + failed.join('\n') + '\n' + tail(out))
     exchangeRefused('ocaml', out)
     authOff('ocaml', out, 'option')
+    clientGrant('ocaml', out)
+    refreshExpiry('ocaml', out)
+    exchangeUrl('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3581,6 +3613,51 @@ function exchangeRefused(target: string, out: string) {
   ok(0 < Number(optin![2]), target + ': with the option, no redirect was refused')
   strictEqual(Number(optin![3]), 0,
     target + ': with the option, the token exchange reached another origin')
+}
+
+
+// The shipped secrets suite makes the client-credentials grant and says what
+// it bought: tokens with the client's own credentials, one more on a refusal
+// and one once a token's stated life was spent, a purchase the GET-only guard
+// refused before it was sent, and how many credentials it found carried out.
+const GRANT_LINE = new RegExp('secrets: client credentials grant bought (\\d+) token\\(s\\), ' +
+  'renewed (\\d+) on a refusal and (\\d+) on expiry, refused (\\d+) under GET-only, (\\d+) leak\\(s\\)')
+
+function clientGrant(target: string, out: string) {
+  const line = GRANT_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what its client-credentials ' +
+    'grant bought:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': the grant bought no token')
+  ok(0 < Number(line![2]), target + ': the grant bought nothing on a refusal')
+  ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
+  ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
+  strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
+}
+
+
+// Each secrets suite says how many tokens its refresh grant renewed once the
+// expires_in their purchase stated had passed.
+const REFRESH_EXPIRY_LINE = /secrets: refresh grant renewed (\d+) token\(s\) on expiry/
+
+function refreshExpiry(target: string, out: string) {
+  const line = REFRESH_EXPIRY_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what its refresh grant ' +
+    'renewed on expiry:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': a refresh-grant token past its expires_in was not renewed')
+}
+
+
+// Each secrets suite sends a purchase to exchange.url, and says how many urls
+// that are not absolute http(s) its client refused to be built with.
+const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url bought (\\d+) token\\(s\\) at its ' +
+  'endpoint, and construction refused (\\d+) url\\(s\\)')
+
+function exchangeUrl(target: string, out: string) {
+  const line = EXCHANGE_URL_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what exchange.url bought:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': nothing was bought at exchange.url')
+  strictEqual(Number(line![2]), 6, target + ': a url that is not absolute http(s) was accepted')
 }
 
 
@@ -4851,6 +4928,9 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
       'elixir: ' + counted!.failed + ' secrets tests failed:\n' + tail(out))
     exchangeRefused('elixir', out)
     authOff('elixir', out, 'option')
+    clientGrant('elixir', out)
+    refreshExpiry('elixir', out)
+    exchangeUrl('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -4896,6 +4976,8 @@ type SecretsSkipLane = {
   ran: RegExp,
   // A check on the run's own tally, where a regex cannot say it.
   tally?: (out: string) => string | null,
+  // What the run prints under HTTP Basic, where the suite checks more there.
+  basic?: RegExp,
 }
 
 
@@ -5050,6 +5132,21 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
     ],
     ran: /^feature\.secrets: ran [1-9]/m,
   },
+  {
+    target: 'rust',
+    suite: 'tests/feature/secrets/main.rs',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'secrets_feature', '--', '--nocapture'] }
+    },
+    skipped: [new RegExp('SKIP secrets: ' + SECRETS_SKIP + '$', 'm')],
+    // libtest counts a test that returned early as passed, so only the lines a
+    // test asserting the placed credential prints can say one ran.
+    ran: /secrets: (refresh grant|exchange|client credentials|the token bought)/,
+    basic: /secrets: the token bought on a refusal was placed as a Basic pair, 0 leak\(s\)/,
+  },
 ]
 
 
@@ -5131,6 +5228,11 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
         ok(!out.includes(SECRETS_SKIP_REASON),
           lane.target + ': the secrets suite skipped under HTTP Basic:\n' + tail(out))
         authOff(lane.target, out, 'option')
+        clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
+        exchangeUrl(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
       })
   }
 })
@@ -9793,6 +9895,14 @@ const HANKO_AUTH = `main: kit: info: security: { scheme: 'CookieAuth', type: 'ap
   name: 'Authorization', prefix: 'Bearer' }]] }
 main: kit: config: auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' }`
 
+// As apidef writes a definition's oauth2 client-credentials flow whose token
+// URL is on another host, and as a project's own model switches it on.
+const DECLARED_TOKEN_URL = 'https://auth.example.com/oauth/token'
+const DECLARED_EXCHANGE = `main: kit: info: security: { scheme: 'oauth', type: 'oauth2', in: 'header',
+  name: 'Authorization', prefix: 'Bearer', exchange: { grant: 'client_credentials',
+  method: 'POST', response: 'access_token', scope: 'read write', url: '${DECLARED_TOKEN_URL}' } }
+main: kit: feature: secrets: config: options: exchange: active: true`
+
 // The secrets suites whose redirect case runs in a lane of their own.
 const HANKO_LANES: SecretsLane[] = [
   {
@@ -9946,6 +10056,9 @@ describe('the secrets suite runs from a generated SDK', () => {
       }
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
+      clientGrant(lane.target, ran.out)
+      refreshExpiry(lane.target, ran.out)
+      exchangeUrl(lane.target, ran.out)
     })
   }
 
@@ -9994,6 +10107,59 @@ describe('the secrets suite runs from a generated SDK', () => {
         Fs.rmSync(sdkroot, { recursive: true, force: true })
       })
   }
+
+  // The route a definition's client-credentials flow takes: apidef writes it as
+  // `info.security.exchange`, the feature asks for it by `spec: authexchange`,
+  // and the generated config carries it with the activation the project's model
+  // gives, so a caller passes no exchange at all.
+  test('ts: a client-credentials flow the definition declares reaches the token request',
+    async (t) => {
+      if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')
+
+      const sdkroot = Path.join(tmp, 'ts-declared')
+      await generateTo('ts', sdkroot, SECRETS_MODEL + '\n' + DECLARED_EXCHANGE,
+        ['test', 'log', 'secrets'])
+      linkDeps(sdkroot)
+      const built = tsc(sdkroot, 'src')
+      ok(built.ok, 'ts: generated src does not compile:\n' + built.out)
+
+      Fs.writeFileSync(Path.join(sdkroot, 'declared.cjs'), [
+        'const { DemoSDK } = require(\'./dist/DemoSDK\')',
+        'const calls = []',
+        'const fetch = async (url, init) => {',
+        '  calls.push({ url, method: init.method, headers: init.headers || {}, body: init.body })',
+        '  const body = url.startsWith(\'https://auth.example.com/\') ? { access_token: \'ACCESS01\' } : {}',
+        '  return { status: 200, json: async () => body, headers: {} }',
+        '}',
+        'process.env.DECLARED_CLIENT_ID = \'CLIENT01\'',
+        'process.env.DECLARED_CLIENT_SECRET = \'SECRET01\'',
+        'new DemoSDK({',
+        '  base: \'http://api.example.com/api\',',
+        '  system: { fetch },',
+        '  feature: { secrets: { active: true, providers: [{ kind: \'env\', prefix: \'DECLARED_\' }] } },',
+        '}).direct({ path: \'/thing\' })',
+        '  .then(() => console.log(JSON.stringify(calls)))',
+        '  .catch((err) => { console.error(err); process.exit(1) })',
+        '',
+      ].join('\n'))
+      const ran = run(process.execPath, ['declared.cjs'], sdkroot)
+      ok(ran.ok, 'ts: the declared exchange probe failed:\n' + tail(ran.out))
+
+      const calls: any[] = JSON.parse(ran.out.trim().split('\n').pop()!)
+      const bought = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
+      strictEqual(bought.length, 1, 'expected one purchase at the declared url:\n' + ran.out)
+      strictEqual(bought[0].method, 'POST')
+      strictEqual(bought[0].body, 'grant_type=client_credentials&scope=read+write')
+      strictEqual(bought[0].headers.authorization,
+        'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
+
+      const api = calls.filter((c) => c.url !== DECLARED_TOKEN_URL)
+      ok(1 === api.length && api[0].url.startsWith('http://api.example.com/api/'),
+        'expected the one API call, and no token request under the server url:\n' + ran.out)
+      ok(Object.values(api[0].headers).some((v: any) => String(v).includes('ACCESS01')),
+        'the API call does not carry the bought token:\n' + ran.out)
+      Fs.rmSync(sdkroot, { recursive: true, force: true })
+    })
 })
 
 
@@ -17157,6 +17323,177 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
       finally {
         Fs.rmSync(project, { recursive: true, force: true })
       }
+    })
+  }
+})
+
+
+// An npm SDK installed alone: no peer, and nothing else beside it.
+const ALONE_TARGETS = ['js', 'ts']
+
+const ALONE_CANARY = 'CANARY-LOG-k9x2m7q4p1'
+
+// Run in the install directory: `mode` picks the logger the log feature gets,
+// and the last line reports what it wrote.
+const ALONE_PROBE = `
+const { SDK } = require(process.argv[2])
+const mode = process.argv[3]
+const CANARY = ${JSON.stringify(ALONE_CANARY)}
+
+const response = (status, data) => ({
+  status,
+  statusText: 'OK',
+  json: async () => data,
+  text: async () => JSON.stringify(data),
+  headers: {
+    get: (key) => 'content-type' === String(key).toLowerCase() ? 'application/json' : undefined,
+    forEach() { },
+  },
+})
+
+async function main() {
+  const caller = []
+  const logger = {}
+  for (const level of ['trace', 'debug', 'info', 'warn', 'error', 'fatal']) {
+    logger[level] = (rec) => caller.push(rec)
+  }
+  const log = { active: true }
+  if ('caller' === mode) log.logger = logger
+  const opts = {
+    apikey: CANARY,
+    feature: { log },
+    utility: { fetcher: async () => response(200, { id: 'p1' }) },
+  }
+  if ('cleanoff' === mode) opts.clean = { active: false }
+
+  const lines = []
+  const write = console.log
+  console.log = (...args) => lines.push(args.join(' '))
+  try {
+    const sdk = new SDK(opts)
+    await sdk.Planet().load({ id: 'p1' })
+  }
+  finally {
+    console.log = write
+  }
+
+  write('PROBE ' + JSON.stringify({
+    lines,
+    caller: caller.length,
+    leaked: lines.some((l) => l.includes(CANARY)) || JSON.stringify(caller).includes(CANARY),
+  }))
+}
+
+main().catch((err) => { console.error(err); process.exit(1) })
+`
+
+function npmRun(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Run {
+  const cmd = npmCommand('npm', args)
+  return run(cmd.file, cmd.args, cwd, env, WHOLE_TIMEOUT_MS)
+}
+
+function aloneProbe(inst: string, pkg: string, mode: string): any {
+  const ran = run(process.execPath, ['probe.js', pkg, mode], inst)
+  ok(ran.ok, mode + ': the installed SDK did not run:\n' + tail(ran.out))
+  const line = ran.out.split(/\r?\n/).find((l) => l.startsWith('PROBE '))
+  ok(null != line, mode + ': the probe reported nothing:\n' + tail(ran.out))
+  return { ...JSON.parse(line!.slice(6)), out: ran.out }
+}
+
+function linkModule(nm: string, name: string) {
+  const to = Path.join(nm, name)
+  Fs.mkdirSync(Path.dirname(to), { recursive: true })
+  Fs.symlinkSync(Path.join(PKG, 'node_modules', name), to, 'junction')
+}
+
+
+describe('an npm SDK installed alone loads, logs and passes its own suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-alone-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of ALONE_TARGETS) {
+    test(target + ': with no logging package installed', async (t) => {
+      if (null == toolchain('npm')) return t.skip('no npm here')
+
+      const project = Path.join(tmp, target)
+      const sdkroot = Path.join(project, target)
+      const generated = await generateTo(target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+      for (const [file, text] of Object.entries(generated)) {
+        ok(!/pino/i.test(text), target + ': ' + file + ' names pino')
+      }
+      const corpus = projectCorpus() ?? PROJECT_CORPUS
+      materialise(projectTestFiles(
+        makeModel([target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
+
+      const pkg = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8'))
+      strictEqual(pkg.peerDependenciesMeta, undefined)
+      deepStrictEqual(pkg.dependencies, {})
+
+      if ('ts' === target) {
+        const nm = Path.join(sdkroot, 'node_modules')
+        linkModule(nm, 'typescript')
+        linkModule(nm, '@types/node')
+        const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+        ok(built.ok, 'ts: the SDK did not build alone:\n' + tail(built.out))
+      }
+
+      await t.test('its own npm test passes', (st) => {
+        if (null == corpus) {
+          return st.skip('no compiled corpus: set SDKGEN_CORPUS or SDKGEN_PROJECT_CORPUS to a ' +
+            'create-sdkgen .sdk/test/test.json, or check create-sdkgen out beside this repository')
+        }
+        const suite = npmRun(['test', '--ignore-scripts'], sdkroot, nestedTestEnv())
+        ok(suite.ok, target + ': the suite failed alone:\n' + suiteFailure(suite.out))
+        ok(/^\s*(?:#|ℹ) pass [1-9]\d*$/m.test(suite.out) && /^\s*(?:#|ℹ) fail 0$/m.test(suite.out),
+          target + ': the suite ran no test:\n' + tail(suite.out))
+      })
+
+      const packs = Path.join(project, 'pack')
+      Fs.mkdirSync(packs)
+      const packed = npmRun(['pack', '--ignore-scripts', '--pack-destination', packs], sdkroot)
+      ok(packed.ok, target + ': npm pack failed:\n' + tail(packed.out))
+      const tarball = Fs.readdirSync(packs).find((f) => f.endsWith('.tgz'))
+      ok(null != tarball, target + ': npm pack wrote no tarball:\n' + tail(packed.out))
+
+      const inst = Path.join(project, 'inst')
+      Fs.mkdirSync(inst)
+      Fs.writeFileSync(Path.join(inst, 'package.json'), '{"name":"alone","private":true}')
+      const installed = npmRun(['install', '--offline', '--no-audit', '--no-fund',
+        '--ignore-scripts', '--omit=peer', '--cache', Path.join(project, 'cache'),
+        Path.join(packs, tarball!)], inst)
+      ok(installed.ok, target + ': the tarball did not install alone:\n' + tail(installed.out))
+      const nm = Path.join(inst, 'node_modules')
+      deepStrictEqual(Fs.readdirSync(nm).filter((f) => !f.startsWith('.')),
+        [pkg.name.split('/')[0]], target + ': the install brought more than the SDK')
+      Fs.writeFileSync(Path.join(inst, 'probe.js'), ALONE_PROBE)
+
+      const builtin = aloneProbe(inst, pkg.name, 'builtin')
+      ok(0 < builtin.lines.length, target + ': the built-in logger wrote nothing:\n' + builtin.out)
+      for (const line of builtin.lines) {
+        const rec = JSON.parse(line)
+        strictEqual(rec.level, 30)
+        strictEqual(rec.name, 'log')
+      }
+      ok(builtin.lines.some((l: string) => l.includes('"hook":"PreRequest"')),
+        target + ': no request was logged:\n' + builtin.out)
+      strictEqual(builtin.leaked, false, target + ': a log line carried the credential')
+
+      const cleanoff = aloneProbe(inst, pkg.name, 'cleanoff')
+      strictEqual(cleanoff.leaked, true,
+        target + ': with clean off the canary is absent, so the check above proves nothing')
+
+      const caller = aloneProbe(inst, pkg.name, 'caller')
+      ok(0 < caller.caller, target + ': the caller\'s logger was not used')
+      deepStrictEqual(caller.lines, [], target + ': the built-in logger wrote beside the caller\'s')
+      strictEqual(caller.leaked, false)
     })
   }
 })

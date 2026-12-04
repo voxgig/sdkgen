@@ -59,7 +59,9 @@ class SecretsFeatureTest < Minitest::Test
   # exchange tests.
 
   class Wire
-    attr_accessor :apistatus, :tokens, :tokenpath, :respfield
+    # `expires` is the expires_in on each token, when set; past `tokenok`
+    # purchases the token endpoint answers 500.
+    attr_accessor :apistatus, :tokens, :tokenpath, :respfield, :expires, :tokenok
 
     def initialize
       @calls = []
@@ -69,6 +71,8 @@ class SecretsFeatureTest < Minitest::Test
       @respfield = "access_token"
       @issued = 0
       @apicalls = 0
+      @expires = nil
+      @tokenok = nil
       @lock = Mutex.new
     end
 
@@ -88,12 +92,19 @@ class SecretsFeatureTest < Minitest::Test
           "values" => headers.values.map(&:to_s).join("\n"),
           "body" => fetchdef["body"],
           "redirect" => fetchdef["redirect"],
+          "ctype" => headers["content-type"],
+          "authz" => headers["authorization"],
         }
 
         if _istoken(fullurl)
+          if !@tokenok.nil? && @tokenok <= @issued
+            return [{ "status" => 500, "statusText" => "X", "headers" => {},
+                      "json" => -> { {} } }, nil]
+          end
           token = @tokens[[@issued, @tokens.length - 1].min]
           @issued += 1
           payload = { @respfield => token }
+          payload["expires_in"] = @expires unless @expires.nil?
           return [{ "status" => 200, "statusText" => "OK", "headers" => {},
                     "json" => -> { payload } }, nil]
         end
@@ -830,6 +841,91 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # The refresh grant renews a token past its expires_in before it is sent,
+  # as the client grant does, and keeps one still in its life.
+  def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    exchange = lambda do |wire|
+      secrets_client(wire, {
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true },
+        }),
+      })
+    end
+
+    wire = Wire.new
+    wire.expires = 3600
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    client.direct({ "path" => "/two" })
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
+
+    wire = Wire.new
+    wire.expires = 1
+    client = exchange.call(wire)
+    client.direct({ "path" => "/one" })
+    before = wire.token.length
+    sleep 1.1
+    client.direct({ "path" => "/two" })
+    renewed = wire.token.length - before
+    assert_operator renewed, :>, 0, "an expired token went out instead of a new one"
+    wire.token.each { |call| assert_includes call["body"].to_s, "REFRESH01" }
+    assert_equal 2, wire.api.length, "the renewal waited for a refusal"
+    assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
+    puts "secrets: refresh grant renewed #{renewed} token(s) on expiry"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
+  def test_exchange_url_is_the_token_endpoint_and_a_relative_one_is_refused
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    opts = lambda do |wire, exchange|
+      {
+        "base" => "http://secrets.test/api",
+        "system" => { "fetch" => wire.fetch },
+        "feature" => secrets_opts({
+          "name" => "refresh_token",
+          "exchange" => { "active" => true }.merge(exchange),
+        }),
+      }
+    end
+
+    url = "https://auth.example.com/auth/token"
+    wire = Wire.new
+    client = with_secrets do |extend_it|
+      o = opts.call(wire, { "url" => url, "path" => "not/here" })
+      o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+      ProjectNameSDK.new(o)
+    end
+    client.direct({ "path" => "/thing" })
+
+    assert_equal [url], wire.token.map { |c| c["url"] }
+    assert_equal 1, wire.api.length
+    assert wire.api[0]["url"].start_with?("http://secrets.test/api/"),
+           "the API left the base: #{wire.api[0]["url"]}"
+    assert_credential(wire.api[0]["auth"], "ACCESS01")
+
+    refused = 0
+    ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
+     "auth.example.com/token", "http://?x"].each do |bad|
+      message = ""
+      begin
+        ProjectNameSDK.new(opts.call(Wire.new, { "url" => bad }))
+      rescue StandardError => e
+        message = e.message
+      end
+      assert message.include?("feature.secrets") && message.include?("url:#{bad}"),
+             "exchange.url #{bad.inspect} was not refused at construction: #{message}"
+      refused += 1
+    end
+
+    puts "secrets: exchange.url bought #{wire.token.length} token(s) at its endpoint, " \
+         "and construction refused #{refused} url(s)"
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # options_map returns what the caller set, and clean still masks every
   # token the exchange bought.
   def test_a_bought_token_is_held_by_the_feature_not_the_options
@@ -1217,6 +1313,163 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 1, calls, "the refusal must not be retried"
     assert_equal 0, wire.calls.length,
       "a refused op must never yield a request: #{wire.calls.inspect}"
+  end
+
+  # -------------------------------------------------------------------
+  # The client-credentials grant: a form body, the client's own Basic
+  # credentials, and the token renewed on a refusal or once its life is spent.
+
+  def test_the_client_credentials_grant
+    clientid = "CLIENT01"
+    # Each half is form-encoded before the pair is joined: the colon, the
+    # slash and the space must not reach the Basic value as they are.
+    clientsecret = "S3CR:ET/01 x"
+    pair = ["CLIENT01:S3CR%3AET%2F01+x"].pack("m0")
+    grant = "grant_type=client_credentials"
+    setenv("CLIENT_ID", clientid)
+    setenv("CLIENT_SECRET", clientsecret)
+    seen = { "bought" => 0, "refusal" => 0, "expiry" => 0, "getonly" => 0, "leaks" => 0 }
+
+    grant_client = lambda do |wire, exchange = {}, base = "http://grant.test/api"|
+      opts = {
+        "base" => base,
+        "allow" => { "op" => "direct" },
+        "feature" => secrets_opts({
+          "exchange" => { "active" => true, "grant" => "client_credentials" }.merge(exchange),
+        }),
+      }
+      opts["system"] = { "fetch" => wire.fetch } unless wire.nil?
+      with_secrets do |extend_it|
+        o = opts.dup
+        o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+        ProjectNameSDK.new(o)
+      end
+    end
+
+    # Every purchase was the grant: this form body, and the client's own Basic credentials.
+    granted = lambda do |wire, body, basic = pair|
+      wire.token.each do |call|
+        assert_equal "application/x-www-form-urlencoded", call["ctype"]
+        assert_equal "Basic " + basic, call["authz"]
+        assert_equal body, call["body"]
+        assert_equal "manual", call["redirect"]
+      end
+      seen["bought"] += wire.token.length
+    end
+
+    # The grant posts a form body with Basic client authentication, and the
+    # request carries the token.
+    wire = Wire.new
+    grant_client.call(wire, { "scope" => "payments:read accounts" }).direct({ "path" => "/thing" })
+    assert_equal 1, wire.token.length
+    granted.call(wire, grant + "&scope=payments%3Aread+accounts")
+    assert_equal 1, wire.api.length
+    assert_credential(wire.api[0]["auth"], "ACCESS01")
+
+    # Without a scope the body is the grant alone, and a token with a life
+    # serves the next request.
+    wire = Wire.new
+    wire.expires = 3600
+    client = grant_client.call(wire)
+    client.direct({ "path" => "/one" })
+    client.direct({ "path" => "/two" })
+    assert_equal 1, wire.token.length, "a token still in its life was rebought"
+    granted.call(wire, grant)
+    assert_credential(wire.api[1]["auth"], "ACCESS01")
+
+    # An explicit clientid and clientsecret win over the chain.
+    wire = Wire.new
+    client = grant_client.call(wire, { "clientid" => "EXPLICITID01",
+                                       "clientsecret" => "EXPLICITSECRET01" })
+    client.direct({ "path" => "/thing" })
+    granted.call(wire, grant, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
+    assert_equal "EXPLICITID01", secrets_feature_of(client).sekreto.getfrom("options", "client.id")
+
+    # A 401 buys another token with the grant and retries the request.
+    wire = Wire.new
+    wire.apistatus = [401, 200]
+    res = grant_client.call(wire).direct({ "path" => "/thing" })
+    assert_equal 2, wire.token.length, "expected a second purchase"
+    granted.call(wire, grant)
+    assert_equal 2, wire.api.length, "expected the request to be retried"
+    assert_credential(wire.api[1]["auth"], "ACCESS02")
+    assert res["ok"]
+    seen["refusal"] += 1
+
+    # A token past its expires_in is renewed before it is sent.
+    wire = Wire.new
+    wire.expires = 1
+    client = grant_client.call(wire)
+    client.direct({ "path" => "/one" })
+    before = wire.token.length
+    sleep 1.1
+    client.direct({ "path" => "/two" })
+    assert_operator wire.token.length, :>, before, "an expired token went out instead of a new one"
+    granted.call(wire, grant)
+    assert_equal 2, wire.api.length, "the renewal waited for a refusal"
+    assert_credential(wire.api[1]["auth"], "ACCESS0#{wire.token.length}")
+    seen["expiry"] += 1
+
+    # No client credentials anywhere is an error, not an unauthenticated call.
+    clearenv("CLIENT_SECRET")
+    wire = Wire.new
+    res = grant_client.call(wire).direct({ "path" => "/thing" })
+    refute res["ok"]
+    assert_includes res["err"].to_s,
+      "no client credentials: the provider chain has no 'client.secret'"
+    assert_equal 0, wire.calls.length, "a request went out without the client credentials"
+    setenv("CLIENT_SECRET", clientsecret)
+
+    # A GET-only run refuses the purchase before anything is sent. No
+    # system.fetch: a supplied one is the caller's, and is not guarded.
+    # Nothing listens on port 9, so a purchase the guard let through fails there.
+    kept = ENV["VOXGIG_GETONLY_GUARD"]
+    begin
+      ENV["VOXGIG_GETONLY_GUARD"] = "TRUE"
+      res = grant_client.call(nil, {}, "http://127.0.0.1:9/api").direct({ "path" => "/thing" })
+    ensure
+      kept.nil? ? ENV.delete("VOXGIG_GETONLY_GUARD") : ENV["VOXGIG_GETONLY_GUARD"] = kept
+    end
+    refute res["ok"]
+    assert_equal "fetch_getonly_block", res["err"].code, res["err"].inspect
+    assert_includes res["err"].to_s, "blocked POST /api/auth/token"
+    seen["getonly"] += 1
+
+    # The client credentials stay in the feature: options_map and an error
+    # hold none of them. Bought, refused, and the second purchase fails:
+    # the refusal is the answer. Then the first purchase fails.
+    wire = Wire.new
+    wire.apistatus = [401]
+    wire.tokenok = 1
+    client = grant_client.call(wire)
+    failed = client.direct({ "path" => "/thing" })
+    assert_equal 2, wire.token.length
+    refute failed["ok"]
+
+    brokenwire = Wire.new
+    brokenwire.tokenok = 0
+    broken = grant_client.call(brokenwire).direct({ "path" => "/thing" })
+    refute broken["ok"]
+    assert_includes broken["err"].to_s, "token exchange failed: 500"
+
+    surfaces = [
+      (JSON.generate(client.options_map) rescue client.options_map.inspect),
+      failed.inspect,
+      broken.inspect,
+      broken["err"].to_s,
+      client.get_utility.clean.call(client.get_root_ctx,
+        "id #{clientid}, secret #{clientsecret}, basic #{pair}").to_s,
+    ]
+    leaked = surfaces.select { |s| [clientid, clientsecret, pair].any? { |held| s.include?(held) } }
+    seen["leaks"] += leaked.length
+    assert_equal [], leaked, "a client credential was carried out"
+
+    puts "secrets: client credentials grant bought #{seen["bought"]} token(s), renewed " \
+      "#{seen["refusal"]} on a refusal and #{seen["expiry"]} on expiry, refused " \
+      "#{seen["getonly"]} under GET-only, #{seen["leaks"]} leak(s)"
+  ensure
+    clearenv("CLIENT_ID")
+    clearenv("CLIENT_SECRET")
   end
 
   # -------------------------------------------------------------------

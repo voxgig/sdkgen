@@ -335,6 +335,11 @@ sub _raw_request {
       'headers' => $headers,
       'data' => $json_data,
     };
+    # Bytes are not text: decoding them would invent characters.
+    my $text = $no_body ? '' : ProjectNameHelpers::gp($fetched, 'body');
+    $out->{text} = $text
+      if defined $text && !ref $text && !ProjectNameUtilities::is_binary_response(undef,
+        ProjectNameUtilities::header_value($headers, 'content-type'));
     $out->{err} = $utility->{clean}->($ctx, $body_err) if defined $body_err;
     return $out;
   }

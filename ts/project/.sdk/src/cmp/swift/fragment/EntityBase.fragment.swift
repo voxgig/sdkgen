@@ -18,8 +18,15 @@ open class ProjectNameEntityBase: Entity {
   // lives exactly as long as the entity.
   var binaryInfo: [String: VMap] = [:]
 
+  // `active` is the one entity option; any other member of the accessor's
+  // argument starts the match, so `client.Moon(VMap([("planet_id", ...)]))` names the parent.
   public init(_ client: ProjectNameSDK, _ entoptsIn: VMap?, _ name: String) {
-    let entopts = entoptsIn ?? VMap()
+    let entopts = VMap()
+    let start = VMap()
+    for (k, v) in entoptsIn?.entries ?? [:] {
+      if "active" == k { entopts.entries[k] = v } else { start.entries[k] = v }
+    }
+    self.match = clone(.map(start)).asMap ?? start
     if entopts.entries["active"] == nil {
       entopts.entries["active"] = .bool(true)
     } else if entopts.entries["active"] != .bool(false) {

@@ -473,10 +473,15 @@ public class CodecTest
                             else
                             {
                                 net.Answer((string)rs["media"]!, Encoding.UTF8.GetBytes("café " + label));
-                                var got = ent.Load(Merge(Params(point), Select(point)));
+                                var explain = new Dictionary<string, object?>();
+                                var got = ent.Load(Merge(Params(point), Select(point)),
+                                    new Dictionary<string, object?> { ["explain"] = explain });
                                 Assert.Same(ent, got);
                                 Assert.Equal("café " + label,
                                     (ent.Data() as Dictionary<string, object?>)?.GetValueOrDefault("$body"));
+                                Assert.Equal("café " + label,
+                                    (explain.GetValueOrDefault("result") as Dictionary<string, object?>)
+                                        ?.GetValueOrDefault("text"));
                             }
                         }));
                     }

@@ -36,6 +36,48 @@ sub feature_defaults {
   return \%out;
 }
 
+# The spec less the optional entries the options leave out, one per set:
+# validating their alternatives is the bulk of a client's construction.
+my %GIVEN_OPTSPEC;
+
+sub given_optspec {
+  my ($optspec, $opts) = @_;
+  my @top = unused_optional($optspec, $opts);
+  my @named = unused_optional($optspec->{feature}, $opts->{feature});
+  return $optspec unless @top || @named;
+  return $GIVEN_OPTSPEC{ join("\0", @top, '', @named) } //= do {
+    my $spec = Voxgig::Struct::clone($optspec);
+    delete $spec->{$_} for @top;
+    delete $spec->{feature}{$_} for @named;
+    $spec;
+  };
+}
+
+# An absent value gives no keys. A map spec left with no named key validates
+# as open, unless its `$CHILD` names every given key anyway.
+sub unused_optional {
+  my ($spec, $given) = @_;
+  $given //= {};
+  return () unless Voxgig::Struct::ismap($spec) && Voxgig::Struct::ismap($given);
+  my @keys = @{ Voxgig::Struct::keysof($spec) };
+  my @drop = grep { !/\$/ && !exists $given->{$_} && optional_entry($spec->{$_}) } @keys;
+  my %drop = map { $_ => 1 } @drop;
+  my $named = grep { !/\$/ && !$drop{$_} } @keys;
+  return ($named || Voxgig::Struct::haskey($spec, '`$CHILD`')) ? @drop : ();
+}
+
+# [`$NOF`, {min => 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+sub optional_entry {
+  my ($spec) = @_;
+  return 0 unless Voxgig::Struct::islist($spec) && 2 < @$spec;
+  my ($first, $count, $last) = ($spec->[0], $spec->[1], $spec->[-1]);
+  return 0 unless !ref $first && '`$NOF`' eq $first && !ref $last && '`$NIL`' eq $last;
+  return 0 unless Voxgig::Struct::ismap($count)
+    && 1 == @{ Voxgig::Struct::keysof($count) };
+  my $min = $count->{min};
+  return defined $min && !ref $min && '1' eq $min ? 1 : 0;
+}
+
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{options} || {};
@@ -187,7 +229,9 @@ $REGISTRY{make_options} = sub {
   # TARGETS, so without this one client's options (headers, server, ...) are
   # written into the shared config and inherited by every client after it.
   my $merged = Voxgig::Struct::merge([{}, Voxgig::Struct::clone($cfgopts), $opts]);
-  my $validated = eval { Voxgig::Struct::validate($merged, $optspec) };
+  my $validated = eval {
+    Voxgig::Struct::validate($merged, given_optspec($optspec, $merged))
+  };
   if (my $verr = $@) {
     die ProjectNameCleanSupport::clean($cleanctx, $verr);
   }

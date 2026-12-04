@@ -180,7 +180,7 @@ func (f *NetsimFeature) respond(status int, data any, extra map[string]any) map[
 		"status":     status,
 		"statusText": "OK",
 		"json":       (func() any)(func() any { return data }),
-		"body":       "not-used",
+		"body":       []byte("not-used"),
 		"headers":    map[string]any{},
 	}
 	for k, v := range extra {

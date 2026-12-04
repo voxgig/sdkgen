@@ -351,6 +351,13 @@ public class ProjectNameSDK
                 ["headers"] = headers,
                 ["data"] = jsonData,
             };
+            // Bytes are not text: decoding them would invent characters.
+            var text = noBody ? "" : global::Voxgig.Struct.StructUtils.GetProp(fm, "body");
+            if (text is string && !global::ProjectNameSdk.Response.IsBinary(null,
+                global::ProjectNameSdk.Response.HeaderValue(headers, "content-type")))
+            {
+                direct["text"] = text;
+            }
             if (bodyErr != null)
             {
                 direct["err"] = CleanErr(ctx, bodyErr);

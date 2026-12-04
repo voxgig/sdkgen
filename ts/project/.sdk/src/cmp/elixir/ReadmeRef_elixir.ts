@@ -100,9 +100,9 @@ sdk = ${Name}.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${Name}.${elixirAccessor(ent, entityCollection(model))}(client, entopts \\\\ nil)\`
 
-Create a \`${Name}.Entity.${ent.Name}\` handle. The optional \`entopts\` are the
-entity's options, a struct value node built with \`${Name}.Helpers.deep/1\`,
-not its data: set the data with \`data_set/2\`. Pass \`nil\` for none.
+Create a \`${Name}.Entity.${ent.Name}\` handle.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
@@ -119,7 +119,7 @@ Return the SDK utility node.
 #### \`direct(client, fetchargs) :: map()\`
 
 Make a direct HTTP request to any API endpoint. Returns a result node with
-\`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape
+\`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape
 hatch never raises — branch on \`Voxgig.Struct.getprop(result, "ok")\`.
 
 **fetchargs keys:**
