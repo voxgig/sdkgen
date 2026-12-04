@@ -1,10 +1,11 @@
 # Handover: delivery `file-handling-0`, files in the generated SDKs
 
-State on 4 December 2026, about 13:00 UTC, written so that a new session can
-continue without the previous one's machine. Everything that existed only on
-that machine is in this commit: the local commit line is on the branch, and
-the unfinished work is in [`file-transfer-handover/`](file-transfer-handover/)
-as patches, notes and tools.
+State on 4 December 2026, about 13:30 UTC, written so that a new session can
+continue without the previous one's machine, and brought up to date when
+`main` (4.60.0) was merged into the branch. Everything that existed only on
+that machine is in the repository: the commit line is on the branch, and the
+unfinished work is in [`file-transfer-handover/`](file-transfer-handover/) as
+patches, notes and tools.
 
 The plan this delivers is [`file-transfer.md`](file-transfer.md) (phases,
 work items, rulings, security rules). Read its sections 4 to 7 before
@@ -13,35 +14,31 @@ changing behaviour, and section 11 for the work items.
 ## 1. Where things stand
 
 **Pull request [#557](https://github.com/voxgig/sdkgen/pull/557)**, branch
-`claude/dreamy-maxwell-dtvsoh`, open, not merged. It carries Phases 2 and 3 of
-the plan (the `binary` feature in all twenty targets, resumable downloads and
-upload sessions in nineteen, hardening, documents, the consumer targets) and
-its description is the long account of what is in it and how it was verified.
+`claude/dreamy-maxwell-dtvsoh`. It carries Phases 2 and 3 of the plan (the
+`binary` feature in all twenty targets, resumable downloads and upload
+sessions in nineteen, hardening, documents, the consumer targets) and its
+description is the long account of what is in it and how it was verified.
 
-- Its last pushed head before this one, `254720442`, passed every check on
-  1 December: the three builds (Linux, macOS, Windows), the text guard, both
-  recipes jobs, the comment gate and the prose gate.
-- **It now conflicts with `main`.** `main` has moved through releases 4.57.0
-  to 4.60.0 (376 files changed since the merge base). Among them: every
-  target's results carry the text `ts` gives, a client's options are
-  validated against the spec in every target, `secrets` changes (`exchange.url`
-  on another host, the refresh grant, Basic), `clean` masks a refresh token by
-  key name, php writes its pruned feature map by hand, and
-  `.github/workflows/publish.yml` now allows the release job 180 minutes
-  (it was 90, shorter than this pull request's suite; that question is
-  settled).
-- `build.yml` runs on `pull_request` to `main` only, so **no check runs on
-  this branch until the conflict is resolved.**
-- **Not mergeable yet, besides the conflict**: the generated test suites of
-  most targets fail for APIs of other shapes than the lanes' one model, and
-  the `test` feature's mock answered 404 to a `create` that sends raw bytes.
-  This is section 3. Merging before it is done would ship it to every SDK
-  regenerated from `main`.
-- Merge conditions (standing): every check green on the head; the shape
-  lanes passing for every target that `SHAPE_TARGETS` lists, and that list
-  covering every target but `swift`; no conflict. The repository owner gave
-  permission to open and merge pull requests for this delivery. **Nothing is
-  released from this work**: a release is the owner's, by workflow dispatch.
+- `254720442` passed every check on 1 December: the three builds (Linux,
+  macOS, Windows), the text guard, both recipes jobs, the comment gate and
+  the prose gate.
+- `main` then moved through releases 4.57.0 to 4.60.0, and the branch
+  conflicted with it. **`main` is now merged into the branch** (a merge, not
+  a rebase). Among what it brought: every target's results carry the text
+  `ts` gives, a client's options are validated against the spec in every
+  target, the validate feature reads a body field under its original name,
+  `routeParams` and the route tests, `secrets` changes, and
+  `.github/workflows/publish.yml` allows the release job 180 minutes.
+- **The repository owner ruled to merge #557 as it stands** once its checks
+  pass, and to deliver the rest of section 3 as a pull request of its own.
+  So `main` carries the defect of section 3.1 for every target outside
+  `SHAPE_TARGETS` until that pull request lands: their generated suites
+  fail for APIs of other shapes than the lanes' model, and their `test`
+  mock answers 404 to a `create` that sends raw bytes.
+- The follow-up is done when the shape lanes pass for every target that
+  `SHAPE_TARGETS` lists and that list covers every target but `swift`
+  (section 5). **Nothing is released from this work**: a release is the
+  owner's, by workflow dispatch.
 
 ## 2. The commits on the branch after `254720442`
 
@@ -68,13 +65,14 @@ written (Linux; every toolchain but `swift` and `scala-cli`).
 | c: the trickle case's idle limit is several times its gap | fixes `c: make test passes` on macOS | reproduced with 100 ms gaps |
 | ts, js: a file example names its entity apart from its own variables | `fileexample_ts/js` | README lanes |
 | go, py, rb: the generated suites and the test mock take whatever an API holds | section 3 ported; go entity test build fix | every shape |
-| (this commit) | `SHAPE_TARGETS` cut to the five integrated targets; this handover | build, golden, unit suite (one failure, below) |
+| The handover | `SHAPE_TARGETS` cut to the five integrated targets; this document | build, golden, unit suite |
+| Merge `main` (4.60.0) | conflicts resolved, both sides kept; `ts/dist/` rebuilt, the golden regenerated | build, golden, unit suite, both text guards, the gates, lanes |
+| perl's file-open guard knows a handle over a string in memory | `main`'s mock bodies open a string, which the S1 guard read as a file | unit |
 
-The unit suite on this commit passes but for one test, `the scaffold pin` in
-`ts/test/historicaltree.test.ts`: it builds the component trees of the latest
-release from npm (4.60.0) against this checkout, and they import
-`routeParams`, which `main` added after this branch left it. Merging `main`
-(section 4) is what fixes it.
+The merge fixed `the scaffold pin` in `ts/test/historicaltree.test.ts`, which
+failed on the handover commit: it builds the component trees of the latest
+release (4.60.0) against the checkout, and they import `routeParams`, which
+only `main` had.
 
 `SHAPE_TARGETS` (in `ts/test/generatedcompile.test.ts`, near the end) is
 `['go', 'js', 'py', 'rb', 'ts']` in this commit, because the other targets'
@@ -200,15 +198,16 @@ About 25 to 28 tests per target, 5 to 20 minutes depending on the toolchain.
 | `ocaml` | drafted, never compiled, no before-measurements | `drafts/ocaml.patch` |
 | `swift` | written without a compiler, on a series of its own (section 5) | `patches/swift.mbox` |
 
-`verified/*.patch` are the states that passed every lane in an independent
-run (the main lanes with the mixed model, every shape lane, the corpus and
-the file flows), before the wording was aligned, so their skip lines use the
+`verified/*.patch` are the states that passed every lane in an independent run
+(the main lanes with the mixed model, every shape lane, the corpus and the
+file flows), before the wording was aligned, so their skip lines use the
 worker's own words. `current/*.patch` are the last states, with the wording.
-All patches touch only `ts/project/.sdk/` and apply to this commit
-(`git apply --3way`); `go-py-rb-followup.patch` was taken against the commit
-that integrated go, py and rb, and applies here too. The per-worker notes
-(`notes/shapes-*.md`) hold the before and after tables, the counted lines of
-the lanes' model per target, and the decisions.
+All patches touch only `ts/project/.sdk/`. They were taken before `main` was
+merged, so apply them with `git apply --3way`, which merges through the blobs
+they name. Every one of them applied to the merge commit without a conflict
+when this was written (the new files in the scala draft apply directly). The
+per-worker notes (`notes/shapes-*.md`) hold the before and after tables, the
+counted lines of the lanes' model per target, and the decisions.
 
 **Integrating a target**: apply its `current` patch (or the `verified` one
 where the current one fails), `npm run build`, regenerate the golden
@@ -220,24 +219,17 @@ it (`brief-file-example-names.md`).
 
 ## 4. Order of work for the next session
 
-1. **Merge `main` into the branch** (it conflicts; a merge, not a rebase, as
-   the branch is published). Expect conflicts in
-   `ts/test/generatedcompile.test.ts`, the golden files under
-   `ts/test/golden/`, templates `main` changed in every target (result text,
-   option validation, secrets, clean), `ts/dist/`, and the docs. After it:
-   build, regenerate the golden, run the unit suite and the full text guard
-   (`SDKGEN_TEXTGUARD_FULL=1 node --test dist-test/textguard.test.js`), then
-   push: the pull request's checks start again (about two to two and a half
-   hours for the builds).
+1. **Start a branch from `main`** once #557 has merged.
 2. **Integrate the remaining targets** (section 3.4), one commit per target,
    each verified on its lanes, extending `SHAPE_TARGETS`. php: take
    `verified/php.patch` or fix the `params(null)` call in the current one.
    kotlin, scala, ocaml start from drafts that were never compiled.
 3. **The wording and file-example names** for every target (rules 2 and 6).
-4. **Push, watch the checks, dispatch the full-toolchain job**
-   (`gh api -X POST repos/voxgig/sdkgen/actions/workflows/nightly.yml/dispatches -f ref=claude/dreamy-maxwell-dtvsoh`),
-   update the description (it predates this handover: say what changed).
-5. **Merge #557** when section 1's conditions hold.
+4. **Open the pull request, watch the checks, dispatch the full-toolchain
+   job** (`gh api -X POST repos/voxgig/sdkgen/actions/workflows/nightly.yml/dispatches -f ref=<branch>`).
+   The builds take about two to two and a half hours.
+5. **Merge it** when the condition at the end of section 1 holds, and
+   remove `docs/design/file-transfer-handover/` and this file in it.
 6. **Swift** as its own pull request (section 5).
 7. The plan's remaining items: `p1-demo-sdk` (a reference SDK repository),
    `p2-rust-bytes` (the struct library), `p4-indirect`, `p4-parts`,
@@ -252,8 +244,9 @@ compile only what was built. `patches/swift.mbox` is the series (9 commits:
 hardening, resumable download, upload sessions, the lists and tier, the model
 reference, the readers' fixes, documents and canary, the canary slot rule, the
 shape rules), made with `git format-patch` against "The documentation lanes
-compile the file examples". Apply with `git am -3` on a new branch from the
-merged line, then compile on CI (the push runners build swift on Linux and
+compile the file examples", before `main` was merged. Apply with `git am -3`
+on a new branch from `main`, resolving what the merge moved, then compile on
+CI (the push runners build swift on Linux and
 macOS); expect a few rounds. The readers' compile risks and run risks with
 their fallbacks are in `notes/shapes-swift.md` and the commit messages.
 `SHAPE_TARGETS` gets `swift` only once its suites run.
@@ -285,7 +278,7 @@ Observations, not changed:
   passes`: two ExUnit tests timed out after 60 s on that runner (`secrets
   active: a dead provider cell is rebuilt`, `make_point: an allow list entry
   may name an action`). `main` has since made the elixir secrets suite hold
-  on a slow runner; check after the merge.
+  on a slow runner, and is now merged: read the next full-toolchain run.
 - The H30 case (an idle limit of 200 ms against a reader that sleeps 300 ms)
   failed twice in `py` on a loaded machine; every target uses the same values.
 - `boundedText` loops on a body that yields empty chunks for ever (every
@@ -329,6 +322,6 @@ Observations, not changed:
   `gen-binary-sdk.js`, `gen-model-proj.js`; read their headers), and the
   script that builds the apidef fixtures from apidef's own definitions
   (`apidef-shape-fixture.js`).
-- Remove `docs/design/file-transfer-handover/` and this file before the
-  pull request merges, once their contents are on the branch or no longer
-  needed.
+- `docs/design/file-transfer-handover/` and this file reach `main` with
+  #557, so that the follow-up can start from `main`. The follow-up pull
+  request removes them once it has integrated what they hold.
