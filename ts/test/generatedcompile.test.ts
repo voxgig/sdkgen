@@ -5723,6 +5723,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    tests: 14,
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
     tally: (out) => {
       const ok = /^OK \((\d+) tests?, /m.exec(out)
