@@ -707,7 +707,7 @@ the guide never reaches the model, so the pair no longer collides.
 | `config.strict` | boolean | `true` | Reject an option neither map declares at construction, naming it. `false` passes any key through, for a feature that takes keys of its own choosing. |
 | `hook.<Hook>.active` | boolean | `false` | Enable a pipeline/lifecycle hook. |
 | `hook.<Hook>.await` | boolean | `false` | Whether the hook is awaited. |
-| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`). |
+| `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`, `optional`). |
 | `target.<lang>.deps.<dep>` | object | — | Target-scoped dep overrides. |
 | `plugin.<name>.active` | boolean | `false` | Enable one of a feature's separately-trimmed parts. |
 | `plugin.<name>.deps.<lang>.<dep>` | object | — | Deps only that plugin's files need. Taken when the PLUGIN is active, not merely the feature. |
@@ -747,6 +747,14 @@ Packages are collapsed by name across every source, first occurrence
 winning, and a second declaration with a different version is reported
 rather than silently dropped — a duplicate key is a hard parse error in
 `go.mod` and `Cargo.toml`, and silently last-wins in `package.json`.
+
+A feature or plugin dep that also says `optional: true` is one the SDK
+uses when the application has installed it, and does without otherwise.
+Installing the SDK does not install it. `package.json` names it under
+`peerDependencies` and marks it optional in `peerDependenciesMeta`, and
+`composer.json` names it under `suggest`; every other manifest leaves it
+out. A name is optional only when every declaration of it says so, and a
+target dep is never optional.
 
 Example (`ts/project/.sdk/model/feature/log.aontu`):
 

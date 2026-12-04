@@ -240,6 +240,7 @@
     "opRequestShape",
     "opTypeName",
     "optionSpec",
+    "optionalDeps",
     "originName",
     "ownPoint",
     "ownPointFirst",

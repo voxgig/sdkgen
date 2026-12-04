@@ -1618,8 +1618,10 @@ main: kit: feature: station: {
       'VoxgigStation.respond_to?(:provide)', 'VoxgigStation.provide(config["main"]["slug"]',
       '->(options) { DemoSDK.new(options) }'] },
     php: { file: 'php/demo_sdk.php', lines: [
+      "$slug = DemoConfig::shared_config()['main']['slug'];",
       "function_exists('Voxgig\\Station\\provide')",
-      "\\Voxgig\\Station\\provide(DemoConfig::shared_config()['main']['slug']",
+      "\\Voxgig\\Station\\provide($slug, $factory);",
+      "$GLOBALS['voxgig_station_pending'][] = [$slug, $factory];",
       'new DemoSDK($options)'] },
     perl: { file: 'perl/lib/DemoSDK.pm', lines: [
       'require Voxgig::Station;', "Voxgig::Station->can('provide')",
@@ -1681,8 +1683,8 @@ main: kit: feature: station: {
           target + ': README does not show the blank import')
       }
       if ('php' === target) {
-        ok(src.includes("Composer's autoloader loads that file"),
-          target + ': README does not say Composer loads the registration')
+        ok(src.includes("Composer's autoloader") && src.includes('whether that file runs before'),
+          target + ': README does not say Composer loads the registration in either order')
       }
       ok(src.includes("station.sdk('demo')"),
         target + ': README has no station.sdk() quickstart')
@@ -1709,6 +1711,75 @@ main: kit: feature: station: {
       'README carries the station section without the feature')
     ok(!String(bare['AGENTS.md']).includes('station.json'),
       'AGENTS.md carries the station paragraph without the feature')
+  })
+
+
+  // npm names an optional dependency as an optional peer and Composer as a
+  // suggestion; the other manifests leave it out, and every Main still
+  // registers with the library when the application has installed it.
+  test('an optional station dependency is named without being required', async () => {
+    const targets = [...STATION_TARGETS, 'elixir']
+    const elixirDep = (optional: boolean) =>
+      "main: kit: feature: station: deps: elixir: { 'voxgig_station': " +
+      `{ active: true, version: '>=0.5.0', kind: prod, optional: ${optional} } }\n`
+    const auth = "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n"
+    const optionalFeature = stationFeature(targets).replace(
+      /(deps: (?:ts|js|py|rb|php): \{ '[^']+': \{ active: true)/g, '$1, optional: true') + elixirDep(true)
+    strictEqual(optionalFeature.split('optional: true').length - 1, 6, optionalFeature)
+
+    const required = await stationOut()
+    const requiredElixir = await generate(['elixir'], undefined,
+      auth + stationFeature(['elixir']) + elixirDep(false))
+    const out = await generate(targets, undefined, auth + optionalFeature)
+
+    for (const [lang, lib] of [['ts', '@voxgig/station'], ['js', '@voxgig/station-js']]) {
+      const before = JSON.parse(required[lang + '/package.json'])
+      strictEqual(before.peerDependencies[lib], '>=0.0.1', lang)
+      strictEqual(before.peerDependenciesMeta, undefined, lang)
+      const pkg = JSON.parse(out[lang + '/package.json'])
+      strictEqual(pkg.peerDependencies[lib], '>=0.0.1', lang)
+      deepStrictEqual(pkg.peerDependenciesMeta, { [lib]: { optional: true } }, lang)
+      ok(null == pkg.dependencies[lib] && null == pkg.devDependencies[lib], lang)
+    }
+
+    const MANIFEST: [string, RegExp][] = [
+      ['py/pyproject.toml', /voxgig-station/],
+      ['rb/Demo_sdk.gemspec', /voxgig_station/],
+      ['elixir/mix.exs', /voxgig_station/],
+    ]
+    for (const [file, lib] of MANIFEST) {
+      const before = String(('elixir/mix.exs' === file ? requiredElixir : required)[file])
+      ok(lib.test(before), file + ' does not name the required library:\n' + before)
+      ok(!lib.test(String(out[file])), file + ' names the optional library:\n' + out[file])
+    }
+
+    const before = JSON.parse(required['php/composer.json'])
+    strictEqual(before.require['voxgig/station'], '^0.5.0')
+    strictEqual(before.suggest, undefined)
+    const composer = JSON.parse(out['php/composer.json'])
+    strictEqual(composer.require['voxgig/station'], undefined)
+    deepStrictEqual(composer.suggest, { 'voxgig/station': '^0.5.0, for the station feature' })
+
+    ok(String(out['go/go.mod']).includes('github.com/voxgig/station/go v0.5.0'), out['go/go.mod'])
+
+    for (const target of STATION_TARGETS) {
+      const { file, lines } = STATION_MAIN[target]
+      for (const line of lines) {
+        ok(String(out[file]).includes(line), target + ': ' + file + ' lacks ' + line)
+      }
+    }
+
+    const README: Record<string, string> = {
+      ts: 'with `npm install @voxgig/station`.', js: 'with `npm install @voxgig/station-js`.',
+      py: 'whose `python/`', rb: 'whose `ruby/`', php: 'whose `php/`', elixir: 'whose `elixir/`',
+      go: 'The station library is a dependency of this SDK: `github.com/voxgig/station/go`.',
+      perl: 'carries its own copy of the station library',
+    }
+    for (const [target, text] of Object.entries(README)) {
+      ok(String(out[target + '/README.md']).includes(text), target + ': README lacks ' + text)
+    }
+    ok(String(required['py/README.md']).includes(
+      'The station library is a dependency of this SDK: `voxgig-station`.'), 'py: required')
   })
 
 

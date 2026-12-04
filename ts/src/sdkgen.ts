@@ -68,7 +68,7 @@ import type { RegisterOptions } from './cmp/Registered'
 
 import { buildIdNames, entityRelationName, flowSteps } from './helpers/buildIdNames'
 import { getMatchEntries } from './helpers/getMatchEntries'
-import { collectDeps } from './helpers/collectDeps'
+import { collectDeps, optionalDeps } from './helpers/collectDeps'
 import { guardModelNames } from './helpers/modelNames'
 import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
@@ -1182,6 +1182,7 @@ export {
   flowSteps,
   getMatchEntries,
   collectDeps,
+  optionalDeps,
 
   pointSegments,
   pointParts,
