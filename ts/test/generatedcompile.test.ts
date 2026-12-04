@@ -18062,28 +18062,31 @@ type Shape = {
   model: () => string
   // Whether this API has a point the codec suite is generated for.
   codec: boolean
+  // Whether this API has a binary slot: its binary suite must then run a case.
+  slot: boolean
   // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
   nightly: string[]
 }
 
 const SHAPES: Shape[] = [
   { key: 'written', holds: 'only a slot that is written', model: () => CLEAN_BINARY,
-    codec: true, nightly: ['binary'] },
+    codec: true, slot: true, nightly: ['binary'] },
   { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
-    codec: true, nightly: [] },
+    codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
-    codec: false, nightly: [] },
+    codec: false, slot: false, nightly: [] },
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
-    codec: false, nightly: ['binary'] },
+    codec: false, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
-    model: () => apidefShape('shape-file-slot.json'), codec: true, nightly: [] },
+    model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',
-    model: () => apidefShape('shape-request-body.json'), codec: true, nightly: ['codec'] },
+    model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
+    nightly: ['codec'] },
   // A client with no credential is refused, so every client a suite builds
   // carries one or says it needs none.
   { key: 'credential', holds: 'a credential every call needs',
     model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
-    codec: true, nightly: ['binary', 'codec'] },
+    codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 
 // The file-flow lanes run the entity tests of `artwork` and `episode` by
@@ -18161,6 +18164,9 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        // A suite whose client could not be built would say the API has no slot.
+        ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
+          ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
       })
     }
 
