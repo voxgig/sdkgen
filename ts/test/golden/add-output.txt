@@ -1175,7 +1175,7 @@ tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
 tm/lua/test/codec_test.lua 3d921529fd34
-tm/lua/test/extend_test.lua 9f361725dc61
+tm/lua/test/extend_test.lua 5975d659b0ed
 tm/lua/test/netsim_test.lua 4aaccd9bc4b0
 tm/lua/test/omni.lua a726441f6dff
 tm/lua/test/omni_smoke_test.lua f889b585f462
