@@ -70,7 +70,9 @@ class ProjectNameMakeOptions
                 foreach ($named as $name) {
                     $feature = \Voxgig\Struct\Struct::delprop($feature, $name);
                 }
-                \Voxgig\Struct\Struct::setprop($spec, 'feature', $feature);
+                // Not Struct::setprop: on an array it calls ctype_digit, which
+                // `php -n` lacks where ctype is a shared extension.
+                $spec['feature'] = $feature;
             }
             self::$given_optspec[$key] = $spec;
         }
