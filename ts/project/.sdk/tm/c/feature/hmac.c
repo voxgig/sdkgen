@@ -3,6 +3,11 @@
 // nonce and timestamp, so a retry is never a replay; a response that never
 // reaches the transport is never signed.
 
+// rand_s is declared only when asked for, before the first <stdlib.h>.
+#if defined(_WIN32)
+#define _CRT_RAND_S
+#endif
+
 #include "hmac.h"
 
 #include <stdio.h>
@@ -86,9 +91,11 @@ static PNError* refuse(HmacTrack* track, Context* ctx, const char* code, const c
 }
 
 // Bytes in a buffer of their own, so the parts below free alike.
+// Allocated, and filled from data where there is some: a decoder asks for
+// room with NULL and writes the bytes itself.
 static Bytes copied(const void* data, size_t len) {
   Bytes out = { (unsigned char*)malloc(len + 1), len };
-  if (0 < len) memcpy(out.data, data, len);
+  if (0 < len && NULL != data) memcpy(out.data, data, len);
   return out;
 }
 
@@ -427,6 +434,7 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
     { "path", signedpath },
     { "query", (char*)('?' == query[0] ? query + 1 : query) },
     { "host", host },
+    // The transport adds no type of its own, so the header given is the type sent.
     { "contenttype", (char*)header_value(getp(fetchdef, "headers"), "content-type") },
     { "nonce", nonce },
     { "timestamp", when },
@@ -456,6 +464,11 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
   free(body.data);
   free(key.data);
   return out;
+}
+
+static voxgig_value* hmac_sign_hop(Fetcher* self, Context* ctx, const char* url,
+                                   voxgig_value* fetchdef, PNError** err) {
+  return sign((HmacState*)self->state, ctx, url, fetchdef, err);
 }
 
 static voxgig_value* hmac_fetch(Fetcher* self, Context* ctx, const char* url,
@@ -505,6 +518,14 @@ static void hmac_init(Feature* f, Context* ctx, voxgig_value* options) {
   wrapped->fn = hmac_fetch;
   wrapped->state = st;
   util->fetcher = wrapped;
+
+  // The base transport asks it to sign each redirect hop it follows itself.
+  if (NULL != ctx->client) {
+    Fetcher* signer = (Fetcher*)calloc(1, sizeof(Fetcher));
+    signer->fn = hmac_sign_hop;
+    signer->state = st;
+    ctx->client->signer = signer;
+  }
 }
 
 static void hmac_hook(Feature* f, const char* name, Context* ctx) {

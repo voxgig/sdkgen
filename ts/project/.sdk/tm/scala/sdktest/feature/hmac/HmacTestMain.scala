@@ -4,13 +4,15 @@
 
 import java.io.ByteArrayInputStream
 import java.lang.reflect.{Method, Modifier}
-import java.net.{URI, URLEncoder}
+import java.net.{InetSocketAddress, URI, URLEncoder}
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.{BiFunction, Consumer, Supplier}
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+
+import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
@@ -192,8 +194,60 @@ object HmacTestMain {
 
   private def sig(req: Sent): Object = req.headers.get(SIGNHEADER)
 
+  // The client signing with the format given in place of its API's.
+  private def signingAs(sdk: ProjectNameSDK, format: Object): ProjectNameSDK = {
+    hmacOf(sdk).format = asMap(format)
+    sdk
+  }
+
+  // The vendor's format, with the entries given in place of its own.
+  private def vendorWith(kv: (String, Object)*): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object](asMap(VENDOR_FORMAT))
+    kv.foreach { case (k, v) => out.put(k, v) }
+    out
+  }
+
+  // A local server recording each request, and a live client of it signing in
+  // the vendor's format.
+  private def serving[T](answer: HttpExchange => Unit)(body: (ProjectNameSDK, ArrayList[Sent]) => T): T = {
+    val seen = new ArrayList[Sent]()
+    val http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    val base = "http://127.0.0.1:" + http.getAddress.getPort
+    http.createContext("/", (ex: HttpExchange) => {
+      val headers = new LinkedHashMap[String, Object]()
+      ex.getRequestHeaders.keySet().forEach(name =>
+        headers.put(name.toLowerCase(java.util.Locale.ROOT), ex.getRequestHeaders.getFirst(name)))
+      seen.synchronized {
+        seen.add(Sent(base + ex.getRequestURI, ex.getRequestMethod, headers,
+          new String(ex.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)))
+      }
+      answer(ex)
+      ex.close()
+    })
+    http.start()
+    try {
+      val sdk = new ProjectNameSDK(jmap(
+        "test" -> jmap("active" -> java.lang.Boolean.FALSE),
+        "apikey" -> APIKEY, "secret" -> SECRET,
+        "base" -> base, "prefix" -> "", "suffix" -> "",
+        "auth" -> jmap("scheme" -> SCHEME.get("name")),
+        "feature" -> hmacOn(),
+      ))
+      body(signingAs(sdk, VENDOR_FORMAT), seen)
+    }
+    finally http.stop(0)
+  }
+
+  private def answerOk(ex: HttpExchange): Unit = {
+    val out = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8)
+    ex.getResponseHeaders.set("content-type", "application/json")
+    ex.sendResponseHeaders(200, out.length.toLong)
+    val stream = ex.getResponseBody
+    try stream.write(out) finally stream.close()
+  }
+
   // What javax.crypto signs for a request the transport received, in the vendor's format.
-  private def verify(req: Sent): String = {
+  private def verify(req: Sent, secret: String = SECRET): String = {
     val m = "nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"".r
       .findFirstMatchIn(String.valueOf(req.headers.get("authorization"))).get
     val body = (req.body match { case s: String => s; case _ => "" }).getBytes(StandardCharsets.UTF_8)
@@ -201,7 +255,7 @@ object HmacTestMain {
     val signed = req.method + " " + new URI(req.url).getRawPath + "\n" + m.group(1) + "\n" + m.group(2) +
       "\n\n" + bodyhash
     val mac = Mac.getInstance("HmacSHA256")
-    mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
+    mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
     same(hex(mac.doFinal(signed.getBytes(StandardCharsets.UTF_8))), m.group(3), "signature")
     m.group(1)
   }
@@ -287,6 +341,63 @@ object HmacTestMain {
       same(expected, hex(HmacFeature.hmac(digest, RFC4231_KEY.getBytes(StandardCharsets.UTF_8),
         RFC4231_DATA.getBytes(StandardCharsets.UTF_8))), digest)
     }
+
+  def aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath(): Unit = {
+    scheme()
+    serving { ex =>
+      if ("/first" == ex.getRequestURI.getPath) {
+        ex.getResponseHeaders.set("location", "/second")
+        ex.sendResponseHeaders(307, -1)
+      }
+      else answerOk(ex)
+    } { (sdk, seen) =>
+      okOf(sdk.direct(jmap("method" -> "GET", "path" -> "/first")))
+      same(List("/first", "/second"), seen.toArray.toList.map { case s: Sent => new URI(s.url).getPath })
+      check(verify(seen.get(0)) != verify(seen.get(1)), "one nonce per request")
+      same((2, 0), counts(sdk))
+    }
+  }
+
+  // java.net.http adds no Content-Type of its own, so an untyped body is
+  // signed and sent untyped.
+  def anUntypedBodyIsSignedWithTheTypeItIsSentWith(): Unit = {
+    scheme()
+    serving(answerOk) { (sdk, seen) =>
+      signingAs(sdk, vendorWith("sign" ->
+        jlist("", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", "")))
+      // The request reaches the signer untyped, whatever this SDK's default headers say.
+      val utility = sdk.getRootCtx().utility
+      val signing: FetcherFn = utility.fetcher
+      utility.fetcher = (ctx, url, fetchdef) => {
+        val headers = new LinkedHashMap[String, Object](asMap(fetchdef.get("headers")))
+        headers.keySet().removeIf(k => "content-type".equalsIgnoreCase(k))
+        val fdef = new LinkedHashMap[String, Object](fetchdef)
+        fdef.put("headers", headers)
+        signing(ctx, url, fdef)
+      }
+      okOf(sdk.direct(jmap("method" -> "POST", "path" -> PATH, "body" -> POSTED_BODY)))
+      same(POSTED_BODY, seen.get(0).body)
+      same(null, seen.get(0).headers.get("content-type"))
+      val m = "nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"".r
+        .findFirstMatchIn(String.valueOf(seen.get(0).headers.get("authorization"))).get
+      val signed = "POST " + PATH + "\n" + "" + "\n" + m.group(1) + "\n" + m.group(2)
+      same(hex(HmacFeature.hmac("sha256", SECRET.getBytes(StandardCharsets.UTF_8),
+        signed.getBytes(StandardCharsets.UTF_8))), m.group(3), "signature")
+    }
+  }
+
+  def aHexKeySignsAsTheBytesItSpells(): Unit = {
+    scheme()
+    val headers = for ((secret, decode) <- List(RFC4231_KEY -> "utf8", "4a656665" -> "hex")) yield {
+      val (sdk, sent) = client(secret = secret)
+      signingAs(sdk, vendorWith("decode" -> decode))
+      okOf(direct(sdk, "GET"))
+      same((1, 0), counts(sdk), decode)
+      verify(sent.get(0), RFC4231_KEY)
+      sent.get(0).headers.get("authorization")
+    }
+    same(headers(0), headers(1))
+  }
 
   def aRetryIsSignedAfreshWhereverHmacIsActivated(): Unit = {
     scheme()
@@ -440,6 +551,10 @@ object HmacTestMain {
       "aGetIsSignedAsTheVendorExampleIs" -> (() => aGetIsSignedAsTheVendorExampleIs()),
       "aPostHashesItsBodyExactlyAsSent" -> (() => aPostHashesItsBodyExactlyAsSent()),
       "theSigningPrimitiveMeetsRfc4231TestCase2" -> (() => theSigningPrimitiveMeetsRfc4231TestCase2()),
+      "aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath" ->
+        (() => aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath()),
+      "anUntypedBodyIsSignedWithTheTypeItIsSentWith" -> (() => anUntypedBodyIsSignedWithTheTypeItIsSentWith()),
+      "aHexKeySignsAsTheBytesItSpells" -> (() => aHexKeySignsAsTheBytesItSpells()),
       "aRetryIsSignedAfreshWhereverHmacIsActivated" -> (() => aRetryIsSignedAfreshWhereverHmacIsActivated()),
       "aRetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh" ->
         (() => aRetriedWriteKeepsItsIdempotencyKeyAndIsSignedAfresh()),

@@ -240,9 +240,15 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
   var url = fullurl
   var def = fetchdef
   var hops = 0
+  var resign = false
   while true {
     if let refused = getOnlyRefusal(url, method) {
       throw refused
+    }
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    if resign, let ctx = ctx, let signer = ctx.client?.signer {
+      def = try signer(ctx, url, def)
     }
     let res = try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
     guard follow, hops < redirectMax, let status = gp(res, "status").asInt,
@@ -251,7 +257,8 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
     else {
       return res
     }
-    if redirectOrigin(next) != redirectOrigin(url) {
+    resign = redirectOrigin(next) == redirectOrigin(url)
+    if !resign {
       if !isNil(gp(def, "body")) {
         return res
       }

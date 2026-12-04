@@ -202,6 +202,7 @@ let make () : feature =
               ("path", if text format "path" = "path+query" then path ^ search else path);
               ("query", if search = "" then "" else String.sub search 1 (String.length search - 1));
               ("host", host);
+              (* No transport here adds a type of its own, so the header given is the type sent. *)
               ("contenttype", Sdk_binary.header_value (getp fetchdef "headers") "content-type");
               ("nonce", nonce);
               ("timestamp", stamp ms (text format "time"));

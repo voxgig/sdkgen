@@ -20,7 +20,8 @@ import SCALAPACKAGE.utility.struct.Struct
 class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
 
   private var client: SdkClient = null
-  private var format: JMap[String, Object] = null
+  // Public, so a suite can sign as another format.
+  var format: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._hmac record).
   var signed: Int = 0
@@ -44,6 +45,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
 
     val inner: FetcherFn = ctx.utility.fetcher
     ctx.utility.fetcher = (ctx2, url, fetchdef) => inner(ctx2, url, sign(ctx2, url, fetchdef))
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    this.client.signer = (ctx2, url, fetchdef) => sign(ctx2, url, fetchdef)
   }
 
   private def sign(ctx: Context, url: String, fetchdef: JMap[String, Object]): JMap[String, Object] = {

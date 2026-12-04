@@ -2316,6 +2316,44 @@
                            primary)))
             found))))))
 
+;; [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+(defn- optional-entry? [spec]
+  (let [cnt (vs/getelem spec 1)
+        least (vs/getprop cnt "min")]
+    (boolean (and (vs/islist spec) (= "`$NOF`" (vs/getelem spec 0))
+                  (= "`$NIL`" (vs/getelem spec -1)) (vs/ismap cnt)
+                  (= 1 (count (vs/keysof cnt))) (number? least) (== 1 least)))))
+
+;; An absent value gives no keys. A map spec left with no named key validates
+;; as open, unless its `$CHILD` names every given key anyway.
+(defn- unused-optional [spec given]
+  (let [given (if (nil? given) (vs/jm) given)]
+    (if (and (vs/ismap spec) (vs/ismap given))
+      (let [names (set (vs/keysof given))
+            ks (vs/keysof spec)
+            out (filterv #(and (not (str/includes? % "$")) (not (contains? names %))
+                               (optional-entry? (vs/getprop spec %)))
+                         ks)
+            named (some #(and (not (str/includes? % "$")) (not (some #{%} out))) ks)]
+        (if (or named (vs/haskey spec "`$CHILD`")) out []))
+      [])))
+
+;; The spec less the optional entries the options leave out, one per set:
+;; validating their alternatives is the bulk of a client's construction.
+(defonce ^:private given-optspecs (atom {}))
+
+(defn- given-optspec [optspec opts]
+  (let [top (unused-optional optspec opts)
+        named (unused-optional (vs/getprop optspec "feature") (vs/getprop opts "feature"))]
+    (if (and (empty? top) (empty? named))
+      optspec
+      (or (get @given-optspecs [top named])
+          (let [spec (vs/clone optspec)]
+            (doseq [name top] (vs/delprop spec name))
+            (doseq [name named] (vs/delprop (vs/getprop spec "feature") name))
+            (swap! given-optspecs assoc [top named] spec)
+            spec)))))
+
 (defn u-make-options
   "The client options, merged over the config's and validated. ctx: the
   context atom. Returns a java.util.Map."
@@ -2411,7 +2449,7 @@
           sys-fetch (vs/getpath opts0 "system.fetch")
           ;; Cloned: merge writes through the nested maps of what it reads.
           merged (vs/merge (vs/jt (vs/jm) (vs/clone cfgopts) opts0))
-          validated (try (vs/validate merged optspec)
+          validated (try (vs/validate merged (given-optspec optspec merged))
                          (catch RuntimeException e
                            (throw (RuntimeException. ^String (u-clean cleanctx (str (.getMessage e)))))))
           opts (if (vs/ismap validated) validated (vs/jm))
@@ -2777,21 +2815,28 @@
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
-;; the 3xx is the answer.
+;; the 3xx is the answer. A signature covers one request, so a same-origin hop
+;; is signed afresh; a cross-origin hop has already lost the signature with
+;; the credentials.
 (defn- follow-redirects [ctx fullurl fetchdef trust]
   (let [manual (= "manual" (vs/getprop fetchdef "redirect"))
-        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})]
+        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
+        signer (some-> (oget ctx :client) :signer deref)]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
       (let [[res err :as answer] (default-http-fetch url fdef trust)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
                                           (next-hop ctx url fdef res))
-            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
+            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
+            signed (when (and hop (nil? refused) signer
+                              (= (origin-of (URI/create next-url)) (origin-of (URI/create url))))
+                     (signer ctx next-url next-def))]
         (cond
           (nil? hop) answer
           refused [nil refused]
-          :else (recur next-url next-def (inc hops)))))))
+          (vector? signed) signed
+          :else (recur next-url (or signed next-def) (inc hops)))))))
 
 (defn u-fetcher
   "Sends one request. ctx: the context atom; fullurl: a string; fetchdef: a
