@@ -193,15 +193,24 @@ void report(bool ok, const std::string& label, const std::string& why = "") {
   }
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 Value params(const Value& point) {
   Value out = vmap();
   Value parts = getp(point, "parts");
-  if (!parts.is_list()) return out;
-  for (const auto& p : *parts.as_list()) {
-    if (!p.is_string()) continue;
-    const std::string& s = p.as_string();
-    if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
-      map_put(out, s.substr(1, s.size() - 2), Value("p1"));
+  if (parts.is_list()) {
+    for (const auto& p : *parts.as_list()) {
+      if (!p.is_string()) continue;
+      const std::string& s = p.as_string();
+      if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
+        map_put(out, s.substr(1, s.size() - 2), Value("p1"));
+      }
+    }
+  }
+  Value exist = getp(getp(point, "select"), "exist");
+  if (exist.is_list()) {
+    for (const auto& f : *exist.as_list()) {
+      if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
     }
   }
   return out;
@@ -217,6 +226,19 @@ Value callData(const Value& point) {
   Value data = params(point);
   if (auto a = actionOf(point)) map_put(data, "$action", Value(*a));
   return data;
+}
+
+// A slot is the generator's (the entity's own table): a load point answering
+// bytes, or the write point of a slot of the same name.
+bool isSlot(const std::string& ename, const std::string& op, const Value& point) {
+  bool read = "load" == op;
+  Value side = getp(point, read ? "response" : "body");
+  if ("raw" != as_str(getp(side, "kind")) || !is_true(getp(side, "binary"))) return false;
+  std::string action = actionOf(point).value_or("");
+  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
+    if (def.action == action && (read ? "load" == def.read : op == def.write)) return true;
+  }
+  return false;
 }
 
 SdkEntityPtr fresh(const std::string& ename, const Value& point) {
@@ -306,7 +328,7 @@ void rawSendCase(const std::string& ename, const std::string& op, const Value& p
   ARRIVED = Arrived();
   std::string want;
   bool ok = true;
-  if (is_true(getp(rb, "binary"))) {
+  if (isSlot(ename, op, point)) {
 #if CODEC_HAS_HANDLE
     want = content(label);
     SdkEntityPtr got = binaryHandle(e, actionOf(point)).put(binary::bytes(want, std::nullopt, media));
@@ -314,6 +336,12 @@ void rawSendCase(const std::string& ename, const std::string& op, const Value& p
 #else
     ok = false;
 #endif
+  } else if (is_true(getp(rb, "binary"))) {
+    want = content(label);
+    Value data = callData(point);
+    SdkEntityPtr got = sendWith(e, op, data, BinarySources{ { "$body",
+      binary::bytes(want, std::nullopt, media) } });
+    ok = got == e;
   } else {
     want = "text \"" + label + "\"\n";
     Value data = callData(point);
@@ -389,6 +417,33 @@ void bareStreamCase(const std::string& ename, const std::string& op, const Value
   sendWith(small->entityByName(ename), op, data, BinarySources());
   report(ok && 1024 == ARRIVED.body.size(), label + " refuses a bare stream past maxBuffer, read no further",
     err ? err->code + ": " + err->msg : "it was not refused");
+}
+
+// A raw binary body that is no slot is the operation's own: in test mode the
+// operation answers its record, and no bytes are kept.
+std::vector<std::shared_ptr<ProjectNameSDK>> PLAIN_CLIENTS;
+
+void plainCase(const std::string& ename, const std::string& op, const Value& point,
+               const std::string& label) {
+  PLAIN_CLIENTS.push_back(ProjectNameSDK::testSDK(vmap({ { "entity", vmap({ { ename,
+    vmap({ { "p1", params(point) } }) } }) } }), Value::undef()));
+  auto sdk = PLAIN_CLIENTS.back();
+  SdkEntityPtr e = sdk->entityByName(ename);
+  if ("create" != op) {
+    e->data(params(point));
+    e->match(params(point));
+  }
+  std::string bytes = "plain " + op;
+  SdkEntityPtr got = sendWith(e, op, callData(point), BinarySources{ { "$body",
+    binary::bytes(bytes, std::nullopt, as_str(getp(getp(point, "body"), "media"))) } });
+  std::string record = vs::jsonify(e->data(), 0);
+  Value kept = Value::undef();
+  for (const auto& f : sdk->features) {
+    if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) kept = getp(t->slots(), ename);
+  }
+  report(got == e && !as_str(getp(e->data(), "id")).empty() && std::string::npos == record.find(bytes) &&
+    (!kept.is_map() || kept.as_map()->empty()), label + ": a plain raw binary body answers a record offline",
+    record);
 }
 
 // ---- connect and idle limits, around a supplied fetch, on a virtual clock ----
@@ -686,6 +741,8 @@ int REFUSED = 0;
 int FOLLOWED = 0;
 int LEAKED = 0;
 int ORIGIN_CASES = 0;
+int ORIGIN_READS = 0;
+int ORIGIN_WRITES = 0;
 
 Value originFetch(bool self) {
   return Value(vs::Injector([self](vs::Injection&, const Value& args, const std::string&,
@@ -736,9 +793,10 @@ void originCases(const std::string& ename, const std::string& op, const Value& p
 #if CODEC_HAS_HANDLE
   Value rs = getp(point, "response");
   Value rb = getp(point, "body");
-  bool read = "load" == op && "raw" == as_str(getp(rs, "kind")) && is_true(getp(rs, "binary"));
-  bool write = "load" != op && "raw" == as_str(getp(rb, "kind")) && is_true(getp(rb, "binary"));
+  bool read = "load" == op && isSlot(ename, op, point);
+  bool write = "load" != op && isSlot(ename, op, point);
   if (read) {
+    ORIGIN_READS++;
     ORIGIN_CASES++;
     SEEN.clear();
     std::string why;
@@ -771,6 +829,7 @@ void originCases(const std::string& ename, const std::string& op, const Value& p
       err ? err->code + ": " + err->msg : std::string("it was taken"));
   }
   if (write) {
+    ORIGIN_WRITES++;
     ORIGIN_CASES++;
     SEEN.clear();
     Value explain = vmap();
@@ -812,7 +871,6 @@ int main() {
   for (const auto& ename : sortedKeys(entities)) {
     SdkEntityPtr probe = CLIENT->entityByName(ename);
     if (!probe) continue;
-    // An upload session's append is its driver's, not a slot.
     bool session = nullptr != binarySessionOf(probe.get());
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
@@ -826,14 +884,19 @@ int main() {
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
           if (writes && "raw" == rbk) {
-            if (!session) rawSendCase(ename, op, point, label);
+            // On a session entity a raw write that is no slot is the
+            // session's append, its driver's.
+            if (!session || isSlot(ename, op, point)) rawSendCase(ename, op, point, label);
+            if (!session && !isSlot(ename, op, point) && is_true(getp(getp(point, "body"), "binary"))) {
+              plainCase(ename, op, point, label);
+            }
             bareStreamCase(ename, op, point, label);
           }
           if ("load" == op && "raw" == as_str(getp(getp(point, "response"), "kind"))) {
             rawReadCase(ename, point, label);
-            if (is_true(getp(getp(point, "response"), "binary")) && !session) coreCases(ename, point, label);
+            if (isSlot(ename, op, point)) coreCases(ename, point, label);
           }
-          if (!session) originCases(ename, op, point, label);
+          originCases(ename, op, point, label);
         } catch (const SdkErrorPtr& err) {
           report(false, label, err->code + ": " + err->msg);
         }
@@ -844,10 +907,15 @@ int main() {
   std::cout << "binary: this SDK ships no transport: the hop rule and the limits are applied "
     "around a supplied system.fetch\n";
   if (0 < ORIGIN_CASES) {
+    std::vector<std::string> lack;
+    if (0 == ORIGIN_READS) lack.push_back("no read slot to follow");
+    if (0 == ORIGIN_WRITES) lack.push_back("no write slot to refuse");
+    if (!lack.empty()) std::cout << "binary: origins has " << lack[0] << (1 < lack.size() ? " and " + lack[1] : "") << "\n";
     std::cout << "binary: origins refused " << REFUSED << " redirect(s), followed " << FOLLOWED <<
       ", leaked " << LEAKED << " credential(s)\n";
   } else {
     std::cout << "binary: origins skipped, this SDK declares no binary slot\n";
+    std::cout << "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n";
   }
   limitCases();
 

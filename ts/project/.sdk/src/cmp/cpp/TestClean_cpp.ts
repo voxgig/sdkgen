@@ -107,6 +107,7 @@ function render(
 // SDK in any form. Mirrors test/clean.test.ts in the ts reference. Do not
 // hand-edit.
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -551,6 +552,26 @@ struct BinaryTarget {
 };
 
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
+static Value callMatch(const Value& point) {
+  Value match = vmap();
+  Value params = getp(getp(point, "args"), "params");
+  if (params.is_list()) {
+    for (const Value& p : *params.as_list()) {
+      Value pname = getp(p, "name");
+      if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
+    }
+  }
+  Value exist = getp(getp(point, "select"), "exist");
+  if (exist.is_list()) {
+    for (const Value& f : *exist.as_list()) {
+      if (f.is_string() && getp(match, f.as_string()).is_undef()) map_put(match, f.as_string(), Value("p1"));
+    }
+  }
+  return match;
+}
+
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
@@ -566,14 +587,7 @@ static BinaryTarget binaryOp(const std::vector<Candidate>& cands) {
     for (const Value& point : *points.as_list()) {
       Value body = getp(point, "body");
       if (getp(body, "kind") != Value("raw") || !is_true(getp(body, "binary"))) continue;
-      Value match = vmap();
-      Value params = getp(getp(point, "args"), "params");
-      if (params.is_list()) {
-        for (const Value& p : *params.as_list()) {
-          Value pname = getp(p, "name");
-          if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
-        }
-      }
+      Value match = callMatch(point);
       Value action = getp(getp(point, "select"), "$action");
       if (!is_nullish(action)) map_put(match, "$action", action);
       return {{static_cast<int>(i), match}, getp(body, "media")};
@@ -1117,8 +1131,8 @@ static std::vector<std::string> capabilityLeaks(const std::string& text) {
 }
 
 
-// Every transfer this SDK can make: a slot's read and a slot's write, from
-// the generated config.
+// Every transfer this SDK can make: a slot's read and a slot's write, as the
+// entity's own slot table names them, located in the generated config.
 struct Slot {
   std::string entity;
   std::string slot;
@@ -1134,27 +1148,25 @@ static std::vector<Slot> binarySlots() {
   Value entities = getp(plain->getRootCtx()->config, "entity");
   if (!entities.is_map()) return out;
   for (const auto& ent : *entities.as_map()) {
-    if (nullptr == plain->entityByName(ent.first)) continue;
+    SdkEntityPtr probe = plain->entityByName(ent.first);
+    if (nullptr == probe) continue;
+    std::vector<BinarySlotDef> defs = probe->binarySlots();
     for (const std::string op : {"load", "update", "patch", "create"}) {
       Value points = getp(getp(getp(ent.second, "op"), op), "points");
       if (!points.is_list()) continue;
       for (const Value& point : *points.as_list()) {
         Value rs = getp(point, "response");
         Value rb = getp(point, "body");
+        Value action = getp(getp(point, "select"), "$action");
+        std::string name = action.is_string() ? action.as_string() : std::string();
+        bool slotted = std::any_of(defs.begin(), defs.end(), [&](const BinarySlotDef& d) {
+          return d.action == name && ("load" == op ? "load" == d.read : op == d.write);
+        });
         bool read = "load" == op && Value("raw") == getp(rs, "kind") && is_true(getp(rs, "binary"));
         bool write = "load" != op && Value("raw") == getp(rb, "kind") && is_true(getp(rb, "binary"));
-        if (!read && !write) continue;
-        Value match = vmap();
-        Value params = getp(getp(point, "args"), "params");
-        if (params.is_list()) {
-          for (const Value& p : *params.as_list()) {
-            Value pname = getp(p, "name");
-            if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
-          }
-        }
-        Value action = getp(getp(point, "select"), "$action");
-        out.push_back({ent.first, action.is_string() ? action.as_string() : std::string(),
-                       read ? "read" : "write", match, as_str(getp(read ? rs : rb, "media"))});
+        if (!slotted || (!read && !write)) continue;
+        out.push_back({ent.first, name, read ? "read" : "write", callMatch(point),
+                       as_str(getp(read ? rs : rb, "media"))});
       }
     }
   }
@@ -1295,7 +1307,8 @@ static SdkErrorPtr transfer(${ProjectName}SDK& sdk, const Slot& slot, const Valu
 static void no_capability_url_leaves_the_sdk() {
   std::vector<Slot> slots = binarySlots();
   if (slots.empty()) {
-    std::cout << NO_SLOT << std::endl;
+    std::cout << "clean: capability skipped, this SDK declares no binary slot" << std::endl;
+    std::cout << "clean: capability swept 0 surface(s), 0 leak(s)" << std::endl;
     return;
   }
 

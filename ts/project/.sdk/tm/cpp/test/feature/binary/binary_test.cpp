@@ -33,17 +33,47 @@
 
 using namespace sdk;
 
-#if !CODEC_HAS_HANDLE
-
-// The handle is generated only for an SDK that declares a slot.
-int main() {
-  std::cout << "binary: skipped, this SDK declares no binary slot\n";
-  return 0;
-}
-
-#else
-
 namespace {
+
+#if !CODEC_HAS_HANDLE
+// The handle is generated only for an SDK that declares a slot. Without one
+// the slot blocks find nothing to call this on, and the session block runs.
+class BinaryHandle {
+public:
+  BinaryHandle(SdkEntityPtr, const std::optional<std::string>&) {}
+  std::vector<uint8_t> bytes(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
+  SdkEntityPtr put(BinarySource, const Value& = Value::undef(), const Value& = Value::undef()) {
+    throw none();
+  }
+  BinaryReadStreamPtr stream(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
+  BinaryReadStreamPtr open(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
+  SdkEntityPtr pipe(std::function<void(const std::string&)>, const Value& = Value::undef(),
+                    const Value& = Value::undef()) {
+    throw none();
+  }
+  SdkEntityPtr save(const std::string&, const Value& = Value::undef(), const Value& = Value::undef()) {
+    throw none();
+  }
+  SdkEntityPtr saveResume(const std::string&, const BinaryResumeToken&, const Value& = Value::undef(),
+                          const Value& = Value::undef()) {
+    throw none();
+  }
+  SdkEntityPtr saveInto(const std::string&, const Value& = Value::undef(), const Value& = Value::undef()) {
+    throw none();
+  }
+  std::optional<BinaryInfo> info() { throw none(); }
+  std::optional<BinaryResumeToken> token() { throw none(); }
+
+private:
+  static SdkErrorPtr none() {
+    return std::make_shared<SdkError>("binary_slot_unknown", "This SDK declares no binary slot.", nullptr);
+  }
+};
+
+BinaryHandle binaryHandle(SdkEntityPtr entity, const std::optional<std::string>& slot = std::nullopt) {
+  return BinaryHandle(std::move(entity), slot);
+}
+#endif
 
 constexpr std::size_t SIZE = 70000;
 const std::string ETAG = "\"v1\"";
@@ -191,6 +221,8 @@ std::string urlOf(const Value& point) {
   return out;
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 Value params(const Value& point) {
   Value out = vmap();
   Value parts = getp(point, "parts");
@@ -200,6 +232,12 @@ Value params(const Value& point) {
       if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
         map_put(out, s.substr(1, s.size() - 2), Value("p1"));
       }
+    }
+  }
+  Value exist = getp(getp(point, "select"), "exist");
+  if (exist.is_list()) {
+    for (const auto& f : *exist.as_list()) {
+      if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
     }
   }
   return out;
@@ -218,13 +256,21 @@ bool isBinary(const Value& side) {
   return "raw" == as_str(getp(side, "kind")) && is_true(getp(side, "binary"));
 }
 
+// A slot is the generator's: the entity's own table names it, and the
+// config holds the point each of its directions runs on.
+bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, const std::string& action) {
+  return std::any_of(defs.begin(), defs.end(), [&](const BinarySlotDef& d) {
+    return d.action == action && ("load" == op ? "load" == d.read : op == d.write);
+  });
+}
+
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
   ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") } }));
   for (const auto& ename : sortedKeys(entities)) {
-    // An upload session's append is its driver's, not a slot.
     SdkEntityPtr e = probe.entityByName(ename);
-    if (e && nullptr != binarySessionOf(e.get())) continue;
+    if (!e) continue;
+    std::vector<BinarySlotDef> defs = e->binarySlots();
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
       bool writes = "update" == op || "patch" == op || "create" == op;
@@ -233,11 +279,11 @@ void findSlots() {
       for (const auto& point : *points.as_list()) {
         Value action = getp(getp(point, "select"), "$action");
         Slot one{ ename, action.is_string() ? action.as_string() : "", op, urlOf(point), "", "", point };
-        if ("load" == op && isBinary(getp(point, "response"))) {
+        if ("load" == op && isBinary(getp(point, "response")) && slotted(defs, op, one.slot)) {
           one.media = as_str(getp(getp(point, "response"), "media"));
           READS.push_back(one);
         }
-        if (writes && isBinary(getp(point, "body")) &&
+        if (writes && isBinary(getp(point, "body")) && slotted(defs, op, one.slot) &&
             std::none_of(WRITES.begin(), WRITES.end(), [&](const Slot& w) {
               return w.entity == one.entity && w.slot == one.slot;
             })) {
@@ -459,6 +505,13 @@ BinaryHandle handle(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s) {
   return binaryHandle(entityOf(sdk, s), s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot));
 }
 
+// The data a call on the slot's point carries, its selector's action with it.
+Value callData(const Slot& s) {
+  Value data = params(s.point);
+  if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
+  return data;
+}
+
 bool has(const std::string& plugin) {
   static auto probe = client();
   return probe->binary && probe->binary->has(plugin);
@@ -504,6 +557,16 @@ void expectCode(const SdkErrorPtr& err, const std::string& code) {
   expect(err && err->code == code, "wanted " + code + ", got " +
     (err ? err->code + ": " + err->msg : std::string("none")));
 }
+
+// A block that needs what this SDK lacks is left out, and says so once, with
+// its counted line at zero.
+void lacking(const std::string& block, const std::string& why) {
+  std::string at = "binary: " + (block.empty() ? std::string() : block + " ");
+  std::cout << at << "skipped, " << why << "\n" << at << "ran 0 case(s), 0 failed\n";
+}
+
+const std::string NO_READ = "this SDK declares no binary slot to read";
+const std::string ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions";
 
 void run(const std::string& label, const std::string& name, const std::function<void()>& fn,
          const std::string& fault = "", const std::string& sname = "take.bin", bool shortBody = false) {
@@ -906,8 +969,7 @@ void writeCases(const Slot& s) {
     SdkEntityPtr e = entityOf(sdk, s);
     auto h = binaryHandle(e, s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot));
     expectCode(refused([&]() { h.put(binary::bytes(content)); }), "binary_denied");
-    Value data = params(s.point);
-    if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
+    Value data = callData(s);
     BinarySources body{ { "$body", binary::bytes(content) } };
     expectCode(refused([&]() {
       if ("update" == s.op) e->updateWith(data, body, Value::undef());
@@ -1010,8 +1072,7 @@ void partCase(const Slot& s) {
         return content;
       }, -1, std::string("part.bin"));
     }
-    Value data = params(s.point);
-    if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
+    Value data = callData(s);
     SdkEntityPtr e = sdk->entityByName(s.entity);
     BinarySources parts{ { s.field, src } };
     if ("update" == s.op) e->updateWith(data, parts, Value::undef());
@@ -1303,8 +1364,8 @@ void partsCase(const Slot& p) {
     keep.push_back(sdk);
     std::string content("\0PART", 5);
     SdkEntityPtr e = sdk->entityByName(p.entity);
-    Value data = vmap({ { "title", Value("t") } });
-    if (!p.slot.empty()) map_put(data, "$action", Value(p.slot));
+    Value data = callData(p);
+    map_put(data, "title", Value("t"));
     e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
       std::string("image/png")) } }, Value::undef());
     std::string id = as_str(getp(e->data(), "id"));
@@ -1867,8 +1928,7 @@ Value movedOnce(int call, const std::string&, const Value& def) {
 
 void sendWith(const Slot& s, const std::shared_ptr<ProjectNameSDK>& sdk, BinarySources body) {
   SdkEntityPtr e = sdk->entityByName(s.entity);
-  Value data = params(s.point);
-  if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
+  Value data = callData(s);
   if ("update" == s.op) e->updateWith(data, std::move(body), Value::undef());
   else if ("patch" == s.op) e->patchWith(data, std::move(body), Value::undef());
   else e->createWith(data, std::move(body), Value::undef());
@@ -2923,7 +2983,8 @@ std::shared_ptr<ProjectNameSDK> resumeOffline(const std::string& seed, const Val
 }
 
 void resumeCases() {
-  if (nullptr == READ0 || !files()) return;
+  if (nullptr == READ0) return lacking("resume", NO_READ);
+  if (!files()) return;
   if (has("resume")) {
     resumed("a cut body is asked again from where it stopped, If-Range on its validator", []() {
       RPLAN.cuts = { 1000 };
@@ -3478,8 +3539,7 @@ std::vector<std::pair<std::string, SessionCase>> SESSION_CASES;
 void addSession(const std::string& name, SessionCase fn) { SESSION_CASES.push_back({ name, std::move(fn) }); }
 
 void sessionCases() {
-  findSessions();
-  if (FOUND.empty()) return;
+  if (FOUND.empty()) return lacking("session", "this SDK declares no upload session");
 
   addSession("send() moves the whole source in chunks, with the dialect's own headers", [](const SessionRef& ref) {
     auto sdk = listening(chunked(1000));
@@ -4056,7 +4116,9 @@ void hardCases() {
   if (nullptr != PART0) {
     hard("H21: a multipart create answered 302 is refused; a 303 is followed", h21Multipart302);
   }
-  std::cout << "binary: hardening ran " << HARD_RAN << " case(s), " << HARD_FAILED << " failed\n";
+  bool any = nullptr != READ0 || nullptr != WRITE0 || nullptr != PART0;
+  if (any) std::cout << "binary: hardening ran " << HARD_RAN << " case(s), " << HARD_FAILED << " failed\n";
+  else lacking("hardening", ONLY_SESSIONS);
 
   // This SDK ships no transport: the transport block runs around the scripted
   // fetch, a body that fails mid-way standing for a socket closed early.
@@ -4080,15 +4142,21 @@ void hardCases() {
     wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
       "fails", []() { h34Case(false); });
   }
-  std::cout << "binary: transport ran " << WIRE_RAN << " case(s), " << WIRE_FAILED << " failed\n";
+  if (any) std::cout << "binary: transport ran " << WIRE_RAN << " case(s), " << WIRE_FAILED << " failed\n";
+  else lacking("transport", ONLY_SESSIONS);
 }
 
 }  // namespace
 
 int main() {
   findSlots();
-  if (READS.empty() && WRITES.empty() && PARTS.empty()) {
+  findSessions();
+  bool any = !READS.empty() || !WRITES.empty() || !PARTS.empty();
+  if (!any && FOUND.empty()) {
     std::cout << "binary: skipped, this SDK declares no binary slot\n";
+    for (const char* block : { "", "store ", "resume ", "session ", "hardening ", "transport " }) {
+      std::cout << "binary: " << block << "ran 0 case(s), 0 failed\n";
+    }
     return 0;
   }
   std::cout << "binary: the listener is a supplied system.fetch, in memory\n";
@@ -4098,19 +4166,28 @@ int main() {
   for (const auto& s : PARTS) partCase(s);
   for (const auto& s : WRITES) joinCases(s);
 
-  for (const auto& s : READS) storeCases(s);
-  for (const auto& p : PARTS) partsCase(p);
-  std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
+  if (READS.empty()) {
+    lacking("store", NO_READ);
+  } else {
+    for (const auto& s : READS) storeCases(s);
+    for (const auto& p : PARTS) partsCase(p);
+    std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
+  }
 
   hardCases();
   resumeCases();
   sessionCases();
 
-  std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
-  if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
-  return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED && 0 < HARD_RAN &&
-    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED && 0 == RES_FAILED && 0 == SES_FAILED &&
+  // A block runs nothing only where this SDK lacks what it drives.
+  if (any) {
+    std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
+    if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
+  } else {
+    lacking("", ONLY_SESSIONS);
+  }
+  return (0 < RAN || !any) && 0 == FAILED && (0 < STORE_RAN || READS.empty()) &&
+    0 == STORE_FAILED && (0 < HARD_RAN || !any) && 0 == HARD_FAILED &&
+    (0 < WIRE_RAN || !any) && 0 == WIRE_FAILED && 0 == RES_FAILED &&
+    (0 < SES_RAN || FOUND.empty()) && 0 == SES_FAILED &&
     (0 < RES_RAN || READS.empty() || !files()) ? 0 : 1;
 }
-
-#endif

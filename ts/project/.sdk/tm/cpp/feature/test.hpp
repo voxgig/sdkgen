@@ -196,13 +196,30 @@ private:
     return kind == as_str(getp(side, "kind")) && is_true(getp(side, "binary"));
   }
 
+  // Whether the entity answers its own bytes: an unnamed load point whose
+  // response is raw and binary.
+  static bool unnamedRead(const Value& config, const std::string& entityName) {
+    Value points = Struct::getpath(config, {"entity", entityName, "op", "load", "points"});
+    if (!points.is_list()) return false;
+    for (const auto& p : *points.as_list()) {
+      if (sideBinary(getp(p, "response"), "raw") && !getp(getp(p, "select"), "$action").is_string()) return true;
+    }
+    return false;
+  }
+
   // What a point moves: bytes out of a slot, bytes into one, or a multipart
-  // body whose binary fields each fill a slot.
-  static SlotKind slotKind(const Value& point, const std::string& opname) {
+  // body whose binary fields each fill a slot. A raw binary body is a slot
+  // write only when the slot is named, or is the entity's own bytes; any
+  // other is the plain operation's body, not kept.
+  static SlotKind slotKind(const Value& config, const std::string& entityName, const Value& point,
+                           const std::string& opname) {
     bool writes = "create" == opname || "update" == opname || "patch" == opname;
     if ("load" == opname && sideBinary(getp(point, "response"), "raw")) return SlotKind::Read;
     Value body = getp(point, "body");
-    if (writes && sideBinary(body, "raw")) return SlotKind::Write;
+    if (writes && sideBinary(body, "raw") &&
+        (getp(getp(point, "select"), "$action").is_string() || unnamedRead(config, entityName))) {
+      return SlotKind::Write;
+    }
     if (writes && "multipart" == as_str(getp(body, "kind"))) {
       Value fields = getp(body, "fields");
       if (fields.is_list()) {
@@ -612,7 +629,7 @@ private:
       entmap = vmap();
       map_put(entities, op->entity, entmap);
     }
-    SlotKind slotkind = slotKind(ctx->point, op->name);
+    SlotKind slotkind = slotKind(ctx->config, op->entity, ctx->point, op->name);
     if (SlotKind::Read == slotkind || SlotKind::Write == slotkind) {
       return slotAnswer(ctx, entmap, fetchdef, slotkind);
     }

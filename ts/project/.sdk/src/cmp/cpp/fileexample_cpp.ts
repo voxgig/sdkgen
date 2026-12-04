@@ -1,11 +1,15 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { cppEscape, cppVarName } from './utility_cpp'
+
+
+// The names the file examples declare or call beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token', 'vlist', 'vmap']
 
 
 type Item = { name: string, code: string }
@@ -46,7 +50,8 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = cppVarName(ent.name)
+  const acc = cppVarName(ent.name)
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const SDK = model.const.Name + 'SDK'
   const only = 1 === slots.length && '' === slots[0].name
@@ -56,7 +61,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
 
   const opened = feature ? 'auto client = std::make_shared<' + SDK +
     '>(vmap({{"feature", vmap({{"binary", vmap({{"active", Value(true)}})}})}}));\n' : ''
-  const entity = 'auto ' + eVar + ' = client->' + eVar + '();\n'
+  const entity = 'auto ' + eVar + ' = client->' + acc + '();\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
@@ -107,7 +112,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resume,
     session: sessionMethods(),
-    sessionExample: sessionExample(ent, eVar, cls, opened),
+    sessionExample: sessionExample(ent, eVar, acc, cls, opened),
     methods: {
       bytes: {
         name: '`bytes()`',
@@ -215,7 +220,8 @@ function sessionMethods(): FileLang['session'] {
 
 
 // A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(ent: any, eVar: string, cls: string, opened: string): string | undefined {
+function sessionExample(ent: any, eVar: string, acc: string, cls: string,
+  opened: string): string | undefined {
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
@@ -223,13 +229,13 @@ function sessionExample(ent: any, eVar: string, cls: string, opened: string): st
     .map((it) => 'size' === it.name ? { ...it, code: 'Value(4)' } : it)
   return opened +
     'BinarySource content = binary::bytes(std::vector<uint8_t>{ 1, 2, 3, 4 });\n' +
-    'auto ' + eVar + ' = client->' + eVar + '();\n' +
+    'auto ' + eVar + ' = client->' + acc + '();\n' +
     eVar + '->create(' + mapLiteral(items) + ', Value::undef());\n\n' +
     'try {\n' +
     '  ' + eVar + '->send(content);\n' +
     '} catch (const SdkErrorPtr& err) {\n' +
     '  BinarySessionToken token = ' + eVar + '->token();\n' +
-    '  std::dynamic_pointer_cast<' + cls + '>(client->' + eVar + '()->resume(token))->send(content);\n' +
+    '  std::dynamic_pointer_cast<' + cls + '>(client->' + acc + '()->resume(token))->send(content);\n' +
     '}'
 }
 
