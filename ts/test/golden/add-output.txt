@@ -2009,7 +2009,7 @@ model/sdk.aontu deb90c7d4659
 model/target/scala.aontu 1bbadfc5612d
 model/target/target-index.aontu e1085548f758
 src/cmp/scala/CodecIndex_scala.ts f17a9b687ee8
-src/cmp/scala/Config_scala.ts 554ba57ef710
+src/cmp/scala/Config_scala.ts ae16eb3ecd1e
 src/cmp/scala/EntityBase_scala.ts 95d5e61aa06f
 src/cmp/scala/EntityOperation_scala.ts 5de61f269ee2
 src/cmp/scala/EntityTypes_scala.ts c71e5ac1d469
