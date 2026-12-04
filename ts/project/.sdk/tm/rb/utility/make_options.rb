@@ -5,6 +5,9 @@ require_relative 'clean'
 module ProjectNameUtilities
   # The model's options for a feature sit beneath the caller's, key by key: a
   # key the caller sets replaces the default whole, so a list is never merged.
+  # @param cfgfeature [Hash, nil]
+  # @param feature [Hash, nil]
+  # @return [Hash, nil]
   def self.feature_defaults(cfgfeature, feature)
     return nil unless feature.nil? || feature.is_a?(Hash)
     out = (feature || {}).dup
@@ -21,6 +24,12 @@ module ProjectNameUtilities
 
   # The caller's scheme, else the named server's, else the default server's
   # where the caller gave no base, else the primary.
+  # @param ctx [ProjectNameContext]
+  # @param cleanctx [ProjectNameContext, #cleancfg]
+  # @param config [Hash]
+  # @param given [Hash]
+  # @param sdkname [String]
+  # @return [Hash, nil]
   def self.auth_scheme(ctx, cleanctx, config, given, sdkname)
     schemes = config["schemes"].is_a?(Array) ? config["schemes"].select { |s| s.is_a?(Hash) } : []
     return nil if (given.key?("auth") && given["auth"].nil?) || schemes.empty?
@@ -62,6 +71,8 @@ module ProjectNameUtilities
     found
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   MakeOptions = ->(ctx) {
     options = ctx.options || {}
     options = {} unless options.is_a?(Hash)

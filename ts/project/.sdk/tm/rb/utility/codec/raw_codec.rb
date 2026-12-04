@@ -8,6 +8,8 @@ module ProjectNameUtilities
   RAW_DEFAULT_MAX = 16777216
   RAW_CHUNK = 65536
 
+  # @param ctx [ProjectNameContext]
+  # @return [Integer]
   def self.max_buffer(ctx)
     opts = ctx.options.is_a?(Hash) ? ctx.options : {}
     [opts["maxBuffer"], ProjectNameSchema::OPTSPEC["maxBuffer"]].each do |val|
@@ -17,12 +19,19 @@ module ProjectNameUtilities
     RAW_DEFAULT_MAX
   end
 
+  # @param body [Object]
+  # @return [void]
   def self.raw_cancel(body)
     body.close if !body.is_a?(String) && body.respond_to?(:close)
   rescue StandardError
     nil
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param code [String]
+  # @param max [Integer]
+  # @param declared [Integer, nil]
+  # @return [ProjectNameError]
   def self.raw_too_large(ctx, code, max, declared = nil)
     ctx.make_error(code, "response: body " +
       (declared.nil? ? "is longer than" : "of #{declared} bytes exceeds") + " maxBuffer (#{max} bytes)")
@@ -30,6 +39,8 @@ module ProjectNameUtilities
 
   # Each chunk of a body as it arrives: a String is one chunk, an IO is read
   # in pieces, and a list of Strings is its items.
+  # @param body [Object]
+  # @return [Enumerable<String>]
   def self.raw_chunks(body)
     return [body] if body.is_a?(String)
     if body.respond_to?(:read)
@@ -48,6 +59,11 @@ module ProjectNameUtilities
 
   # The whole body, refused past the bound: by its declared length before a
   # byte is read, else by the count as it arrives. Answers bytes or the refusal.
+  # @param ctx [ProjectNameContext]
+  # @param response [ProjectNameResponse]
+  # @param max [Integer]
+  # @param code [String]
+  # @return [String]
   def self.read_bounded(ctx, response, max, code)
     body = response.body
     length = header_value(response.headers, "content-length").strip
@@ -73,6 +89,8 @@ module ProjectNameUtilities
 
   # A raw success body: text into the record under `$body`; bytes only into a
   # binary handle's read, never into the record. A refusal is the result's error.
+  # @param ctx [ProjectNameContext]
+  # @return [void]
   ReadRaw = ->(ctx) {
     response = ctx.response
     result = ctx.result

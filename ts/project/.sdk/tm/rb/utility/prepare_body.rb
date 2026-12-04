@@ -4,6 +4,8 @@ require_relative 'media'
 require_relative 'binary'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
+  # @param ctx [ProjectNameContext]
+  # @return [Object]
   PrepareBody = ->(ctx) {
     if ctx.op.input == "data"
       refused = ProjectNameUtilities.lift_sources(ctx)
@@ -21,6 +23,8 @@ module ProjectNameUtilities
 
   # A source is sent as its bytes. An IO can be read once, so it is read
   # here, before the first attempt, and a retry sends the same bytes again.
+  # @param ctx [ProjectNameContext]
+  # @return [Object]
   def self.raw_source(ctx)
     raw = (ctx.sources || {})[RAW_BODY]
     raw = raw.data if source?(raw)
@@ -29,6 +33,10 @@ module ProjectNameUtilities
 
   # The encoded body, with its content type replacing any the headers carry:
   # a multipart boundary is the encoder's alone to choose.
+  # @param ctx [ProjectNameContext]
+  # @param kind [String]
+  # @param data [Object]
+  # @return [Object]
   def self.encode_body(ctx, kind, data)
     encode = ctx.utility.codec.is_a?(Hash) ? ctx.utility.codec[kind] : nil
     unless encode.respond_to?(:call)
@@ -49,6 +57,9 @@ module ProjectNameUtilities
   # A list, load or remove routed to a method with a body sends the match
   # fields that body declares, never a path parameter, and never a header,
   # cookie or query argument the body does not also declare as a field.
+  # @param ctx [ProjectNameContext]
+  # @param fields [Array<String>]
+  # @return [Hash]
   def self.match_body(ctx, fields)
     point = ctx.point
     params = ProjectNameStruct.getprop(point, "params")

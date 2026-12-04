@@ -116,7 +116,12 @@ calls `param_value(ctx, ctx.point, key)`; the harness's `param` stub goes.
 
 ### rb
 
-(pending)
+(a) The config's own `Hash`, string-keyed, documented once with YARD
+`@option` tags on `Param`: a `Struct` or `Data` would need a conversion the
+struct port's `getprop` and `select` cannot read through. (b) The config is
+hash literals; nothing converts. (c) YARD `@param` and `@return` on every
+utility; documentation, as no checker (steep) is installed. (d) `Param` loses
+its string branch; the test feature calls `param_value(ctx, ctx.point, key)`.
 
 ### rust
 
