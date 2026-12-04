@@ -52,6 +52,9 @@ class HmacFeature extends BaseFeature {
       const signed = await self._sign(ctx2, url, fetchdef)
       return signed instanceof Error ? signed : inner(ctx2, url, signed)
     }
+
+    // The base transport asks it to sign each redirect hop it follows itself.
+    client._signer = (ctx2: any, url: string, fetchdef: any) => self._sign(ctx2, url, fetchdef)
   }
 
 

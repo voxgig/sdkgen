@@ -2,6 +2,7 @@
 const { test, describe } = require('node:test')
 const assert = require('node:assert')
 const { createHash, createHmac } = require('node:crypto')
+const { createServer } = require('node:http')
 const { inspect, isDeepStrictEqual } = require('node:util')
 
 const { SDK, config } = require('../../..')
@@ -91,14 +92,21 @@ function client(over = {}) {
 }
 
 
+// The client signing with the format given in place of its API's.
+function signingAs(sdk, format) {
+  sdk._features.find((f) => 'hmac' === f.name)._format = format
+  return sdk
+}
+
+
 // What node:crypto signs for a request the transport received, in the vendor's format.
-function verify(req) {
+function verify(req, secret = VENDOR.secret) {
   const [, nonce, timestamp, response] = req.headers.authorization
     .match(/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/)
   const bodyhash = createHash('sha256').update(req.body ?? '').digest('hex')
   const signed = req.method + ' ' + new URL(req.url).pathname + '\n' + nonce + '\n' +
     timestamp + '\n\n' + bodyhash
-  assert.equal(response, createHmac('sha256', VENDOR.secret).update(signed).digest('hex'))
+  assert.equal(response, createHmac('sha256', secret).update(signed).digest('hex'))
   return { nonce }
 }
 
@@ -176,6 +184,40 @@ describe('feature:hmac', () => {
           assert.notEqual(verify(sent[0]).nonce, verify(sent[1]).nonce)
         }
         assert.deepEqual(sdk._hmac, { signed: 2, refused: 0 })
+      }
+    })
+
+
+  test('a redirect on the same origin is signed afresh for its own path', { skip: NO_SCHEME },
+    async () => {
+      const seen = []
+      const server = createServer((req, res) => {
+        seen.push({ url: 'http://' + req.headers.host + req.url, method: req.method, headers: req.headers })
+        if ('/first' === req.url) {
+          res.writeHead(307, { location: '/second' }).end()
+        }
+        else {
+          res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"i1"}')
+        }
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const sdk = signingAs(new SDK({
+          test: { active: false },
+          apikey: VENDOR.apikey, secret: VENDOR.secret,
+          base: 'http://127.0.0.1:' + server.address().port, prefix: '', suffix: '',
+          auth: { scheme: SCHEME.name },
+          feature: { hmac: { active: true } },
+        }), VENDOR_FORMAT)
+        const res = await sdk.direct({ method: 'GET', path: '/first' })
+        assert.ok(res.ok, String(res.err))
+        assert.deepEqual(seen.map((req) => new URL(req.url).pathname), ['/first', '/second'])
+        assert.notEqual(verify(seen[0]).nonce, verify(seen[1]).nonce)
+        assert.deepEqual(sdk._hmac, { signed: 2, refused: 0 })
+      }
+      finally {
+        server.close()
+        server.closeAllConnections()
       }
     })
 

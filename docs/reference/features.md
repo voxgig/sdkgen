@@ -1962,10 +1962,13 @@ Each is the operation's error, counted under `refused` in `client._hmac`.
 The signature's header is masked by name in everything the SDK emits, as a
 credential header is.
 
-**Redirects.** The default transport follows a redirect on the same origin
-with the headers of the request that drew it, so the second request carries
-a signature made for the first. An API that redirects a signed request
-refuses it.
+**Redirects.** Where the SDK follows a redirect itself, as `ts` and `js` do
+outside a browser, a hop on the same origin is signed afresh: its own
+method, path and body, with a fresh nonce and timestamp. A hop to another
+origin goes unsigned, since it goes without every credential. A browser
+follows a redirect without showing it to the SDK, so there a hop is sent
+with the signature of the request that drew it, and an API that verifies
+it refuses the hop.
 
 **Applicability:** `needs: { sign: true }`. The `ts` and `js` targets
 provide `sign` in this release, so the feature reaches those two. A client
