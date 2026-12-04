@@ -444,8 +444,8 @@ function Sessions:resume(entity, def, token)
 end
 
 
--- A session URL on another origin is a capability, followed by no append
--- unless its host is one the hosts option names.
+-- A session URL is a capability and no request follows it. One on another
+-- origin refuses the session unless the hosts option names its host.
 local function origins(ctx, state)
   if state.location == nil then
     return

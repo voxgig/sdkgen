@@ -31,14 +31,21 @@ end
 
 
 -- A partial answer that continues a partial file: the same strong
--- validator, from the offset, to the end of the same total.
+-- validator, from the offset, to the end of the file. The file's length, or
+-- nil where it does not continue; one not yet known is the answer's.
 local function continues(env, res, offset, total, etag)
   if type(res) ~= "table" or res.status ~= 206 or not strong(etag) then
-    return false
+    return nil
   end
   local range = xfer.content_range(env.header_value(res.headers, "content-range"))
-  return trim(env.header_value(res.headers, "etag")) == etag and range ~= nil
-    and range.first == offset and (total == nil or (range.total == total and range.last == total - 1))
+  if trim(env.header_value(res.headers, "etag")) ~= etag or range == nil or range.first ~= offset then
+    return nil
+  end
+  local stop = total or range.total or range.last + 1
+  if (total == nil or range.total == total) and range.last == stop - 1 then
+    return stop
+  end
+  return nil
 end
 
 
@@ -200,7 +207,7 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
     -- A token's partial takes only its continuation, or a whole file where a
     -- restart is allowed; anything else leaves it as it was.
     if from ~= nil then
-      if continues(env, res, from.offset, from.size, from.etag) then
+      if continues(env, res, from.offset, from.size, from.etag) ~= nil then
         offset = from.offset
         total = from.size
         digest = nil
@@ -352,10 +359,13 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
           end
         elseif nxt.status == 206 then
           res = nxt
-          if not continues(env, nxt, offset, total, etag) then
+          local stop = continues(env, nxt, offset, total, etag)
+          if stop == nil then
             fail(ctx:make_error("binary_truncated", "The server answered a resume with a range " ..
               "other than the rest of the file."))
           end
+          total = stop
+          transfer.total = total
           local _, refusal = xfer.answered_file(ctx, nxt.headers, opts.identity ~= false)
           if refusal ~= nil then
             fail(refusal)

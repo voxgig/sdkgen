@@ -2597,7 +2597,8 @@ end)
 -- bytes per version, cut, re-tagged or made to ignore a range as the plan
 -- says. It serves one connection at a time and reads the plan as a request
 -- arrives, before it answers a byte, so a late answer never takes the next
--- case's plan.
+-- case's plan. An answer of no declared length is chunked, and a cut one
+-- stops inside its chunk.
 local RESUME_LISTENER = [==[
 local socket = require("socket")
 local CTL, SIZE, MEDIA = arg[1], tonumber(arg[2]), arg[3]
@@ -2622,7 +2623,7 @@ local _, port = server:getsockname()
 io.write(port, "\n")
 io.flush()
 server:settimeout(0.2)
-local gen, cuts, count = nil, {}, 0
+local gen, cuts, count, starShort = nil, {}, 0, nil
 while true do
   local stop = io.open(CTL .. "/stop", "rb")
   if stop then stop:close() break end
@@ -2641,7 +2642,7 @@ while true do
     local plan = load(pf:read("a"))()
     pf:close()
     if plan.gen ~= gen then
-      gen, cuts, count = plan.gen, { table.unpack(plan.cuts) }, 0
+      gen, cuts, count, starShort = plan.gen, { table.unpack(plan.cuts) }, 0, plan.starShort
     end
     count = count + 1
     local hs = {}
@@ -2653,23 +2654,37 @@ while true do
     local tag = function(n) return (plan.weak and "W/" or "") .. '"r' .. n .. '"' end
     local body, repr = version(v)
     local h = { ["content-type"] = MEDIA, etag = tag(v), ["accept-ranges"] = "bytes" }
-    if repr then h["repr-digest"] = repr end
+    if repr and not plan.nodigest then h["repr-digest"] = repr end
     local a, b = (headers.range or ""):match("^bytes=(%d+)%-(%d*)$")
     local honour = a ~= nil and not plan.norange and (headers["if-range"] == nil or headers["if-range"] == tag(v))
-    local status, part = 200, body
+    local status, part, star = 200, body, false
     if honour or (plan.lie and a ~= nil) then
       local s = tonumber(a)
-      local e = b == "" and SIZE - 1 or tonumber(b)
+      local e = (b == "" and SIZE - 1 or tonumber(b)) - (plan.shortRange or 0)
       part = body:sub(s + 1, e + 1)
       status = 206
-      h["content-range"] = "bytes " .. s .. "-" .. e .. "/" .. SIZE
+      star = starShort ~= nil
+      h["content-range"] = "bytes " .. s .. "-" .. e .. "/" .. (star and "*" or SIZE)
+      if star then
+        part = part:sub(1, #part - starShort)
+        starShort = nil
+      end
     end
-    h["content-length"] = #part
+    local chunked = star or (plan.unsized and status == 200)
+    if chunked then
+      h["transfer-encoding"] = "chunked"
+    else
+      h["content-length"] = #part
+    end
     local cut = table.remove(cuts, 1)
     local out = { "HTTP/1.1 " .. status .. " X\r\n" }
     for k, val in pairs(h) do out[#out + 1] = k .. ": " .. val .. "\r\n" end
     out[#out + 1] = "Connection: close\r\n\r\n"
-    conn:send(table.concat(out) .. (cut == nil and part or part:sub(1, cut)))
+    local sent = cut == nil and part or part:sub(1, cut)
+    if chunked then
+      sent = string.format("%x", #part) .. "\r\n" .. sent .. (cut == nil and "\r\n0\r\n\r\n" or "")
+    end
+    conn:send(table.concat(out) .. sent)
     conn:close()
   end
 end
@@ -2742,6 +2757,37 @@ describe("binary: resume", function()
       assert.are.equal(2, last.attempt)
       assert.are.equal(false, last.restarted)
       assert.are.same({}, partials(file:match("^(.*)/")))
+    end)
+
+    add("a cut body of no declared length takes its length from the resume", function()
+      planned({ cuts = { 1000 }, unsized = true })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      local seen = {}
+      assert(h:save(file, nil, { progress = function(p) seen[#seen + 1] = p end }))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      assert.are.equal("bytes=1000-", arrived()[2].range)
+      assert.are.equal(SIZE, seen[#seen].total)
+    end)
+
+    add("a resume of no declared length that stops short of the file is refused", function()
+      planned({ cuts = { 1000 }, unsized = true, shortRange = 100, nodigest = true })
+      local _, h = handle(client(base), read)
+      local dir = tmpdir()
+      assert.are.equal("binary_truncated", code_of(refused(function() return h:save(dir .. "/r.bin") end)))
+      assert.are.same({}, listing(dir))
+    end)
+
+    add("a resume of unknown total is held to its own range, and asked again", function()
+      planned({ cuts = { 1000 }, unsized = true, starShort = 2000, nodigest = true })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      assert(h:save(file))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      local got = arrived()
+      local ranges = {}
+      for i = 2, #got do ranges[#ranges + 1] = got[i].range end
+      assert.are.same({ "bytes=1000-", "bytes=" .. (SIZE - 2000) .. "-" .. (SIZE - 1) }, ranges)
     end)
 
     add("three cuts at different offsets still make one whole file", function()
