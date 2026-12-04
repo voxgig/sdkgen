@@ -4,7 +4,7 @@
 ;; sent as its UTF-8 bytes: nothing here reads a path. Errors come back as
 ;; [code message], for the pipeline to raise in its own context.
 
-(ns sdk.binary-source
+(ns sdk.binary
   (:refer-clojure :exclude [bytes])
   (:require [voxgig.struct :as vs]
             [clojure.string :as str]))

@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: prepare_body
 
 require_once __DIR__ . '/Media.php';
-require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Binary.php';
 
 class ProjectNamePrepareBody
 {

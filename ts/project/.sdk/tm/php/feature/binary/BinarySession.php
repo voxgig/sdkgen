@@ -7,9 +7,9 @@ declare(strict_types=1);
 // appending from it in chunks, each one run of the pipeline; the dialect's
 // plugin, read from the feature's plugin table, says what goes on the wire.
 
-require_once __DIR__ . '/../../utility/BinaryUtility.php';
+require_once __DIR__ . '/../../utility/Binary.php';
 require_once __DIR__ . '/../../utility/Media.php';
-require_once __DIR__ . '/../../utility/TransferUtility.php';
+require_once __DIR__ . '/../../utility/Transfer.php';
 require_once __DIR__ . '/../../utility/Fetcher.php';
 
 // An upload session's driver: send(), token() and resume() of a session

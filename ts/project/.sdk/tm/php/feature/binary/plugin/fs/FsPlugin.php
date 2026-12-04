@@ -7,7 +7,7 @@ declare(strict_types=1);
 // own code is read as a source, and a download is written beside its
 // destination, owner-only and created afresh, then moved into place whole.
 
-require_once __DIR__ . '/../../../../utility/BinaryUtility.php';
+require_once __DIR__ . '/../../../../utility/Binary.php';
 
 // A local file the caller named in their own code. The only reader of a
 // path in the SDK: a string anywhere else is content.

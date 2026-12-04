@@ -351,7 +351,7 @@
 
   (check "validate-checks-a-lifted-binary-field-as-file-content" "validate"
          (fn []
-           (let [src (sdk.binary-source/bytes (.getBytes "SECRETAUDIO" "UTF-8"))]
+           (let [src (sdk.binary/bytes (.getBytes "SECRETAUDIO" "UTF-8"))]
              (t/is-eq (validate-lifted {"audio" src}) [nil 0] "a source")
              (t/is-eq (validate-lifted {"audio" src} "strict" true) [nil 0] "strict")
              (t/is-eq (validate-lifted {"audio" [src (.getBytes "SECRETAUDIO" "UTF-8") "text"]}) [nil 0] "a list")
@@ -366,11 +366,11 @@
   (check "the-lift-refuses-a-source-in-a-field-not-declared-binary" nil
          (fn []
            (let [ctx (core/make-context (vs/jm "opname" "create" "ctrl" (vs/jm)
-                                               "reqdata" (vs/jm "title" (sdk.binary-source/bytes (.getBytes "x" "UTF-8")) "audio" "a")
+                                               "reqdata" (vs/jm "title" (sdk.binary/bytes (.getBytes "x" "UTF-8")) "audio" "a")
                                                "reqmatch" (vs/jm)) nil)]
              (core/oset! ctx :point (vs/jm "body" (vs/jm "kind" "multipart" "fields"
                                                          (vs/jt (vs/jm "name" "audio" "binary" true) (vs/jm "name" "title")))))
-             (let [[code msg] (sdk.binary-source/lift-sources! ctx)]
+             (let [[code msg] (sdk.binary/lift-sources! ctx)]
                (t/is-eq code "binary_source_refused" "code")
                (t/is-true (str/includes? msg "title") msg)))))
 

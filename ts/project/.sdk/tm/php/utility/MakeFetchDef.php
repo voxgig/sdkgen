@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Result.php';
 require_once __DIR__ . '/Media.php';
-require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Binary.php';
 
 class ProjectNameMakeFetchDef
 {

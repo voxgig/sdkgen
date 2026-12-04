@@ -4,7 +4,7 @@
 (ns sdk.entity.entityname
   (:refer-clojure :exclude [load list remove update send])
   (:require [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [voxgig.struct :as vs]))
 
 (declare new-entity)

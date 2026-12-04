@@ -152,7 +152,7 @@ voxgig_value* v_clone(voxgig_value* v);   // deep
 voxgig_value* v_share(voxgig_value* v);   // retain (shallow)
 
 // ===========================================================================
-// Binary sources (utility/source.c)
+// Binary sources (utility/binary.c)
 // ===========================================================================
 //
 // `voxgig_value` has no variant for a source or for bytes held as bytes, so
@@ -1071,7 +1071,7 @@ bool graphql_errors_util(Context* ctx);
 SdkResult* result_basic_util(Context* ctx);
 SdkResult* result_body_util(Context* ctx);
 
-// ---- body codecs (utility/source.c, utility/codec/*.c) ----------------------
+// ---- body codecs (utility/binary.c, utility/codec/*.c) ----------------------
 
 // An encoder: the content type in *type (malloc'd) and the body, a string
 // holding the bytes; NULL with *err set on a refusal.

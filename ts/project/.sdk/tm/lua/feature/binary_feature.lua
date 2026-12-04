@@ -11,7 +11,7 @@
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 local xfer = require("utility.transfer")
 local BaseFeature = require("feature.base_feature")
 local session = require("feature.binary.binary_session")

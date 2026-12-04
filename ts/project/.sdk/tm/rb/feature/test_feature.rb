@@ -2,7 +2,7 @@
 
 require_relative '../utility/struct/voxgig_struct'
 require_relative 'base_feature'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 require 'digest'
 
 class ProjectNameTestFeature < ProjectNameBaseFeature

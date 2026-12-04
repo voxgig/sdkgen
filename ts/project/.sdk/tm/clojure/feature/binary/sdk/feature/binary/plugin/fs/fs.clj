@@ -3,7 +3,7 @@
 (ns sdk.feature.binary.plugin.fs.fs
   (:require [clojure.string :as str]
             [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.feature.binary.BinaryFeature :as engine])
   (:import [java.nio.file Files LinkOption Path Paths StandardCopyOption StandardOpenOption
             FileAlreadyExistsException NoSuchFileException]
@@ -67,7 +67,7 @@
         nm (binary/opt opts "name")
         t (binary/opt opts "type")]
     (when-not (.isRegularFile named) (raise ctx "binary_source_refused" "The path given to binary-path is not a file."))
-    (sdk.binary_source.BinarySource.
+    (sdk.binary.BinarySource.
      "path" nil (if (string? nm) nm (str (.getFileName p))) (when (and (string? t) (not= "" t)) t) (.size named) true
      (fn ([octx] (read-file octx p named 0)) ([octx offset] (read-file octx p named offset)))
      nil)))

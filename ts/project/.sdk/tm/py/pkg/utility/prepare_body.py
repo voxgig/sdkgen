@@ -2,7 +2,7 @@
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
-from projectname_sdk.utility.binary_lift import lift_sources
+from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
 
 

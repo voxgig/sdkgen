@@ -18,7 +18,7 @@
 -- Where LuaFileSystem happens to load, `platform().lstat` sees a link, a
 -- second name, an owner and an inode, and a kept partial is held to them.
 
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 local sha = require("utility.sha")
 
 local CHUNK = 65536

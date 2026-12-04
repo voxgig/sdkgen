@@ -11,7 +11,7 @@
             [sdk.core :as core]
             [sdk.config :as config]
             [sdk.client :as client]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.codec.handle :as handle]
             [sdk.testutil :as t])
   (:import [com.sun.net.httpserver HttpServer HttpHandler HttpExchange]

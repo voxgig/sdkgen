@@ -10,9 +10,9 @@
 
 require 'json'
 require_relative 'base_feature'
-require_relative '../utility/binary_utility'
+require_relative '../utility/binary'
 require_relative '../utility/media'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 require_relative 'binary/binary_session'
 
 class ProjectNameBinaryFeature < ProjectNameBaseFeature

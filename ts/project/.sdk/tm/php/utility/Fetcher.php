@@ -4,8 +4,8 @@ declare(strict_types=1);
 // ProjectName SDK utility: fetcher
 
 require_once __DIR__ . '/../core/Error.php';
-require_once __DIR__ . '/BinaryUtility.php';
-require_once __DIR__ . '/TransferUtility.php';
+require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/Transfer.php';
 
 
 // A response body as it arrives: each chunk taken from the connection when

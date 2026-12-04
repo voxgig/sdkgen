@@ -1,6 +1,6 @@
 # ProjectName SDK utility: make_fetch_def
 require_relative 'media'
-require_relative 'binary_utility'
+require_relative 'binary'
 require_relative '../core/result'
 module ProjectNameUtilities
   MakeFetchDef = ->(ctx) {

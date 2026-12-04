@@ -2,7 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 -- A list, load or remove routed to a method with a body sends the match
 -- fields that body declares, never a path parameter, and never a header,

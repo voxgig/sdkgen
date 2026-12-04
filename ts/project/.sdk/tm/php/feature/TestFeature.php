@@ -5,8 +5,8 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Param.php';
-require_once __DIR__ . '/../utility/BinaryUtility.php';
-require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/../utility/Binary.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 class ProjectNameTestFeature extends ProjectNameBaseFeature
 {

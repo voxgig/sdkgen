@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // ProjectName SDK binary feature: stream plugin
 
-require_once __DIR__ . '/../../../../utility/BinaryUtility.php';
+require_once __DIR__ . '/../../../../utility/Binary.php';
 
 // Content read as it is sent, once: an iterable of byte chunks, or a stream
 // resource. It is never buffered to be sent again.

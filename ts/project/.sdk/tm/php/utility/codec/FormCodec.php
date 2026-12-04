@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: form codec
 
-require_once __DIR__ . '/../BinaryUtility.php';
+require_once __DIR__ . '/../Binary.php';
 
 class ProjectNameFormCodec
 {

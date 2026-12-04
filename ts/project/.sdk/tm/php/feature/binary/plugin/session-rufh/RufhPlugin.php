@@ -8,7 +8,7 @@ declare(strict_types=1);
 // last one true, and a server's Upload-Limit max-append-size bounds each.
 
 require_once __DIR__ . '/../../../../utility/Media.php';
-require_once __DIR__ . '/../../../../utility/TransferUtility.php';
+require_once __DIR__ . '/../../../../utility/Transfer.php';
 
 // Each offset or size: digits only, null when absent, UNFIT past a safe integer.
 class ProjectNameBinarySessionRufhPlugin

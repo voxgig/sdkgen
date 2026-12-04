@@ -1,6 +1,6 @@
 -- ProjectName SDK binary feature: stream plugin
 
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 
 -- Content read as it is sent, once. A string is the only carrier of bytes in

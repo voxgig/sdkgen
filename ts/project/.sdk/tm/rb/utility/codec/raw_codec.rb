@@ -1,9 +1,9 @@
 # ProjectName SDK utility: raw codec
 require 'json'
 require_relative '../../schema'
-require_relative '../binary_utility'
+require_relative '../binary'
 require_relative '../media'
-require_relative '../transfer_utility'
+require_relative '../transfer'
 
 module ProjectNameUtilities
   RAW_DEFAULT_MAX = 16777216

@@ -1,8 +1,8 @@
 # ProjectName SDK utility: prepare_body
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
-require_relative 'binary_utility'
-require_relative 'transfer_utility'
+require_relative 'binary'
+require_relative 'transfer'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   PrepareBody = ->(ctx) {

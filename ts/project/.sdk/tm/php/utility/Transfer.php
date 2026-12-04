@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: transfer
 
 require_once __DIR__ . '/../core/Error.php';
-require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Media.php';
 
 class ProjectNameTransfer

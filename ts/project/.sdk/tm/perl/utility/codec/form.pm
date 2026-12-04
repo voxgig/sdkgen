@@ -8,7 +8,7 @@ use Cwd ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
-require(Cwd::abs_path("$__dir/../binary_source.pm"));
+require(Cwd::abs_path("$__dir/../binary.pm"));
 
 package ProjectNameUtilities;
 

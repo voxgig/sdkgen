@@ -10,7 +10,7 @@
 # operation (emit-once).
 
 require_relative 'base_feature'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 require_relative '../utility/op_key'
 
 class ProjectNameAuditFeature < ProjectNameBaseFeature

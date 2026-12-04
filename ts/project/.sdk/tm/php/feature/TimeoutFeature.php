@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK timeout feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 // Per-request timeout. Wraps the active transport with a deadline of `ms`
 // milliseconds (default 30000; <= 0 disables). PHP transports are

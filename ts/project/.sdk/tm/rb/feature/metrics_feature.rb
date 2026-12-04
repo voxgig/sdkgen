@@ -9,7 +9,7 @@
 
 require_relative 'base_feature'
 require_relative '../utility/op_key'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 
 class ProjectNameMetricsFeature < ProjectNameBaseFeature
   def initialize

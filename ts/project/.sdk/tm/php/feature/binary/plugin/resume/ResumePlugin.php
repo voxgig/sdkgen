@@ -7,7 +7,7 @@ declare(strict_types=1);
 // partial in another call. What it needs of the feature it is handed as
 // plain callables, so neither requires the other.
 
-require_once __DIR__ . '/../../../../utility/TransferUtility.php';
+require_once __DIR__ . '/../../../../utility/Transfer.php';
 
 class ProjectNameBinaryResumePlugin
 {

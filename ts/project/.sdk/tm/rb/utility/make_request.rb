@@ -1,8 +1,8 @@
 # ProjectName SDK utility: make_request
 require_relative '../core/response'
 require_relative '../core/result'
-require_relative 'binary_utility'
-require_relative 'transfer_utility'
+require_relative 'binary'
+require_relative 'transfer'
 module ProjectNameUtilities
   MakeRequest = ->(ctx) {
     # A PreRequest hook refuses the operation by placing its error here.

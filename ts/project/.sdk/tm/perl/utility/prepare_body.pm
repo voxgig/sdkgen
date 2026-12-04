@@ -12,7 +12,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
-require(Cwd::abs_path("$__dir/binary_source.pm"));
+require(Cwd::abs_path("$__dir/binary.pm"));
 
 package ProjectNameUtilities;
 

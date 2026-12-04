@@ -5,7 +5,7 @@
 -- raised (`error(err, 0)`); the entity answers it as `nil, err`.
 
 local media = require("utility.media")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 local Control = require("core.control")

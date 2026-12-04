@@ -1,5 +1,5 @@
 # ProjectName SDK utility: form codec
-require_relative '../binary_utility'
+require_relative '../binary'
 
 module ProjectNameUtilities
   FORM_MEDIA = "application/x-www-form-urlencoded"

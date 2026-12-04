@@ -11,7 +11,7 @@
   (:refer-clojure :exclude [read])
   (:require [clojure.string :as str]
             [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.feature.binary.BinaryFeature :as engine]
             [sdk.feature.binary.BinarySession :as session]
             [voxgig.struct :as vs]))
@@ -279,7 +279,7 @@
     (let [src (cond (binary/source? source) source
                     (or (bytes? source) (string? source)) (binary/bytes source)
                     :else nil)]
-      (when (or (nil? src) (not (.-replayable ^sdk.binary_source.BinarySource src)))
+      (when (or (nil? src) (not (.-replayable ^sdk.binary.BinarySource src)))
         (raise ctx "binary_source_refused" "A digest is sent only for a source that can be read twice: bytes or a file."))
       (let [h ((:hasher p) algorithm)]
         (doseq [chunk (binary/open-source src ctx)] ((:update h) chunk))

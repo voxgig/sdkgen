@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK metrics feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 require_once __DIR__ . '/../utility/OpKey.php';
 
 // Statistics capture. Records per-operation counters and latency for every

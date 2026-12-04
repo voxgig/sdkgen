@@ -1,6 +1,6 @@
 # ProjectName SDK utility: multipart codec
 require 'securerandom'
-require_relative '../binary_utility'
+require_relative '../binary'
 
 module ProjectNameUtilities
   MULTIPART_MEDIA = "multipart/form-data"

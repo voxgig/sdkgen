@@ -6,7 +6,7 @@ require 'uri'
 require 'json'
 require 'zlib'
 require 'timeout'
-require_relative 'transfer_utility'
+require_relative 'transfer'
 
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.

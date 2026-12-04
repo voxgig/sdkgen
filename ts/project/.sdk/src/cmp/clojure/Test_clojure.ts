@@ -29,7 +29,7 @@ const Test = cmp(function Test(props: any) {
         // What an entity's file flow check calls.
         if (entity.some((e: any) => null != fileFlowOf(model, e))) {
           requires += `\n            [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.codec.handle :as handle]
             [sdk.filecontent :as fc]`
         }

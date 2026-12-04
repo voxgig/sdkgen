@@ -21,7 +21,7 @@
 ;; requires nothing from here, so there is no cycle.
 (ns sdk.features
   (:require [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.config :as config]
             [voxgig.struct :as vs]
             [clojure.string :as str]))

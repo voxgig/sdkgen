@@ -2,7 +2,7 @@
 (ns sdk.codec.form
   (:require [voxgig.struct :as vs]
             [sdk.core :as core]
-            [sdk.binary-source :as binary]))
+            [sdk.binary :as binary]))
 
 (def ^:private FORM-MEDIA "application/x-www-form-urlencoded")
 
@@ -31,7 +31,7 @@
          "body" (clojure.string/join "&" pairs)}
         (let [{:keys [name value]} (first items)
               content (if (and (binary/source? value) (binary/in-memory? value))
-                        (.-data ^sdk.binary_source.BinarySource value) value)]
+                        (.-data ^sdk.binary.BinarySource value) value)]
           (if (or (binary/stream? content) (binary/source? content))
             (core/ctx-error ctx "binary_source_refused"
                             (str "The form field \"" name

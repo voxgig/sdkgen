@@ -2,7 +2,7 @@
 
 local Response = require("core.response")
 local Result = require("core.result")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 local function make_request_util(ctx)
   local preset = ctx.out["request"]

@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
-require_once __DIR__ . '/../utility/BinaryUtility.php';
+require_once __DIR__ . '/../utility/Binary.php';
 // #BinaryRequire
 
 use Voxgig\Struct\Struct;

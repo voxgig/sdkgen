@@ -56,7 +56,7 @@ end
 -- Builds the file sources a binary field or a raw body takes. On the class,
 -- `bytes` alone; per client, `stream` and `path` too, which belong to the
 -- binary feature's plugins: `client.binary.bytes(data, { name = ..., type = ... })`.
-ProjectNameSDK.binary = require("utility.binary_source").binary
+ProjectNameSDK.binary = require("utility.binary").binary
 
 -- The client's own record: what a serialiser or clean's snapshot sees in
 -- place of the client, so neither reaches the options through it.
@@ -86,7 +86,7 @@ ProjectNameSDK._make_feature = _make_feature
 
 function ProjectNameSDK.new(options)
   local self = setmetatable({}, ProjectNameSDK)
-  self.binary = require("utility.binary_source").make_binary(self)
+  self.binary = require("utility.binary").make_binary(self)
   self.mode = "live"
   self.features = {}
   self.options = nil

@@ -2,7 +2,7 @@
 require 'json'
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
-require_relative 'transfer_utility'
+require_relative 'transfer'
 
 module ProjectNameUtilities
   ResultBody = ->(ctx) {

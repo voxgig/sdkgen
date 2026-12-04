@@ -7,7 +7,7 @@ require_relative 'core/helpers'
 
 # Load utility registration
 require_relative 'utility/register'
-require_relative 'utility/binary_utility'
+require_relative 'utility/binary'
 
 # Load config and features
 require_relative 'config'

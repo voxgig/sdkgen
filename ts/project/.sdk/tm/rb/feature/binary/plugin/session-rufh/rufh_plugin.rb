@@ -3,7 +3,7 @@
 # "Resumable Uploads for HTTP", pinned to draft-ietf-httpbis-resumable-upload-15
 # (interop version 10): appends carry Upload-Offset and Upload-Complete, the
 # last one true, and a server's Upload-Limit max-append-size bounds each.
-require_relative '../../../../utility/transfer_utility'
+require_relative '../../../../utility/transfer'
 
 module ProjectNameBinarySessionRufh
   REVISION = "draft-ietf-httpbis-resumable-upload-15"

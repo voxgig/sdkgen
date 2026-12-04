@@ -1468,7 +1468,7 @@ describe("feature", function()
   if has_feature("validate") then describe("validate of lifted content", function()
     local spec = { ["`$OPEN`"] = true, title = "`$STRING`", audio = "`$STRING`" }
     local lift = getmetatable(make_feature("validate")).__index._lifted_content
-    local source = require("utility.binary_source").binary.bytes("RIFF-CANARY", { type = "audio/wav" })
+    local source = require("utility.binary").binary.bytes("RIFF-CANARY", { type = "audio/wav" })
     local function lifted(value)
       local payload = { title = "t" }
       local checked, errs = lift({ sources = { audio = value } }, spec, payload)

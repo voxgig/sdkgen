@@ -6,7 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../schema.php';
-require_once __DIR__ . '/../utility/BinaryUtility.php';
+require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/TransformRequest.php';
 
 // Payload validation against the model's own field types. The php port of

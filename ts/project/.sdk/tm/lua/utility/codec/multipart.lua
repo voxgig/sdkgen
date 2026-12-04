@@ -1,7 +1,7 @@
 -- ProjectName SDK body codec: multipart
 
 local vs = require("utility.struct.struct")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 local MULTIPART_MEDIA = "multipart/form-data"
 local OCTET_MEDIA = "application/octet-stream"

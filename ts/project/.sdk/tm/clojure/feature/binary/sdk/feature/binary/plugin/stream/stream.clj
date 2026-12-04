@@ -2,7 +2,7 @@
 ;; readers, and pipe() into a function or an OutputStream.
 (ns sdk.feature.binary.plugin.stream.stream
   (:require [sdk.core :as core]
-            [sdk.binary-source :as binary]))
+            [sdk.binary :as binary]))
 
 (defn- raise [ctx code msg] (core/sdk-throw (core/ctx-error ctx code msg)))
 
@@ -25,7 +25,7 @@
       (raise ctx "binary_source_refused" "binary-stream takes an InputStream or a seq of byte arrays."))
     (when (and (some? size) (not (and (integer? size) (>= size 0))))
       (raise ctx "binary_source_refused" "The size given to binary-stream is not a whole number of bytes."))
-    (sdk.binary_source.BinarySource.
+    (sdk.binary.BinarySource.
      "stream" nil (when (string? nm) nm) (when (and (string? t) (not= "" t)) t) size false
      ;; From an offset, the bytes before it are read and dropped: a stream
      ;; cannot seek, and is read once either way.

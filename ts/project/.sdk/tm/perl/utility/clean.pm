@@ -14,7 +14,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
-require(Cwd::abs_path("$__dir/binary_source.pm"));
+require(Cwd::abs_path("$__dir/binary.pm"));
 
 # Everything that leaves the pipeline passes through clean: the error, the
 # explain record, the serialised context, and whatever a feature emits.

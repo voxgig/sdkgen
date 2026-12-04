@@ -23,7 +23,7 @@ const UTILITIES = [
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
   'OpKey', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
   'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
-  'ResultHeaders', 'TransformRequest', 'TransformResponse',
+  'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
 
 
@@ -64,23 +64,25 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 const PENDING: Record<string, { missing: string[], reason: string }> = {
   clojure: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
-  elixir: { missing: allBut('Binary', 'PrepareAuth'),
+  elixir: { missing: allBut('Binary', 'PrepareAuth', 'Transfer'),
     reason: 'the pipeline is one module, lib/projectname/utility.ex' },
   java: { missing: ['Binary', 'FeatureHook', 'OpKey'],
     reason: 'Binary is utility/Sources.java, FeatureHook is utility/FeatureHookUtil.java ' +
       'and the op keys are in core/Helpers.java' },
-  kotlin: { missing: allBut('Fetcher', 'Graphql', 'MakeOptions', 'MakePoint', 'Media', 'PrepareAuth'),
+  kotlin: { missing: allBut('Fetcher', 'Graphql', 'MakeOptions', 'MakePoint', 'Media', 'PrepareAuth',
+    'Transfer'),
     reason: 'grouped: CoreUtil.kt, FeatureUtil.kt, MakeReqRes.kt, MakeSpecUrl.kt, ' +
       'Prepare.kt, ResultTransform.kt and Sources.kt' },
   lua: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.lua' },
   ocaml: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one module, sdk_runtime.ml' },
   rust: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.rs' },
-  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth'),
+  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth',
+    'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
-    'OpKey', 'PrepareAuth'),
+    'OpKey', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
 }

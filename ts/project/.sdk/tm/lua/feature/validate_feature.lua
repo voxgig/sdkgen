@@ -229,7 +229,7 @@ end
 
 
 local function describe_content(value)
-  local binary = require("utility.binary_source")
+  local binary = require("utility.binary")
   if type(value) == "table" and not binary.is_source(value) then
     local items, count = {}, 0
     for _ in pairs(value) do

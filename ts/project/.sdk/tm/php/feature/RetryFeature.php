@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK retry feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make

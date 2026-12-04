@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Response.php';
 require_once __DIR__ . '/../core/Result.php';
-require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Binary.php';
 require_once __DIR__ . '/Fetcher.php';
 
 class ProjectNameMakeRequest

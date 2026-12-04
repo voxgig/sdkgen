@@ -7,7 +7,7 @@ declare(strict_types=1);
 // request, appends with Upload-Offset, and reads the offset back from the
 // answer. No extension is asked for.
 
-require_once __DIR__ . '/../../../../utility/TransferUtility.php';
+require_once __DIR__ . '/../../../../utility/Transfer.php';
 
 // Each offset or size: digits only, null when absent, UNFIT past a safe integer.
 class ProjectNameBinarySessionTusPlugin

@@ -10,7 +10,7 @@ require_once __DIR__ . '/core/Helpers.php';
 
 // Load utility registration
 require_once __DIR__ . '/utility/Register.php';
-require_once __DIR__ . '/utility/BinaryUtility.php';
+require_once __DIR__ . '/utility/Binary.php';
 
 // Load config and features
 require_once __DIR__ . '/config.php';

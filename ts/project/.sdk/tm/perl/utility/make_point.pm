@@ -15,7 +15,7 @@ require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/prepare_method.pm"));
 require(Cwd::abs_path("$__dir/param.pm"));
 require(Cwd::abs_path("$__dir/op_key.pm"));
-require(Cwd::abs_path("$__dir/binary_source.pm"));
+require(Cwd::abs_path("$__dir/binary.pm"));
 
 package ProjectNameUtilities;
 

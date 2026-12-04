@@ -4,9 +4,9 @@ declare(strict_types=1);
 // ProjectName SDK utility: raw codec
 
 require_once __DIR__ . '/../../schema.php';
-require_once __DIR__ . '/../BinaryUtility.php';
+require_once __DIR__ . '/../Binary.php';
 require_once __DIR__ . '/../Media.php';
-require_once __DIR__ . '/../TransferUtility.php';
+require_once __DIR__ . '/../Transfer.php';
 
 class ProjectNameRawCodec
 {

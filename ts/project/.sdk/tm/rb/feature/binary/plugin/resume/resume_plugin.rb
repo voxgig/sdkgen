@@ -4,7 +4,7 @@
 # partial in another call. What it needs of the feature it is handed as
 # plain callables, so neither requires the other.
 require 'json'
-require_relative '../../../../utility/transfer_utility'
+require_relative '../../../../utility/transfer'
 
 module ProjectNameBinaryResume
   ATTEMPTS = 5

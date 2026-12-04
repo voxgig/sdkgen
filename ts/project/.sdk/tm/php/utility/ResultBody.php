@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: result_body
 
 require_once __DIR__ . '/Media.php';
-require_once __DIR__ . '/TransferUtility.php';
+require_once __DIR__ . '/Transfer.php';
 
 class ProjectNameResultBody
 {

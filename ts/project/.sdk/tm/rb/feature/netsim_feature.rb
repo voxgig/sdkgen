@@ -10,7 +10,7 @@
 # pseudo-random failures via a seeded LCG for coverage-style testing.
 
 require_relative 'base_feature'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 
 class ProjectNameNetsimFeature < ProjectNameBaseFeature
   def initialize

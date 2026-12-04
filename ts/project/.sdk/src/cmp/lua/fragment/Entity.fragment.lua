@@ -108,7 +108,7 @@ end
 -- A record never holds a binary source; the record is kept as it was.
 function EntyClass:data_set(args)
   if args ~= nil then
-    local path = require("utility.binary_source").source_in(args)
+    local path = require("utility.binary").source_in(args)
     if path ~= nil then
       error(self._entctx:make_error("binary_source_refused", 'A binary source was passed to ' ..
         'data_set() in "' .. path .. '": a record never holds one. Send it with the operation ' ..

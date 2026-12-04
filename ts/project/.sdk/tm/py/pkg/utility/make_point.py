@@ -8,7 +8,7 @@ from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import param_value
 from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.op_key import op_action, op_keys
-from projectname_sdk.utility.binary_lift import bytes_refused, lift_sources
+from projectname_sdk.utility.binary import bytes_refused, lift_sources
 
 
 _PATH_PARAM = re.compile(r"\{([^{}/]+)\}")

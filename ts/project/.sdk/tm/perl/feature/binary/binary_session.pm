@@ -19,7 +19,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../../core/helpers.pm"));
-require(Cwd::abs_path("$__dir/../../utility/binary_source.pm"));
+require(Cwd::abs_path("$__dir/../../utility/binary.pm"));
 require(Cwd::abs_path("$__dir/../../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../../utility/fetcher.pm"));

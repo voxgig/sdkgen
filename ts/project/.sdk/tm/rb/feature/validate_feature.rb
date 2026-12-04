@@ -21,7 +21,7 @@
 # knows and nothing more.
 
 require_relative 'base_feature'
-require_relative '../utility/binary_utility'
+require_relative '../utility/binary'
 require_relative '../schema'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/transform_request'

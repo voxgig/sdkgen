@@ -1,4 +1,4 @@
-# ProjectName SDK utility: transfer_utility
+# ProjectName SDK utility: transfer
 require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative '../core/error'

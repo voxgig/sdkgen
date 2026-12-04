@@ -9,7 +9,7 @@
             [sdk.core :as core]
             [sdk.config :as config]
             [sdk.client :as client]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.testutil :as t])
   (:import [com.sun.net.httpserver HttpServer HttpHandler HttpExchange]
            [java.net InetSocketAddress]))

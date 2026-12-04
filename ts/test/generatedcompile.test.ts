@@ -15485,6 +15485,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'go',
     runner: 'test/feature/binary/binary_test.go',
     needs: 'go',
+    core: /^utility\/binary\.go$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
       return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
@@ -15508,6 +15509,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'py',
     runner: 'test/feature/binary/test_binary.py',
     needs: 'python3 with pytest',
+    core: /^[^/]+\/utility\/binary\.py$/,
     prepare: (sdkroot) => {
       const py = toolchain('python3') || toolchain('python')
       const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
@@ -15561,6 +15563,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'rb',
     runner: 'test/feature/binary/binary_test.rb',
     needs: 'ruby with minitest',
+    core: /^utility\/binary\.rb$/,
     prepare: () => null,
     command: () => {
       const rb = toolchain('ruby')
@@ -15577,6 +15580,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'php',
     runner: 'test/feature/binary/BinaryTest.php',
     needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    core: /^utility\/Binary\.php$/,
     prepare: () => null,
     command: () => {
       const php = toolchain('php')
@@ -15599,6 +15603,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'csharp',
     runner: 'test/feature/binary/BinaryTest.cs',
     needs: 'dotnet',
+    core: /^utility\/Binary\.cs$/,
     // The core sits where every csharp feature does, beside its plugin folders.
     feature: /(^|\/)feature\/BinaryFeature\.cs$/,
     // Built here, under the budget a restore needs; the suite then runs
@@ -15637,6 +15642,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/binary/BinaryTest.swift',
     needs: 'swift',
+    core: /^Sources\/[^/]+\/utility\/Binary\.swift$/,
     // The core sits where every swift feature does, beside its plugin folders.
     feature: /(^|\/)feature\/BinaryFeature\.swift$/,
     // Built here, under the budget a first SwiftPM build needs; the filtered
@@ -15667,6 +15673,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'scala',
     runner: 'sdktest/feature/binary/BinaryTest.scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    core: /^utility\/Binary\.scala$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
       return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
@@ -15690,6 +15697,7 @@ const BINARY_LANES: BinaryLane[] = [
     // threads shares the socket with the parent that closes it: the suite
     // says so there and runs no case.
     needs: 'perl with a POSIX fork',
+    core: /^utility\/binary\.pm$/,
     prepare: () => null,
     command: () => {
       const perl = toolchain('perl')
@@ -15705,6 +15713,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'lua',
     runner: 'test/feature/binary/binary_test.lua',
     needs: 'lua with busted, dkjson and luasocket',
+    core: /^utility\/binary\.lua$/,
     prepare: () => null,
     command: () => {
       const lua = mediaLua()
@@ -15776,6 +15785,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'elixir',
     runner: 'test/feature/binary/binary_test.exs',
     needs: 'elixir + mix',
+    core: /^lib\/[^/]+\/binary\.ex$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('mix')!, ['compile'], sdkroot, { ...process.env, MIX_ENV: 'test' })
       return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
@@ -15793,6 +15803,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'clojure',
     runner: 'test/sdk/test/feature/binary/binary_test.clj',
     needs: 'the clojure CLI (`clojure`)',
+    core: /^src\/sdk\/binary\.clj$/,
     // The SDK's own runner loads every namespace, so a build failure fails it.
     prepare: () => null,
     // sdk.test-runner requires the binary suite where it shipped and prints
@@ -15854,6 +15865,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'c',
     runner: 'tests/feature/binary/binary_test.c',
     needs: 'make and a C compiler with POSIX sockets',
+    core: /^utility\/binary\.c$/,
     prepare: (sdkroot) => {
       const suite = Fs.existsSync(Path.join(sdkroot, 'tests', 'feature', 'binary', 'binary_test.c'))
       const built = run(toolchain('make')!, ['CC=' + cCompiler(),
@@ -15873,6 +15885,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'cpp',
     runner: 'test/feature/binary/binary_test.cpp',
     needs: 'make and a C++17 compiler',
+    core: /^utility\/binary\.(hpp|cpp)$/,
     prepare: (sdkroot) => {
       const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(),

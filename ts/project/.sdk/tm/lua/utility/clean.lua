@@ -6,7 +6,7 @@
 
 local json = require("dkjson")
 local media = require("utility.media")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 local MAXDEPTH = 32
 local CIRCULAR = "[circular]"

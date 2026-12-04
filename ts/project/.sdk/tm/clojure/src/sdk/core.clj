@@ -14,7 +14,7 @@
 
 (ns sdk.core
   (:require [voxgig.struct :as vs]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [sdk.schema :as schema]
             [clojure.string :as str])
   (:import [java.net URI]
@@ -686,7 +686,7 @@
                [(when (and (= "raw" (mget body "kind")) (true? (mget body "binary")))
                   (let [raw (or (get (oget ctx :sources) RAW-BODY) (mget (oget ctx :reqdata) RAW-BODY))]
                     {:live (live [(when (instance? clojure.lang.IDeref spec) (:body (deref spec)))
-                                  raw (when (binary/source? raw) (.-data ^sdk.binary_source.BinarySource raw))])
+                                  raw (when (binary/source? raw) (.-data ^sdk.binary.BinarySource raw))])
                      :type (when (string? media) media)
                      :sized true}))
                 ;; An encoded multipart body, and a form body that carries a
@@ -1475,8 +1475,8 @@
         refused (ctx-error ctx (first refused) (second refused))
         (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
                          (cond
-                           (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary_source.BinarySource raw)
-                           (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary_source.BinarySource raw))
+                           (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary.BinarySource raw)
+                           (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary.BinarySource raw))
                            (instance? java.io.InputStream raw) (read-within ctx raw)
                            :else raw))
         (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))

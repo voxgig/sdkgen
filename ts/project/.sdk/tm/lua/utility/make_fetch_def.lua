@@ -1,7 +1,7 @@
 -- ProjectName SDK utility: make_fetch_def
 
 local media = require("utility.media")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 
 -- A body streamed from its sources, as the transport contract's request

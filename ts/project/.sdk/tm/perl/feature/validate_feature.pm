@@ -34,7 +34,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/../utility/transform_request.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
-require(Cwd::abs_path("$__dir/../utility/binary_source.pm"));
+require(Cwd::abs_path("$__dir/../utility/binary.pm"));
 
 package ProjectNameValidateFeature;
 

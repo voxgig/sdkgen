@@ -3,7 +3,7 @@
   (:require [voxgig.struct :as vs]
             [clojure.string :as str]
             [sdk.core :as core]
-            [sdk.binary-source :as binary]))
+            [sdk.binary :as binary]))
 
 (def ^:private MULTIPART-MEDIA "multipart/form-data")
 (def ^:private OCTET-MEDIA "application/octet-stream")
@@ -27,7 +27,7 @@
 
 (defn- file-part [ctx name field value]
   (let [src? (binary/source? value)
-        ^sdk.binary_source.BinarySource s (when src? value)
+        ^sdk.binary.BinarySource s (when src? value)
         content (cond (not src?) value (binary/in-memory? s) (.-data s) :else s)]
     (if (binary/stream? content)
       (core/ctx-error ctx "binary_feature_inactive"

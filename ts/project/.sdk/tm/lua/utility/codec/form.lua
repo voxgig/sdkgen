@@ -1,7 +1,7 @@
 -- ProjectName SDK body codec: form
 
 local vs = require("utility.struct.struct")
-local binary = require("utility.binary_source")
+local binary = require("utility.binary")
 
 local FORM_MEDIA = "application/x-www-form-urlencoded"
 

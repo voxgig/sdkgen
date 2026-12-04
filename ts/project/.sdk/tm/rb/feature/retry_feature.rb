@@ -8,7 +8,7 @@
 # "Retry-After" header overrides the computed backoff.
 
 require_relative 'base_feature'
-require_relative '../utility/transfer_utility'
+require_relative '../utility/transfer'
 
 class ProjectNameRetryFeature < ProjectNameBaseFeature
   def initialize

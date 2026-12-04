@@ -5,7 +5,7 @@
 # destination, owner-only and created afresh, then moved into place whole.
 require 'securerandom'
 require 'digest'
-require_relative '../../../../utility/binary_utility'
+require_relative '../../../../utility/binary'
 
 # A local file the caller named in their own code. The only reader of a
 # path in the SDK: a string anywhere else is content.

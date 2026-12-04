@@ -1,5 +1,5 @@
 # ProjectName SDK binary feature: stream plugin
-require_relative '../../../../utility/binary_utility'
+require_relative '../../../../utility/binary'
 
 # Content read as it is sent, once: an Enumerable of byte or text chunks, or
 # an IO. It is never buffered to be sent again.

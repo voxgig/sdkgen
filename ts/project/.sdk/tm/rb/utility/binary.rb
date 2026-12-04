@@ -1,4 +1,4 @@
-# ProjectName SDK utility: binary_utility
+# ProjectName SDK utility: binary
 require 'json'
 require_relative 'struct/voxgig_struct'
 require_relative 'media'

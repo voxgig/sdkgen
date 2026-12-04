@@ -10,7 +10,7 @@
 (ns sdk.feature.binary.BinarySession
   (:require [clojure.string :as str]
             [sdk.core :as core]
-            [sdk.binary-source :as binary]
+            [sdk.binary :as binary]
             [voxgig.struct :as vs])
   (:import [java.net URI]))
 
@@ -77,7 +77,7 @@
 ;; be read again opens there afresh; a stream is read once, by every slice in
 ;; turn, and is spent the moment a slice it fed fails. A stream is opened
 ;; with the cursor's own context, so no single append's end lets it go.
-(defn- cursor [entctx ^sdk.binary_source.BinarySource src]
+(defn- cursor [entctx ^sdk.binary.BinarySource src]
   {:source src
    :replayable (true? (.-replayable src))
    :ctx (core/make-context (vs/jm) entctx)
@@ -186,9 +186,9 @@
 
 ;; One append's share of a source, as a source of its own.
 (defn- slice [cur start length]
-  (let [^sdk.binary_source.BinarySource src (:source cur)
+  (let [^sdk.binary.BinarySource src (:source cur)
         open (fn [rctx] (cursor-read cur rctx start length))]
-    (sdk.binary_source.BinarySource.
+    (sdk.binary.BinarySource.
      "slice" nil nil (.-type src) length (:replayable cur)
      (fn ([rctx] (open rctx)) ([rctx _offset] (open rctx)))
      nil)))

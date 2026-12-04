@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// ProjectName SDK utility: binary_utility
+// ProjectName SDK utility: binary
 
 require_once __DIR__ . '/struct/Struct.php';
 require_once __DIR__ . '/Media.php';

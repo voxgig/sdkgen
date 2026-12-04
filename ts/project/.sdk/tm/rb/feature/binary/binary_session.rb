@@ -6,9 +6,9 @@
 require 'digest'
 require 'json'
 require 'uri'
-require_relative '../../utility/binary_utility'
+require_relative '../../utility/binary'
 require_relative '../../utility/media'
-require_relative '../../utility/transfer_utility'
+require_relative '../../utility/transfer'
 
 module ProjectNameBinarySession
   PLUGIN = { "tus" => "session-tus", "ietf" => "session-rufh" }.freeze

@@ -4,9 +4,9 @@ declare(strict_types=1);
 // ProjectName SDK binary feature
 
 require_once __DIR__ . '/BaseFeature.php';
-require_once __DIR__ . '/../utility/BinaryUtility.php';
+require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/Media.php';
-require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 require_once __DIR__ . '/binary/BinarySession.php';
 
 // Moves an entity's bytes through its binary handle: ranges, conditional
