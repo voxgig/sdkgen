@@ -163,7 +163,7 @@ fn params(point: &Value) -> Value {
 // The entity's binary slots as its generated table names them (name, read,
 // write): the generator's own definition.
 fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
-    entity(&new_client(Value::Noval), ename).map(|e| e.slots).unwrap_or_default()
+    entity(&new_client(jo(vec![("auth", Value::Null)])), ename).map(|e| e.slots).unwrap_or_default()
 }
 
 // The point a slot moves through, by way.
@@ -357,7 +357,7 @@ fn ent(base: &str, ename: &str) -> CodecEntity {
 }
 
 fn session_entity(ename: &str) -> bool {
-    entity(&new_client(Value::Noval), ename).map_or(false, |e| e.session.is_some())
+    entity(&new_client(jo(vec![("auth", Value::Null)])), ename).map_or(false, |e| e.session.is_some())
 }
 
 fn cases() -> Vec<Case> {
@@ -495,7 +495,7 @@ fn cases() -> Vec<Case> {
                         let bytes = e.bytes.as_ref().unwrap();
                         let put = e.put.as_ref().unwrap();
                         // With the binary feature on, these are its to answer.
-                        let featured = new_client(jo(vec![("base", Value::str(base))])).binary_ext().is_some();
+                        let featured = new_client(jo(vec![("base", Value::str(base)), ("auth", Value::Null)])).binary_ext().is_some();
                         if !featured {
                             let inactive = e.inactive.as_ref().unwrap();
                             for res in inactive("") {
@@ -887,6 +887,7 @@ fn binary_origins_through_the_handle() {
                 let client = new_client(jo(vec![
                     ("base", Value::str(format!("{}/redirect-", o.api))),
                     ("apikey", Value::str(SECRET)),
+                    ("secret", Value::str(SECRET)),
                     ("clean", jo(vec![("values", Value::str(SECRET))])),
                     ("headers", jo(vec![
                         ("authorization", Value::str(format!("Bearer {}", SECRET))),
@@ -997,6 +998,7 @@ fn binary_origins_at_the_transport() {
     let o = origins();
     let opts = |hosts: Vec<&str>| jo(vec![
         ("base", Value::str(o.api.clone())),
+        ("auth", Value::Null),
         ("clean", jo(vec![("values", Value::str(SECRET))])),
         ("feature", jo(vec![("binary", jo(vec![("hosts", Value::list(hosts.into_iter().map(Value::str).collect()))]))])),
     ]);
@@ -1165,6 +1167,7 @@ fn download(client: &Client, base: &str, path: &str) -> (Result<Value, RUSTCRATE
 fn limited(base: &str, connect: f64, idle: f64, extra: Vec<(&str, Value)>) -> Client {
     let opts = jo(vec![
         ("base", Value::str(base)),
+        ("auth", Value::Null),
         ("feature", jo(vec![("binary", jo(vec![("connect", Value::Num(connect)), ("idle", Value::Num(idle))]))])),
     ]);
     for (k, v) in extra {
@@ -1247,13 +1250,17 @@ fn binary_limits_at_the_transport() {
             ("timeout", jo(vec![("active", Value::Bool(true)), ("ms", Value::Num(50.0))])),
         ])),
     ]);
+    // An option for a feature the SDK does not generate is refused.
+    if getp(&getp(&make_config(), "feature"), "timeout").is_nullish() {
+        return;
+    }
     let client = timed(60.0);
     let ctx = transfer_ctx(&client, None, None);
     *ctx.point.borrow_mut() = jo(vec![("response", jo(vec![("kind", Value::str("raw"))]))]);
     match fetch(&client, &ctx, &format!("{}/trickle", base), "GET", None) {
         Err(err) if "timeout" == err.code => assert!(err.timeout.is_noval(), "L7: {}", err.msg),
-        // This SDK has no timeout feature to time it.
-        _ => return,
+        Err(err) => panic!("L7: {}", err.msg),
+        Ok(_) => panic!("L7: the timeout feature did not time the record request"),
     }
     let (out, body) = download(&timed(600.0), &base, "/trickle");
     assert_eq!(status(&out.expect("L7 transfer")), 200);
@@ -1338,7 +1345,7 @@ fn codec_core_read() {
             seen.borrow_mut().push(getp(&def, "headers"));
             reply.clone()
         });
-        let client = new_client(jo(vec![("base", Value::str("http://api.test")), ("system", jo(vec![("fetch", fetch)]))]));
+        let client = new_client(jo(vec![("base", Value::str("http://api.test")), ("auth", Value::Null), ("system", jo(vec![("fetch", fetch)]))]));
         let e = entity(&client, &ename).expect("the generated codec table names the entity");
         (e.set)(params(&point));
         (client, e)

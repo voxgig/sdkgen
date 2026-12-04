@@ -323,7 +323,7 @@ fn slots() -> Found {
     let config = make_config();
     let entmap = getp(&config, "entity");
     let mut out = Found { read: Vec::new(), write: Vec::new(), multipart: Vec::new() };
-    let probe = new_client(Value::Noval);
+    let probe = new_client(o(vec![("auth", Value::Null)]));
     let binary = |v: &Value| getp(v, "binary") == Value::Bool(true);
     let kind = |v: &Value| get_str(v, "kind").unwrap_or_default();
     let named = |point: &Value| get_str(&getp(point, "select"), "$action").unwrap_or_default();
@@ -389,7 +389,7 @@ fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client 
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(base)), ("feature", jo(vec![("binary", binary)]))]);
+    let all = jo(vec![("base", Value::str(base)), ("auth", Value::Null), ("feature", jo(vec![("binary", binary)]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());
@@ -2394,6 +2394,7 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
                 let faults = o(vec![("cut", o(vec![("after", n(10))])), ("corrupt", o(vec![("at", n(2))]))]);
                 let cl = new_client(o(vec![
                     ("base", Value::str(net.base.clone())),
+                    ("auth", Value::Null),
                     ("feature", o(vec![
                         ("binary", o(vec![("active", Value::Bool(true))])),
                         ("netsim", o(vec![("active", Value::Bool(true)), ("body", faults)])),
@@ -3303,7 +3304,7 @@ struct SessionRef {
 fn sessions() -> Vec<SessionRef> {
     let config = make_config();
     let entmap = getp(&config, "entity");
-    let probe = new_client(Value::Noval);
+    let probe = new_client(o(vec![("auth", Value::Null)]));
     let mut out = Vec::new();
     for ename in keys(&entmap) {
         let Some(e) = entity(&probe, &ename) else { continue };
