@@ -5707,6 +5707,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'rb',
     needs: 'ruby with minitest',
+    tests: 14,
     command: () => {
       const rb = toolchain('ruby')
       if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null

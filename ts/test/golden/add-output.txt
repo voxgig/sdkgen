@@ -1757,7 +1757,7 @@ tm/rb/utility/done.rb 7cf84e37f8d2
 tm/rb/utility/feature_add.rb 56c05f79aaf6
 tm/rb/utility/feature_hook.rb ae80d8f1f9c8
 tm/rb/utility/feature_init.rb f17a24bed3a8
-tm/rb/utility/fetcher.rb 791b94427385
+tm/rb/utility/fetcher.rb bdf240f8d080
 tm/rb/utility/graphql.rb 7ba23d07d1f7
 tm/rb/utility/make_context.rb 6c6f8a716cae
 tm/rb/utility/make_error.rb 468e32ed4e48
