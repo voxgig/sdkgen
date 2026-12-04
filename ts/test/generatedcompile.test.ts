@@ -18074,9 +18074,10 @@ const SHAPES: Shape[] = [
   { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
-    codec: false, slot: false, nightly: [] },
+    codec: true, slot: false, nightly: [] },
+  // An append is a raw request body.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
-    codec: false, slot: false, nightly: ['binary'] },
+    codec: true, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
     model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',
@@ -18199,6 +18200,7 @@ describe('a generated suite passes whatever its API holds', () => {
         const line = ran.out.match(CODEC_LINE)
         ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
           tail(ran.out))
+        t.diagnostic(line![0])
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
       })
     }

@@ -87,6 +87,7 @@
     "cmap",
     "cmp",
     "codecExcludes",
+    "codecSuite",
     "codecTier",
     "codecsUsed",
     "collectDeps",
