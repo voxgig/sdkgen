@@ -13346,10 +13346,9 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: lua's needs luasocket, and its exchange the compiled
-// secrets helper, which make builds against the OpenSSL headers; c's and
-// the vendored client cpp and ocaml fall back to POSIX sockets, and that
-// client the OpenSSL headers.
+// cannot supply: lua's needs luasocket and its compiled secrets helper (make,
+// a C compiler, the OpenSSL headers); c's and the vendored client cpp and
+// ocaml fall back to POSIX sockets, and that client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
   if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
     return 'the default transport needs POSIX sockets, which windows lacks'
