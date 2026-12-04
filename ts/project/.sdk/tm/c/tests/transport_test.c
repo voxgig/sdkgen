@@ -501,8 +501,8 @@ static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, con
 }
 
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
-  return projectname_sdk_new(cmap(3, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
-    "feature", cmap(1, "binary", binary)), NULL);
+  return projectname_sdk_new(cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
+    "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary)), NULL);
 }
 
 static int REOPENED = 0;
@@ -1046,7 +1046,7 @@ int main(void) {
     "L6: a record request is not bound by the limits");
 
   if (voxgig_is_map(getp(getp(make_config(), "feature"), "timeout"))) {
-    voxgig_value* opts = cmap(2, "base", v_str(lbase), "feature", cmap(2,
+    voxgig_value* opts = cmap(3, "base", v_str(lbase), "auth", v_null(), "feature", cmap(2,
       "binary", cmap(1, "idle", v_num(400)),
       "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))));
     ProjectNameSDK* timed = projectname_sdk_new(opts, NULL);

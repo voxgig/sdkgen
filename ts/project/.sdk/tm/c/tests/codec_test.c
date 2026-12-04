@@ -627,14 +627,25 @@ static voxgig_value* bare_next(void* ud, voxgig_value* arg) {
   return voxgig_new_string_n(block, b->size);
 }
 
+// A client the suite cannot build fails it, naming why.
+static ProjectNameSDK* built(voxgig_value* opts) {
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(opts, &err);
+  if (NULL == sdk) {
+    fprintf(stderr, "codec: no client: %s\n", NULL == err ? "" : err->msg);
+    abort();
+  }
+  return sdk;
+}
+
 // A raw point's bare stream past maxBuffer is refused before any request,
 // read no further; one within it is sent whole.
 static void bare_stream_case(const char* ename, const char* op, voxgig_value* point,
                              const char* label) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
-  ProjectNameSDK* small = projectname_sdk_new(cmap(2, "base", v_str(base), "maxBuffer", v_num(1024)),
-    NULL);
+  ProjectNameSDK* small = built(cmap(3, "base", v_str(base), "auth", v_null(),
+    "maxBuffer", v_num(1024)));
   Entity* e = sdk_entity(small, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));
@@ -895,8 +906,8 @@ static voxgig_value* core_fetch(void* ud, voxgig_value* args) {
 static void core_case(const char* ename, voxgig_value* point, const char* label,
                       const char* code, const char* says) {
 #if CODEC_HAS_HANDLE
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2, "base", v_str("http://api.test"),
-    "system", cmap(1, "fetch", vfn(core_fetch, NULL))), NULL);
+  ProjectNameSDK* sdk = built(cmap(3, "base", v_str("http://api.test"), "auth", v_null(),
+    "system", cmap(1, "fetch", vfn(core_fetch, NULL))));
   Entity* e = sdk_entity(sdk, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));
@@ -1081,9 +1092,10 @@ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool
   getsockname(apifd, (struct sockaddr*)&addr, &alen);
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
   const char* want = download ? str_of(getp(point, "response"), "media") : "application/json";
-  ProjectNameSDK* client = projectname_sdk_new(cmap(4, "base", v_str(base),
-    "apikey", v_str(ORIGIN_SECRET), "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
-    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))), NULL);
+  ProjectNameSDK* client = built(cmap(5, "base", v_str(base),
+    "apikey", v_str(ORIGIN_SECRET), "secret", v_str(ORIGIN_SECRET),
+    "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
+    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))));
   Entity* e = sdk_entity(client, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));

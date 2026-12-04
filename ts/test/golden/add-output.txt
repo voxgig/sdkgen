@@ -31,7 +31,7 @@ src/cmp/c/ReadmeTopHowto_c.ts 1cb63edd8a24
 src/cmp/c/ReadmeTopQuick_c.ts 8139beb37c5a
 src/cmp/c/ReadmeTopTest_c.ts ce7f06be9b3d
 src/cmp/c/Schema_c.ts c4ed362679d7
-src/cmp/c/TestClean_c.ts c5ec3b82ea68
+src/cmp/c/TestClean_c.ts b4be7a39d487
 src/cmp/c/TestDirect_c.ts 86f65c43ab0e
 src/cmp/c/TestEntity_c.ts c5bba57cc9bd
 src/cmp/c/Test_c.ts f1a8a6c7a0c6
@@ -65,7 +65,7 @@ tm/c/feature/test.c aa3910f428b4
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
-tm/c/tests/codec_test.c 7a696306236f
+tm/c/tests/codec_test.c 61695ce5f83b
 tm/c/tests/construction_test.c 0734177b746c
 tm/c/tests/ctest.h d2111a0ede61
 tm/c/tests/feature_harness.h a0065e8e4ed3
@@ -78,7 +78,7 @@ tm/c/tests/primary_corpus_test.c 2f07e8668c45
 tm/c/tests/primary_utility_test.c dd2eb0f64f6b
 tm/c/tests/server_variable_test.c 435ad864bab7
 tm/c/tests/struct_corpus_test.c abcbe555be91
-tm/c/tests/transport_test.c 5188c3b51d0c
+tm/c/tests/transport_test.c 8d58db675f6b
 tm/c/tests/vendor/omni/json.c 85e226c8bb82
 tm/c/tests/vendor/omni/omni.h 05e35e52fd3c
 tm/c/tests/vendor/omni/runner.c ae76cf1409c2

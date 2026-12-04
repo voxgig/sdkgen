@@ -1303,9 +1303,10 @@ static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
     "active", v_bool(false),
     "hosts", listed ? clist(1, v_str(CAP_HOST)) : v_list()));
   PNError* err = NULL;
-  ${Name}SDK* sdk = ${ident}_sdk_new(cmap(5,
+  ${Name}SDK* sdk = ${ident}_sdk_new(cmap(6,
     "base", v_str("https://api.example.test"),
     "apikey", v_str(CANARY_APIKEY),
+    "secret", v_str(CANARY_SECRET),
     "clean", clean_block(cleanopts),
     "feature", feature,
     "system", cmap(1, "fetch", vfn(capability_fn, s))), &err);

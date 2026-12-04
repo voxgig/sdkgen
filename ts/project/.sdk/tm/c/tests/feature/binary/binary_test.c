@@ -338,13 +338,26 @@ static bool slotted(const BinarySlotDef* defs, size_t n, const char* op, const c
   return false;
 }
 
+// A client that only reports what the SDK declares. One that cannot be built
+// fails the suite, rather than reading as an SDK with no binary slot.
+static ProjectNameSDK* probe_client(void) {
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2, "base", v_str("http://127.0.0.1:1"),
+    "auth", v_null()), &err);
+  if (NULL == sdk) {
+    fprintf(stderr, "binary: no probe client: %s\n", NULL == err ? "" : err->msg);
+    abort();
+  }
+  return sdk;
+}
+
 static void find_slots(void) {
   voxgig_value* entities = getp(shared_config(), "entity");
-  ProjectNameSDK* probe = projectname_sdk_new(cmap(1, "base", v_str("http://127.0.0.1:1")), NULL);
+  ProjectNameSDK* probe = probe_client();
   size_t ne = 0;
   const char** enames = sorted_keys(entities, &ne);
   for (size_t i = 0; i < ne; i++) {
-    Entity* e = NULL == probe ? NULL : sdk_entity(probe, enames[i], NULL);
+    Entity* e = sdk_entity(probe, enames[i], NULL);
     size_t nd = 0;
     const BinarySlotDef* defs = NULL == e || NULL == e->vt->binary_slots ? NULL :
       e->vt->binary_slots(e, &nd);
@@ -732,7 +745,7 @@ static ProjectNameSDK* client(voxgig_value* opts, voxgig_value* sdkopts) {
     voxgig_map* m = voxgig_as_map(opts);
     for (size_t i = 0; i < m->len; i++) setp(binary, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(2, "base", v_str(BASE), "feature", cmap(1, "binary", binary));
+  voxgig_value* all = cmap(3, "base", v_str(BASE), "auth", v_null(), "feature", cmap(1, "binary", binary));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
@@ -2353,7 +2366,7 @@ static ProjectNameSDK* scripted(voxgig_value* (*fn)(int, const char*, voxgig_val
     voxgig_map* m = voxgig_as_map(binary);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(3, "base", v_str("http://api.test"),
+  voxgig_value* all = cmap(4, "base", v_str("http://api.test"), "auth", v_null(),
     "system", cmap(1, "fetch", vfn(script_fetch, NULL)), "feature", cmap(1, "binary", opts));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
@@ -4596,8 +4609,8 @@ static int SESSION_FAILED = 0;
 
 static bool is_session(const char* ename) {
   static ProjectNameSDK* probe = NULL;
-  if (NULL == probe) probe = projectname_sdk_new(cmap(1, "base", v_str("http://127.0.0.1:1")), NULL);
-  Entity* e = NULL == probe ? NULL : sdk_entity(probe, ename, NULL);
+  if (NULL == probe) probe = probe_client();
+  Entity* e = sdk_entity(probe, ename, NULL);
   return NULL != e && NULL != e->vt->session;
 }
 
@@ -4613,7 +4626,7 @@ static void find_sessions(void) {
     memset(r, 0, sizeof(*r));
     snprintf(r->entity, sizeof(r->entity), "%s", enames[i]);
     url_of(voxgig_as_list(points)->items[0], r->path, sizeof(r->path));
-    ProjectNameSDK* probe = projectname_sdk_new(cmap(1, "base", v_str("http://127.0.0.1:1")), NULL);
+    ProjectNameSDK* probe = probe_client();
     snprintf(r->dialect, sizeof(r->dialect), "%s",
       sdk_entity(probe, enames[i], NULL)->vt->session->dialect);
   }
@@ -4852,7 +4865,7 @@ static ProjectNameSDK* sclient(const char* base, voxgig_value* binopts, voxgig_v
     voxgig_map* m = voxgig_as_map(binopts);
     for (size_t i = 0; i < m->len; i++) setp(binary, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(2, "base", v_str(base), "feature", cmap(1, "binary", binary));
+  voxgig_value* all = cmap(3, "base", v_str(base), "auth", v_null(), "feature", cmap(1, "binary", binary));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
