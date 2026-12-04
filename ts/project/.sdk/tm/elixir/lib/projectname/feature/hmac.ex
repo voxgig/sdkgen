@@ -181,7 +181,7 @@ defmodule ProjectName.Feature.Hmac do
     spec = S.getprop(ctx, "spec")
 
     cond do
-      ProjectName.Binary.stream?(body) or ProjectName.Binary.stream?(S.getprop(spec, "body")) ->
+      ProjectName.Transfer.streamed?(body) or ProjectName.Binary.stream?(S.getprop(spec, "body")) ->
         :stream
 
       "multipart" == S.getpath(S.getprop(ctx, "point"), "body.kind") or
