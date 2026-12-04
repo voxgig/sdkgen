@@ -853,7 +853,7 @@ let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : va
   List.iter (fun (k, v) -> setp clean k v) cleanopts;
   let client = Sdk_client.make (jo [
       ("base", Str "https://api.example.test");
-      ("apikey", Str (canary_of "apikey"));
+      ("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"));
       ("feature", feature); ("clean", clean);
       ("system", jo [("fetch", fetch)])]) in
   client.cl_features <- client.cl_features @ [capture_feature sinks];

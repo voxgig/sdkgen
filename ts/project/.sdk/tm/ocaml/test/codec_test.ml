@@ -297,7 +297,7 @@ let at_params (ent : entity_obj) (point : value) =
 (* An upload session's append is its driver's, not a slot: the generator
    marks a session entity, and the scans below leave it out. *)
 let session_entity (ename : string) : bool =
-  match Sdk_client.entity (Sdk_client.make (jo [("base", Str "http://probe.test")])) ename Noval with
+  match Sdk_client.entity (Sdk_client.make (jo [("base", Str "http://probe.test"); ("auth", Null)])) ename Noval with
   | Some ent -> ent.e_session <> None
   | None -> false
 
@@ -433,7 +433,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
      let send n size =
        let pulled = ref 0 in
        let reader = Func (fun _ _ _ _ -> if !pulled >= n then Noval else (incr pulled; Str (String.make size 'b'))) in
-       let cl = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
+       let cl = Sdk_client.make (jo [("base", Str base); ("auth", Null); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
        let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
        at_params ent point;
        let data = jo (params point @ select point @ [("$body", reader)]) in
@@ -546,7 +546,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
   let client ?(self = false) want =
-    Sdk_client.make (jo [("base", Str api); ("apikey", Str secret); ("system", jo [("fetch", fetch ~self)]);
+    Sdk_client.make (jo [("base", Str api); ("apikey", Str secret); ("secret", Str secret); ("system", jo [("fetch", fetch ~self)]);
                          ("clean", jo [("values", Str secret)]);
                          ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]) in
   (* The credential where a listener may see it: where this API's own auth
@@ -649,7 +649,7 @@ let core_cases () : (string * (unit -> unit)) list =
               ("cancel", Func (fun _ _ _ _ -> incr cancels; Noval))]) in
     let read () =
       cancels := 0;
-      let cl = Sdk_client.make (jo [("base", Str "http://core.test"); ("system", jo [("fetch", fetch)])]) in
+      let cl = Sdk_client.make (jo [("base", Str "http://core.test"); ("auth", Null); ("system", jo [("fetch", fetch)])]) in
       match Sdk_client.entity cl ename Noval with
       | Some ent -> at_params ent point; (ent.e_binary (action point)).bh_bytes ()
       | None -> raise (Check "entity") in

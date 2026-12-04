@@ -167,7 +167,7 @@ let () =
               ("json", json_thunk Noval)]) in
       (calls, fetch) in
     let client fetch =
-      Sdk_client.make (jo [("base", Str "http://retry.test"); ("system", jo [("fetch", fetch)]);
+      Sdk_client.make (jo [("base", Str "http://retry.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
                            ("feature", jo [("retry", jo [("active", Bool true); ("retries", Num 3.);
                                                          ("minDelay", Num 0.); ("jitter", Bool false)])])]) in
     let stream () = let q = ref ["ab"; "c"] in Func (fun _ _ _ _ -> match !q with [] -> Noval | c :: t -> q := t; Str c) in
