@@ -75,7 +75,14 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### elixir
 
-(pending)
+(a) `@type param_def` in `ProjectName.Utility`, the struct port's map node
+with its keys in a `@typedoc`: the BEAM has no mutable record, and the
+pipeline reads and writes the config through those nodes. (b) The config
+loads as nodes and a `param_def` is one; nothing converts. (c) `@spec` on
+every public utility function; the compiler checks the types they name, and
+nothing checks the rest, as dialyzer is not installed. (d) `param` loses its
+string branch; `param_value` becomes public and the test feature calls
+`Utility.param_value(ctx, S.getprop(ctx, "point"), key)`.
 
 ### go
 

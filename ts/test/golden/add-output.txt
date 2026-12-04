@@ -544,7 +544,7 @@ src/cmp/elixir/Gitignore_elixir.ts d98ec8dd42b0
 src/cmp/elixir/MainEntity_elixir.ts 9a4a93d98814
 src/cmp/elixir/Main_elixir.ts eea1fc77cda8
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
-src/cmp/elixir/PrepareAuth_elixir.ts f1dfdcd67b76
+src/cmp/elixir/PrepareAuth_elixir.ts 40771ad93731
 src/cmp/elixir/ReadmeEntity_elixir.ts 9f57305b3045
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
 src/cmp/elixir/ReadmeExplanation_elixir.ts a3eeaa51248b
@@ -585,10 +585,10 @@ tm/elixir/lib/projectname/core.ex b7cf0744f790
 tm/elixir/lib/projectname/entity_base.ex fc7fdf04a47f
 tm/elixir/lib/projectname/error.ex aff8c9663bb6
 tm/elixir/lib/projectname/feature.ex 866a7573449c
-tm/elixir/lib/projectname/feature/test.ex 70d11f510f77
+tm/elixir/lib/projectname/feature/test.ex 585b1330f2f3
 tm/elixir/lib/projectname/helpers.ex 6db3a3933bc8
 tm/elixir/lib/projectname/json.ex d69502568def
-tm/elixir/lib/projectname/utility.ex bc1514ffb47e
+tm/elixir/lib/projectname/utility.ex 45a8c7afdb43
 tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
@@ -599,7 +599,7 @@ tm/elixir/test/feature_test.exs c870c51dd862
 tm/elixir/test/netsim_test.exs d9459f10a6c7
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/pipeline_test.exs f93ba2396d96
-tm/elixir/test/primary_utility_test.exs 20bb6bfb4bef
+tm/elixir/test/primary_utility_test.exs ef3d71c07588
 tm/elixir/test/stream_test.exs adcaa6598d60
 tm/elixir/test/struct_corpus_test.exs 4fac3861aa6f
 tm/elixir/test/support/feature_harness.ex d7aa83db643e

@@ -28,7 +28,6 @@ const PENDING: Record<string, { files: string[], reason: string }> = {
   clojure: { files: ['src/sdk/features.clj'], reason: 'the test feature looks up the id by name' },
   cpp: { files: ['feature/test.hpp'], reason: 'the test feature looks up the id by name' },
   csharp: { files: ['feature/TestFeature.cs'], reason: 'the test feature looks up the id by name' },
-  elixir: { files: ['lib/projectname/feature/test.ex'], reason: 'the test feature looks up the id by name' },
   go: { files: ['feature/test_feature.go'], reason: 'the test feature looks up the id by name' },
   java: { files: ['feature/TestFeature.java'], reason: 'the test feature looks up the id by name' },
   kotlin: { files: ['feature/TestFeature.kt'], reason: 'the test feature looks up the id by name' },

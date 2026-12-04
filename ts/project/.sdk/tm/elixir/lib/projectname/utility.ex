@@ -17,6 +17,20 @@ defmodule ProjectName.Utility do
   # src/cmp/elixir/PrepareAuth_elixir.ts into lib/<app>/prepare_auth.ex.
   alias ProjectName.PrepareAuth
 
+  @typedoc "A struct port map node, read with `Voxgig.Struct.getprop`."
+  @type vmap :: {:vmap, term()}
+
+  @typedoc """
+  One entry of a point's `args.params`: a map node holding `name`, `orig`,
+  `type` and `kind` (strings), `reqd` (boolean) and an optional `example`.
+  """
+  @type param_def :: vmap()
+
+  @type sdk_error :: Exception.t()
+
+  @typedoc "A value and no error, or no value and the error."
+  @type pair(value) :: {value | nil, sdk_error() | nil}
+
   @default_user_agent "PROJECTUSERAGENT"
 
   # Content type every GraphQL-over-HTTP request uses.
@@ -24,6 +38,7 @@ defmodule ProjectName.Utility do
 
   # ---- construction / registration ----------------------------------------
 
+  @spec new() :: vmap()
   def new do
     u = S.jm([])
     S.setprop(u, "struct", Voxgig.Struct)
@@ -78,43 +93,75 @@ defmodule ProjectName.Utility do
 
   # ---- dispatch wrappers ---------------------------------------------------
 
+  @spec feature_hook(vmap(), binary()) :: term()
   def feature_hook(ctx, name), do: u(ctx, "feature_hook").(ctx, name)
+  @spec feature_add(vmap(), term()) :: term()
   def feature_add(ctx, f), do: u(ctx, "feature_add").(ctx, f)
+  @spec feature_init(vmap(), term()) :: term()
   def feature_init(ctx, f), do: u(ctx, "feature_init").(ctx, f)
+  @spec make_point(vmap()) :: pair(vmap())
   def make_point(ctx), do: u(ctx, "make_point").(ctx)
+  @spec make_spec(vmap()) :: pair(vmap())
   def make_spec(ctx), do: u(ctx, "make_spec").(ctx)
+  @spec make_request(vmap()) :: pair(vmap())
   def make_request(ctx), do: u(ctx, "make_request").(ctx)
+  @spec make_response(vmap()) :: pair(vmap())
   def make_response(ctx), do: u(ctx, "make_response").(ctx)
+  @spec make_result(vmap()) :: pair(vmap())
   def make_result(ctx), do: u(ctx, "make_result").(ctx)
+  @spec make_error(vmap() | nil, term()) :: term()
   def make_error(ctx, err), do: u(ctx, "make_error").(ctx, err)
+  @spec done(vmap()) :: term()
   def done(ctx), do: u(ctx, "done").(ctx)
+  @spec make_fetch_def(vmap()) :: pair(vmap())
   def make_fetch_def(ctx), do: u(ctx, "make_fetch_def").(ctx)
+  @spec make_url(vmap()) :: {binary() | nil, sdk_error() | nil}
   def make_url(ctx), do: u(ctx, "make_url").(ctx)
+  @spec make_options(vmap()) :: vmap()
   def make_options(ctx), do: u(ctx, "make_options").(ctx)
+  @spec fetcher(vmap(), binary(), vmap()) :: pair(term())
   def fetcher(ctx, url, fetchdef), do: u(ctx, "fetcher").(ctx, url, fetchdef)
+  @spec param(vmap(), param_def()) :: term()
   def param(ctx, pd), do: u(ctx, "param").(ctx, pd)
+  @spec clean(vmap() | nil, term()) :: term()
   def clean(ctx, v), do: u(ctx, "clean").(ctx, v)
+  @spec clean_add(vmap() | nil, term()) :: term()
   def clean_add(ctx, v), do: u(ctx, "clean_add").(ctx, v)
 
   # The shipped predicate where a caller-built utility carries none.
+  @spec clean_secret(vmap() | nil, term(), term()) :: boolean()
   def clean_secret(ctx, k, v) do
     f = u(ctx, "clean_secret")
     if S.isfunc(f), do: f.(ctx, k, v), else: clean_secret_impl(ctx, k, v)
   end
 
+  @spec prepare_auth(vmap()) :: pair(vmap())
   def prepare_auth(ctx), do: u(ctx, "prepare_auth").(ctx)
+  @spec prepare_body(vmap()) :: term()
   def prepare_body(ctx), do: u(ctx, "prepare_body").(ctx)
+  @spec prepare_headers(vmap()) :: vmap()
   def prepare_headers(ctx), do: u(ctx, "prepare_headers").(ctx)
+  @spec prepare_method(vmap()) :: binary() | nil
   def prepare_method(ctx), do: u(ctx, "prepare_method").(ctx)
+  @spec prepare_params(vmap()) :: vmap()
   def prepare_params(ctx), do: u(ctx, "prepare_params").(ctx)
+  @spec prepare_path(vmap()) :: binary()
   def prepare_path(ctx), do: u(ctx, "prepare_path").(ctx)
+  @spec prepare_query(vmap()) :: vmap()
   def prepare_query(ctx), do: u(ctx, "prepare_query").(ctx)
+  @spec graphql_body(vmap()) :: vmap() | nil
   def graphql_body(ctx), do: u(ctx, "graphql_body").(ctx)
+  @spec graphql_errors(vmap()) :: boolean()
   def graphql_errors(ctx), do: u(ctx, "graphql_errors").(ctx)
+  @spec result_basic(vmap()) :: vmap() | nil
   def result_basic(ctx), do: u(ctx, "result_basic").(ctx)
+  @spec result_body(vmap()) :: vmap() | nil
   def result_body(ctx), do: u(ctx, "result_body").(ctx)
+  @spec result_headers(vmap()) :: vmap() | nil
   def result_headers(ctx), do: u(ctx, "result_headers").(ctx)
+  @spec transform_request(vmap()) :: term()
   def transform_request(ctx), do: u(ctx, "transform_request").(ctx)
+  @spec transform_response(vmap()) :: term()
   def transform_response(ctx), do: u(ctx, "transform_response").(ctx)
 
   # ---- helpers -------------------------------------------------------------
@@ -156,6 +203,7 @@ defmodule ProjectName.Utility do
     |> Enum.reject(&(&1 == ""))
   end
 
+  @spec splitvalues(term()) :: [binary()]
   def splitvalues(values) do
     cond do
       S.islist(values) -> list_values(values) |> Enum.filter(&is_binary/1)
@@ -178,6 +226,7 @@ defmodule ProjectName.Utility do
   # The clean registry: a struct node held on the context as `cleancfg`, whose
   # `values` stays MUTABLE after make_options - features register
   # what they resolve later.
+  @spec make_clean_config(term()) :: map()
   def make_clean_config(cleanopts) do
     o = fn k -> if S.ismap(cleanopts), do: S.getprop(cleanopts, k), else: nil end
     mask = o.("mask")
@@ -213,6 +262,7 @@ defmodule ProjectName.Utility do
     |> Enum.uniq()
   end
 
+  @spec clean_add_impl(vmap() | nil, term()) :: term()
   def clean_add_impl(ctx, value) do
     cfg = clean_config(ctx)
     minlen = numof(S.getprop(cfg, "min"), 4)
@@ -288,6 +338,7 @@ defmodule ProjectName.Utility do
   # Every scalar under a sensitive name, at any depth and of any shape: a
   # credential mistyped as a map or a number is still a credential, and the
   # validation error that rejects it quotes it.
+  @spec clean_add_sensitive(vmap() | nil, term()) :: term()
   def clean_add_sensitive(ctx, val) do
     clean_add_sensitive_at(ctx, clean_config(ctx), val, false, 0, [])
   end
@@ -521,6 +572,7 @@ defmodule ProjectName.Utility do
     }
   end
 
+  @spec clean_impl(vmap() | nil, term()) :: term()
   def clean_impl(ctx, val) do
     cfg = clean_config(ctx)
 
@@ -536,6 +588,7 @@ defmodule ProjectName.Utility do
   # hook's, a fetcher's) leaves as a copy with its string fields cleaned; one
   # whose message still quotes a secret, from a field of another type, leaves
   # as a RuntimeError carrying the cleaned message.
+  @spec clean_exception(vmap() | nil, Exception.t()) :: Exception.t()
   def clean_exception(ctx, e) do
     cfg = clean_config(ctx)
 
@@ -565,6 +618,7 @@ defmodule ProjectName.Utility do
   # they hold after the call is the cleaned record. With clean off,
   # explain.result is the live result make_error reads, so err is pruned
   # from a copy.
+  @spec clean_explain(vmap()) :: term()
   def clean_explain(ctx) do
     ctrl = S.getprop(ctx, "ctrl")
     explain = if ctrl != nil, do: S.getprop(ctrl, "explain"), else: nil
@@ -609,6 +663,7 @@ defmodule ProjectName.Utility do
 
   # Whether a named value is a secret: by its name, or by a registered value
   # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+  @spec clean_secret_impl(vmap() | nil, term(), term()) :: boolean()
   def clean_secret_impl(ctx, key, value) do
     cfg = clean_config(ctx)
 
@@ -619,6 +674,7 @@ defmodule ProjectName.Utility do
 
   # ---- features ------------------------------------------------------------
 
+  @spec feature_hook_impl(vmap(), binary()) :: term()
   def feature_hook_impl(ctx, name) do
     client = S.getprop(ctx, "client")
 
@@ -636,6 +692,7 @@ defmodule ProjectName.Utility do
     nil
   end
 
+  @spec feature_add_impl(vmap(), term()) :: term()
   def feature_add_impl(ctx, f) do
     client = S.getprop(ctx, "client")
     features = S.getprop(client, "features") || []
@@ -675,6 +732,7 @@ defmodule ProjectName.Utility do
     nil
   end
 
+  @spec feature_init_impl(vmap(), term()) :: term()
   def feature_init_impl(ctx, f) do
     fname = S.getprop(f, "name")
     options = S.getprop(ctx, "options")
@@ -715,6 +773,7 @@ defmodule ProjectName.Utility do
 
   defp util_member(_key), do: nil
 
+  @spec make_options_impl(vmap()) :: vmap()
   def make_options_impl(ctx) do
     options = H.or_(S.getprop(ctx, "options"), S.jm([]))
 
@@ -1341,6 +1400,7 @@ defmodule ProjectName.Utility do
 
   # Once the point is known, a body of bytes it answers is refused and the
   # sources its binary fields carry are lifted out of the data.
+  @spec make_point_impl(vmap()) :: pair(vmap())
   def make_point_impl(ctx) do
     case select_point(ctx) do
       {nil, err} when err != nil ->
@@ -1542,6 +1602,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_spec -----------------------------------------------------------
 
+  @spec make_spec_impl(vmap()) :: pair(vmap())
   def make_spec_impl(ctx) do
     out = S.getprop(ctx, "out")
     pre = S.getprop(out, "spec")
@@ -1643,6 +1704,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_request --------------------------------------------------------
 
+  @spec make_request_impl(vmap()) :: pair(vmap())
   def make_request_impl(ctx) do
     out = S.getprop(ctx, "out")
     pre = S.getprop(out, "request")
@@ -1716,6 +1778,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_response -------------------------------------------------------
 
+  @spec make_response_impl(vmap()) :: pair(vmap())
   def make_response_impl(ctx) do
     out = S.getprop(ctx, "out")
     pre = S.getprop(out, "response")
@@ -1772,6 +1835,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_result ---------------------------------------------------------
 
+  @spec make_result_impl(vmap()) :: pair(vmap())
   def make_result_impl(ctx) do
     out = S.getprop(ctx, "out")
     pre = S.getprop(out, "result")
@@ -1830,6 +1894,7 @@ defmodule ProjectName.Utility do
 
   # ---- done ----------------------------------------------------------------
 
+  @spec done_impl(vmap()) :: term()
   def done_impl(ctx) do
     clean_explain(ctx)
     result = S.getprop(ctx, "result")
@@ -1843,6 +1908,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_error ----------------------------------------------------------
 
+  @spec make_error_impl(vmap() | nil, term()) :: term()
   def make_error_impl(ctx, err) do
     ctx = if ctx == nil, do: Context.new(nil, nil), else: ctx
     op = S.getprop(ctx, "op") || Operation.new(nil)
@@ -1924,6 +1990,7 @@ defmodule ProjectName.Utility do
 
   # ---- make_fetch_def / make_url -------------------------------------------
 
+  @spec make_fetch_def_impl(vmap()) :: pair(vmap())
   def make_fetch_def_impl(ctx) do
     spec = S.getprop(ctx, "spec")
 
@@ -1971,6 +2038,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec make_url_impl(vmap()) :: {binary() | nil, sdk_error() | nil}
   def make_url_impl(ctx) do
     spec = S.getprop(ctx, "spec")
     result = S.getprop(ctx, "result")
@@ -2080,17 +2148,12 @@ defmodule ProjectName.Utility do
 
   # ---- param ---------------------------------------------------------------
 
+  @spec param_impl(vmap(), param_def()) :: term()
   def param_impl(ctx, paramdef) do
     point = S.getprop(ctx, "point")
     spec = S.getprop(ctx, "spec")
 
-    key =
-      if is_binary(paramdef) do
-        paramdef
-      else
-        k = S.getprop(paramdef, "name")
-        if is_binary(k), do: k, else: ""
-      end
+    key = S.getprop(paramdef, "name")
 
     akey = param_alias(point, key)
 
@@ -2111,7 +2174,8 @@ defmodule ProjectName.Utility do
 
   # The value the call or its entity gives a point's parameter, under its name
   # or the point's alias for it, else the client's default for a declared one.
-  defp param_value(ctx, point, key) do
+  @spec param_value(vmap(), vmap() | nil, binary()) :: term()
+  def param_value(ctx, point, key) do
     akey = param_alias(point, key)
     reqmatch = S.getprop(ctx, "reqmatch")
     reqdata = S.getprop(ctx, "reqdata")
@@ -2147,6 +2211,7 @@ defmodule ProjectName.Utility do
 
   # The client's params option for a parameter, under the model's name for it,
   # else the API's.
+  @spec param_default(vmap(), binary(), binary() | nil) :: term()
   def param_default(ctx, name, orig \\ nil) do
     params = S.getprop(S.getprop(ctx, "options"), "params")
     val = S.getprop(params, name)
@@ -2208,6 +2273,7 @@ defmodule ProjectName.Utility do
 
   # A direct call's path parameters: the call's own, and the client's params
   # option for each other placeholder its path names.
+  @spec direct_params(vmap(), binary(), vmap() | nil) :: vmap()
   def direct_params(ctx, path, params) do
     out = S.jm([])
     Enum.each(H.entries(params), fn {key, val} -> S.setprop(out, key, val) end)
@@ -2226,6 +2292,7 @@ defmodule ProjectName.Utility do
   # {name, wire, val}: the name it travels under and the value this call
   # passes in its match or else its data. Unlike a path parameter, the
   # entity's stored match and data never supply one.
+  @spec call_args(vmap(), binary()) :: [{binary(), binary(), term()}]
   def call_args(ctx, kind) do
     point = S.getprop(ctx, "point")
     defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
@@ -2259,6 +2326,7 @@ defmodule ProjectName.Utility do
   # a declared argument name.
   @raw_body "$body"
 
+  @spec json_media?(term()) :: boolean()
   def json_media?(media) do
     m =
       if(is_binary(media), do: media, else: "")
@@ -2274,6 +2342,7 @@ defmodule ProjectName.Utility do
 
   # A type whose body is text: none declared, text/*, or a structured text
   # format. A body of any other type is bytes, which no message quotes.
+  @spec text_media?(term()) :: boolean()
   def text_media?(media) do
     m =
       if(is_binary(media), do: media, else: "")
@@ -2286,11 +2355,13 @@ defmodule ProjectName.Utility do
   end
 
   # A response whose body is bytes: by the model, or by the type it declares.
+  @spec binary_response?(vmap() | nil, term()) :: boolean()
   def binary_response?(point, type) do
     S.getprop(S.getprop(point, "response"), "binary") == true or not text_media?(type)
   end
 
   # Every response type a point declares, in model order.
+  @spec declared_media(vmap() | nil) :: [binary()]
   def declared_media(point) do
     res = S.getprop(point, "response")
     alts = S.getprop(res, "alternatives")
@@ -2300,6 +2371,7 @@ defmodule ProjectName.Utility do
   end
 
   # The declared type a call names with ctrl.accept, in its declared spelling.
+  @spec chosen_media(vmap() | nil, binary()) :: binary() | nil
   def chosen_media(point, accept) do
     want = String.downcase(String.trim(to_string(accept)))
     Enum.find(declared_media(point), &(String.downcase(&1) == want))
@@ -2336,6 +2408,7 @@ defmodule ProjectName.Utility do
 
   # The declared JSON type alone, else every declared type in the model's
   # order; nil when no success response declares a body.
+  @spec accept_of(vmap() | nil) :: binary() | nil
   def accept_of(point) do
     res = S.getprop(point, "response")
     media = S.getprop(res, "media")
@@ -2365,7 +2438,9 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec raw_request?(vmap() | nil) :: boolean()
   def raw_request?(point), do: S.getprop(S.getprop(point, "body"), "kind") == "raw"
+  @spec json_request?(vmap() | nil) :: boolean()
   def json_request?(point), do: S.getprop(S.getprop(point, "body"), "kind") == "json"
 
   defp media_header?(headers, name) do
@@ -2374,6 +2449,7 @@ defmodule ProjectName.Utility do
 
   # A caller's accept wins. A declared request type replaces each JSON
   # content-type, the SDK default, and leaves any other the caller set.
+  @spec media_headers(vmap() | nil, vmap()) :: vmap()
   def media_headers(point, headers) do
     accept = accept_of(point)
 
@@ -2397,6 +2473,7 @@ defmodule ProjectName.Utility do
   end
 
   # A binary, of bytes or text, sent as it is.
+  @spec raw_body(term()) :: term()
   def raw_body(reqdata), do: if(S.ismap(reqdata), do: S.getprop(reqdata, @raw_body), else: nil)
 
   # ---- prepare_* -----------------------------------------------------------
@@ -2411,6 +2488,7 @@ defmodule ProjectName.Utility do
   }
 
   # Whether a comma-separated allow option names the item: whole names, any case.
+  @spec allowed?(term(), term()) :: boolean()
   def allowed?(names, item) when is_binary(names) and is_binary(item) and item != "" do
     want = String.upcase(item)
     names |> String.split(",") |> Enum.any?(fn name -> String.upcase(String.trim(name)) == want end)
@@ -2418,6 +2496,7 @@ defmodule ProjectName.Utility do
 
   def allowed?(_names, _item), do: false
 
+  @spec prepare_method_impl(vmap()) :: binary() | nil
   def prepare_method_impl(ctx) do
     opname = S.getprop(S.getprop(ctx, "op"), "name")
 
@@ -2432,6 +2511,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec prepare_headers_impl(vmap()) :: vmap()
   def prepare_headers_impl(ctx) do
     options = opts_map(S.getprop(ctx, "client"))
     headers = S.getprop(options, "headers")
@@ -2493,6 +2573,7 @@ defmodule ProjectName.Utility do
 
   # The caller's cookie pieces with the named cookies removed: a cookie is one
   # ;-delimited piece, whatever its value holds.
+  @spec cookie_keep(binary(), [binary()]) :: [binary()]
   def cookie_keep(header, names) do
     header
     |> String.split(";")
@@ -2522,6 +2603,7 @@ defmodule ProjectName.Utility do
     Enum.join(pairs, "; ")
   end
 
+  @spec prepare_body_impl(vmap()) :: term()
   def prepare_body_impl(ctx) do
     op = S.getprop(ctx, "op")
 
@@ -2621,6 +2703,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec prepare_params_impl(vmap()) :: vmap()
   def prepare_params_impl(ctx) do
     point = S.getprop(ctx, "point")
 
@@ -2644,11 +2727,11 @@ defmodule ProjectName.Utility do
     if n > 0 do
       Enum.each(0..(n - 1), fn i ->
         pd = S.getelem(params, i)
-        val = param(ctx, pd)
+        name = if S.ismap(pd), do: S.getprop(pd, "name")
 
-        if val != nil and S.ismap(pd) do
-          name = S.getprop(pd, "name")
-          if is_binary(name) and name != "", do: S.setprop(out, name, val)
+        if is_binary(name) and name != "" do
+          val = param(ctx, pd)
+          if val != nil, do: S.setprop(out, name, val)
         end
       end)
     end
@@ -2656,6 +2739,7 @@ defmodule ProjectName.Utility do
     out
   end
 
+  @spec prepare_path_impl(vmap()) :: binary()
   def prepare_path_impl(ctx) do
     point = S.getprop(ctx, "point")
 
@@ -2694,6 +2778,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec prepare_query_impl(vmap()) :: vmap()
   def prepare_query_impl(ctx) do
     point = S.getprop(ctx, "point")
     reqmatch = H.or_(S.getprop(ctx, "reqmatch"), S.jm([]))
@@ -2792,6 +2877,7 @@ defmodule ProjectName.Utility do
   # caller handles auth or rate limiting identically on both transports.
   # Servers put the machine-readable code in `extensions.code`; Linear-style
   # APIs use `extensions.type`.
+  @spec graphql_error_code(term()) :: binary()
   def graphql_error_code(gqlerr) do
     ext = S.getprop(gqlerr, "extensions")
 
@@ -2823,6 +2909,7 @@ defmodule ProjectName.Utility do
   # like-named argument (`from`), and the input-object variable (empty
   # `from`) takes the request data as a whole — which is what makes a
   # generated create/update call look exactly like its REST equivalent.
+  @spec graphql_body_impl(vmap()) :: vmap() | nil
   def graphql_body_impl(ctx) do
     gql = S.getprop(S.getprop(ctx, "point"), "graphql")
 
@@ -2898,6 +2985,7 @@ defmodule ProjectName.Utility do
   # Partial data (`data` alongside `errors`) is treated as failure: the REST
   # surface has no partial-success concept, and silently returning half an
   # object would be worse than failing.
+  @spec graphql_errors_impl(vmap()) :: boolean()
   def graphql_errors_impl(ctx) do
     result = S.getprop(ctx, "result")
     point = S.getprop(ctx, "point")
@@ -2928,6 +3016,7 @@ defmodule ProjectName.Utility do
 
   # ---- result_* ------------------------------------------------------------
 
+  @spec result_basic_impl(vmap()) :: vmap() | nil
   def result_basic_impl(ctx) do
     response = S.getprop(ctx, "response")
     result = S.getprop(ctx, "result")
@@ -2969,6 +3058,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec result_body_impl(vmap()) :: vmap() | nil
   def result_body_impl(ctx) do
     response = S.getprop(ctx, "response")
     result = S.getprop(ctx, "result")
@@ -3012,6 +3102,7 @@ defmodule ProjectName.Utility do
   # A body that is not JSON. An HTTP failure keeps its own error, with the
   # response described; otherwise the code tells a wrong content type from
   # malformed JSON.
+  @spec unreadable_body(vmap(), integer(), term(), term(), term(), term()) :: term()
   def unreadable_body(ctx, status, headers, text, sent, failed) do
     type = body_header(headers, "content-type")
     agent = to_string(clean(ctx, body_header(sent, "user-agent")))
@@ -3061,6 +3152,7 @@ defmodule ProjectName.Utility do
       else: flat
   end
 
+  @spec result_headers_impl(vmap()) :: vmap() | nil
   def result_headers_impl(ctx) do
     response = S.getprop(ctx, "response")
     result = S.getprop(ctx, "result")
@@ -3122,6 +3214,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec transform_request_impl(vmap()) :: term()
   def transform_request_impl(ctx) do
     spec = S.getprop(ctx, "spec")
     point = S.getprop(ctx, "point")
@@ -3150,6 +3243,7 @@ defmodule ProjectName.Utility do
 
   # The request data read the way the transform reads it, as a copy holding
   # each field of a flat transform under its canonical name only.
+  @spec canonical_request(vmap() | nil, term()) :: term()
   def canonical_request(point, data) do
     transform = if point != nil, do: H.to_map(S.getprop(point, "transform"))
     fields = if transform != nil, do: body_fields(S.getprop(transform, "req"))
@@ -3258,6 +3352,7 @@ defmodule ProjectName.Utility do
     end
   end
 
+  @spec transform_response_impl(vmap()) :: term()
   def transform_response_impl(ctx) do
     spec = S.getprop(ctx, "spec")
     result = S.getprop(ctx, "result")
@@ -3301,6 +3396,7 @@ defmodule ProjectName.Utility do
 
   # ---- fetcher -------------------------------------------------------------
 
+  @spec fetcher_impl(vmap(), binary(), vmap()) :: pair(term())
   def fetcher_impl(ctx, fullurl, fetchdef) do
     client = S.getprop(ctx, "client")
     mode = S.getprop(client, "mode")
@@ -3334,6 +3430,7 @@ defmodule ProjectName.Utility do
   end
 
   # The guard's refusal of a request the secrets feature's providers send, or nil.
+  @spec getonly_error(vmap(), binary(), binary()) :: sdk_error() | nil
   def getonly_error(ctx, method, url) do
     case getonly_refusal(ctx, url, S.jm(["method", method])) do
       {nil, err} -> err
@@ -3773,6 +3870,7 @@ defmodule ProjectName.Utility do
   # A body that is not valid UTF-8 is kept as text, with a replacement
   # character for each byte that does not decode: whatever reads the response
   # afterwards serialises it, and a serialiser raises on such a binary.
+  @spec lossy_text(binary()) :: binary()
   def lossy_text(body) do
     if String.valid?(body), do: body, else: scrub(body, "")
   end
