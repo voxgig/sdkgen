@@ -51,18 +51,20 @@ static bool strong(const char* etag) {
 }
 
 // A partial answer that continues a partial file: the same strong
-// validator, from the offset, to the end of the same total (-1: unknown).
+// validator, from the offset, to the end of the file. The file's length, or
+// -1 where it does not continue; one not yet known (-1) is the answer's.
 // The token's first answer and a resume inside one save() are held to it.
-static bool continues(Response* res, int64_t offset, int64_t total, const char* etag) {
-  if (206 != res->status || !strong(etag)) return false;
+static int64_t continues(Response* res, int64_t offset, int64_t total, const char* etag) {
+  if (206 != res->status || !strong(etag)) return -1;
   char tag[256];
   trimmed(response_header(res->headers, "etag"), tag, sizeof(tag));
-  if (0 != strcmp(tag, etag)) return false;
+  if (0 != strcmp(tag, etag)) return -1;
   char cr[128];
   trimmed(response_header(res->headers, "content-range"), cr, sizeof(cr));
   TransferRange range;
-  return transfer_content_range(cr, &range) && range.first == offset &&
-    (total < 0 || (range.total == total && range.last == total - 1));
+  if (!transfer_content_range(cr, &range) || range.first != offset) return -1;
+  int64_t end = 0 <= total ? total : 0 <= range.total ? range.total : range.last + 1;
+  return (total < 0 || range.total == total) && range.last == end - 1 ? end : -1;
 }
 
 static bool sha256_form(const char* text) {
@@ -348,10 +350,13 @@ static PNError* resume_from_here(Run* r, int* attempt, int64_t attempts, bool re
 
     if (206 == next->status) {
       answered(r, next);
-      if (!continues(next, r->offset, r->total, r->etag)) {
+      int64_t end = continues(next, r->offset, r->total, r->etag);
+      if (end < 0) {
         return fail(r, context_make_error(r->ctx, "binary_truncated", "The server answered a "
           "resume with a range other than the rest of the file."));
       }
+      r->total = end;
+      r->t->total = end;
       char type[128];
       err = transfer_answered_file(r->ctx, next->headers, identity, type, sizeof(type));
       if (NULL != err) return fail(r, err);
@@ -430,7 +435,7 @@ static PNError* receive(const BinaryResumeEnv* env, Context* ctx, Response* resp
   // A token's partial takes only its continuation, or a whole file where a
   // restart is allowed; anything else leaves it as it was.
   if (NULL != from) {
-    if (continues(response, from->offset, from->size, from->etag)) {
+    if (0 <= continues(response, from->offset, from->size, from->etag)) {
       r->offset = from->offset;
       r->total = from->size;
       set_digest(r, "", NULL);

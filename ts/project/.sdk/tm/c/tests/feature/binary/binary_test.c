@@ -3480,6 +3480,10 @@ typedef struct {
   bool weak;
   bool norange;
   bool lie;
+  bool unsized;    // a 200 declares no length
+  int short_range; // a 206's range and body end this many bytes early
+  int star_short;  // once: a 206 of total * whose body is this many bytes short
+  bool nodigest;
 } ResumePlan;
 
 static ResumePlan RPLAN;
@@ -3528,20 +3532,45 @@ static void serve_resume(int c, int out) {
   const uint8_t* part = body;
   long len = SIZE;
   char line[1024];
+  char digest[200] = "";
+  if (!RPLAN.nodigest) snprintf(digest, sizeof(digest), "repr-digest: %s\r\n", field);
+  // A body of no declared length is chunked, so that a cut is still a cut.
+  bool chunked = false;
   if (honour || (RPLAN.lie && range)) {
+    b -= RPLAN.short_range;
     part = body + a;
     len = b - a + 1;
+    char total[24];
+    snprintf(total, sizeof(total), "%d", SIZE);
+    if (0 < RPLAN.star_short) {
+      snprintf(total, sizeof(total), "*");
+      len -= RPLAN.star_short;
+      RPLAN.star_short = 0;
+      chunked = true;
+    }
+    char framing[64];
+    snprintf(framing, sizeof(framing), chunked ? "transfer-encoding: chunked\r\n" :
+      "content-length: %ld\r\n", len);
     snprintf(line, sizeof(line), "HTTP/1.1 206 Partial Content\r\ncontent-type: %s\r\netag: %s\r\n"
-      "accept-ranges: bytes\r\nrepr-digest: %s\r\ncontent-range: bytes %ld-%ld/%d\r\n"
-      "content-length: %ld\r\nconnection: close\r\n\r\n", media_for(url), tag, field, a, b, SIZE,
-      len);
+      "accept-ranges: bytes\r\n%scontent-range: bytes %ld-%ld/%s\r\n%sconnection: close\r\n\r\n",
+      media_for(url), tag, digest, a, b, total, framing);
   } else {
+    chunked = RPLAN.unsized;
+    char framing[64];
+    snprintf(framing, sizeof(framing), chunked ? "transfer-encoding: chunked\r\n" :
+      "content-length: %d\r\n", SIZE);
     snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\ncontent-type: %s\r\netag: %s\r\n"
-      "accept-ranges: bytes\r\nrepr-digest: %s\r\ncontent-length: %d\r\nconnection: close\r\n\r\n",
-      media_for(url), tag, field, SIZE);
+      "accept-ranges: bytes\r\n%s%sconnection: close\r\n\r\n", media_for(url), tag, digest,
+      framing);
   }
   write_all(c, line, strlen(line));
-  write_all(c, part, 0 <= cut && cut < len ? (size_t)cut : (size_t)len);
+  bool whole = !(0 <= cut && cut < len);
+  if (chunked) {
+    snprintf(line, sizeof(line), "%lx\r\n", len);
+    write_all(c, line, strlen(line));
+  }
+  write_all(c, part, whole ? (size_t)len : (size_t)cut);
+  if (chunked && whole) write_all(c, "\r\n0\r\n\r\n", 7);
   free(body);
   free(req.data);
 }
@@ -3679,6 +3708,44 @@ static bool rs6_lie(void) {
   Saved r = save_planned(&p, NULL, NULL, 2);
   EXPECT_CODE(r.err, "binary_truncated");
   EXPECT(0 == r.left, "something was left");
+  return true;
+}
+
+static bool rs6a_unsized(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  p.unsized = true;
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 1");
+  EXPECT(asked_with(1, "range", "bytes=1000-"), "the second request's range");
+  EXPECT(SIZE == progress_int("total"), "the last progress's total");
+  return true;
+}
+
+static bool rs6b_short_range(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  p.unsized = true;
+  p.short_range = 100;
+  p.nodigest = true;
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT_CODE(r.err, "binary_truncated");
+  EXPECT(0 == r.left, "something was left");
+  return true;
+}
+
+static bool rs6c_star_short(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  p.unsized = true;
+  p.star_short = 2000;
+  p.nodigest = true;
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 1");
+  char closed[64];
+  snprintf(closed, sizeof(closed), "bytes=%d-%d", SIZE - 2000, SIZE - 1);
+  EXPECT(3 == r.asked, "not three requests");
+  EXPECT(asked_with(1, "range", "bytes=1000-") && asked_with(2, "range", closed),
+    "the ranges asked");
   return true;
 }
 
@@ -6453,6 +6520,11 @@ int main(void) {
     resumed("with restart: false a changed file fails binary_changed, and leaves nothing",
       rs5_no_restart);
     resumed("a server that answers a resume with another version is refused", rs6_lie);
+    resumed("a cut body of no declared length takes its length from the resume", rs6a_unsized);
+    resumed("a resume of no declared length that stops short of the file is refused",
+      rs6b_short_range);
+    resumed("a resume of unknown total is held to its own range, and asked again",
+      rs6c_star_short);
     resumed("a weak validator means no resume: one request, and the failure is final", rs7_weak);
     resumed("the attempts option bounds the loop", rs8_attempts);
     if (has("digest")) resumed("the digest is verified over the whole resumed file", rs9_digest);
