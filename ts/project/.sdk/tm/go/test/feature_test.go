@@ -2378,7 +2378,7 @@ func TestFeatureTimeoutTransfer(t *testing.T) {
 		server.Close()
 	}()
 
-	client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL, "feature": map[string]any{
+	client, err := sdk.NewProjectNameSDK(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
 		"timeout": map[string]any{"active": true, "ms": 50},
 		// An idle limit well above the trickle's pace, so a loaded machine
 		// cannot read a slow tick as a stall.
