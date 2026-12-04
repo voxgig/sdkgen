@@ -59,7 +59,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### c
 
-(pending)
+- (a) A `ParamDef` struct in `core/sdk.h`, beside `Point`, built by
+  `param_def_from_value(voxgig_value*)` in `core/point.c`. Its strings and
+  `example` are borrowed from the tree, as `get_str` borrows; `example` is
+  NULL where the model gives none. `Point.args` stays a `voxgig_value*`.
+- (b) `prepare_params_util` converts each entry of `args.params`; it is the
+  one caller of the constructor in the pipeline.
+- (c) `param_util(Context*, const ParamDef*)`; the compiler checks it.
+- (d) The string branch goes. The test feature calls
+  `param_value(ctx, ctx->point, key)`; both primary suites wrap a name.
 
 ### clojure
 
@@ -78,7 +86,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### cpp
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.hpp`, beside `Point`, with
+  `std::optional<Value> example`. `Point::args` stays a `Value`, since the
+  context carries the point as a tree and `Point` is not retyped here.
+- (b) `ParamDef::fromValue` is the one conversion, called where
+  `prepareParams` walks the point's `args.params`.
+- (c) `util::param` and the `Utility::param` slot take `const ParamDef&`;
+  the compiler checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `util::paramValue(ctx, ctx->point, key)`; the corpus runner wraps a name.
 
 ### csharp
 
@@ -155,7 +171,16 @@ the test feature calls `helpers.param_value(ctx, ctx.point, key)`.
 
 ### ocaml
 
-(pending)
+- (a) A `param_def` record type in `sdk_types.ml`, its fields prefixed
+  `pd_` as the module's other records are, with `pd_example : value option`.
+  The point stays a `value`, as the context carries it.
+- (b) `param_def_of_value` in `sdk_runtime.ml` is the one conversion, called
+  where `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and the `u_param` slot are `ctx -> param_def -> value`;
+  the compiler checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value ctx ctx.c_point key`, the harness's `u_param` stub goes as
+  the ts one did, and the corpus runner wraps a name.
 
 ### perl
 
@@ -196,7 +221,15 @@ its string branch; the test feature calls `param_value(ctx, ctx.point, key)`.
 
 ### rust
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.rs`, beside the feature and entity
+  traits as ts keeps it in `types.ts`, re-exported from the crate root;
+  `type` is spelled `r#type`. `Point` keeps `args` as a `Value`, since the
+  context carries the point as a tree and `Point` is not retyped here.
+- (b) `ParamDef::from_value` is the one conversion, called where
+  `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and `Utility::param` take `&ParamDef`; rustc checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value(ctx, &point, key)`, and the corpus runner wraps a name.
 
 ### scala
 
@@ -214,11 +247,29 @@ its string branch; the test feature calls `param_value(ctx, ctx.point, key)`.
 
 ### swift
 
-(pending)
+- (a) A public `ParamDef` struct in `core/Types.swift`, registered in
+  `SWIFT_SDK_TYPES`, with `example: Value?` and a memberwise initialiser.
+  `Point.args` stays a `VMap`, since the context carries the point as a map
+  and `Point` is not retyped here.
+- (b) `ParamDef.init(_ pd: VMap)`, the form `Point.init` takes, is the one
+  conversion, called where `prepareParamsUtil` walks `args.params`.
+- (c) `paramUtil` and the `Utility.param` slot take a `ParamDef`. No swift
+  toolchain was found where this was written, so it is unchecked until a
+  lane runs it.
+- (d) The `typify` branch goes. The test feature calls
+  `paramValue(ctx, ctx.point, key)`; the corpus runner wraps a name.
 
 ### zig
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.zig`, exported from the SDK root;
+  `type` is spelled `@"type"` and `example` is `?Value`. The point stays a
+  `Value`, as the context carries it.
+- (b) `ParamDef.from_value` is the one conversion, called where
+  `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and `Utility.param` take a `ParamDef`. No zig compiler
+  was found where this was written, so it is unchecked until a lane runs it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value(ctx, ctx.point, key)`; the corpus runner wraps a name.
 
 ## 3. The file splits (#558)
 

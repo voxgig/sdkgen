@@ -22,16 +22,7 @@ const STRING_CALL = new RegExp(CALLEE + ARGS)
 // The targets whose sources still name a parameter, each with exactly the
 // files that do. An entry that differs from what the target holds fails, so
 // the list shrinks as each target moves to paramValue.
-const PENDING: Record<string, { files: string[], reason: string }> = {
-  c: { files: ['feature/test.c', 'tests/primary_utility_test.c'],
-    reason: 'the test feature and the primary utility suite look up the id by name' },
-  cpp: { files: ['feature/test.hpp'], reason: 'the test feature looks up the id by name' },
-  ocaml: { files: ['sdk_features.ml'], reason: 'the test feature looks up the id by name' },
-  rust: { files: ['feature/test.rs'], reason: 'the test feature looks up the id by name' },
-  swift: { files: ['Sources/ProjectNameSDK/feature/TestFeature.swift'],
-    reason: 'the test feature looks up the id by name' },
-  zig: { files: ['feature/test.zig'], reason: 'the test feature looks up the id by name' },
-}
+const PENDING: Record<string, { files: string[], reason: string }> = {}
 
 
 function targets(): string[] {

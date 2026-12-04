@@ -97,6 +97,28 @@ pub const StreamResult = union(enum) {
     err: *err.ProjectNameError,
 };
 
+// One entry of a point's `args.params`, as the model declares it.
+pub const ParamDef = struct {
+    name: []const u8 = "",
+    orig: []const u8 = "",
+    @"type": []const u8 = "",
+    kind: []const u8 = "",
+    reqd: bool = false,
+    example: ?Value = null,
+
+    pub fn from_value(pd: Value) ParamDef {
+        const example = h.getp(pd, "example");
+        return .{
+            .name = h.get_str(pd, "name") orelse "",
+            .orig = h.get_str(pd, "orig") orelse "",
+            .@"type" = h.get_str(pd, "type") orelse "",
+            .kind = h.get_str(pd, "kind") orelse "",
+            .reqd = h.get_bool(pd, "reqd") orelse false,
+            .example = if (h.is_noval(example)) null else example,
+        };
+    }
+};
+
 // Pipeline stage products staged on ctx.out.
 pub const OutVal = union(enum) {
     val: Value,

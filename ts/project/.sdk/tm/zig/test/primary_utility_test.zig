@@ -664,7 +664,12 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
         fn param(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *?[]const u8) anyerror!StdJson {
             _ = em;
             const ctx = try corpusCtx(a, entryarg(args, 0));
-            const pd = try vs.fromStdJson(a, entryarg(args, 1));
+            // The corpus names the parameter; param takes its record.
+            const named = try vs.fromStdJson(a, entryarg(args, 1));
+            const pd: sdk.ParamDef = switch (named) {
+                .string => |s| .{ .name = s },
+                else => sdk.ParamDef.from_value(named),
+            };
             const v = util.param_util(ctx, pd);
             po.* = try publishCtx(a, ctx);
             return try vs.toStdJson(a, v);
