@@ -1064,6 +1064,8 @@ ${candidates(Name, entity, model)}
   defp capability_sdk(sinks, listed, fetch, cleanopts \\\\ []) do
     feature = diagnostics(sinks)
     S.setprop(feature, "binary", S.jm(["active", false, "hosts", S.jt(if(listed, do: [@cap_host], else: []))]))
+    # Live, a signing scheme is refused without its feature.
+    if signs?(), do: S.setprop(feature, "hmac", S.jm(["active", true]))
     clean = S.jm(["values", @canary.value])
     Enum.each(cleanopts, fn {k, v} -> S.setprop(clean, k, v) end)
 
