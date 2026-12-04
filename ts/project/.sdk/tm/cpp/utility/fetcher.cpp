@@ -78,6 +78,9 @@ Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
       if (reopen.is_injector()) map_put(next, "reopen", reopen);
     }
     if (SdkErrorPtr refused = getOnlyRefusal(ctx, h.next, next)) throw refused;
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    if (!h.cross && ctx->client && ctx->client->signer) next = ctx->client->signer(ctx, h.next, next);
     url = h.next;
     def = next;
   }

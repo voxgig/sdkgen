@@ -328,7 +328,7 @@ src/cmp/cpp/utility_cpp.ts f4d58bc2f642
 tm/cpp/Makefile c3a68141fc79
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp 762e8182dab3
-tm/cpp/core/types.hpp 887a7c99f0e0
+tm/cpp/core/types.hpp ab5ff4728279
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp e9ccac22fcf5
 tm/cpp/feature/test.hpp 96d2617a65cb
@@ -373,7 +373,7 @@ tm/cpp/utility/feature_hook.cpp f456ac922c36
 tm/cpp/utility/feature_hook.hpp d81b4899f371
 tm/cpp/utility/feature_init.cpp f1c2785c3e01
 tm/cpp/utility/feature_init.hpp 5a6452b552e1
-tm/cpp/utility/fetcher.cpp 6c54b3cd7dcf
+tm/cpp/utility/fetcher.cpp 816d1ed367a2
 tm/cpp/utility/fetcher.hpp 387d2becc748
 tm/cpp/utility/graphql.cpp 9884024145d6
 tm/cpp/utility/graphql.hpp 4317e6a59ec8

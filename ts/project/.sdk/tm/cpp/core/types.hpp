@@ -1169,6 +1169,9 @@ public:
   CtxPtr rootctx;
   // The active binary feature's answers, else null.
   std::shared_ptr<BinaryApi> binary;
+  // A signing feature's signer, which the hop rule asks to sign each redirect
+  // hop it follows; empty where none is installed.
+  std::function<Value(CtxPtr, const std::string&, const Value&)> signer;
 
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;

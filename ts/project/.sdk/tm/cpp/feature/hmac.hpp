@@ -70,6 +70,11 @@ public:
                                           const Value& fetchdef) -> Value {
       return inner(ctx2, url, sign(ctx2, url, fetchdef));
     };
+    if (ctx->client) {
+      ctx->client->signer = [this](CtxPtr ctx2, const std::string& url, const Value& fetchdef) {
+        return sign(ctx2, url, fetchdef);
+      };
+    }
   }
 
   // HMAC-SHA256: the one digest the vendored crypto carries.
