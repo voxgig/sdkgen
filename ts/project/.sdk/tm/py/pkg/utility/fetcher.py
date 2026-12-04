@@ -691,6 +691,15 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
             refused = _getonly_refusal(nxt, method)
             if refused is not None:
                 return None, refused
+            # A signature covers one request, so a same-origin hop is signed
+            # afresh; a cross-origin hop has already lost it with the credentials.
+            signer = getattr(getattr(ctx, "client", None), "_signer", None)
+            if not crosses and signer is not None:
+                signed, refused = signer(ctx, nxt, dict(
+                    fetchdef, method=method, headers=headers, body=data))
+                if refused is not None:
+                    return None, refused
+                headers = signed["headers"]
             url = nxt
             hops += 1
     except Exception as e:

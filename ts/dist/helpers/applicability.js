@@ -86,6 +86,7 @@ const TAGS = [
     'sekreto',
     'schema',
     'binary',
+    'sign',
 ];
 exports.TAGS = TAGS;
 // The tags named by `needs`/`provides` that are not in the vocabulary.

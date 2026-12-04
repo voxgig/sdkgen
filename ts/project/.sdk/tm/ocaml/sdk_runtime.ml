@@ -2551,6 +2551,80 @@ let feature_defaults (opts : value) (cfgfeature : value) : unit =
     setp opts "feature" out
   | _ -> ()
 
+(* The digests the signer carries: the vendored crypto has SHA-256 alone. *)
+let sign_digests = ["sha256"]
+
+(* The first digest a signing scheme needs that this SDK cannot compute. *)
+let uncarried_digest (scheme : value) : string option =
+  List.find_map (fun d -> match d with
+      | Str name when not (List.mem name sign_digests) -> Some name
+      | _ -> None)
+    [getpath_s scheme "hmac.digest"; getpath_s scheme "hmac.body.digest"]
+
+let digest_refusal (sdkname : string) (scheme : string) (digest : string) : string =
+  sdkname ^ ": the auth scheme '" ^ scheme ^ "' signs with " ^ digest
+  ^ ", which this SDK's language does not carry yet: choose another scheme with auth.scheme"
+
+let text_of (v : value) (key : string) : string =
+  match getp v key with Str s -> s | _ -> ""
+
+let maps_of (v : value) : value list =
+  match v with
+  | List r -> List.filter (fun m -> match m with Map _ -> true | _ -> false) !r
+  | _ -> []
+
+(* The caller's scheme, else the named server's, else the default server's
+   where the caller gave no base, else the primary. *)
+let auth_scheme (config : value) (given : value) (suppressed : bool) (sdkname : string)
+    (refuse : string -> string -> value) : value =
+  match maps_of (getp config "schemes") with
+  | [] -> Noval
+  | _ when suppressed -> Noval
+  | (primary :: _) as schemes ->
+    let servers = maps_of (getp config "servers") in
+    let server =
+      match getp given "server" with
+      | Str named -> List.find_opt (fun s -> text_of s "name" = named) servers
+      | _ ->
+        (match getp given "base", servers with
+         | Str b, _ when b <> "" -> None
+         | _, first :: _ -> Some first
+         | _, [] -> None) in
+    let name =
+      match getpath_s given "auth.scheme", server with
+      | Str n, _ when n <> "" -> n
+      | _, Some s -> text_of s "scheme"
+      | _ -> "" in
+    if name = "" then primary else begin
+      (* A declared name, else a kind exactly one scheme has. *)
+      let kinded = List.filter (fun s -> text_of s "kind" = name) schemes in
+      let found =
+        match List.find_opt (fun s -> text_of s "name" = name) schemes, kinded with
+        | Some s, _ -> s
+        | None, [one] -> one
+        | None, _ ->
+          let names =
+            String.concat ", " (List.filter (fun n -> n <> "")
+              (List.map (fun s -> text_of s "name") (if [] <> kinded then kinded else schemes))) in
+          if [] <> kinded then
+            refuse "scheme_ambiguous"
+              (sdkname ^ ": the API declares " ^ string_of_int (List.length kinded) ^ " '"
+               ^ name ^ "' schemes: name one of " ^ names)
+          else
+            refuse "scheme_unknown"
+              (sdkname ^ ": no auth scheme is named '" ^ name ^ "': the API declares "
+               ^ (if names = "" then "none" else names)) in
+      (* prepareAuth places a credential where the primary scheme does, and nowhere else. *)
+      let place auth = match getp auth "in" with Str i when i <> "" -> i | _ -> "header" in
+      let own = place (getp found "auth") in
+      let first = place (getpath_s config "options.auth") in
+      if text_of found "kind" <> "hmac" && own <> first then
+        refuse "scheme_placement"
+          (sdkname ^ ": the auth scheme '" ^ name ^ "' sends its credential in the " ^ own
+           ^ ", and this client places one in the " ^ first)
+      else found
+    end
+
 (* [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent. *)
 let optional_entry (spec : value) : bool =
   let count = getelem spec (Num 1.0) in
@@ -2659,6 +2733,17 @@ let make_options_util (ctx : ctx) : value =
   clean_add_sensitive cleanctx (secret_scan opts ["clean"]);
   List.iter (fun src -> List.iter (clean_add_util cleanctx) (splitvalues (getpath_s src "clean.values")))
     [cfgopts; opts];
+  let sdkname =
+    match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
+  let refuse code msg =
+    let msg = match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg in
+    raise (Sdk_error_exc (ctx_make_error ctx code msg)) in
+  (* The chosen scheme's auth options sit beneath the caller's, as the primary's do. *)
+  let scheme = auth_scheme config options auth_suppressed sdkname refuse in
+  let cfgopts =
+    match getp scheme "auth" with
+    | Map _ as auth -> let c = clone cfgopts in setp c "auth" (clone auth); c
+    | _ -> cfgopts in
   let sys_fetch = getpath_s opts "system.fetch" in
   (* Clone the config side: merge writes into the nested maps it takes. *)
   let merged = merge (ja [empty_map (); clone cfgopts; opts]) in
@@ -2673,11 +2758,6 @@ let make_options_util (ctx : ctx) : value =
   let testmode =
     is_true (getpath_s opts "test.active")
     || is_true (getpath_s opts "feature.test.active") in
-  let sdkname =
-    match getpath_s config "main.name" with Str s when s <> "" -> s | _ -> "SDK" in
-  let refuse code msg =
-    let msg = match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg in
-    raise (Sdk_error_exc (ctx_make_error ctx code msg)) in
   (* A server named by the caller gives the base URL, unless the caller gave
      one, and its own variables' defaults. *)
   let server =
@@ -2765,10 +2845,12 @@ let make_options_util (ctx : ctx) : value =
            ^ (match generated with [] -> "none" | _ -> String.concat ", " generated))
       | None -> ())
    | _ -> ());
-  (* Refused without the credential the API's scheme needs, unless auth is
-     off, the client is in test mode, or the secrets feature supplies it later. *)
+  (* Refused without the credential the scheme needs, unless auth is off, the
+     client is in test mode, or the secrets feature supplies it later. *)
+  let credential =
+    match getp scheme "credential" with List _ as l -> l | _ -> getp config "credential" in
   let missing =
-    match getp config "credential" with
+    match credential with
     | List r ->
       List.filter_map (fun c -> match c with
           | Str name ->
@@ -2783,6 +2865,26 @@ let make_options_util (ctx : ctx) : value =
         ^ (if List.length missing > 1 then "s" else "")
         ^ ", or, for a client that calls only endpoints needing no credential, "
         ^ "pass (\"auth\", Null)"));
+  (* A signing scheme is refused outside test mode without the feature that
+     signs, and where it needs a digest the signer does not carry. *)
+  (match scheme with
+   | Map _ ->
+     let name = text_of scheme "name" in
+     (match getp opts "auth" with Map _ as a -> setp a "scheme" (Str name) | _ -> ());
+     if text_of scheme "kind" = "hmac" && not testmode then begin
+       if not (is_true (getpath_s opts "feature.hmac.active")) then
+         refuse "hmac_inactive"
+           (sdkname ^ ": the auth scheme '" ^ name ^ "' signs every request, and the hmac "
+            ^ "feature that signs "
+            ^ (match getpath_s config "feature.hmac" with
+                | Map _ -> "is not active: set feature.hmac.active, or"
+                | _ -> "is not in this SDK:")
+            ^ " choose another scheme with auth.scheme");
+       match uncarried_digest scheme with
+       | Some digest -> refuse "hmac_digest" (digest_refusal sdkname name digest)
+       | None -> ()
+     end
+   | _ -> ());
   (if not (is_noval sys_fetch) then
      match getp opts "system" with
      | Map _ as sys -> setp sys "fetch" sys_fetch
@@ -2797,7 +2899,9 @@ let make_options_util (ctx : ctx) : value =
     given @ (if List.mem "test" names
              then "test" :: List.filter (fun n -> n <> "test") names
              else names) in
-  let derived = jo [("featureorder", ja (List.map (fun s -> Str s) feature_order))] in
+  let derived = jo [("featureorder", ja (List.map (fun s -> Str s) feature_order));
+                    ("testmode", Bool testmode)] in
+  (match scheme with Map _ -> setp derived "scheme" (clone scheme) | _ -> ());
   setp opts "__derived__" derived;
   (* Beside the options, not in them: options_map hands them to callers. *)
   ctx.c_cleancfg <- cleancfg;

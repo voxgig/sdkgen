@@ -309,6 +309,7 @@ class ProjectNameFetcher
         array $fetchdef): array
     {
         $governed = self::governed($ctx, $fetchdef);
+        $signer = $ctx?->client?->_signer ?? null;
         $url = $fullurl;
         $def = $governed ? array_merge($fetchdef, ['redirect' => 'manual']) : $fetchdef;
         for ($hops = 0; ; $hops++) {
@@ -389,6 +390,16 @@ class ProjectNameFetcher
             $refused = self::getOnlyRefusal($next, $nextdef['method']);
             if (null !== $refused) {
                 return [null, $refused];
+            }
+
+            // A signature covers one request, so a same-origin hop is signed
+            // afresh; a cross-origin hop has already lost it with the credentials.
+            if (!$cross && is_callable($signer)) {
+                [$nextdef, $refused] = $signer($ctx, $next, $nextdef);
+                if (null !== $refused) {
+                    self::releaseBody($res);
+                    return [null, $refused];
+                }
             }
 
             self::releaseBody($res);

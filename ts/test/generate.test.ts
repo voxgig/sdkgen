@@ -1859,10 +1859,26 @@ main: kit: feature: station: {
   }
 
 
-  for (const [target, file] of [
+  // The targets whose config a component assembles rather than embeds as
+  // data; with L1_DATA, every SDK target. A block built from a feature's
+  // options alone loses the transport role the client orders a signer by,
+  // which only a suite with a signer and a wrapper notices.
+  const ASSEMBLED_CONFIG: [string, RegExp][] = [
     ['java', /Config\.java$/],
     ['kotlin', /Config\.kt$/],
-  ] as [string, RegExp][]) {
+    ['scala', /Config\.scala$/],
+    ['swift', /Config\.swift$/],
+    ['perl', /config\.pm$/],
+    // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
+    ['cpp', /core\/config\.hpp$/],
+  ]
+
+  test('every SDK target\'s config is checked for the feature transport role', () => {
+    deepStrictEqual(
+      [...L1_DATA.map(([t]) => t), ...ASSEMBLED_CONFIG.map(([t]) => t)].sort(), sdkTargets())
+  })
+
+  for (const [target, file] of ASSEMBLED_CONFIG) {
     test(target + ': the assembled config JSON carries the transport role', async () => {
       const out = await generate([target])
       const config = filesFor(out, target).find(([n]) => file.test(n))

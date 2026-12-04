@@ -285,8 +285,15 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
   bool governed = transfer_governed(ctx);
   char* url = (char*)malloc(strlen(fullurl) + 1);
   strcpy(url, fullurl);
+  int resign = 0;
   for (int hops = 0;; hops++) {
     *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    Fetcher* signer = ctx->client->signer;
+    if (NULL == *err && resign && NULL != signer) {
+      fetchdef = signer->fn(signer, ctx, url, fetchdef, err);
+    }
     voxgig_value* res = NULL != *err ? NULL : send(user, ctx, url, fetchdef, err);
     if (NULL == res || NULL != *err || (!governed && !follow)) {
       free(url);
@@ -310,6 +317,7 @@ static voxgig_value* hop_loop(Context* ctx, const char* fullurl, voxgig_value* f
       voxgig_new_undef());
     fetchdef = hop_def(ctx, fetchdef, NULL == method || '\0' == method[0] ? "GET" : method,
       h.toget, h.cross, body);
+    resign = !h.cross;
     free(url);
     url = h.next;
   }

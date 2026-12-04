@@ -7,10 +7,12 @@ import { memfs } from 'memfs'
 import { Jostraca, Project, names } from 'jostraca'
 
 import {
-  SdkGen, applyFacts, fact, envName, envToken, isAuthActive, isAuthSuppressed, isHttpBasicAuth,
-  resolveAuthIn, resolveAuthName, resolveAuthPrefix, serverVarEnv, serverVariables,
+  SdkGen, applyFacts, configDefinition, fact, envName, envToken, isAuthActive, isAuthSuppressed,
+  isHttpBasicAuth, resolveAuthIn, resolveAuthName, resolveAuthPrefix, serverVarEnv, serverVariables,
+  warnUnsignedDigests,
 } from '../dist/sdkgen.js'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
+import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_SCHEME } from './hmacvectors'
 import { SURFACES, surfaceOf } from '../dist/helpers/surface'
 
 
@@ -406,6 +408,113 @@ describe('auth, server and environment facts', () => {
         entid: Object.fromEntries(Object.keys(model.main[KIT].entity).map((e: string) =>
           [e, `${prefix}_TEST_${envToken(e)}_ENTID`])),
       }, name)
+    }
+  })
+})
+
+
+// Every scheme a client can choose: the primary, and each alternative one
+// credential meets, as apidef records them.
+describe('security scheme facts', () => {
+
+  function payconex(extra = '') {
+    const model = makeModel(['ts', 'go'], undefined, PAYCONEX_MODEL + extra, ['test', 'log', 'hmac'],
+      undefined, API_AUTH)
+    model.const = { name: model.name, year: 2026 }
+    names(model.const, model.name)
+    return model
+  }
+
+  const BASIC_ALTERNATIVE = {
+    scheme: 'basicAuth', primary: false, kind: 'basic', in: 'header', name: 'Authorization',
+    prefix: 'Basic', credential: ['apikey', 'secret'],
+  }
+
+  test('schemes: an hmac primary compiles its format once, beside its Basic alternative', () => {
+    const kit = payconex().main[KIT]
+    deepStrictEqual(fact(kit, 'schemes'), [{
+      scheme: 'hmac', primary: true, kind: 'hmac', in: 'header', name: 'Authorization',
+      prefix: 'Bearer', credential: ['apikey', 'secret'], hmac: PAYCONEX_FORMAT,
+    }, BASIC_ALTERNATIVE])
+    deepStrictEqual(fact(kit, 'servers').map((s: any) => [s.name, s.scheme]),
+      [['prod', 'hmac'], ['cert', 'basicAuth']])
+    strictEqual(fact(kit, 'auth').secret, true)
+    deepStrictEqual(fact(kit, 'auth').credential, ['apikey', 'secret'])
+  })
+
+  test('config: every target carries the schemes a client chooses between', () => {
+    const model = payconex()
+    for (const target of ['ts', 'go']) {
+      const def = configDefinition(model, target).def
+      deepStrictEqual(def.schemes, [PAYCONEX_SCHEME, {
+        name: 'basicAuth', kind: 'basic', credential: ['apikey', 'secret'],
+        auth: { prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' },
+      }], target)
+      deepStrictEqual(def.servers.map((s: any) => s.scheme), ['hmac', 'basicAuth'], target)
+      strictEqual(def.feature.hmac.transport, 'sign', target)
+    }
+  })
+
+  test('optdoc: the scheme option is listed where there is a choice, the seam where a scheme signs', () => {
+    const listed = (model: any) => Object.fromEntries(['auth.scheme', 'secret', 'system.now', 'system.nonce']
+      .map((name) => [name, fact(model.main[KIT], 'optdoc')[name].listed]))
+    deepStrictEqual(listed(payconex()), {
+      'auth.scheme': true, secret: true, 'system.now': true, 'system.nonce': true,
+    })
+    deepStrictEqual(listed(makeModel(['ts'], undefined,
+      "main: kit: info: security: { scheme: 'bearerAuth', type: 'http', prefix: 'Bearer' }",
+      undefined, undefined, API_AUTH)), {
+      'auth.scheme': false, secret: false, 'system.now': false, 'system.nonce': false,
+    })
+  })
+
+  test('a signer lacking a scheme\'s digest is warned about once per run, naming each target', () => {
+    const warns: any[] = []
+    const log = { warn: (e: any) => warns.push(e) }
+    const model = makeModel(['ts', 'rust', 'c'], undefined, PAYCONEX_MODEL, ['test', 'log', 'hmac'],
+      undefined, API_AUTH)
+    deepStrictEqual(warnUnsignedDigests(model, log), [])
+    strictEqual(warns.length, 0)
+
+    model.main[KIT].info.security.hmac.body.digest = 'sha512'
+    applyFacts(model)
+    deepStrictEqual(warnUnsignedDigests(model, log), [
+      { target: 'c', scheme: 'hmac', digest: 'sha512' },
+      { target: 'rust', scheme: 'hmac', digest: 'sha512' },
+    ])
+    strictEqual(warns.length, 1)
+    strictEqual(warns[0].point, 'hmac-digest-unsigned')
+    for (const part of ['c lacks sha512', 'rust lacks sha512', 'refuses that scheme at construction']) {
+      ok(warns[0].note.includes(part), warns[0].note)
+    }
+    ok(!/\bts lacks\b/.test(warns[0].note), 'ts carries both digests: ' + warns[0].note)
+  })
+
+  // Each case edits the compiled model and runs the pass again, as the pass
+  // meets a model no apidef schema checked.
+  function refused(edit: (info: any) => void, why: RegExp) {
+    const model = payconex()
+    edit(model.main[KIT].info)
+    throws(() => applyFacts(model), why)
+  }
+
+  test('a server naming a scheme the API does not declare fails, naming both', () => {
+    refused((info) => { info.servers[0].scheme = 'oauth' },
+      /Server "prod" uses the security scheme "oauth", which the API does not declare: it declares hmac, basicAuth/)
+  })
+
+  test('an hmac format no target could sign with fails, saying why', () => {
+    const cases: [(hmac: any) => void, RegExp][] = [
+      [(h) => { h.value = 'Hmac {id} {sig}' }, /names \{sig\} in its `value` template; the tokens are \{method\}/],
+      [(h) => { h.value = 'Hmac {id}' }, /must send \{signature\} in its `value` template and cannot sign it/],
+      [(h) => { h.sign = '{method} {signature}' }, /must send \{signature\} in its `value` template/],
+      [(h) => { h.sign = '{method {path}' }, /whose braces do not pair/],
+      [(h) => { h.digest = 'md5' }, /declares "md5" where it takes one of sha256, sha512/],
+      [(h) => { h.nonce = { bytes: 0, output: 'hex' } }, /declares a nonce of 0 bytes/],
+      [(h) => { delete h.header }, /declares no `header` to send its signature in/],
+    ]
+    for (const [edit, why] of cases) {
+      refused((info) => edit(info.security.hmac), why)
     }
   })
 })

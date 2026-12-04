@@ -34,6 +34,7 @@ function featureDocs(model, target) {
             titleCell: (0, facts_1.fact)(f, 'title').cell,
             transport: f.transport || 'none',
             wraps: isWrapping(f),
+            signs: 'sign' === f.transport,
             on: true === (0, facts_1.fact)(f, 'on'),
             hooks: Object.keys(f.hook || {}).filter((h) => true === f.hook[h]?.active).sort(),
             options,

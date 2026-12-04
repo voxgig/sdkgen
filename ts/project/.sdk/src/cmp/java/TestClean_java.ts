@@ -126,6 +126,12 @@ public class CleanTest {
 
   static final String MASK = "[redacted]";
 
+  // A signing scheme places no credential in the request: its signature is
+  // written on the transport's own copy, which no diagnostic reads.
+  static final boolean SIGNS = "hmac".equals(Struct.getpath(new ${sdk}(jm(
+      "test", jm("active", true), "apikey", CANARY_APIKEY, "secret", CANARY_SECRET))
+      .getRootCtx().options, List.of("__derived__", "scheme", "kind")));
+
   static final String NO_OP =
       "no operation of this SDK completes against a plain 200; nothing to sweep";
 
@@ -1436,7 +1442,7 @@ public class CleanTest {
     assertEquals(404, sdkerr.status);
     Map<String, Object> spec = Helpers.toMapAny(sdkerr.spec);
     assertNotNull(spec, "the error should carry the cleaned spec as a map");
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !SIGNS) {
       if ("query".equals(AUTH_WHERE)) {
         assertEquals(MASK, header(spec.get("query"), AUTH_NAME));
       }
@@ -1481,7 +1487,7 @@ public class CleanTest {
     }
     assertTrue(0 < leaked, "with clean off, nothing showed the canary: the sweep is blind");
 
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !SIGNS) {
       assertTrue(err instanceof SdkError, "expected the SDK error: " + err);
       String text = Struct.jsonify(plain(((SdkError) err).spec, 0, new IdentityHashMap<>()));
       assertTrue(text.contains(CANARY_APIKEY)

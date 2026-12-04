@@ -165,6 +165,13 @@ sub governed {
   return defined transfer_of($ctx, $fetchdef) || carries_file($ctx) ? 1 : 0;
 }
 
+# The client's hop signer, where a signing feature installed one.
+sub _signer {
+  my ($ctx) = @_;
+  my $client = ref $ctx ? $ctx->{client} : undef;
+  return ref $client && ref $client->{_signer} eq 'CODE' ? $client->{_signer} : undef;
+}
+
 sub _release {
   my ($res) = @_;
   eval { $res->{cancel}->(); 1 } if ref $res eq 'HASH' && ref $res->{cancel} eq 'CODE';
@@ -187,22 +194,32 @@ our $DefaultHttpFetch = sub {
   my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
     && 'manual' eq $fetchdef->{redirect};
   my $follow = ($method eq 'GET' || $method eq 'HEAD') && !$manual;
+  my $signer = _signer($ctx);
+  my $resign = 0;
   my $url = $fullurl;
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
+    # A signature covers one request, so a same-origin hop is signed afresh;
+    # a cross-origin hop has already lost it with the credentials.
+    if ($resign) {
+      ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
+      return (undef, $refused) if defined $refused;
+    }
     my ($res, $err) = _send_once($url, $fetchdef, $method, $trust);
     my $location = $res ? $res->{headers}{location} : undef;
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
     _release($res);
-    if (_origin($next) ne _origin($url)) {
+    my $crosses = _origin($next) ne _origin($url);
+    if ($crosses) {
       return ($res, $err) if defined $fetchdef->{body};
       my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
+    $resign = !$crosses && defined $signer;
     $url = $next;
   }
 };
@@ -280,6 +297,16 @@ sub follow_redirects {
 
     my $refused = getonly_refusal($next, $nextdef->{method});
     return (undef, $refused) if $refused;
+
+    # As in $DefaultHttpFetch: a same-origin hop is signed afresh.
+    my $signer = _signer($ctx);
+    if (!$cross && $signer) {
+      ($nextdef, $refused) = $signer->($ctx, $next, $nextdef);
+      if (defined $refused) {
+        _release($res);
+        return (undef, $refused);
+      }
+    }
 
     _release($res);
     $url = $next;

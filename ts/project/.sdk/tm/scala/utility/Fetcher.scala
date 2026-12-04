@@ -292,7 +292,17 @@ object Fetcher {
     if (body == null) nextdef.remove("body") else nextdef.put("body", body)
 
     closeBody(res)
-    followRedirects(ctx, next.toString, nextdef, hops + 1, supplied)
+
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    val signer = if (ctx == null || ctx.client == null) null else ctx.client.signer
+    val signed =
+      if (cross || signer == null || getOnlyRefusal(next.toString, String.valueOf(nextdef.get("method"))) != null)
+        nextdef
+      else signer(ctx, next.toString, nextdef)
+
+    followRedirects(ctx, next.toString, signed, hops + 1, supplied)
   }
 
   private def closeBody(res: JMap[String, Object]): Unit =

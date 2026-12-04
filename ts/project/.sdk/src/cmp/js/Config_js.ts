@@ -157,13 +157,17 @@ const Config = cmp(async function Config(props: any) {
 })
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, and
+// the security schemes it can choose between.
 function constructConfig(configDef: any) {
   if (null != configDef.servers) {
     Line(`\n  servers = ${formatJson(configDef.servers, { margin: 2 }).trim()}`)
   }
   if (null != configDef.credential) {
     Line(`\n  credential = ${JSON.stringify(configDef.credential)}`)
+  }
+  if (null != configDef.schemes) {
+    Line(`\n  schemes = ${formatJson(configDef.schemes, { margin: 2 }).trim()}`)
   }
 }
 

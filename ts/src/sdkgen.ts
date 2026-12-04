@@ -78,7 +78,7 @@ import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { sourceString, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
-import { applyFacts, fact, refuseRootPlan } from './helpers/facts'
+import { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
 import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
@@ -347,6 +347,7 @@ function SdkGen(opts: SdkGenOptions) {
     refuseBrokenTargets(model)
 
     warnUngeneratedOps(model, log, targetOrigins(model))
+    warnUnsignedDigests(model, log)
 
     let Root = spec.root
 
@@ -1260,6 +1261,8 @@ export {
   warnEntityTypeCollisions,
   ungeneratedOps,
   warnUngeneratedOps,
+  unsignedDigests,
+  warnUnsignedDigests,
   deriveEntityNames,
   entityCollection,
   guardModelNames,

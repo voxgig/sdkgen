@@ -16,7 +16,7 @@ object MakeContext {
 // cleanAdd for as long as the client lives (features register later).
 final class CleanConfig(
   val active: Boolean,
-  val keys: List[String],
+  @volatile var keys: List[String],
   val values: ArrayList[String],
   val mask: String,
   val hint: Int,

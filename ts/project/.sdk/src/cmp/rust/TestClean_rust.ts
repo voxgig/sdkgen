@@ -507,6 +507,25 @@ fn offline(opts: Value) -> Value {
     opts
 }
 
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+fn signs() -> bool {
+    let sdk = construct(jo(vec![
+        ("apikey", Value::str(CANARY_APIKEY)),
+        ("secret", Value::str(CANARY_SECRET)),
+    ]));
+    let root = sdk.get_root_ctx();
+    let name = getpath(&["auth", "scheme"], &root.options.borrow());
+    let schemes = getp(&root.config.borrow(), "schemes");
+    let signs = match schemes {
+        Value::List(l) => l.borrow().iter().any(|s| {
+            name == getp(s, "name") && Value::str("hmac") == getp(s, "kind")
+        }),
+        _ => false,
+    };
+    signs
+}
+
 // A client the sweep cannot build leaves nothing swept: a harness error, not
 // a leak.
 fn construct(opts: Value) -> Rc<${Name}SDK> {
@@ -959,7 +978,7 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     assert_eq!(notfound.status, 404);
 
     let headers = getp(&notfound.spec, "headers");
-    if !AUTH_SUPPRESSED {
+    if !AUTH_SUPPRESSED && !signs() {
         if "query" == AUTH_WHERE {
             assert_eq!(header(&getp(&notfound.spec, "query"), AUTH_NAME), Some(MASK.to_string()));
         } else if "cookie" == AUTH_WHERE {
@@ -1021,7 +1040,7 @@ fn clean_the_sweep_can_see_a_leak() {
     let leaked = sinks.borrow().iter().filter(|s| !leaks(&s.text).is_empty()).count();
     assert!(0 < leaked, "with clean off, nothing showed the canary: the sweep is blind");
 
-    if !AUTH_SUPPRESSED {
+    if !AUTH_SUPPRESSED && !signs() {
         let text = vs::jsonify(&err.spec, None);
         assert!(
             text.contains(CANARY_APIKEY)

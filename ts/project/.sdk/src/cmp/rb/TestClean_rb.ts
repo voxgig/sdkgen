@@ -100,6 +100,12 @@ class ${Name}CleanTest < Minitest::Test
 
   CAP_FORMS = [CAP_PATH, CAP_SIG].flat_map { |v| [v, [v].pack("m0"), pct(v)] }.freeze
 
+  # A signing scheme places no credential in the request: its signature is
+  # written on the transport's own copy, which no diagnostic reads.
+  SIGNS = "hmac" == ${Name}Struct.getpath(
+    ${Name}SDK.new({ "test" => { "active" => true }, "apikey" => CANARY["apikey"],
+                     "secret" => CANARY["secret"] }).options_map, "__derived__.scheme.kind")
+
   module Sweep
     module_function
 
@@ -630,7 +636,7 @@ class ${Name}CleanTest < Minitest::Test
     notfound = errors["notfound/throw"]
     refute_nil notfound, "the 404 scenario must raise"
     assert_equal 404, notfound.status
-    unless AUTH["suppressed"]
+    unless AUTH["suppressed"] || SIGNS
       spec = notfound.spec.is_a?(Hash) ? notfound.spec : {}
       if AUTH["where"] == "query"
         assert_equal MASK, Sweep.header(spec["query"], AUTH["name"])
@@ -674,7 +680,7 @@ class ${Name}CleanTest < Minitest::Test
     leaked = sinks.select { |s| !Sweep.leaks(s["text"]).empty? }
     assert !leaked.empty?, "with clean off, nothing showed the canary: the sweep is blind"
 
-    unless AUTH["suppressed"]
+    unless AUTH["suppressed"] || SIGNS
       # With clean off the spec is the live object; its default print shows
       # every field.
       text = err.spec.inspect
@@ -934,8 +940,10 @@ class ${Name}CleanTest < Minitest::Test
       "base" => "https://api.example.test",
       "apikey" => CANARY["apikey"],
       "secret" => CANARY["secret"],
+      # Live, a signing scheme is refused without its feature.
       "feature" => diagnostics(sinks).merge(
-        "binary" => { "active" => false, "hosts" => listed ? [CAP_HOST] : [] }),
+        "binary" => { "active" => false, "hosts" => listed ? [CAP_HOST] : [] })
+        .merge(SIGNS ? { "hmac" => { "active" => true } } : {}),
       "extend" => [CaptureFeature.new(sinks)],
       "clean" => { "values" => CANARY["value"] }.merge(cleanopts || {}),
     })

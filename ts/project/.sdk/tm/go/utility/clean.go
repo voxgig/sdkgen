@@ -459,6 +459,12 @@ func (cfg *cleanConfig) sensitive(key string) bool {
 	return false
 }
 
+// AddKey masks every value under a name like key, as clean.keys does: the
+// hmac feature names its signature header this way.
+func (cfg *cleanConfig) AddKey(key string) {
+	cfg.keys = append(cfg.keys, cleanNormKey(key))
+}
+
 func (c *cleaner) sensitiveKey(key string) bool {
 	return c.cfg.sensitive(key)
 }

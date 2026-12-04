@@ -10,7 +10,9 @@ main: kit: target: cpp: {
 
   codec: tier: 'resumable'
 
-  provides: { sekreto: true, schema: true, binary: true }
+  # `sign`: it carries the hmac signer, whose vendored crypto has SHA-256 alone.
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
+  sign: digest: ['sha256']
 
   superseded: [
     'test/struct_runner.hpp'

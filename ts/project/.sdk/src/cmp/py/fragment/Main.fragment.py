@@ -105,8 +105,16 @@ class ProjectNameSDK:
             if isinstance(f, dict) or (hasattr(f, "get_name") and callable(f.get_name)):
                 utility.feature_add(self._rootctx, f)
 
-        # Initialize features.
-        for f in self.features:
+        # A signer wraps the base transport wherever it sits in the order: it
+        # inits after the last base feature and before every wrapping one.
+        def role(f):
+            name = f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+            return None if name is None else vs.getpath(config, ["feature", name, "transport"])
+        rest = [f for f in self.features if "sign" != role(f)]
+        roles = [role(f) for f in rest]
+        at = len(roles) - roles[::-1].index("base") if "base" in roles else 0
+        signers = [f for f in self.features if "sign" == role(f)]
+        for f in rest[:at] + signers + rest[at:]:
             utility.feature_init(self._rootctx, f)
 
         utility.feature_hook(self._rootctx, "PostConstruct")

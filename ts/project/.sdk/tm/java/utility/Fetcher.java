@@ -41,6 +41,7 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -396,6 +397,16 @@ public final class Fetcher {
       }
 
       release(res);
+
+      // A signature covers one request, so a same-origin hop is signed afresh;
+      // a cross-origin hop has already lost the signature with the credentials.
+      // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+      SdkClient.Signer signer = ctx == null || ctx.client == null ? null : ctx.client.signer;
+      if (!cross && signer != null
+          && getOnlyRefusal(next.toString(), (String) nextdef.get("method")) == null) {
+        nextdef = signer.sign(ctx, next.toString(), nextdef);
+      }
+
       url = next.toString();
       def = nextdef;
     }

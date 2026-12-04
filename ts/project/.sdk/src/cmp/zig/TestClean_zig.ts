@@ -540,6 +540,26 @@ const Transport = struct {
 
 // Offline, as every generated suite is: the test OPTION resolves a required
 // server variable to test-<name>, and installs no transport.
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+fn signs() bool {
+    const client = sdk.SDK.new(offline(h.jo(&.{
+        .{ "apikey", h.vstr(CANARY_APIKEY) },
+        .{ "secret", h.vstr(CANARY_SECRET) },
+    }))).ok;
+    const name = h.getpath(&.{ "auth", "scheme" }, client.options_map());
+    const schemes = h.getp(client.get_root_ctx().config, "schemes");
+    if (name != .string or schemes != .array) return false;
+    for (schemes.array.data.items) |s| {
+        const sn = h.getp(s, "name");
+        const kind = h.getp(s, "kind");
+        if (sn == .string and std.mem.eql(u8, sn.string, name.string)) {
+            return kind == .string and std.mem.eql(u8, kind.string, "hmac");
+        }
+    }
+    return false;
+}
+
 fn offline(options: Value) Value {
     h.setp(options, "test", h.jo(&.{.{ "active", h.vbool(true) }}));
     return options;
@@ -1036,7 +1056,7 @@ test "clean: no credential leaves the SDK in any form" {
     };
     try testing.expect(h.to_int(h.getp(nf.result, "status")) == 404);
     const spec = nf.spec;
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed and !signs()) {
         if (std.mem.eql(u8, AUTH.where, "query")) {
             try testing.expect(std.mem.eql(u8, header(h.getp(spec, "query"), AUTH.name) orelse "", MASK));
         } else if (std.mem.eql(u8, AUTH.where, "cookie")) {
@@ -1072,7 +1092,7 @@ test "clean: the sweep can see a leak: clean switched off shows the credential" 
     }
     try testing.expect(0 < seen);
 
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed and !signs()) {
         const text = h.jsonify_compact(err.?.spec);
         const basic = base64_std(fmt("{s}:{s}", .{ CANARY_APIKEY, CANARY_SECRET }));
         try testing.expect(std.mem.indexOf(u8, text, CANARY_APIKEY) != null or

@@ -21,6 +21,7 @@ use lib "$FindBin::Bin/../lib";
 use Cwd ();
 use Scalar::Util ();
 use Time::HiRes ();
+use JSON::PP ();
 
 use ProjectNameSDK;
 
@@ -37,6 +38,8 @@ unless (defined $TEST_JSON && -e $TEST_JSON) {
 
 # The standard operation names, in the order the runner prefers them.
 my @FEATURE_CORPUS_OPS = qw(load list create update patch remove);
+
+my $DIRECT = { key => 'direct', accessor => '', entity => '', op => 'direct' };
 
 my $CORPUS = do {
   open my $fh, '<', $TEST_JSON or die "cannot read $TEST_JSON: $!";
@@ -68,17 +71,20 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # parsed body behind a `json` coderef and `body` as the raw string. A script
 # that only set `body` would look like an empty result, which reads as a
 # feature defect rather than a mis-shaped script. Each URL it is sent is kept
-# in `$sent`, and the time it was sent in `$at`; a `cut` response is one whose
-# body stops before its end.
+# in `$sent`, the time it was sent in `$at`, and its headers and body in
+# `$got`; a `cut` response is one whose body stops before its end.
 sub scripted_fetcher {
-  my ($res, $sent, $at) = @_;
+  my ($res, $sent, $at, $got) = @_;
   $sent ||= [];
   $at ||= [];
+  $got ||= [];
   my $n = -1;
   return sub {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
     push @$sent, $fullurl;
+    push @$got, { 'headers' => { %{ (ref $fetchdef eq 'HASH' && $fetchdef->{headers}) || {} } },
+      'body' => (ref $fetchdef eq 'HASH' ? $fetchdef->{body} : undef) };
     push @$at, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
@@ -126,11 +132,11 @@ sub scripted_fetcher {
 # would shadow the script. The `test` OPTION installs no transport: it says
 # the client is not live, so a required server variable becomes test-<name>.
 sub build_client {
-  my ($kase, $sent, $at) = @_;
-  my $opts = {
-    'test' => { 'active' => 1 },
-    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at) },
-  };
+  my ($kase, $sent, $at, $got) = @_;
+  # A case's `options` are client options beside its features: a credential,
+  # a seam, even `test` itself.
+  my $opts = { 'test' => { 'active' => 1 }, %{ $kase->{options} || {} } };
+  $opts->{utility} = { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) };
   $opts->{feature} = $kase->{feature} if defined $kase->{feature};
   return ProjectNameSDK->new($opts);
 }
@@ -342,7 +348,10 @@ sub sinks {
 # A `refused` case builds no client: construction fails, naming the text.
 sub refusal {
   my ($kase, $label) = @_;
-  my $built = eval { build_client({ feature => sinks($kase->{feature}, []) }); 1 };
+  my $built = eval {
+    build_client({ feature => sinks($kase->{feature}, []), options => $kase->{options} });
+    1;
+  };
   my $err = "$@";
   ok(!$built, "$label: the client is refused") or return;
   ok(index($err, $kase->{refused}) >= 0, "$label: the refusal names $kase->{refused}")
@@ -362,10 +371,25 @@ sub stream_items {
 }
 
 
-# Each request a case expects, in order: its path, and its whole query. A path
-# is compared without its leading slash, which an SDK with no base omits.
+# #HMAC: a declared scheme that signs; where the case carries `format`, one
+# that signs with exactly that compiled format.
+sub signing_scheme {
+  my ($client, $format) = @_;
+  my $json = JSON::PP->new->canonical;
+  my ($found) = grep {
+    'hmac' eq ($_->{kind} // '')
+      && (!defined $format || $json->encode($_->{hmac}) eq $json->encode($format))
+  } @{ $client->{_rootctx}{config}{schemes} || [] };
+  return $found;
+}
+
+
+# Each request a case expects, in order: its path, its whole query, the
+# headers it names, matched in any case and undef where one must be absent,
+# and its body as the text sent. A path is compared without its leading
+# slash, which an SDK with no base omits.
 sub check_sent {
-  my ($sent, $expect, $label) = @_;
+  my ($sent, $got, $expect, $label) = @_;
   is(scalar(@$sent), scalar(@$expect), "$label: requests sent")
     or diag(join(' | ', @$sent));
   for my $i (0 .. $#$expect) {
@@ -383,6 +407,12 @@ sub check_sent {
       }
       is_deeply(\%query, $want->{query}, "$label: request $i query");
     }
+    for my $hname (sort keys %{ $want->{headers} || {} }) {
+      my ($key) = grep { lc($_) eq lc($hname) } keys %{ $got->[$i]{headers} };
+      is(defined $key ? $got->[$i]{headers}{$key} : undef, $want->{headers}{$hname},
+        "$label: request $i header $hname");
+    }
+    is($got->[$i]{body}, $want->{body}, "$label: request $i body") if defined $want->{body};
   }
   return;
 }
@@ -412,6 +442,12 @@ sub step_call {
 
 sub step_once {
   my ($client, $op, $step, $ctrl) = @_;
+  # A `direct` step is a raw request, which fails unless it answers 2xx.
+  if (Voxgig::Struct::ismap($step->{direct})) {
+    my $res = $client->direct({ %{ $step->{direct} }, ctrl => $ctrl });
+    die($res->{err} // 'direct: ' . ($res->{status} // '') . "\n") unless $res->{ok};
+    return $res;
+  }
   my $args = Voxgig::Struct::ismap($step->{args}) ? $step->{args} : {};
   if ($step->{stream}) {
     my $items = stream_items($client, $op, $ctrl, $args);
@@ -786,6 +822,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ()),
     map { $_ ? $_->[0] : () } $action, $alt;
 
+  my $probe = build_client({});
   my $ran = 0;
   for my $raw (@$cases) {
     my $need = tokens_used($raw);
@@ -805,7 +842,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       my ($tok, $found) = @$_;
       !$found && Voxgig::Struct::stringify($raw) =~ /\Q$tok\E\b/
     } (['#ITEM', $item], ['#OTHER', $other], ['#ACTION', $action], ['#ACTNAME', $action],
-      ['#ALT', $alt], ['#ACCEPT', $alt]);
+      ['#ALT', $alt], ['#ACCEPT', $alt], ['#HMAC', signing_scheme($probe, $raw->{format})]);
     if ($lacking) {
       diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $lacking->[0]));
       next;
@@ -830,6 +867,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     }
     @tokens{ '#ACTION', '#ACTNAME' } = ($action->[0]{key}, $action->[1]) if $action;
     @tokens{ '#ALT', '#ACCEPT' } = ($alt->[0]{key}, $alt->[1]) if $alt;
+    my $signing = signing_scheme($probe, $raw->{format});
+    $tokens{'#HMAC'} = $signing->{name} if $signing;
     my $kase = resolve($raw, \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
@@ -843,25 +882,27 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     my $done = eval {
       my $sent = [];
       my @at;
+      my $got = [];
       my $sunk = [];
-      my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) }, $sent, \@at);
+      my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) },
+        $sent, \@at, $got);
 
       # A case-level ctrl is one control object every step shares.
       my $shared = $kase->{ctrl};
       for my $step (@{ $kase->{op} || [] }) {
-        my $op = $by_key{ $step->{op} };
-        ok(defined $op, "$label: operation $step->{op} is known") or next;
+        my $op = defined $step->{direct} ? $DIRECT : $by_key{ $step->{op} // '' };
+        ok(defined $op, "$label: operation " . ($step->{op} // '') . ' is known') or next;
         my $ctrl = $step->{ctrl} || $shared || {};
         my $wanterr = $step->{err};
 
         for my $err (calls($client, $op, $step, $ctrl)) {
           if (!defined $wanterr) {
-            ok(!defined $err, "$label: $step->{op} succeeded")
+            ok(!defined $err, "$label: $op->{key} succeeded")
               or diag("failed unexpectedly: $err");
             next;
           }
 
-          ok(defined $err, "$label: $step->{op} failed as expected") or next;
+          ok(defined $err, "$label: $op->{key} failed as expected") or next;
 
           if (!ref $wanterr) {
             # The CODE, not the message: make_error prefixes and humanises the
@@ -879,7 +920,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
           "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
       }
 
-      check_sent($sent, $kase->{sent}, $label) if defined $kase->{sent};
+      check_sent($sent, $got, $kase->{sent}, $label) if defined $kase->{sent};
       subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
       subset(record($client, $name), $kase->{out}, "$label: _$name");
       1;

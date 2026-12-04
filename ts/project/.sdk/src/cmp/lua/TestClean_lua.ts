@@ -51,6 +51,7 @@ function render(model: any, auth: {
 -- With clean off the canary MUST show.
 
 local json = require("dkjson")
+local vs = require("utility.struct.struct")
 local sdk = require("${model.name}_sdk")
 local BaseFeature = require("feature.base_feature")
 
@@ -480,6 +481,22 @@ local function construct(opts)
       tostring(client), 0)
   end
   return client
+end
+
+
+-- A signing scheme places no credential in the request: its signature is
+-- written on the transport's own copy, which no diagnostic reads.
+local function signs()
+  local client = construct({ apikey = CANARY.apikey, secret = CANARY.secret })
+  local rootctx = client._rootctx
+  local name = vs.getpath(rootctx.options, "auth.scheme")
+  local schemes = vs.getpath(rootctx.config, "schemes")
+  for _, s in ipairs(type(schemes) == "table" and schemes or {}) do
+    if s.name == name and s.kind == "hmac" then
+      return true
+    end
+  end
+  return false
 end
 
 
@@ -918,6 +935,10 @@ local function capability_sdk(sinks, listed, cleanopts)
   if listed then
     feature.binary.hosts = { CAP_HOST }
   end
+  -- Live, a signing scheme is refused without its feature.
+  if signs() then
+    feature.hmac = { active = true }
+  end
   local clean = { values = CANARY.value }
   for k, v in pairs(cleanopts or {}) do
     clean[k] = v
@@ -1114,7 +1135,7 @@ describe("clean", function()
     assert.is_not_nil(notfound, "the 404 scenario must fail")
     assert.are.equal(404, notfound.status)
     local spec = notfound.spec or {}
-    if not AUTH.suppressed then
+    if not AUTH.suppressed and not signs() then
       if AUTH.where == "query" then
         assert.are.equal(MASK, header(spec.query, AUTH.name))
       elseif AUTH.where == "cookie" then
@@ -1159,7 +1180,7 @@ describe("clean", function()
     end
     assert.is_true(0 < seen, "with clean off, nothing showed the canary: the sweep is blind")
 
-    if not AUTH.suppressed then
+    if not AUTH.suppressed and not signs() then
       local text = tojson(err.spec)
       assert.is_true(
         string.find(text, CANARY.apikey, 1, true) ~= nil

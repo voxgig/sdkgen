@@ -109,8 +109,18 @@ sub new {
     $utility->{feature_add}->($self->{_rootctx}, $f);
   }
 
-  # Initialize features.
-  for my $f (@{ $self->{features} }) {
+  # A signer wraps the base transport wherever it sits in the order: it
+  # inits after the last base feature and before every wrapping one.
+  my $role = sub {
+    my ($f) = @_;
+    return '' unless Scalar::Util::blessed($f) && $f->can('get_name');
+    ProjectNameHelpers::gpath($config, 'feature.' . $f->get_name . '.transport') // '';
+  };
+  my @rest = grep { 'sign' ne $role->($_) } @{ $self->{features} };
+  my ($last) = reverse grep { 'base' eq $role->($rest[$_]) } 0 .. $#rest;
+  splice @rest, (defined $last ? $last + 1 : 0), 0,
+    grep { 'sign' eq $role->($_) } @{ $self->{features} };
+  for my $f (@rest) {
     $utility->{feature_init}->($self->{_rootctx}, $f);
   }
 

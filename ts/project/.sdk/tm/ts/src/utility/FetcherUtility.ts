@@ -187,10 +187,17 @@ async function followRedirects(
       return refused
     }
 
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    const signer = (ctx.client as any)?._signer
+    const signed = cross || null == signer ? nextdef : await signer(ctx, next, nextdef)
     await cancelBody(res)
+    if (signed instanceof Error) {
+      return signed
+    }
 
     url = next
-    def = nextdef
+    def = signed
   }
 }
 

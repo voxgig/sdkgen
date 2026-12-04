@@ -240,6 +240,8 @@ module ProjectNameUtilities
   # fetch is asked not to follow, and one that followed anyway is refused.
   def self.follow_redirects(ctx, fetch, fullurl, fetchdef)
     governed = governed?(ctx, fetchdef)
+    client = ctx.respond_to?(:client) ? ctx.client : nil
+    signer = client.nil? ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
     hops = 0
@@ -312,6 +314,16 @@ module ProjectNameUtilities
 
       refused = getonly_refusal(ctx, nxt, nextdef["method"])
       return nil, refused if refused
+
+      # A signature covers one request, so a same-origin hop is signed afresh;
+      # a cross-origin hop has already lost it with the credentials.
+      unless cross || signer.nil?
+        nextdef, refused = signer.call(ctx, nxt, nextdef)
+        if refused
+          release_body(res)
+          return nil, refused
+        end
+      end
 
       release_body(res)
       url = nxt

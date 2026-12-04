@@ -319,12 +319,14 @@
     "tsTypeName",
     "ungeneratedOps",
     "unknownTags",
+    "unsignedDigests",
     "validateManifest",
     "validateSeeds",
     "vendorCommand",
     "vmap",
     "warnEntityTypeCollisions",
-    "warnUngeneratedOps"
+    "warnUngeneratedOps",
+    "warnUnsignedDigests"
   ],
   "undocumented": [
     "AgentGuide",

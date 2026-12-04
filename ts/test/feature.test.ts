@@ -10,6 +10,7 @@ import { getEventListeners } from 'node:events'
 
 import Path from 'node:path'
 import Fs from 'node:fs'
+import Crypto from 'node:crypto'
 
 import * as struct from '@voxgig/struct'
 
@@ -17,6 +18,10 @@ import {
   makeClient, makeClock, makeResponse, loadBase, loadFeature, loadFeatureModule,
   sandboxLoad, struct as vstruct, UTILITY_DIR,
 } from './featureharness'
+
+import {
+  PAYCONEX_FORMAT, PAYCONEX_SCHEME, PAYCONEX_GET, PAYCONEX_POST, RFC4231_2,
+} from './hmacvectors'
 
 
 // A transport that records every request and replies from a scripted queue
@@ -893,6 +898,194 @@ describe('feature:idempotency', () => {
     })
     await h.op({ op: 'create', path: '/widget', headers: { 'Idempotency-Key': 'caller-123' } })
     strictEqual(rec.calls[0].fetchdef.headers['Idempotency-Key'], 'caller-123')
+  })
+})
+
+
+describe('feature:hmac', () => {
+
+  // A client that chose PayConex's scheme, in test mode, its time and nonce pinned.
+  function signer(over: { features?: any[], server?: any, options?: any, lang?: 'ts' | 'js' } = {}) {
+    const rec = recordingServer()
+    const h = makeClient({
+      lang: over.lang,
+      base: PAYCONEX_GET.base,
+      server: over.server || rec.server,
+      features: over.features || [{ name: 'hmac' }],
+      options: {
+        apikey: PAYCONEX_GET.apikey,
+        secret: PAYCONEX_GET.secret,
+        auth: { scheme: 'hmac' },
+        system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
+        __derived__: { testmode: true, scheme: PAYCONEX_SCHEME },
+        ...(over.options || {}),
+      },
+    })
+    return { h, rec }
+  }
+
+  // The signature node:crypto computes for what the transport received.
+  function verify(call: any, secret = PAYCONEX_GET.secret) {
+    const header = call.fetchdef.headers.authorization
+    const [, nonce, timestamp, response] =
+      header.match(/nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/)
+    const url = new URL(call.url)
+    const bodyhash = Crypto.createHash('sha256').update(call.fetchdef.body ?? '').digest('hex')
+    const signed = call.fetchdef.method + ' ' + url.pathname + '\n' + nonce + '\n' +
+      timestamp + '\n\n' + bodyhash
+    strictEqual(response, Crypto.createHmac('sha256', secret).update(signed).digest('hex'))
+    return { nonce, timestamp }
+  }
+
+  for (const lang of ['ts', 'js'] as const) {
+    test(lang + ': a GET is signed as the vendor example is', async () => {
+      const { h, rec } = signer({ lang })
+      const res = await h.op({ op: 'load', path: PAYCONEX_GET.path })
+      strictEqual(res.ok, true)
+      strictEqual(rec.calls[0].fetchdef.headers.authorization, PAYCONEX_GET.header)
+      deepStrictEqual(h.client._hmac, { signed: 1, refused: 0 })
+    })
+
+    test(lang + ': a POST hashes its body exactly as sent', async () => {
+      const { h, rec } = signer({ lang })
+      const res = await h.op({ op: 'create', path: PAYCONEX_GET.path, body: PAYCONEX_POST.body })
+      strictEqual(res.ok, true)
+      strictEqual(rec.calls[0].fetchdef.body, PAYCONEX_POST.body)
+      strictEqual(rec.calls[0].fetchdef.headers.authorization, PAYCONEX_POST.header)
+    })
+
+    test(lang + ': the primitive meets RFC 4231 test case 2', async () => {
+      const { hmac } = loadFeatureModule('hmac', lang)
+      const utf8 = (text: string) => new TextEncoder().encode(text)
+      for (const digest of ['sha256', 'sha512'] as const) {
+        const mac = await hmac(digest, utf8(RFC4231_2.key), utf8(RFC4231_2.data))
+        strictEqual(Buffer.from(mac).toString('hex'), RFC4231_2[digest])
+      }
+    })
+  }
+
+  test('a retry is signed afresh, with a new nonce', async () => {
+    const clock = makeClock()
+    const rec = recordingServer((n) => makeResponse(n < 2 ? 503 : 200, { ok: true }))
+    const { h } = signer({
+      server: rec.server,
+      options: { system: { now: PAYCONEX_GET.now } },
+      features: [
+        { name: 'hmac' },
+        { name: 'retry', options: { retries: 2, minDelay: 1, jitter: false, sleep: clock.sleep } },
+      ],
+    })
+    const res = await h.op({ op: 'load', path: PAYCONEX_GET.path })
+    strictEqual(res.ok, true)
+    strictEqual(rec.calls.length, 2)
+    const [first, second] = rec.calls.map((call) => verify(call))
+    ok(first.nonce !== second.nonce, 'each attempt carries its own nonce')
+    strictEqual(first.nonce.length, 64)
+    deepStrictEqual(h.client._hmac, { signed: 2, refused: 0 })
+  })
+
+  test('a retried write keeps its idempotency key and is signed afresh', async () => {
+    const clock = makeClock()
+    const rec = recordingServer((n) => makeResponse(n < 2 ? 503 : 200, { ok: true }))
+    const { h } = signer({
+      server: rec.server,
+      options: { system: { now: PAYCONEX_GET.now } },
+      features: [
+        { name: 'idempotency' },
+        { name: 'hmac' },
+        { name: 'retry', options: { retries: 2, minDelay: 1, jitter: false, sleep: clock.sleep } },
+      ],
+    })
+    const res = await h.op({ op: 'create', path: PAYCONEX_GET.path, body: PAYCONEX_POST.body })
+    strictEqual(res.ok, true)
+    const keys = rec.calls.map((call) => call.fetchdef.headers['Idempotency-Key'])
+    ok('string' === typeof keys[0] && keys[0] === keys[1], 'one key for both attempts')
+    const [first, second] = rec.calls.map((call) => verify(call))
+    ok(first.nonce !== second.nonce, 'one signature per attempt')
+  })
+
+  test('a response served from the cache is never signed', async () => {
+    const { h, rec } = signer({
+      features: [{ name: 'hmac' }, { name: 'cache', options: { ttl: 10000 } }],
+    })
+    await h.op({ op: 'load', path: PAYCONEX_GET.path })
+    await h.op({ op: 'load', path: PAYCONEX_GET.path })
+    strictEqual(rec.calls.length, 1)
+    deepStrictEqual(h.client._hmac, { signed: 1, refused: 0 })
+  })
+
+  test('a stream body is refused, naming it, before it reaches the transport', async () => {
+    const { h, rec } = signer()
+    const body = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1])); c.close() } })
+    const res = await h.op({ op: 'create', path: PAYCONEX_GET.path, body })
+    strictEqual(res.ok, false)
+    strictEqual(res.error.code, 'hmac_body')
+    ok(/a stream body/.test(res.error.message), res.error.message)
+    strictEqual(rec.calls.length, 0)
+    deepStrictEqual(h.client._hmac, { signed: 0, refused: 1 })
+  })
+
+  test('a multipart body is refused, naming it', async () => {
+    const { h, rec } = signer()
+    const res = await h.op({
+      op: 'create', path: PAYCONEX_GET.path, body: { name: 'w' },
+      point: { body: { kind: 'multipart' } },
+    })
+    strictEqual(res.error.code, 'hmac_body')
+    ok(/a multipart body/.test(res.error.message), res.error.message)
+    strictEqual(rec.calls.length, 0)
+  })
+
+  test('the time and nonce options are read in test mode only', async () => {
+    const { h, rec } = signer({
+      options: { __derived__: { testmode: false, scheme: PAYCONEX_SCHEME } },
+    })
+    const before = Math.floor(Date.now() / 1000)
+    await h.op({ op: 'load', path: PAYCONEX_GET.path })
+    const { nonce, timestamp } = verify(rec.calls[0])
+    ok(nonce !== PAYCONEX_GET.nonce)
+    ok(Number(timestamp) >= before && Number(timestamp) <= before + 60, timestamp)
+  })
+
+  test('a live client without its secret is refused; a test client is sent unsigned', async () => {
+    const live = signer({
+      options: { secret: undefined, __derived__: { testmode: false, scheme: PAYCONEX_SCHEME } },
+    })
+    const refused = await live.h.op({ op: 'load', path: PAYCONEX_GET.path })
+    strictEqual(refused.error.code, 'hmac_credential')
+    ok(/secret is not set/.test(refused.error.message), refused.error.message)
+    strictEqual(live.rec.calls.length, 0)
+
+    const mock = signer({ options: { apikey: undefined, secret: undefined } })
+    strictEqual((await mock.h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
+    strictEqual(mock.rec.calls[0].fetchdef.headers.authorization, undefined)
+    deepStrictEqual(mock.h.client._hmac, { signed: 0, refused: 0 })
+  })
+
+  test('a secret that is not in the declared encoding is refused', async () => {
+    const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, decode: 'hex' } }
+    const { h, rec } = signer({ options: { secret: 'not-hex', __derived__: { testmode: true, scheme } } })
+    strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).error.code, 'hmac_secret')
+    strictEqual(rec.calls.length, 0)
+  })
+
+  test('another scheme, or auth off, leaves the request as it is', async () => {
+    const basic = { testmode: true, scheme: { name: 'basicAuth', kind: 'basic' } }
+    for (const options of [{ auth: null }, { __derived__: basic }]) {
+      const { h, rec } = signer({ options })
+      strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
+      strictEqual(rec.calls[0].fetchdef.headers.authorization, undefined)
+      deepStrictEqual(h.client._hmac, { signed: 0, refused: 0 })
+    }
+  })
+
+  test('a signature header the clean keys do not name is masked by its name', async () => {
+    const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, header: 'x-hmac' } }
+    const { h, rec } = signer({ options: { __derived__: { testmode: true, scheme } } })
+    await h.op({ op: 'load', path: PAYCONEX_GET.path })
+    strictEqual(rec.calls[0].fetchdef.headers['x-hmac'], PAYCONEX_GET.header)
+    strictEqual(h.utility.cleanSecret(h.rootctx, 'X-Hmac', 'plain'), true)
+    strictEqual(h.utility.cleanSecret(h.rootctx, 'X-Other', 'plain'), false)
   })
 })
 

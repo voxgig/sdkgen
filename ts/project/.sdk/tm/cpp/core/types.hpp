@@ -1593,8 +1593,25 @@ inline SdkClient::SdkClient(const Value& options_) {
   // representable as struct Values; extension via options is not wired for
   // the C++ target, matching the "no extend list in Value" constraint).
 
-  // Initialize features.
-  std::vector<FeaturePtr> snapshot = features;
+  // A signer wraps the base transport wherever it sits in the order: it
+  // inits after the last base feature and before every wrapping one.
+  auto role = [this](const FeaturePtr& f) {
+    Value r = Struct::getpath(rootctx->config, {"feature", f->getName(), "transport"});
+    return r.is_string() ? r.as_string() : std::string();
+  };
+  std::vector<FeaturePtr> snapshot;
+  std::vector<FeaturePtr> signers;
+  size_t at = 0;
+  for (auto& f : features) {
+    std::string r = role(f);
+    if ("sign" == r) {
+      signers.push_back(f);
+      continue;
+    }
+    snapshot.push_back(f);
+    if ("base" == r) at = snapshot.size();
+  }
+  snapshot.insert(snapshot.begin() + static_cast<std::ptrdiff_t>(at), signers.begin(), signers.end());
   for (auto& f : snapshot) {
     utility->featureInit(rootctx, f);
   }

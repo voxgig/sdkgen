@@ -141,6 +141,18 @@ def make_options_util(ctx):
     if fdefaults is not None:
         opts["feature"] = fdefaults
 
+    sdkname = "SDK"
+    if isinstance(config, dict):
+        mn = vs.getpath(config, "main.name")
+        if isinstance(mn, str) and mn != "":
+            sdkname = mn
+    given = options if isinstance(options, dict) else {}
+
+    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    scheme = _auth_scheme(ctx, cleanctx, config, given, sdkname)
+    if isinstance(scheme, dict) and isinstance(scheme.get("auth"), dict):
+        cfgopts = {**cfgopts, "auth": scheme["auth"]}
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `schema.OPTSPEC` is built from the model: `main.kit.optspec` for the
@@ -181,13 +193,6 @@ def make_options_util(ctx):
         vs.getpath(opts, "test.active") is True
         or vs.getpath(opts, "feature.test.active") is True
     )
-    sdkname = "SDK"
-    if isinstance(config, dict):
-        mn = vs.getpath(config, "main.name")
-        if isinstance(mn, str) and mn != "":
-            sdkname = mn
-    given = options if isinstance(options, dict) else {}
-
     # A server named by the caller gives the base URL, unless the caller gave
     # one, and its own variables' defaults.
     server = opts.get("server")
@@ -247,9 +252,11 @@ def make_options_util(ctx):
             clean_util(cleanctx, err)
             raise err
 
-    # Refused without the credential the API's scheme needs, unless auth is
-    # off, the client is in test mode, or the secrets feature supplies it later.
+    # Refused without the credential the scheme needs, unless auth is off,
+    # the client is in test mode, or the secrets feature supplies it later.
     credential = config.get("credential") if isinstance(config, dict) else None
+    if isinstance(scheme, dict) and isinstance(scheme.get("credential"), list):
+        credential = scheme["credential"]
     missing = [name for name in (credential if isinstance(credential, list) else [])
                if not isinstance(opts.get(name), str) or opts.get(name) == ""]
     if missing and not authsuppressed and not testmode \
@@ -261,6 +268,20 @@ def make_options_util(ctx):
             'pass "auth": None')
         clean_util(cleanctx, err)
         raise err
+
+    if scheme is not None and not authsuppressed:
+        if isinstance(opts.get("auth"), dict):
+            opts["auth"]["scheme"] = scheme.get("name")
+        if "hmac" == scheme.get("kind") and not testmode \
+                and vs.getpath(opts, "feature.hmac.active") is not True:
+            has = isinstance(cfgfeature, dict) and "hmac" in cfgfeature
+            err = ctx.make_error(
+                "hmac_inactive", sdkname + ": the auth scheme '" + str(scheme.get("name")) +
+                "' signs every request, and the hmac feature that signs " +
+                ("is not active: set feature.hmac.active, or" if has else "is not in this SDK:") +
+                " choose another scheme with auth.scheme")
+            clean_util(cleanctx, err)
+            raise err
 
     # Restore system.fetch.
     if sys_fetch is not None:
@@ -291,7 +312,10 @@ def make_options_util(ctx):
         rest.insert(at, "station")
     featureorder = featureorder + rest
 
-    opts["__derived__"] = {"featureorder": featureorder}
+    opts["__derived__"] = {
+        "featureorder": featureorder, "testmode": testmode,
+        "scheme": None if scheme is None or authsuppressed else vs.clone(scheme),
+    }
 
     # The registry stays MUTABLE, as features register what they resolve after
     # construction, and sits beside the options: callers read those back.
@@ -302,6 +326,62 @@ def make_options_util(ctx):
         k: v for k, v in opts.items() if k not in ("clean", "__derived__")})
 
     return opts
+
+
+# The caller's scheme, else the named server's, else the default server's
+# where the caller gave no base, else the primary.
+def _auth_scheme(ctx, cleanctx, config, given, sdkname):
+    schemes = config.get("schemes") if isinstance(config, dict) else None
+    schemes = [s for s in schemes if isinstance(s, dict)] if isinstance(schemes, list) else []
+    if ("auth" in given and given["auth"] is None) or 0 == len(schemes):
+        return None
+
+    servers = config.get("servers")
+    servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
+    if isinstance(given.get("server"), str):
+        server = next((s for s in servers if given["server"] == s.get("name")), None)
+    elif not isinstance(given.get("base"), str) or "" == given.get("base"):
+        server = servers[0] if servers else None
+    else:
+        server = None
+    asked = vs.getpath(given, "auth.scheme")
+    name = asked if isinstance(asked, str) and "" != asked else \
+        (server or {}).get("scheme")
+    if name is None or "" == name:
+        return schemes[0]
+
+    # A declared name, else a kind exactly one scheme has.
+    kinded = [s for s in schemes if name == s.get("kind")]
+    found = next((s for s in schemes if name == s.get("name")), None)
+    if found is None and 1 == len(kinded):
+        found = kinded[0]
+    names = [s.get("name") for s in schemes if "" != s.get("name")]
+    if found is None and 1 < len(kinded):
+        err = ctx.make_error(
+            "scheme_ambiguous", sdkname + ": the API declares " + str(len(kinded)) + " '" +
+            name + "' schemes: name one of " + ", ".join(s.get("name") for s in kinded))
+        clean_util(cleanctx, err)
+        raise err
+    if found is None:
+        err = ctx.make_error(
+            "scheme_unknown", sdkname + ": no auth scheme is named '" + name +
+            "': the API declares " + (", ".join(names) if names else "none"))
+        clean_util(cleanctx, err)
+        raise err
+
+    # prepare_auth places a credential where the primary scheme does, and nowhere else.
+    def where(auth):
+        return (auth.get("in") if isinstance(auth, dict) else None) or "header"
+    cfgauth = vs.getpath(config, "options.auth")
+    if "hmac" != found.get("kind") and where(found.get("auth")) != where(cfgauth):
+        err = ctx.make_error(
+            "scheme_placement", sdkname + ": the auth scheme '" + name +
+            "' sends its credential in the " + where(found.get("auth")) +
+            ", and this client places one in the " + where(cfgauth))
+        clean_util(cleanctx, err)
+        raise err
+
+    return found
 
 
 # The model's options for a feature sit beneath the caller's, key by key: a

@@ -382,6 +382,15 @@ class CleanTest {
         "clean harness: the client could not be constructed, so nothing was swept: " + e.message, e)
     }
 
+  // A signing scheme places no credential in the request: its signature is
+  // written on the transport's own copy, which no diagnostic reads.
+  private val signs: Boolean by lazy {
+    val sdk = construct(mapOf("apikey" to canaryApikey, "secret" to canarySecret))
+    val name = Struct.getpath(sdk.optionsMap(), listOf("auth", "scheme"))
+    val schemes = sdk.getRootCtx().config?.get("schemes") as? List<*> ?: listOf<Any?>()
+    "hmac" == schemes.mapNotNull { it as? Map<*, *> }.firstOrNull { name == it["name"] }?.get("kind")
+  }
+
   // Every diagnostic feature this SDK ships, each with a capturing sink.
   private fun diagnostics(sinks: MutableList<Sink>): MutableMap<String, Any?> {
     val capture = { name: String -> Consumer<Any?> { rec -> sinks.addAll(surfaces(name, rec)) } }
@@ -1031,7 +1040,7 @@ class CleanTest {
     val nf = notfound as SdkError
     assertEquals(404, nf.status)
     val spec = Helpers.toMapAny(nf.spec) ?: linkedMapOf()
-    if (!authSuppressed) {
+    if (!authSuppressed && !signs) {
       if ("query" == authWhere) {
         assertEquals(mask, header(spec["query"], authName))
       } else if ("cookie" == authWhere) {
@@ -1067,7 +1076,7 @@ class CleanTest {
     val leaked = sinks.filter { leaks(it.text).isNotEmpty() }
     assertTrue(leaked.isNotEmpty(), "with clean off, nothing showed the canary: the sweep is blind")
 
-    if (!authSuppressed) {
+    if (!authSuppressed && !signs) {
       val text = Struct.jsonify(plain((err as? SdkError)?.spec))
       assertTrue(text.contains(canaryApikey) || text.contains(b64(canaryApikey + ":" + canarySecret)),
         "the raw spec should carry the credential when clean is off")

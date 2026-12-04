@@ -27,7 +27,9 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolved = authFact.name
   const name = 'header' === where ? resolved.toLowerCase() : resolved
 
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   const prefix = authFact.prefix
 
@@ -39,6 +41,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         where,
         name,
         basic,
+        signed,
         prefix,
       }))
     })
@@ -52,6 +55,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
 }
 
@@ -137,7 +141,7 @@ fun prepareAuth(ctx: Context): Spec {
     headers.remove(HEADER_AUTH)
     return spec
   }
-
+` + signedBlock(spec.signed, 'headers.remove(HEADER_AUTH)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -235,7 +239,7 @@ fun prepareAuth(ctx: Context): Spec {
     query.remove(QUERY_AUTH)
     return spec
   }
-
+` + signedBlock(spec.signed, 'query.remove(QUERY_AUTH)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -313,7 +317,7 @@ fun prepareAuth(ctx: Context): Spec {
     applyCookie(headers, COOKIE_AUTH, null)
     return spec
   }
-
+` + signedBlock(spec.signed, 'applyCookie(headers, COOKIE_AUTH, null)') + `
   val name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -335,6 +339,18 @@ fun prepareAuth(ctx: Context): Spec {
 
   return spec
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+  if ("hmac" == Struct.getpath(options, listOf("__derived__", "scheme", "kind"))) {
+    ${clear}
+    return spec
+  }
 `
 }
 

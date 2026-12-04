@@ -1,0 +1,29 @@
+
+main: kit: feature: hmac: {
+
+  name: key()
+  title: "HMAC signing"
+  description: "Signs each request with the HMAC the API's security scheme describes, afresh on every attempt"
+  version: '0.0.1'
+  active: true
+  base: 'BASE'
+
+  # Signs what reaches the base transport, inside every wrapping feature,
+  # whatever its position in the feature order: a retry is signed again
+  # with a fresh nonce, and a cached response is never signed.
+  transport: 'sign'
+
+  # Applicability (docs/design/feature-tags.md): only a target that
+  # carries the signer.
+  needs: { sign: true }
+
+  # What it signs with comes from the security scheme the client chose.
+  config: {
+    options: {
+      active: *false | boolean
+    }
+  }
+
+  # Signing wraps the transport in init(); it dispatches no pipeline hooks.
+  hook: {}
+}

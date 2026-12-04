@@ -241,9 +241,15 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
   var url = fullurl
   var def = fetchdef
   var hops = 0
+  var resign = false
   while true {
     if let refused = getOnlyRefusal(url, method) {
       throw refused
+    }
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    if resign, let ctx = ctx, let signer = ctx.client?.signer {
+      def = try signer(ctx, url, def)
     }
     let res = try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil, ctx)
     let follow = !manual && (transfer != nil || method == "GET" || method == "HEAD")
@@ -254,6 +260,7 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
       return res
     }
     let cross = redirectOrigin(next) != redirectOrigin(url)
+    resign = !cross
 
     // A file transfer decides each hop for itself: a 303, or a 301 or 302 to
     // a POST, becomes a GET without the body, as a platform would.
