@@ -247,7 +247,7 @@ function helpers(spec: AuthSpec): string {
 `
 
   const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
-  # ${spec.Name}.Utility's own private opts_map/1. The secrets feature
+  # ${spec.Name}.Helpers.opts_map/1. The secrets feature
   # never writes these options: it holds the credential it resolves or
   # buys, and its transport wrapper writes that into the request's
   # credential header after prepare_auth has run.

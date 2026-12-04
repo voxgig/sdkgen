@@ -122,6 +122,20 @@ nothing checks the rest, as dialyzer is not installed. (d) `param` loses its
 string branch; `param_value` becomes public and the test feature calls
 `Utility.param_value(ctx, S.getprop(ctx, "point"), key)`.
 
+(e) The split (D19): a module per file is the language's own layout, so
+the split is full. Each utility is `ProjectName.<Name>` in
+`lib/projectname/<name>.ex`, `op_key.ex` taking the op keys out of
+`ProjectName.Helpers` and `make_context.ex` wrapping `Context.new/2`.
+`ProjectName.Utility` stays the module every caller reaches: it registers
+the utilities, keeps the dispatch wrappers and the shared types, which the
+modules name as `Utility.vmap()`, and delegates every function it held
+before, as Helpers does the op keys, so no caller changed. A helper two
+utilities share is public in one home: `opts_map`, `strv`, `without` and
+`allowed?` in Helpers, `point_names` and `arg_names` in PreparePath,
+`err_msg` in ResultBasic, `body_header` in ResultBody, and `choose_accept`
+and `raw_body_key/0`, the `$body` key, in Media. The `PENDING` entry is
+deleted.
+
 ### go
 
 - (a) A struct, `core.ParamDef`, in `core/types.go` beside the other
@@ -278,3 +292,5 @@ scala, swift, kotlin, then the three names java, lua and rust still group
 (`ts/test/utilitytree.test.ts` holds the measure, with a reason per
 target). Each split is its own pull request, run on its toolchain, and its
 D19 decision is recorded here as it is made.
+
+- elixir: the full split, one module per utility; see its (e) in section 2.
