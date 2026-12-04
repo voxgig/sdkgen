@@ -16,7 +16,7 @@
       "chain": "AgentGuideTop > AgentGuideTopLayout",
       "cause": "target",
       "reason": "Generic word: TypeScript is the language of the generator's components, not the ts target.",
-      "line": "  src/cmp/<lang>/  components — TypeScript that generates API-specific source",
+      "line": "  src/cmp/<lang>/  components \u2014 TypeScript that generates API-specific source",
       "variations": [
         "target-ts"
       ]
@@ -26,7 +26,7 @@
       "chain": "AgentGuide",
       "cause": "target",
       "reason": "Generic word: TypeScript is the language of the generator's components, not the ts target.",
-      "line": "| Components | `.sdk/src/cmp/c/` | the file's shape **depends on the API** (entities, constructor, README, tests) — TypeScript that walks the model |",
+      "line": "| Components | `.sdk/src/cmp/c/` | the file's shape **depends on the API** (entities, constructor, README, tests) \u2014 TypeScript that walks the model |",
       "variations": [
         "target-ts"
       ]
@@ -214,49 +214,11 @@
     {
       "relation": "reaction",
       "chain": "AgentGuide > AgentGuideFeatureTable",
-      "cause": "feature",
-      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
-      "line": "| Feature | Template | Active hooks |",
-      "variations": [
-        "feature-secrets"
-      ]
-    },
-    {
-      "relation": "reaction",
-      "chain": "AgentGuide > AgentGuideFeatureTable",
       "cause": "lone",
       "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
       "line": "| Feature | Template | Active hooks |",
       "variations": [
         "features-lone"
-      ]
-    },
-    {
-      "relation": "reaction",
-      "chain": "Readme > ReadmeFeatures",
-      "cause": "feature",
-      "reason": "Per-target fact: ts and js carry hmac, which no other target provides yet, so their count of optional features is one higher than their siblings' counts; the count a sibling drops when one feature is removed is the count ts and js correctly keep. The pin stops matching, and goes, once every SDK target carries hmac.",
-      "line": "This SDK ships 20 optional features.",
-      "variations": [
-        "feature-audit",
-        "feature-cache",
-        "feature-clienttrack",
-        "feature-cost",
-        "feature-debug",
-        "feature-idempotency",
-        "feature-log",
-        "feature-metrics",
-        "feature-netsim",
-        "feature-paging",
-        "feature-proxy",
-        "feature-ratelimit",
-        "feature-rbac",
-        "feature-retry",
-        "feature-secrets",
-        "feature-streaming",
-        "feature-telemetry",
-        "feature-timeout",
-        "feature-validate"
       ]
     }
   ]
