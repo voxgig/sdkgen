@@ -16,7 +16,7 @@ public final class Register {
     u.done = Done::done;
     u.makeError = MakeError::makeError;
     u.featureAdd = FeatureAdd::featureAdd;
-    u.featureHook = FeatureHookUtil::featureHook;
+    u.featureHook = FeatureHook::featureHook;
     u.featureInit = FeatureInit::featureInit;
     u.fetcher = Fetcher::fetcher;
     u.makeFetchDef = MakeFetchDef::makeFetchDef;

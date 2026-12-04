@@ -64,9 +64,6 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 const PENDING: Record<string, { missing: string[], reason: string }> = {
   clojure: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
-  java: { missing: ['Binary', 'FeatureHook', 'OpKey'],
-    reason: 'Binary is utility/Sources.java, FeatureHook is utility/FeatureHookUtil.java ' +
-      'and the op keys are in core/Helpers.java' },
   lua: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.lua' },
   rust: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.rs' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth'),

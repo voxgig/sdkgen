@@ -8,7 +8,7 @@ import java.util.Map;
 
 import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.core.Context;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The multipart/form-data encoder. */
@@ -66,7 +66,7 @@ public final class MultipartCodec {
       type = source.type;
     }
 
-    if (Sources.isStream(content)) {
+    if (Binary.isStream(content)) {
       throw ctx.makeError("binary_feature_inactive", "The multipart field \"" + name
           + "\" holds a stream, which needs the binary feature: pass bytes, a Blob or a source.");
     }
@@ -76,15 +76,15 @@ public final class MultipartCodec {
       type = media instanceof String ? (String) media : OCTET_MEDIA;
     }
 
-    return new Part(name, filename, type, Sources.isBytes(content) ? Sources.toBytes(content)
-        : Sources.itemText(content).getBytes(StandardCharsets.UTF_8));
+    return new Part(name, filename, type, Binary.isBytes(content) ? Binary.toBytes(content)
+        : Binary.itemText(content).getBytes(StandardCharsets.UTF_8));
   }
 
   private static Part textPart(String name, Map<String, Object> field, Object value) {
     Object media = field.get("media");
     return new Part(name, null, media instanceof String ? (String) media : null,
-        Sources.isBytes(value) ? Sources.toBytes(value)
-            : Sources.itemText(value).getBytes(StandardCharsets.UTF_8));
+        Binary.isBytes(value) ? Binary.toBytes(value)
+            : Binary.itemText(value).getBytes(StandardCharsets.UTF_8));
   }
 
   public static Map<String, Object> encodeMultipart(Context ctx, Object data,
@@ -93,7 +93,7 @@ public final class MultipartCodec {
     String boundary = ctx.utility.multipartBoundary.apply(ctx);
     ByteArrayOutputStream out = new ByteArrayOutputStream();
 
-    for (Sources.Item item : Sources.bodyItems(body, data, lifted)) {
+    for (Binary.Item item : Binary.bodyItems(body, data, lifted)) {
       Part part = item.binary() ? filePart(ctx, item.name(), item.field(), item.value())
           : textPart(item.name(), item.field(), item.value());
 
