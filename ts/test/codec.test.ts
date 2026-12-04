@@ -589,7 +589,7 @@ describe('codec: core opens no file', () => {
     const files: [string, string[]][] = [
       ['java', ['core/Binary', 'core/BinarySource', 'utility/Sources', 'utility/PrepareBody',
         'utility/MakePoint']],
-      ['kotlin', ['core/Binary', 'core/BinarySource', 'utility/Sources', 'utility/Prepare',
+      ['kotlin', ['core/Binary', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
         'utility/MakePoint']],
     ]
     for (const [lang, rels] of files) {

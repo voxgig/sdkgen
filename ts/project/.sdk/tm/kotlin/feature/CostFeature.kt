@@ -1,10 +1,12 @@
 package KOTLINPACKAGE.feature
 
 import KOTLINPACKAGE.core.Context
-import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.utility.struct.Struct
+import KOTLINPACKAGE.utility.opAction
+import KOTLINPACKAGE.utility.opFileKey
+import KOTLINPACKAGE.utility.opKeys
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of the
 // feature: money is spent per HTTP ATTEMPT (a retried call is charged again,
@@ -263,7 +265,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     val entity = if ("" == ctx.op.entity) "_" else ctx.op.entity
     val opname = if ("" == ctx.op.name) "_" else ctx.op.name
 
-    commit(ctx, raw, Helpers.opFileKey(ctx), entity, opname, Helpers.opAction(ctx))
+    commit(ctx, raw, opFileKey(ctx), entity, opname, opAction(ctx))
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -363,7 +365,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
   private fun rate(ctx: Context): Double? {
     val rates = FeatureOptions.foptMap(this.options, "rates") ?: return null
 
-    for (key in Helpers.opKeys(ctx)) {
+    for (key in opKeys(ctx)) {
       val r = rates[key]
       if (r is Number) {
         return r.toDouble()

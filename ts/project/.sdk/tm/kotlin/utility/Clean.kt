@@ -20,10 +20,6 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.utility.struct.Struct
 
-fun makeContext(ctxmap: MutableMap<String, Any?>?, basectx: Context?): Context {
-  return Context(ctxmap, basectx)
-}
-
 // Everything that leaves the pipeline passes through clean; inside it data
 // stays raw, so a hook can still read the header it must add to. See
 // docs/explanation/secret-redaction.md.
@@ -571,43 +567,6 @@ fun cleanKey(ctx: Context, key: Any?): Boolean {
   return sensitiveKey(cleanConfig(ctx), key)
 }
 
-// The caller holds the explain map, so the cleaned copy is written back into
-// it rather than swapped for it.
-private fun cleanExplain(ctx: Context) {
-  val explain = ctx.ctrl.explain ?: return
-  val cleaned = Helpers.toMapAny(clean(ctx, explain))
-  if (cleaned != null && cleaned !== explain) {
-    val live = Helpers.toMapAny(explain["fetchdef"])
-    val copied = Helpers.toMapAny(cleaned["fetchdef"])
-    if (live != null && copied != null) {
-      cleaned["fetchdef"] = sentFetchdef(copied, live)
-    }
-    explain.clear()
-    explain.putAll(cleaned)
-  }
-}
-
-// The body is serialised here, where clean cannot mask a field by its name,
-// so only its size is kept; explain.spec.body holds the payload. A record
-// cleaned before has no body left, and keeps the size it was given.
-private fun sentFetchdef(cleaned: Map<String, Any?>, live: Map<String, Any?>): MutableMap<String, Any?> {
-  val fetchdef = linkedMapOf<String, Any?>()
-  for (key in listOf("url", "method", "headers")) {
-    if (cleaned.containsKey(key)) {
-      fetchdef[key] = cleaned[key]
-    }
-  }
-  val size = when (val body = live["body"]) {
-    is String -> body.length
-    is ByteArray -> body.size
-    else -> live["bodySize"]
-  }
-  if (size != null) {
-    fetchdef["bodySize"] = size
-  }
-  return fetchdef
-}
-
 // Whether a named value is a secret: by its name, or by a registered value
 // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
 fun cleanSecret(ctx: Context?, key: Any?, value: Any?): Boolean {
@@ -620,84 +579,4 @@ fun cleanSecret(ctx: Context?, key: Any?, value: Any?): Boolean {
   }
   val values = synchronized(cfg) { cfg.values.toList() }
   return values.any { value.contains(it) }
-}
-
-fun done(ctx: Context): Any? {
-  if (ctx.ctrl.explain != null) {
-    cleanExplain(ctx)
-    val rm = Helpers.toMapAny(ctx.ctrl.explain!!["result"])
-    rm?.remove("err")
-  }
-
-  val result = ctx.result
-  if (result != null && result.ok) {
-    return result.resdata
-  }
-
-  return makeError(ctx, null)
-}
-
-// makeError finalises a failed operation: wraps the causing error in an
-// SdkError carrying the cleaned result and spec, records it on ctx.ctrl,
-// and either throws it (default) or — when ctrl.throw is false — returns
-// the result's fallback resdata instead.
-fun makeError(ctx: Context, errIn: RuntimeException?): Any? {
-  var opname = ctx.op.name
-  if ("" == opname || "_" == opname) {
-    opname = "unknown operation"
-  }
-
-  var result = ctx.result
-  if (result == null) {
-    result = Result(linkedMapOf())
-  }
-  result.ok = false
-
-  var err = errIn
-  if (err == null) {
-    err = result.err
-  }
-  if (err == null) {
-    err = ctx.makeError("unknown", "unknown error")
-  }
-
-  val errmsg = err.message ?: err.toString()
-  var msg = "ProjectNameSDK: $opname: $errmsg"
-  msg = clean(ctx, msg) as String
-
-  result.err = null
-
-  val spec = ctx.spec
-
-  if (ctx.ctrl.explain != null) {
-    cleanExplain(ctx)
-    val errRecord = linkedMapOf<String, Any?>()
-    errRecord["message"] = msg
-    ctx.ctrl.explain!!["err"] = errRecord
-  }
-
-  var code = ""
-  if (err is SdkError) {
-    code = clean(ctx, err.code) as String
-  }
-
-  val sdkErr = SdkError(code, msg, ctx)
-  sdkErr.result = clean(ctx, result)
-  sdkErr.spec = clean(ctx, spec)
-  sdkErr.status = result.status
-  callerCause(ctx, err)?.let { sdkErr.initCause(it) }
-
-  ctx.ctrl.err = sdkErr
-
-  // Fire PreUnexpected so features hooked on it close/record error paths that
-  // never reach PreDone (e.g. a PrePoint short-circuit). Fires after
-  // ctx.ctrl.err is set so hooks can read the error; features guard against
-  // double-recording when PreDone already fired.
-  ctx.utility?.let { it.featureHook(ctx, "PreUnexpected") }
-
-  if (ctx.ctrl.throwing == false) {
-    return result.resdata
-  }
-
-  throw sdkErr
 }

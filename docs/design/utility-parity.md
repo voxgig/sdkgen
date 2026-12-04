@@ -173,6 +173,23 @@ deleted.
   `(Context, ParamDef) -> Any?`, and the kotlin lanes compile it.
 - (d) `param` loses its `typify` test for a string; the test feature
   calls the top-level `paramValue(ctx, ctx.point, key)`, already public.
+- (e) The split (D19): Kotlin's unit of visibility is the package, not the
+  file, so the split is full. Each utility is `utility/<Name>.kt`, its
+  top-level functions keeping their names, so `Register.kt` binds the same
+  names and no codec, entity, main module, component or test changed.
+  `Sources.kt` becomes `Binary.kt`; Kotlin does not tie an object to its
+  file, so `object Sources` keeps its name and its callers. The op keys
+  leave `core/Helpers.kt` for `utility/OpKey.kt` as top-level `opAction`,
+  `opKeys` and `opFileKey`; Helpers was their home rather than a facade, so
+  the cost, rbac, audit and metrics features and `MakePoint` import them
+  from the package instead. One private helper is shared and becomes
+  `internal` in one home, where ts keeps it: `cleanExplain` in `Done.kt`,
+  for `done` and `makeError`. `CleanConfig`, `CallArg` and the other
+  shared names keep one home each (`Clean.kt`, `Param.kt`), and the
+  helpers already `internal` (`callArgs`, `cookieKeep`, `cleanWith`,
+  `registerValue`, `registerSensitive`) are unchanged; every other private
+  helper moved with the utility that uses it. The `PENDING` entry is
+  deleted.
 
 ### lua
 
@@ -308,3 +325,4 @@ D19 decision is recorded here as it is made.
 
 - elixir: the full split, one module per utility; see its (e) in section 2.
 - ocaml: the full split, one module per utility; see its (e) in section 2.
+- kotlin: the full split, one file per utility; see its (e) in section 2.

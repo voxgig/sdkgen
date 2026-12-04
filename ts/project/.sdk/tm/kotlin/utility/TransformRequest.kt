@@ -1,76 +1,8 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.Context
-import KOTLINPACKAGE.core.RawFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.utility.struct.Struct
-
-fun resultBasic(ctx: Context): KOTLINPACKAGE.core.Result {
-  val response = ctx.response
-  val result = ctx.result
-
-  if (result != null && response != null) {
-    result.status = response.status
-    result.statusText = response.statusText
-
-    if (result.status >= 400) {
-      val msg = "request: " + result.status + ": " + result.statusText
-      val existing = result.err
-      if (existing != null) {
-        val prevmsg = existing.message
-        result.err = ctx.makeError("request_status", "$prevmsg: $msg")
-      } else {
-        result.err = ctx.makeError("request_status", msg)
-      }
-    } else if (response.err != null) {
-      result.err = response.err
-    }
-  }
-
-  return result!!
-}
-
-fun resultBody(ctx: Context): KOTLINPACKAGE.core.Result {
-  val response = ctx.response
-  val result = ctx.result
-
-  if (result != null) {
-    @Suppress("UNCHECKED_CAST")
-    val raw = ctx.utility?.codec?.get("raw") as? RawFn
-    if (response != null && raw != null &&
-      "raw" == Struct.getprop(Struct.getprop(ctx.point, "response", null), "kind", null) &&
-      result.err == null && response.err == null && result.status < 400) {
-      raw(ctx)
-      return result
-    }
-    if (response != null && response.jsonFunc != null && response.body != null) {
-      result.body = response.jsonFunc!!.get()
-    }
-    (response?.body as? String)?.let { result.text = it }
-    if (response != null && response.unreadable) {
-      result.err = KOTLINPACKAGE.core.Response.unreadableBody(ctx, result.status, result.headers,
-        response.body, ctx.spec?.headers, result.err)
-    }
-  }
-
-  return result!!
-}
-
-fun resultHeaders(ctx: Context): KOTLINPACKAGE.core.Result {
-  val response = ctx.response
-  val result = ctx.result
-
-  if (result != null) {
-    if (response != null && response.headers != null) {
-      val hm = Helpers.toMapAny(response.headers)
-      result.headers = hm ?: linkedMapOf()
-    } else {
-      result.headers = linkedMapOf()
-    }
-  }
-
-  return result!!
-}
 
 // `$action` selects the point (see makePoint); it is never an API field, so
 // the body is a copy without it. The caller's map is left untouched.
@@ -223,37 +155,4 @@ private fun pointNames(point: Any?): MutableSet<String> {
     }
   }
   return names
-}
-
-fun transformResponse(ctx: Context): Any? {
-  val result = ctx.result
-
-  if (ctx.spec != null) {
-    ctx.spec!!.step = "resform"
-  }
-
-  if (result == null || !result.ok) {
-    return null
-  }
-
-  val transform = Helpers.toMapAny(Struct.getprop(ctx.point, "transform"))
-    ?: return null
-
-  val resform = Struct.getprop(transform, "res", null)
-    ?: return null
-
-  val data = linkedMapOf<String, Any?>()
-  data["ok"] = result.ok
-  data["status"] = result.status
-  data["statusText"] = result.statusText
-  data["headers"] = result.headers
-  data["body"] = result.body
-  data["err"] = result.err
-  data["resdata"] = result.resdata
-  data["resmatch"] = result.resmatch
-
-  val resdata = Struct.transform(data, resform)
-
-  result.resdata = resdata
-  return resdata
 }
