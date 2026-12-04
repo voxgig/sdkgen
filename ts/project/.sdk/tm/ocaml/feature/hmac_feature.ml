@@ -228,6 +228,7 @@ let make () : feature =
              | List r -> r := !r @ [Str (normkey header)]
              | _ -> ());
           let u = cu ctx in
+          (cc ctx).cl_signer <- Some (sign format);
           let inner = u.u_fetcher in
           u.u_fetcher <- (fun fctx url fd ->
               match sign format fctx url fd with

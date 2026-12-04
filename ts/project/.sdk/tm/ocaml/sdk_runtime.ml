@@ -2450,7 +2450,15 @@ let follow_redirects (ctx : ctx) (options : value)
                    | Noval | Null -> ignore (delprop nextdef (Str "body"))
                    | b -> setp nextdef "body" b);
                   cancel res;
-                  hop next nextdef (hops + 1)
+                  (* A signature covers one request, so a same-origin hop is
+                     signed afresh; a cross-origin hop has lost it with the
+                     credentials. *)
+                  match (cc ctx).cl_signer with
+                  | Some signer when not cross ->
+                    (match signer ctx next nextdef with
+                     | Ok signed -> hop next signed (hops + 1)
+                     | Error err -> (Noval, Some err))
+                  | _ -> hop next nextdef (hops + 1)
               end
       end
     | other -> other in

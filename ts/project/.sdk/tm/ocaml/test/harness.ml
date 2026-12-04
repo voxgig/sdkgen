@@ -95,7 +95,8 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
       | None -> Noval);
   let client = { cl_mode = mode; cl_features = [];
                  cl_options = jo [("base", Str base); ("headers", clone hheaders); ("feature", empty_map ())];
-                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None } in
+                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
+                 cl_signer = None } in
   let rootctx = make_context_impl { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility } None in
   rootctx.c_op <- new_operation (jo [("name", Str "root"); ("entity", Str "_")]);
   (match options with Map _ -> rootctx.c_options <- options | _ -> ());

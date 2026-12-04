@@ -313,6 +313,8 @@ and sdk_client = {
   mutable cl_track : value;
   (* The active binary feature, which a binary handle delegates to. *)
   mutable cl_binary : binary_api option;
+  (* The hmac feature's signer, for a redirect hop the SDK follows itself. *)
+  mutable cl_signer : (ctx -> string -> value -> (value, sdk_error) Stdlib.result) option;
 }
 
 and entity_obj = {
