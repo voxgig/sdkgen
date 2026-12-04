@@ -235,7 +235,7 @@ public class TestFeature extends BaseFeature {
       entity.put(op.entity, entmap);
     }
 
-    String slotkind = slotKind(ctx.point, op.name);
+    String slotkind = slotKind(ctx.config, op.entity, ctx.point, op.name);
     if ("read".equals(slotkind) || "write".equals(slotkind)) {
       return slotAnswer(ctx, op, entmap, fetchdef, slotkind);
     }
@@ -329,8 +329,9 @@ public class TestFeature extends BaseFeature {
   }
 
   // What a point moves: bytes out of a slot, bytes into one, or a multipart
-  // body whose binary fields each fill a slot.
-  private static String slotKind(Object point, String opname) {
+  // body whose binary fields each fill a slot. An unnamed raw binary write is
+  // a slot's only beside an unnamed read; otherwise it is the operation's body.
+  private static String slotKind(Object config, String entityName, Object point, String opname) {
     boolean writes = "create".equals(opname) || "update".equals(opname) || "patch".equals(opname);
     Object res = Struct.getprop(point, "response", null);
     Object body = Struct.getprop(point, "body", null);
@@ -340,7 +341,8 @@ public class TestFeature extends BaseFeature {
     }
     if (writes && "raw".equals(Struct.getprop(body, "kind", null))
         && Boolean.TRUE.equals(Struct.getprop(body, "binary", null))) {
-      return "write";
+      return null != Struct.getprop(Struct.getprop(point, "select", null), "$action", null)
+          || unnamedRead(config, entityName) ? "write" : null;
     }
     Object fields = Struct.getprop(body, "fields", null);
     if (writes && "multipart".equals(Struct.getprop(body, "kind", null)) && fields instanceof List
@@ -349,6 +351,20 @@ public class TestFeature extends BaseFeature {
       return "parts";
     }
     return null;
+  }
+
+  private static boolean unnamedRead(Object config, String entityName) {
+    Object points = Struct.getpath(config,
+        List.of("entity", entityName == null ? "" : entityName, "op", "load", "points"));
+    for (Object point : points instanceof List ? (List<Object>) points : List.of()) {
+      Object res = Struct.getprop(point, "response", null);
+      if ("raw".equals(Struct.getprop(res, "kind", null))
+          && Boolean.TRUE.equals(Struct.getprop(res, "binary", null))
+          && null == Struct.getprop(Struct.getprop(point, "select", null), "$action", null)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static String slotKey(Object entity, Object id, String slot) {

@@ -806,6 +806,12 @@ public class CleanTest {
               }
             }
           }
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
           Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
           if (action != null) {
             match.put("$action", action);
@@ -888,7 +894,9 @@ public class CleanTest {
   static final String CAPABILITY =
       "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
 
-  static final String NO_SLOT = "no slot of this SDK moves bytes; nothing to sweep";
+  static final String NO_SLOT = "this SDK declares no binary slot";
+
+  static boolean slotSkipSaid = false;
 
   static final List<String> CAP_FORMS = new ArrayList<>();
 
@@ -944,6 +952,10 @@ public class CleanTest {
       if (!handled || opdefs == null) {
         continue;
       }
+      // As the generator defines a slot: an unnamed write is one only beside an
+      // unnamed read, and a slot is written by its first writer.
+      List<String> reads = new ArrayList<>();
+      List<String> written = new ArrayList<>();
       for (String opname : List.of("load", "update", "patch", "create")) {
         Object points = Struct.getprop(opdefs.get(opname), "points");
         if (!(points instanceof List)) {
@@ -952,10 +964,19 @@ public class CleanTest {
         for (Object point : (List<Object>) points) {
           Object res = Struct.getprop(point, "response");
           Object body = Struct.getprop(point, "body");
+          Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
+          String slotname = action instanceof String ? (String) action : "";
           boolean read = "load".equals(opname) && "raw".equals(Struct.getprop(res, "kind"))
               && Boolean.TRUE.equals(Struct.getprop(res, "binary"));
           boolean write = !"load".equals(opname) && "raw".equals(Struct.getprop(body, "kind"))
-              && Boolean.TRUE.equals(Struct.getprop(body, "binary"));
+              && Boolean.TRUE.equals(Struct.getprop(body, "binary"))
+              && !written.contains(slotname) && (!"".equals(slotname) || reads.contains(""));
+          if (read) {
+            reads.add(slotname);
+          }
+          if (write) {
+            written.add(slotname);
+          }
           if (!read && !write) {
             continue;
           }
@@ -969,10 +990,15 @@ public class CleanTest {
               }
             }
           }
-          Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
           Object media = Struct.getprop(read ? res : body, "media", null);
-          out.add(new Slot(e.getValue(), action instanceof String ? (String) action : "",
-              read ? "read" : "write", match, media instanceof String ? (String) media : null));
+          out.add(new Slot(e.getValue(), slotname, read ? "read" : "write", match,
+              media instanceof String ? (String) media : null));
         }
       }
     }
@@ -1241,11 +1267,15 @@ public class CleanTest {
     return err;
   }
 
-  // No slot is a visible skip, which prints no capability line.
+  // No slot is a visible skip, said once, with the capability line at zero.
   static List<Slot> slotsOrSkip() {
     List<Slot> slots = binarySlots();
     if (slots.isEmpty()) {
-      System.out.println("clean: skipped: " + NO_SLOT);
+      if (!slotSkipSaid) {
+        slotSkipSaid = true;
+        System.out.println("clean: capability skipped, " + NO_SLOT);
+        System.out.println("clean: capability swept 0 surface(s), 0 leak(s)");
+      }
     }
     assumeTrue(!slots.isEmpty(), NO_SLOT);
     return slots;

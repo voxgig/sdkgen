@@ -145,6 +145,8 @@ public class BinaryTest {
     return out;
   }
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   static Map<String, Object> params(Map<String, Object> point) {
     Map<String, Object> out = new LinkedHashMap<>();
     Object parts = point.get("parts");
@@ -153,6 +155,10 @@ public class BinaryTest {
       if (m.matches()) {
         out.put(m.group(1), "p1");
       }
+    }
+    Object exist = mapOf(point, "select").get("exist");
+    for (Object key : exist instanceof List ? (List<Object>) exist : List.of()) {
+      out.putIfAbsent(String.valueOf(key), "p1");
     }
     return out;
   }
@@ -171,8 +177,27 @@ public class BinaryTest {
     return val instanceof Map ? (Map<String, Object>) val : Map.of();
   }
 
-  // The slots: an action's (or the entity's own) raw binary load, its raw
-  // binary upload by update, patch or create, and multipart bodies with a file.
+  private static List<Map<String, Object>> points(Map<String, Object> ops, String opname) {
+    Object points = mapOf(ops, opname).get("points");
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (Object p : points instanceof List ? (List<Object>) points : List.of()) {
+      out.add((Map<String, Object>) p);
+    }
+    return out;
+  }
+
+  private static boolean rawBinary(Map<String, Object> part) {
+    return "raw".equals(part.get("kind")) && Boolean.TRUE.equals(part.get("binary"));
+  }
+
+  private static String slotName(Map<String, Object> point) {
+    Object action = mapOf(point, "select").get("$action");
+    return action == null ? "" : String.valueOf(action);
+  }
+
+  // The slots as the generator defines them: a raw binary load reads one, a
+  // raw binary update, patch or create writes one, and an unnamed write is a
+  // slot only beside an unnamed read. Beside them, multipart bodies with a file.
   static Map<String, List<Slot>> slots() {
     Map<String, List<Slot>> out = new LinkedHashMap<>();
     out.put("read", new ArrayList<>());
@@ -180,50 +205,40 @@ public class BinaryTest {
     out.put("multipart", new ArrayList<>());
     Map<String, Object> entities = (Map<String, Object>) config().get("entity");
     for (Map.Entry<String, Method> ae : accessors().entrySet()) {
-      // An upload session's raw append is its driver's, not a slot.
-      if (isSession(ae.getValue())) {
-        continue;
+      Map<String, Object> ops = mapOf(entities.get(ae.getKey()), "op");
+      List<String> read = new ArrayList<>();
+      for (Map<String, Object> point : points(ops, "load")) {
+        if (rawBinary(mapOf(point, "response"))) {
+          read.add(slotName(point));
+          out.get("read").add(new Slot(ae.getKey(), ae.getValue(), slotName(point), "load",
+              point));
+        }
       }
-      Map<String, Object> ops = new TreeMap<>(mapOf(entities.get(ae.getKey()), "op"));
-      for (Map.Entry<String, Object> oe : ops.entrySet()) {
-        String opname = oe.getKey();
-        Object points = ((Map<String, Object>) oe.getValue()).get("points");
-        for (Object p : points instanceof List ? (List<Object>) points : List.of()) {
-          Map<String, Object> point = (Map<String, Object>) p;
-          Object action = mapOf(point, "select").get("$action");
-          String slot = action == null ? "" : String.valueOf(action);
-          Slot one = new Slot(ae.getKey(), ae.getValue(), slot, opname, point);
-          Map<String, Object> rs = mapOf(point, "response");
+      List<String> written = new ArrayList<>();
+      for (String opname : List.of("update", "patch", "create")) {
+        for (Map<String, Object> point : points(ops, opname)) {
+          String slot = slotName(point);
+          if (rawBinary(mapOf(point, "body")) && !written.contains(slot)
+              && (!"".equals(slot) || read.contains(""))) {
+            written.add(slot);
+            out.get("write").add(new Slot(ae.getKey(), ae.getValue(), slot, opname, point));
+          }
+        }
+      }
+      for (String opname : List.of("create", "patch", "update")) {
+        for (Map<String, Object> point : points(ops, opname)) {
           Map<String, Object> rb = mapOf(point, "body");
-          if ("load".equals(opname) && "raw".equals(rs.get("kind"))
-              && Boolean.TRUE.equals(rs.get("binary"))) {
-            out.get("read").add(one);
-          }
-          boolean writes = List.of("update", "patch", "create").contains(opname);
-          if (writes && "raw".equals(rb.get("kind")) && Boolean.TRUE.equals(rb.get("binary"))
-              && out.get("write").stream().noneMatch((w) -> w.entity().equals(ae.getKey())
-                  && w.slot().equals(slot))) {
-            out.get("write").add(one);
-          }
           Object fields = rb.get("fields");
-          if (writes && "multipart".equals(rb.get("kind")) && fields instanceof List
+          if ("multipart".equals(rb.get("kind")) && fields instanceof List
               && ((List<Object>) fields).stream()
                   .anyMatch((f) -> Boolean.TRUE.equals(mapOf(Map.of("f", f), "f").get("binary")))) {
-            out.get("multipart").add(one);
+            out.get("multipart").add(new Slot(ae.getKey(), ae.getValue(), slotName(point), opname,
+                point));
           }
         }
       }
     }
     return out;
-  }
-
-  private static boolean isSession(Method accessor) {
-    try {
-      return BinaryUpload.session(accessor.invoke(PROBE, new Object[] {null}));
-    }
-    catch (ReflectiveOperationException | RuntimeException e) {
-      return false;
-    }
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
@@ -1287,21 +1302,32 @@ public class BinaryTest {
 
   private static final String NO_SLOT = "this SDK declares no binary slot";
 
-  // An SDK whose model declares no binary slot has nothing for this suite to
-  // drive: every test skips, by name.
+  private static final String NO_READ = "this SDK declares no binary slot to read";
+
+  private static final String NO_SESSION = "this SDK declares no upload session";
+
+  private static final String ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions";
+
+  // A block that needs a kind of slot this SDK lacks skips, by name.
   private static boolean noSlot() {
-    return slots().values().stream().allMatch(List::isEmpty);
+    Map<String, List<Slot>> found = slots();
+    return found.get("read").isEmpty() && found.get("write").isEmpty()
+        && found.get("multipart").isEmpty();
+  }
+
+  private static boolean noRead() {
+    return slots().get("read").isEmpty();
   }
 
   @Test
   public void thisSdkHasASlotToStore() {
-    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    Assumptions.assumeFalse(noRead(), NO_READ);
     assertFalse(storeCases().isEmpty(), "no binary slot was found");
   }
 
   @TestFactory
   public Stream<DynamicTest> store() {
-    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    Assumptions.assumeFalse(noRead(), NO_READ);
     return storeCases().stream().map((kase) -> DynamicTest.dynamicTest(kase.name(), () -> {
       storeRan++;
       try {
@@ -1330,8 +1356,7 @@ public class BinaryTest {
   // entity is held keeps it, and the feature does not keep the entity alive.
   @Test
   public void aSlotsInfoLivesAsLongAsItsEntity() throws Exception {
-    Assumptions.assumeFalse(noSlot(), NO_SLOT);
-    Assumptions.assumeFalse(slots().get("read").isEmpty(), "this SDK declares no binary read");
+    Assumptions.assumeFalse(noRead(), NO_READ);
     Slot slot = slots().get("read").get(0);
     ProjectNameSDK sdk = offline(slot, Map.of());
     H h = new H(sdk, slot);
@@ -1350,25 +1375,32 @@ public class BinaryTest {
     assertTrue(gone.get() == null, "the feature kept an entity alive");
   }
 
+  // A block this SDK lacks the means for says so, with its counted line at zero.
+  private static void counted(String block, int ran, int failed, String lacking) {
+    if (lacking != null) {
+      System.out.println("binary: " + block + "skipped, " + lacking);
+    }
+    System.out.println("binary: " + block + "ran " + ran + " case(s), " + failed + " failed");
+  }
+
   @AfterAll
   public static void report() {
-    if (noSlot()) {
+    boolean sessions = !BinaryUpload.sessions().isEmpty();
+    if (noSlot() && !sessions) {
       System.out.println("binary: skipped, " + NO_SLOT);
+      for (String block : List.of("", "store ", "resume ", "session ", "hardening ", "transport ")) {
+        System.out.println("binary: " + block + "ran 0 case(s), 0 failed");
+      }
     }
     else {
-      System.out.println("binary: ran " + ran + " case(s), " + failed + " failed");
-      System.out.println("binary: store ran " + storeRan + " case(s), " + storeFailed
-          + " failed");
-      System.out.println("binary: hardening ran " + BinaryHardening.HARD[0] + " case(s), "
-          + BinaryHardening.HARD[1] + " failed");
-      System.out.println("binary: transport ran " + BinaryHardening.WIRE[0] + " case(s), "
-          + BinaryHardening.WIRE[1] + " failed");
-      System.out.println("binary: resume ran " + BinaryResume.TALLY[0] + " case(s), "
-          + BinaryResume.TALLY[1] + " failed");
-      if (!BinaryUpload.sessions().isEmpty()) {
-        System.out.println("binary: session ran " + BinaryUpload.TALLY[0] + " case(s), "
-            + BinaryUpload.TALLY[1] + " failed");
-      }
+      String any = noSlot() ? ONLY_SESSIONS : null;
+      String read = noRead() ? NO_READ : null;
+      counted("", ran, failed, any);
+      counted("store ", storeRan, storeFailed, read);
+      counted("hardening ", BinaryHardening.HARD[0], BinaryHardening.HARD[1], any);
+      counted("transport ", BinaryHardening.WIRE[0], BinaryHardening.WIRE[1], any);
+      counted("resume ", BinaryResume.TALLY[0], BinaryResume.TALLY[1], read);
+      counted("session ", BinaryUpload.TALLY[0], BinaryUpload.TALLY[1], sessions ? null : NO_SESSION);
     }
     stalled.countDown();
     if (server != null) {
@@ -1413,7 +1445,6 @@ public class BinaryTest {
 
   @TestFactory
   public Stream<DynamicTest> session() {
-    Assumptions.assumeFalse(noSlot(), NO_SLOT);
     return BinaryHardening.counted(BinaryUpload.cases(), BinaryUpload.TALLY);
   }
 

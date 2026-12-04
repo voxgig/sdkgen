@@ -1,11 +1,15 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, javaMapItems,
-  javaMapOf, entityClassName, entityCollection, fileMethods, entitySession,
+  javaMapOf, entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { javaLit, javaPackage, javaVarName } from './utility_java'
+
+
+// The names the file examples declare beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 
 
 type Item = { name: string, code: string }
@@ -36,7 +40,8 @@ function mapLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = javaVarName(ent.name)
+  const accessor = javaVarName(ent.name)
+  const eVar = fileExampleVarName(accessor, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const pkg = javaPackage(model)
   const SDK = model.const.Name + 'SDK'
@@ -49,7 +54,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     'import ' + pkg + '.entity.' + cls + ';\n\n'
   const opened = SDK + ' client = new ' + SDK + '(' + (feature ?
     'Map.of("feature", Map.of("binary", Map.of("active", true)))' : '') + ');\n'
-  const entity = cls + ' ' + eVar + ' = (' + cls + ') client.' + eVar + '(null);\n'
+  const entity = cls + ' ' + eVar + ' = (' + cls + ') client.' + accessor + '(null);\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
@@ -101,7 +106,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resume,
     session: sessionMethods(cls),
-    sessionExample: sessionExample(ent, eVar, cls, imports(true), opened),
+    sessionExample: sessionExample(ent, eVar, accessor, cls, imports(true), opened),
     methods: {
       bytes: {
         name: '`bytes()`',
@@ -207,7 +212,7 @@ function sessionMethods(cls: string): FileLang['session'] {
 
 
 // A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(ent: any, eVar: string, cls: string, imports: string,
+function sessionExample(ent: any, eVar: string, accessor: string, cls: string, imports: string,
   opened: string): string | undefined {
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
@@ -216,14 +221,14 @@ function sessionExample(ent: any, eVar: string, cls: string, imports: string,
     { ...it, code: /L$/.test(it.code) ? '4L' : /\.0$/.test(it.code) ? '4.0' : '4' } : it)
   return imports + opened +
     'var content = client.binary.bytes(new byte[] { 1, 2, 3, 4 });\n' +
-    cls + ' ' + eVar + ' = (' + cls + ') client.' + eVar + '(null).create(' +
+    cls + ' ' + eVar + ' = (' + cls + ') client.' + accessor + '(null).create(' +
     mapLiteral(items) + ', null);\n\n' +
     'try {\n' +
     '    ' + eVar + '.send(content);\n' +
     '}\n' +
     'catch (SdkError err) {\n' +
     '    Map<String, Object> token = ' + eVar + '.token();\n' +
-    '    ((' + cls + ') client.' + eVar + '(null)).resume(token).send(content);\n' +
+    '    ((' + cls + ') client.' + accessor + '(null)).resume(token).send(content);\n' +
     '}'
 }
 

@@ -118,6 +118,8 @@ public class CodecTest {
     return out;
   }
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   private static Map<String, Object> params(Map<String, Object> point) {
     Map<String, Object> out = new LinkedHashMap<>();
     Object parts = point.get("parts");
@@ -129,7 +131,54 @@ public class CodecTest {
         }
       }
     }
+    Object select = point.get("select");
+    Object exist = select instanceof Map ? ((Map<String, Object>) select).get("exist") : null;
+    for (Object key : exist instanceof List ? (List<Object>) exist : List.of()) {
+      out.putIfAbsent(String.valueOf(key), "p1");
+    }
     return out;
+  }
+
+  private static boolean rawBinary(Object part) {
+    return part instanceof Map && "raw".equals(((Map<String, Object>) part).get("kind"))
+        && Boolean.TRUE.equals(((Map<String, Object>) part).get("binary"));
+  }
+
+  // An entity's slots as the generator defines them, each to the ops that read
+  // and write it: a raw binary load reads one, a raw binary create, update or
+  // patch writes one, and an unnamed write is a slot only beside an unnamed read.
+  private static Map<String, List<String>> slots(Map<String, Object> ops) {
+    Map<String, List<String>> out = new TreeMap<>();
+    Object loads = ops.get("load") instanceof Map
+        ? ((Map<String, Object>) ops.get("load")).get("points") : null;
+    for (Object p : loads instanceof List ? (List<Object>) loads : List.of()) {
+      if (rawBinary(((Map<String, Object>) p).get("response"))) {
+        String name = action((Map<String, Object>) p) == null ? "" : action((Map<String, Object>) p);
+        out.computeIfAbsent(name, (k) -> new ArrayList<>(List.of("", ""))).set(0, "load");
+      }
+    }
+    for (String opname : List.of("update", "patch", "create")) {
+      Object pts = ops.get(opname) instanceof Map
+          ? ((Map<String, Object>) ops.get(opname)).get("points") : null;
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        String name = action((Map<String, Object>) p) == null ? "" : action((Map<String, Object>) p);
+        if (!rawBinary(((Map<String, Object>) p).get("body"))
+            || ("".equals(name) && !out.containsKey(""))) {
+          continue;
+        }
+        List<String> slot = out.computeIfAbsent(name, (k) -> new ArrayList<>(List.of("", "")));
+        if ("".equals(slot.get(1))) {
+          slot.set(1, opname);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static boolean writesSlot(Map<String, Object> ops, String opname,
+      Map<String, Object> point) {
+    List<String> slot = slots(ops).get(action(point) == null ? "" : action(point));
+    return slot != null && opname.equals(slot.get(1)) && rawBinary(point.get("body"));
   }
 
   private static String action(Map<String, Object> point) {
@@ -387,6 +436,7 @@ public class CodecTest {
                   assertEquals(1024, arrived().body().length);
                 }));
             boolean bin = Boolean.TRUE.equals(rb.get("binary"));
+            boolean slot = writesSlot(ops, opname, point);
             // An upload session's append is its driver's, not a slot.
             if (!isSession(accessor)) {
                 out.add(new Case(label + " sends a raw " + (bin ? "binary" : "text") + " body",
@@ -395,15 +445,25 @@ public class CodecTest {
                     SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
                     ent.data(params(point));
                     ent.match(params(point));
-                    if (bin) {
+                    if (slot) {
                       Object h = handle(ent, action(point));
                       Object got = call(h, "put", new Class<?>[] {Object.class},
                           client.binary.bytes(content(label), null, (String) rb.get("media")));
                       assertSame(ent, got);
                       assertArrayEquals(content(label), arrived().body());
                     }
+                    else if (bin) {
+                      Map<String, Object> data = new LinkedHashMap<>(params(point));
+                      data.putAll(select(point));
+                      data.put("$body", client.binary.bytes(content(label), null,
+                          (String) rb.get("media")));
+                      assertSame(ent, call(ent, opname, new Class<?>[] {Map.class, Map.class},
+                          data, null));
+                      assertArrayEquals(content(label), arrived().body());
+                    }
                     else {
-                      Map<String, Object> data = select(point);
+                      Map<String, Object> data = new LinkedHashMap<>(params(point));
+                      data.putAll(select(point));
                       data.put("$body", "text \"" + label + "\"\n");
                       call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
                       assertEquals("text \"" + label + "\"\n",
@@ -590,6 +650,32 @@ public class CodecTest {
                   assertEquals(bytes.length, ((Number) one.get("size")).intValue());
                 }));
           }
+          // A raw binary body that is no slot is the operation's own: in test
+          // mode the operation answers its record, and no bytes are kept.
+          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !isSession(accessor)) {
+            out.add(new Case(ename + "." + opname
+                + ": a plain raw binary body answers a record offline", (client) -> {
+                  ProjectNameSDK sdk = offline(nest(ename, nest("p1", params(point))), null);
+                  SdkEntity ent = (SdkEntity) accessor.invoke(sdk, new Object[] {null});
+                  if (!"create".equals(opname)) {
+                    ent.data(params(point));
+                    ent.match(params(point));
+                  }
+                  Map<String, Object> data = new LinkedHashMap<>(params(point));
+                  data.putAll(select(point));
+                  data.put("$body", sdk.binary.bytes(content("plain " + opname), null,
+                      (String) rb.get("media")));
+                  assertSame(ent, call(ent, opname, new Class<?>[] {Map.class, Map.class}, data,
+                      null));
+                  Map<String, Object> record = (Map<String, Object>) ent.data();
+                  assertNotNull(record, "no record was answered");
+                  assertNotNull(record.get("id"), "the record has no id: " + record);
+                  assertFalse(String.valueOf(record).contains("plain "), "the bytes reached the record");
+                  Object kept = ((Map<String, Object>) store(sdk)).get(ename);
+                  assertTrue(kept == null || ((Map<String, Object>) kept).isEmpty(),
+                      "bytes were kept: " + kept);
+                }));
+          }
           if ("multipart".equals(rb.get("kind")) && "create".equals(opname)) {
             Object fields = rb.get("fields");
             for (Object f : fields instanceof List ? (List<Object>) fields : List.of()) {
@@ -653,6 +739,20 @@ public class CodecTest {
     if (originsRan) {
       System.out.println("binary: origins refused " + refusedHops + " redirect(s), followed "
           + followedHops + ", leaked " + leaked + " credential(s)");
+      List<String> lack = new ArrayList<>();
+      if (!originRead) {
+        lack.add("no read slot to follow");
+      }
+      if (!originWrite) {
+        lack.add("no write slot to refuse");
+      }
+      if (!lack.isEmpty()) {
+        System.out.println("binary: origins has " + String.join(" and ", lack));
+      }
+    }
+    else {
+      System.out.println("binary: origins skipped, this SDK declares no binary slot");
+      System.out.println("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)");
     }
     for (HttpServer one : new HttpServer[] {server, api, other}) {
       if (one != null) {
@@ -679,6 +779,10 @@ public class CodecTest {
   private static HttpServer other;
 
   private static boolean originsRan;
+
+  private static boolean originRead;
+
+  private static boolean originWrite;
 
   private static int refusedHops;
 
@@ -783,11 +887,12 @@ public class CodecTest {
               ? (Map<String, Object>) point.get("body") : Map.of();
           boolean read = "load".equals(opname) && "raw".equals(rs.get("kind"))
               && Boolean.TRUE.equals(rs.get("binary"));
-          boolean write = !"load".equals(opname) && "raw".equals(rb.get("kind"))
-              && Boolean.TRUE.equals(rb.get("binary"));
+          boolean write = !"load".equals(opname) && writesSlot(ops, opname, point);
           if (!read && !write) {
             continue;
           }
+          originRead |= read;
+          originWrite |= write;
           String slot = action(point);
           out.add(DynamicTest.dynamicTest(ae.getKey() + " slot \"" + (slot == null ? "" : slot)
               + "\": " + (read ? "a download follows to another origin, bare"
