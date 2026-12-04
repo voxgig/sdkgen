@@ -1160,27 +1160,28 @@ class BinaryTest {
   }
 
   // A block this SDK lacks the means for says so, with its counted line at zero.
-  private fun counted(block: String, ran: Int, failed: Int, lacking: String?) {
-    if (lacking != null) println("binary: ${block}skipped, $lacking")
-    println("binary: ${block}ran $ran case(s), $failed failed")
+  private fun counted(ranLine: String, skipLine: String, ran: Int, failed: Int, lacking: String?) {
+    if (lacking != null) println("$skipLine, $lacking")
+    println("$ranLine $ran case(s), $failed failed")
   }
 
   @AfterAll
   fun report() {
     if (noSlot() && sessioner.found().isEmpty()) {
       println("binary: skipped, $NO_SLOT")
-      for (block in listOf("", "store ", "resume ", "session ", "hardening ", "transport ")) {
-        println("binary: ${block}ran 0 case(s), 0 failed")
+      for (line in listOf("binary: ran", "binary: store ran", "binary: resume ran",
+        "binary: session ran", "binary: hardening ran", "binary: transport ran")) {
+        println("$line 0 case(s), 0 failed")
       }
     } else {
       val any = if (noSlot()) ONLY_SESSIONS else null
       val read = if (noRead()) NO_READ else null
-      counted("", ran, failed, any)
-      counted("store ", storeRan, storeFailed, read)
-      counted("hardening ", harden.hard[0], harden.hard[1], any)
-      counted("transport ", harden.wire[0], harden.wire[1], any)
-      counted("resume ", resumer.tally[0], resumer.tally[1], read)
-      counted("session ", sessioner.tally[0], sessioner.tally[1],
+      counted("binary: ran", "binary: skipped", ran, failed, any)
+      counted("binary: store ran", "binary: store skipped", storeRan, storeFailed, read)
+      counted("binary: hardening ran", "binary: hardening skipped", harden.hard[0], harden.hard[1], any)
+      counted("binary: transport ran", "binary: transport skipped", harden.wire[0], harden.wire[1], any)
+      counted("binary: resume ran", "binary: resume skipped", resumer.tally[0], resumer.tally[1], read)
+      counted("binary: session ran", "binary: session skipped", sessioner.tally[0], sessioner.tally[1],
         if (sessioner.found().isEmpty()) NO_SESSION else null)
     }
     stalled.countDown()

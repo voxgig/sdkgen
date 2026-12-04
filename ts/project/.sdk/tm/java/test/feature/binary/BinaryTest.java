@@ -1376,11 +1376,11 @@ public class BinaryTest {
   }
 
   // A block this SDK lacks the means for says so, with its counted line at zero.
-  private static void counted(String block, int ran, int failed, String lacking) {
+  private static void counted(String ranLine, String skipLine, int ran, int failed, String lacking) {
     if (lacking != null) {
-      System.out.println("binary: " + block + "skipped, " + lacking);
+      System.out.println(skipLine + ", " + lacking);
     }
-    System.out.println("binary: " + block + "ran " + ran + " case(s), " + failed + " failed");
+    System.out.println(ranLine + " " + ran + " case(s), " + failed + " failed");
   }
 
   @AfterAll
@@ -1388,19 +1388,24 @@ public class BinaryTest {
     boolean sessions = !BinaryUpload.sessions().isEmpty();
     if (noSlot() && !sessions) {
       System.out.println("binary: skipped, " + NO_SLOT);
-      for (String block : List.of("", "store ", "resume ", "session ", "hardening ", "transport ")) {
-        System.out.println("binary: " + block + "ran 0 case(s), 0 failed");
+      for (String line : List.of("binary: ran", "binary: store ran", "binary: resume ran",
+          "binary: session ran", "binary: hardening ran", "binary: transport ran")) {
+        System.out.println(line + " 0 case(s), 0 failed");
       }
     }
     else {
       String any = noSlot() ? ONLY_SESSIONS : null;
       String read = noRead() ? NO_READ : null;
-      counted("", ran, failed, any);
-      counted("store ", storeRan, storeFailed, read);
-      counted("hardening ", BinaryHardening.HARD[0], BinaryHardening.HARD[1], any);
-      counted("transport ", BinaryHardening.WIRE[0], BinaryHardening.WIRE[1], any);
-      counted("resume ", BinaryResume.TALLY[0], BinaryResume.TALLY[1], read);
-      counted("session ", BinaryUpload.TALLY[0], BinaryUpload.TALLY[1], sessions ? null : NO_SESSION);
+      counted("binary: ran", "binary: skipped", ran, failed, any);
+      counted("binary: store ran", "binary: store skipped", storeRan, storeFailed, read);
+      counted("binary: hardening ran", "binary: hardening skipped",
+          BinaryHardening.HARD[0], BinaryHardening.HARD[1], any);
+      counted("binary: transport ran", "binary: transport skipped",
+          BinaryHardening.WIRE[0], BinaryHardening.WIRE[1], any);
+      counted("binary: resume ran", "binary: resume skipped",
+          BinaryResume.TALLY[0], BinaryResume.TALLY[1], read);
+      counted("binary: session ran", "binary: session skipped",
+          BinaryUpload.TALLY[0], BinaryUpload.TALLY[1], sessions ? null : NO_SESSION);
     }
     stalled.countDown();
     if (server != null) {
