@@ -3372,9 +3372,26 @@ defmodule ProjectName.Utility do
     {res, err} = default_http_fetch(url, fetchdef, trust)
 
     case next_hop(ctx, url, fetchdef, res, err, hops) do
-      nil -> {res, err}
-      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, trust)
+      nil ->
+        {res, err}
+
+      {next, nextdef} ->
+        getonly_refusal(ctx, next, nextdef) ||
+          case resign(ctx, url, next, nextdef) do
+            {nil, refused} -> {nil, refused}
+            {signed, _} -> follow_redirects(ctx, next, signed, hops + 1, trust)
+          end
     end
+  end
+
+  # A signature covers one request, so a same-origin hop is signed afresh;
+  # a cross-origin hop has already lost it with the credentials.
+  defp resign(ctx, url, next, nextdef) do
+    signer = S.getprop(S.getprop(ctx, "client"), "_signer")
+
+    if origin_of(next) == origin_of(url) and S.isfunc(signer),
+      do: signer.(ctx, next, nextdef),
+      else: {nextdef, nil}
   end
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as

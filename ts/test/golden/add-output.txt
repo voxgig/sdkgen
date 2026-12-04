@@ -588,7 +588,7 @@ tm/elixir/lib/projectname/feature.ex 866a7573449c
 tm/elixir/lib/projectname/feature/test.ex 9496dad016ab
 tm/elixir/lib/projectname/helpers.ex 6db3a3933bc8
 tm/elixir/lib/projectname/json.ex d69502568def
-tm/elixir/lib/projectname/utility.ex bc1514ffb47e
+tm/elixir/lib/projectname/utility.ex 7ec3efd242a9
 tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc

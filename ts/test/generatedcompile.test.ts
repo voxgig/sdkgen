@@ -5863,6 +5863,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'elixir',
     runner: 'test/feature/hmac/hmac_test.exs',
     needs: 'elixir + mix',
+    tests: 14,
     command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
     // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
     passed: (out) => {
