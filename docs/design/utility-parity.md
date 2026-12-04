@@ -71,7 +71,18 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### csharp
 
-(pending)
+- (a) A positional record, `core/ParamDef.cs`: `ParamDef(string? Name,
+  string? Orig, string? Type, string? Kind, bool Reqd, object? Example)`,
+  with every member after `Name` defaulted.
+- (b) The point stays a `Dictionary`. `ParamDef.List(point)` is the one
+  conversion from `args.params`, through `ParamDef.Of(entry)`;
+  `PrepareParams`, `ParamValue`'s default and `ModelNames` read it.
+- (c) csc is the checker: `Utility.Param` is `Func<Context, ParamDef,
+  object?>`. No dotnet toolchain was present for this change, so it was
+  read against the java and kotlin ports, which were compiled.
+- (d) `Param` loses its `Typify` test for a string; the test feature
+  calls `SdkUtility.ParamValue(ctx, ctx.Point, key)`, internal to the
+  assembly as it was.
 
 ### elixir
 

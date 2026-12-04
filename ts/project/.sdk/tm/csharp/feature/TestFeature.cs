@@ -6,6 +6,8 @@
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -188,7 +190,7 @@ public class TestFeature : BaseFeature
             else if (op.Name == "create")
             {
                 _ = BuildArgs(ctx2, op, ctx2.Reqdata);
-                var id = ctx2.Utility!.Param(ctx2, "id");
+                var id = SdkUtility.ParamValue(ctx2, ctx2.Point, "id");
                 id ??= string.Format("{0:x4}{1:x4}{2:x4}{3:x4}",
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000),
                     Random.Shared.Next(0x10000), Random.Shared.Next(0x10000));
@@ -427,7 +429,7 @@ public class TestFeature : BaseFeature
 
             if (isId || isReqd)
             {
-                var v = ctx.Utility!.Param(ctx, key);
+                var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
                 var qor = new List<object?>
