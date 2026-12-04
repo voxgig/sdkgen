@@ -1,7 +1,5 @@
 // ProjectName SDK utility: prepareParams.
 
-using Voxgig.Struct;
-
 namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
@@ -9,27 +7,14 @@ public static partial class SdkUtility
     internal static Dictionary<string, object?> PrepareParamsUtil(Context ctx)
     {
         var utility = ctx.Utility!;
-        var point = ctx.Point;
-
-        List<object?>? paramdefs = null;
-        if (StructUtils.GetProp(point, "args") is Dictionary<string, object?> argsMap &&
-            StructUtils.GetProp(argsMap, "params") is List<object?> pl)
-        {
-            paramdefs = pl;
-        }
-        paramdefs ??= new List<object?>();
 
         var prepared = new Dictionary<string, object?>();
-        foreach (var pd in paramdefs)
+        foreach (var pd in ParamDef.List(ctx.Point))
         {
             var val = utility.Param(ctx, pd);
-            if (val != null && pd is Dictionary<string, object?> pdm)
+            if (val != null && !string.IsNullOrEmpty(pd.Name))
             {
-                var name = StructUtils.GetProp(pdm, "name") as string ?? "";
-                if (name != "")
-                {
-                    prepared[name] = val;
-                }
+                prepared[pd.Name] = val;
             }
         }
 

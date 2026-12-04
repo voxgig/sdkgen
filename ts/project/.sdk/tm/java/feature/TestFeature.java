@@ -12,6 +12,7 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Param;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /**
@@ -260,7 +261,7 @@ public class TestFeature extends BaseFeature {
     }
     else if ("create".equals(op.name)) {
       buildArgs(ctx, op, ctx.reqdata);
-      Object id = ctx.utility.param.apply(ctx, "id");
+      Object id = Param.paramValue(ctx, ctx.point, "id");
       if (id == null) {
         ThreadLocalRandom r = ThreadLocalRandom.current();
         id = String.format("%04x%04x%04x%04x",
@@ -420,7 +421,7 @@ public class TestFeature extends BaseFeature {
       boolean isReqd = !Struct.isempty(selected);
 
       if (isId || isReqd) {
-        Object v = ctx.utility.param.apply(ctx, key);
+        Object v = Param.paramValue(ctx, ctx.point, key);
         Object ka = Struct.getprop(op.alias, key);
 
         List<Object> qor = Struct.jt(Struct.jm(key, v));

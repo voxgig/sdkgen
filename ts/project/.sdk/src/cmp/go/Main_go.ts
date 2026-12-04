@@ -173,6 +173,7 @@ type Operation = core.Operation
 type Control = core.Control
 type ${model.const.Name}Error = core.${model.const.Name}Error
 type BinarySource = core.BinarySource
+type ParamDef = core.ParamDef
 
 // BaseFeature from feature package.
 type BaseFeature = feature.BaseFeature

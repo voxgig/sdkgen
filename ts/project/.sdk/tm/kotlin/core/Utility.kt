@@ -36,7 +36,7 @@ class Utility private constructor(register: Boolean) {
   lateinit var makePoint: (Context) -> Map<String, Any?>
   lateinit var makeSpec: (Context) -> Spec
   lateinit var makeUrl: (Context) -> String
-  lateinit var param: (Context, Any?) -> Any?
+  lateinit var param: (Context, ParamDef) -> Any?
   lateinit var prepareAuth: (Context) -> Spec
   lateinit var prepareBody: (Context) -> Any?
   lateinit var prepareHeaders: (Context) -> MutableMap<String, Any?>

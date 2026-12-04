@@ -63,7 +63,18 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### clojure
 
-(pending)
+- (a) A documented map shape, `{:name :orig :type :kind :reqd :example}`
+  with keyword keys, built by `param-def` in `sdk.core`. No `defrecord`:
+  the namespace has none, and its records are maps and atoms.
+- (b) The point stays a `java.util.Map`. `param-defs` is the one
+  conversion from `args.params`; `u-prepare-params`, `param-value`'s
+  default and `model-names` read it.
+- (c) Docstrings naming each argument's shape on every pipeline utility,
+  and a `:pre` check that `u-param` is given a Clojure map. There is no
+  checker; the docstrings are documentation. No clojure toolchain was
+  present for this change, so it was read against ts by eye.
+- (d) `u-param` loses its `typify` test for a string; the test feature
+  calls `(core/param-value ctx (core/oget ctx :point) key)`.
 
 ### cpp
 
@@ -71,7 +82,18 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### csharp
 
-(pending)
+- (a) A positional record, `core/ParamDef.cs`: `ParamDef(string? Name,
+  string? Orig, string? Type, string? Kind, bool Reqd, object? Example)`,
+  with every member after `Name` defaulted.
+- (b) The point stays a `Dictionary`. `ParamDef.List(point)` is the one
+  conversion from `args.params`, through `ParamDef.Of(entry)`;
+  `PrepareParams`, `ParamValue`'s default and `ModelNames` read it.
+- (c) csc is the checker: `Utility.Param` is `Func<Context, ParamDef,
+  object?>`. No dotnet toolchain was present for this change, so it was
+  read against the java and kotlin ports, which were compiled.
+- (d) `Param` loses its `Typify` test for a string; the test feature
+  calls `SdkUtility.ParamValue(ctx, ctx.Point, key)`, internal to the
+  assembly as it was.
 
 ### elixir
 
@@ -79,15 +101,41 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### go
 
-(pending)
+- (a) A struct, `core.ParamDef`, in `core/types.go` beside the other
+  records, with `Reqd bool` and `Example any`; `param` takes `*ParamDef`.
+- (b) The point stays a `map[string]any`. `core.ParamDefs(point)` is the
+  one conversion from `args.params` to `[]*ParamDef`; `prepareParams`,
+  `ParamValue`'s default and `modelNames` all read the params through it.
+- (c) The compiler is the checker: `Utility.Param` is typed
+  `func(*Context, *ParamDef) any`, and the go lanes build and vet it.
+- (d) `param` loses its `Typify` test for a string. `paramValue` is
+  exported as `ParamValue` (Go's casing for a name another package uses),
+  and the test feature calls `utility.ParamValue(ctx, ctx.Point, key)`.
 
 ### java
 
-(pending)
+- (a) A record, `core/ParamDef.java`: `record ParamDef(String name,
+  String orig, String type, String kind, boolean reqd, Object example)`.
+- (b) The point stays a `Map`. `ParamDef.list(point)` is the one
+  conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) javac is the checker: `Utility.ParamFn` takes a `ParamDef`, and
+  the java lanes compile it.
+- (d) `param` loses its `typify` test for a string. `Param` and
+  `paramValue` become public, and the test feature calls
+  `Param.paramValue(ctx, ctx.point, key)`.
 
 ### kotlin
 
-(pending)
+- (a) A data class, `core/ParamDef.kt`: `name`, `orig`, `type` and
+  `kind` as `String?`, `reqd: Boolean`, `example: Any?`.
+- (b) The point stays a `Map`. `ParamDef.list(point)` in its companion
+  is the one conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) kotlinc is the checker: `Utility.param` is typed
+  `(Context, ParamDef) -> Any?`, and the kotlin lanes compile it.
+- (d) `param` loses its `typify` test for a string; the test feature
+  calls the top-level `paramValue(ctx, ctx.point, key)`, already public.
 
 ### lua
 
@@ -119,7 +167,17 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### scala
 
-(pending)
+- (a) A case class, `core/ParamDef.scala`, with the field `` `type` ``
+  quoted, since `type` is a keyword: Scala has the escape, so the ts name
+  stays.
+- (b) The point stays a `JMap`. `ParamDef.list(point)` in the companion
+  is the one conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) scalac is the checker: `ParamFn` is `(Context, ParamDef) => Object`.
+  No scala toolchain was present for this change, so it was read against
+  the java and kotlin ports, which were compiled.
+- (d) `param` loses its `typify` test for a string. `Param.value` takes
+  the ts name, `Param.paramValue`, and the test feature calls it.
 
 ### swift
 

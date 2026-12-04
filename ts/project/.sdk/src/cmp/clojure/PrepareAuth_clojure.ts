@@ -91,7 +91,10 @@ ${authName('HEADER-AUTH', true)}
     (doseq [[_ _ v] own] (ucall ctx :clean-add (vs/stringify v)))
     (boolean (seq own))))
 
-(defn u-prepare-auth [ctx]
+(defn u-prepare-auth
+  "Places the credential the API declares on the request spec. ctx: the
+  context atom. Returns [spec err], spec a spec atom."
+  [ctx]
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [headers (oget spec :headers)

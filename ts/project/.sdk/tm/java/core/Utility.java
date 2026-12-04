@@ -67,7 +67,7 @@ public class Utility {
 
   @FunctionalInterface
   public interface ParamFn {
-    Object apply(Context ctx, Object paramdef);
+    Object apply(Context ctx, ParamDef paramdef);
   }
 
   @FunctionalInterface

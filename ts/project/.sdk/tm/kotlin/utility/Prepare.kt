@@ -4,6 +4,7 @@ import KOTLINPACKAGE.core.BinarySource
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.EncodeFn
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.utility.struct.Struct
 
 // prepareAuth IS NOT HERE. It moved to utility/PrepareAuth.kt, which is
@@ -29,16 +30,8 @@ private val METHOD_MAP: Map<String, String> = mapOf(
   "patch" to "PATCH",
 )
 
-fun param(ctx: Context, paramdef: Any?): Any? {
-  val pt = Struct.typify(paramdef)
-
-  val key: String
-  if (0 < (Struct.T_STRING and pt)) {
-    key = if (paramdef is String) paramdef else ""
-  } else {
-    val k = Struct.getprop(paramdef, "name")
-    key = if (k is String) k else ""
-  }
+fun param(ctx: Context, paramdef: ParamDef): Any? {
+  val key = paramdef.name ?: ""
 
   val akey = paramAlias(ctx.point, key)
   val spec = ctx.spec
@@ -95,11 +88,10 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
     }
   }
 
-  if (v == null && point != null) {
-    val pd = (Struct.getpath(point, listOf("args", "params")) as? List<*>)
-      ?.firstOrNull { key == Struct.getprop(it, "name", null) }
+  if (v == null) {
+    val pd = ParamDef.list(point).firstOrNull { key == it.name }
     if (pd != null) {
-      v = paramDefault(ctx, key, Struct.getprop(pd, "orig", null) as? String)
+      v = paramDefault(ctx, key, pd.orig)
     }
   }
 
@@ -138,9 +130,9 @@ private fun modelNames(config: Map<String, Any?>?): Map<String, List<String>> {
   for (entity in (Struct.getprop(config, "entity", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
     for (op in (Struct.getprop(entity, "op", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
       for (point in Struct.getprop(op, "points", null) as? List<*> ?: emptyList<Any?>()) {
-        for (pd in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: emptyList<Any?>()) {
-          val name = Struct.getprop(pd, "name", null) as? String
-          val orig = Struct.getprop(pd, "orig", null) as? String
+        for (pd in ParamDef.list(point as? Map<*, *>)) {
+          val name = pd.name
+          val orig = pd.orig
           if (!name.isNullOrEmpty() && !orig.isNullOrEmpty()) {
             found.getOrPut(orig) { java.util.TreeSet() }.add(name)
           }
@@ -358,34 +350,15 @@ fun prepareMethod(ctx: Context): String? {
   return METHOD_MAP[opname]
 }
 
-@Suppress("UNCHECKED_CAST")
 fun prepareParams(ctx: Context): MutableMap<String, Any?> {
   val utility = ctx.utility!!
-  val point = ctx.point
-
-  var params: MutableList<Any?>? = null
-  val argsMap = Helpers.toMapAny(Struct.getprop(point, "args"))
-  if (argsMap != null) {
-    val p = Struct.getprop(argsMap, "params")
-    if (p is MutableList<*>) {
-      params = p as MutableList<Any?>
-    }
-  }
-  if (params == null) {
-    params = mutableListOf()
-  }
 
   val out = linkedMapOf<String, Any?>()
-  for (pd in params) {
+  for (pd in ParamDef.list(ctx.point)) {
     val v = utility.param(ctx, pd)
-    if (v != null) {
-      val pdm = Helpers.toMapAny(pd)
-      if (pdm != null) {
-        val name = Struct.getprop(pdm, "name")
-        if (name is String && "" != name) {
-          out[name] = v
-        }
-      }
+    val name = pd.name
+    if (v != null && !name.isNullOrEmpty()) {
+      out[name] = v
     }
   }
 

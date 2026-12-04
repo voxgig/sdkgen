@@ -9,6 +9,7 @@ import (
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // The `body.<key>` form of an op's response transform: the mock wraps its
@@ -188,7 +189,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			return respond(200, nil, nil), nil
 		} else if op.Name == "create" {
 			_ = self.buildArgs(ctx, op, ctx.Reqdata)
-			id := ctx.Utility.Param(ctx, "id")
+			id := utility.ParamValue(ctx, ctx.Point, "id")
 			if id == nil {
 				id = fmt.Sprintf("%04x%04x%04x%04x",
 					rand.Intn(0x10000), rand.Intn(0x10000),
@@ -387,7 +388,7 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			!vs.IsEmpty(vs.Select(reqdFromQuery, key))
 
 		if isId || isReqd {
-			v := ctx.Utility.Param(ctx, key)
+			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 
 			qor := []any{map[string]any{key: v}}
