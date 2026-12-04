@@ -163,6 +163,104 @@ local function errtext(res)
   return type(err) == "table" and tostring(err.msg) or tostring(err)
 end
 
+-- The client signing with the format given in place of its API's.
+local function signing_as(c, format)
+  for _, f in ipairs(c.features) do
+    if f.name == "hmac" then
+      f._format = format
+    end
+  end
+  return c
+end
+
+local function with(base, over)
+  local out = {}
+  for k, v in pairs(base) do out[k] = v end
+  for k, v in pairs(over) do out[k] = v end
+  return out
+end
+
+local function signed_parts(value)
+  return string.match(value, 'nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"')
+end
+
+-- What the signer signed for a request the server received, in the vendor's format.
+local function verify(req, secret)
+  local nonce, timestamp, response = signed_parts(req.headers.authorization)
+  local data = req.method .. " " .. req.path .. "\n" .. nonce .. "\n" .. timestamp .. "\n\n" ..
+    crypto.hex(crypto.sha256(req.body or ""))
+  assert.are.equal(crypto.hex(HmacFeature.hmac(secret or SECRET, data)), response)
+  return nonce
+end
+
+-- A local server: /first answers 307 to /second, anything else 200. Lua has
+-- no threads, so the server is a second interpreter, printing each request
+-- it reads as a line of JSON.
+local SERVER = [[
+  local socket = require("socket")
+  local json = require("dkjson")
+  local server = assert(socket.bind("127.0.0.1", 0))
+  server:settimeout(20)
+  io.stdout:write(select(2, server:getsockname()), "\n")
+  io.stdout:flush()
+  for _ = 1, tonumber(arg[1]) do
+    local sock = server:accept()
+    if not sock then break end
+    sock:settimeout(20)
+    local method, path = string.match(sock:receive("*l") or "", "^(%S+) (%S+)")
+    local headers = {}
+    while true do
+      local line = sock:receive("*l")
+      if line == nil or line == "" then break end
+      local name, value = string.match(line, "^([^:]+):%s*(.-)%s*$")
+      if name then headers[string.lower(name)] = value end
+    end
+    local length = tonumber(headers["content-length"] or "0")
+    local body = length > 0 and sock:receive(length) or ""
+    io.stdout:write(json.encode({ method = method, path = path, headers = headers, body = body }), "\n")
+    io.stdout:flush()
+    local reply = '{"id":"i1"}'
+    sock:send(path == "/first" and
+      "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" or
+      ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " .. #reply ..
+        "\r\nConnection: close\r\n\r\n" .. reply))
+    sock:close()
+  end
+]]
+
+-- Runs the server for the requests given; run is handed its base URL. Each
+-- request the server read is returned.
+local function serving(requests, run)
+  local first = 0
+  while arg and arg[first - 1] ~= nil do first = first - 1 end
+  local lua = arg and first < 0 and arg[first] or "lua"
+  local script = os.tmpname()
+  local f = assert(io.open(script, "w"))
+  f:write(string.format("package.path = %q\npackage.cpath = %q\n", package.path, package.cpath), SERVER)
+  f:close()
+  local child = assert(io.popen(string.format("%q %q %d", lua, script, requests)))
+  local ok, err = pcall(run, "http://127.0.0.1:" .. assert(child:read("*l")))
+  local seen = {}
+  for line in child:lines() do
+    seen[#seen + 1] = json.decode(line)
+  end
+  child:close()
+  os.remove(script)
+  assert(ok, err)
+  return seen
+end
+
+local function live_client(base)
+  return sdk.new({
+    test = { active = false },
+    apikey = APIKEY, secret = SECRET,
+    base = base, prefix = "", suffix = "",
+    allow = { op = "direct,graphql" },
+    auth = { scheme = scheme().name },
+    feature = { hmac = { active = true } },
+  })
+end
+
 local function retry()
   return { active = true, minDelay = 1, maxDelay = 1, jitter = false }
 end
@@ -195,6 +293,33 @@ describe("hmac", function()
     assert.are.equal(POSTED_HEADER, w.header(1, "authorization"))
   end)
 
+  -- luasocket adds no Content-Type of its own, so an untyped body is signed,
+  -- and sent, with none.
+  it("signs an untyped body with the type it is sent with", function()
+    if skipped(no_scheme()) then return end
+    local seen = serving(1, function(base)
+      local c = signing_as(live_client(base), with(VENDOR_FORMAT, {
+        sign = { "", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", "" } }))
+      -- The request reaches the signer untyped, whatever this SDK's default headers say.
+      local signing = c._utility.fetcher
+      c._utility.fetcher = function(ctx, url, fetchdef)
+        local headers = {}
+        for k, v in pairs(fetchdef.headers or {}) do
+          if string.lower(k) ~= "content-type" then headers[k] = v end
+        end
+        return signing(ctx, url, with(fetchdef, { headers = headers }))
+      end
+      local res = c:direct({ method = "POST", path = "/typed", body = POSTED_BODY })
+      assert.is_true(res.ok, errtext(res))
+    end)
+    assert.are.equal(1, #seen)
+    local ctype = seen[1].headers["content-type"] or ""
+    assert.are.equal("", ctype)
+    local nonce, timestamp, response = signed_parts(seen[1].headers.authorization)
+    assert.are.equal(crypto.hex(HmacFeature.hmac(SECRET,
+      "POST /typed\n" .. ctype .. "\n" .. nonce .. "\n" .. timestamp)), response)
+  end)
+
   it("computes RFC 4231 case 2", function()
     skipped(nil)
     assert.are.equal("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
@@ -210,6 +335,23 @@ describe("hmac", function()
     assert.is_truthy(string.find(why, "'hmac' signs with sha512", 1, true))
     s.hmac.body.digest = "sha256"
     assert.is_nil(sign_digest.uncarried(s))
+  end)
+
+  it("signs a hex key as the bytes it spells", function()
+    if skipped(no_scheme()) then return end
+    local headers = {}
+    for _, case in ipairs({ { "Jefe", "utf8" }, { "4a656665", "hex" } }) do
+      local w = make_wire()
+      local c = signing_as(client({ secret = case[1] }, w), with(VENDOR_FORMAT, { decode = case[2] }))
+      local res = direct(c, "GET")
+      assert.is_true(res.ok, errtext(res))
+      local signed, refused = counts(c)
+      assert.are.equal(1, signed, case[2])
+      assert.are.equal(0, refused, case[2])
+      verify({ method = "GET", path = PATH, headers = w.sent[1].headers, body = w.sent[1].body }, "Jefe")
+      headers[#headers + 1] = w.header(1, "authorization")
+    end
+    assert.are.equal(headers[1], headers[2])
   end)
 
   it("signs each retry afresh, whatever the order", function()
@@ -228,6 +370,23 @@ describe("hmac", function()
       local signed = counts(c)
       assert.are.equal(2, signed)
     end
+  end)
+
+  it("signs a redirect on the same origin afresh for its own path", function()
+    if skipped(no_scheme()) then return end
+    local c
+    local seen = serving(2, function(base)
+      c = signing_as(live_client(base), VENDOR_FORMAT)
+      local res = c:direct({ method = "GET", path = "/first" })
+      assert.is_true(res.ok, errtext(res))
+    end)
+    assert.are.equal(2, #seen)
+    assert.are.equal("/first", seen[1].path)
+    assert.are.equal("/second", seen[2].path)
+    assert.are_not.equal(verify(seen[1]), verify(seen[2]))
+    local signed, refused = counts(c)
+    assert.are.equal(2, signed)
+    assert.are.equal(0, refused)
   end)
 
   it("never signs a response the cache answers", function()

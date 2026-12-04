@@ -65,6 +65,9 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
 
         utility.fetcher = hmac_fetcher
 
+        # The base transport asks it to sign each redirect hop it follows itself.
+        client._signer = self._sign
+
     def _sign(self, ctx, url, fetchdef):
         fmt = self._format
         options = ctx.options

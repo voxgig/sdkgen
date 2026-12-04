@@ -588,7 +588,7 @@ tm/elixir/lib/projectname/feature.ex 866a7573449c
 tm/elixir/lib/projectname/feature/test.ex 9496dad016ab
 tm/elixir/lib/projectname/helpers.ex 6db3a3933bc8
 tm/elixir/lib/projectname/json.ex d69502568def
-tm/elixir/lib/projectname/utility.ex bc1514ffb47e
+tm/elixir/lib/projectname/utility.ex 7ec3efd242a9
 tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
@@ -1202,7 +1202,7 @@ tm/lua/utility/done.lua c1c77faea694
 tm/lua/utility/feature_add.lua f6a951686474
 tm/lua/utility/feature_hook.lua 117392b0b027
 tm/lua/utility/feature_init.lua 97c94b7fa38f
-tm/lua/utility/fetcher.lua b58f133710e2
+tm/lua/utility/fetcher.lua 798e170e0821
 tm/lua/utility/getonly.lua 268d4b62b125
 tm/lua/utility/graphql.lua cb967f03d41b
 tm/lua/utility/make_context.lua 2b847f886881
@@ -1387,7 +1387,7 @@ tm/perl/utility/done.pm a3f4f915c2fa
 tm/perl/utility/feature_add.pm 1904c2689cad
 tm/perl/utility/feature_hook.pm e28b546e5fd1
 tm/perl/utility/feature_init.pm 669f03c56f25
-tm/perl/utility/fetcher.pm 45dfe264e65c
+tm/perl/utility/fetcher.pm acb3fc453153
 tm/perl/utility/graphql.pm 030e663c0b38
 tm/perl/utility/make_context.pm faf9ecc733df
 tm/perl/utility/make_error.pm 9dcb717edb1a
@@ -1494,7 +1494,7 @@ tm/php/utility/Done.php 8669ef5618bd
 tm/php/utility/FeatureAdd.php 7729798603cf
 tm/php/utility/FeatureHook.php 7f333010aba1
 tm/php/utility/FeatureInit.php d2ae3102173f
-tm/php/utility/Fetcher.php fc17aab185cf
+tm/php/utility/Fetcher.php e5ce9a45c60c
 tm/php/utility/Graphql.php 15b35cc5d0ee
 tm/php/utility/MakeContext.php 22320c69e453
 tm/php/utility/MakeError.php 25b29e9dab06
@@ -1598,7 +1598,7 @@ tm/py/pkg/utility/done.py b2cc9923882d
 tm/py/pkg/utility/feature_add.py f85e86961cec
 tm/py/pkg/utility/feature_hook.py a77281b3d944
 tm/py/pkg/utility/feature_init.py 56df64ac9bd6
-tm/py/pkg/utility/fetcher.py 6c39f169705f
+tm/py/pkg/utility/fetcher.py d6f17f1161e0
 tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py a4b8d3d9fbef
@@ -1620,7 +1620,7 @@ tm/py/pkg/utility/prepare_params.py 76b7c4ce4770
 tm/py/pkg/utility/prepare_path.py 1a91e58bfbed
 tm/py/pkg/utility/prepare_query.py 9df3373c6e6d
 tm/py/pkg/utility/register.py 56fa9bdf80e8
-tm/py/pkg/utility/requests_fetch.py 21f6961027ad
+tm/py/pkg/utility/requests_fetch.py f6969979f894
 tm/py/pkg/utility/result_basic.py 1c73ca93f75e
 tm/py/pkg/utility/result_body.py 6674d5d60d49
 tm/py/pkg/utility/result_headers.py 682e8c1eb0b7
@@ -1757,7 +1757,7 @@ tm/rb/utility/done.rb 7cf84e37f8d2
 tm/rb/utility/feature_add.rb 56c05f79aaf6
 tm/rb/utility/feature_hook.rb ae80d8f1f9c8
 tm/rb/utility/feature_init.rb f17a24bed3a8
-tm/rb/utility/fetcher.rb 791b94427385
+tm/rb/utility/fetcher.rb bdf240f8d080
 tm/rb/utility/graphql.rb 7ba23d07d1f7
 tm/rb/utility/make_context.rb 6c6f8a716cae
 tm/rb/utility/make_error.rb 468e32ed4e48

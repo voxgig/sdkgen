@@ -5693,6 +5693,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'py',
     needs: 'python3 with pytest',
+    tests: 14,
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
@@ -5707,6 +5708,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'rb',
     needs: 'ruby with minitest',
+    tests: 14,
     command: () => {
       const rb = toolchain('ruby')
       if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
@@ -5722,6 +5724,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'php',
     needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    tests: 14,
     command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
     tally: (out) => {
       const ok = /^OK \((\d+) tests?, /m.exec(out)
@@ -5734,6 +5737,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'perl',
     needs: 'perl with Test::More',
+    tests: 14,
     command: () => {
       const perl = toolchain('perl')
       return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
@@ -5865,6 +5869,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'elixir',
     runner: 'test/feature/hmac/hmac_test.exs',
     needs: 'elixir + mix',
+    tests: 14,
     command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
     // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
     passed: (out) => {
@@ -5946,11 +5951,12 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'lua',
     runner: 'test/feature/hmac/hmac_feature_test.lua',
-    needs: 'lua5.4 with busted and dkjson',
+    needs: 'lua5.4 with busted, dkjson and luasocket',
+    tests: 14,
     command: () => {
       const lua = toolchain('lua5.4')
       const busted = toolchain('busted')
-      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"']) ? null
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"; require "socket"']) ? null
         : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
     },
     passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
@@ -9871,6 +9877,8 @@ type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
+  // A suite that has gained tests other ports have yet to follow.
+  tests?: number,
   prepare?: (sdkroot: string) => string | null,
   // The suite's source, for the names a filter selects it by.
   command: (suite: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
