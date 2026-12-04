@@ -110,17 +110,21 @@ main: kit: fact: auth: {
   secret: match(maybe($.main.kit.fact.auth.basic), true,
     match(maybe($.main.kit.fact.auth.in), "header",
       match(maybe($.main.kit.fact.auth.suppressed), false, true, false), false), false)
-  # The options construction is refused without; the API sets a cookie itself.
+  # The paths of the options a client cannot be built without; the API sets a
+  # cookie itself. The pass supplies each active option's path.
   credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
     match(maybe($.main.kit.fact.auth.in), "cookie", [],
       match(maybe($.main.kit.derive.auth.static), false, [],
-        match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))))
+        match(maybe($.main.kit.fact.auth.secret), true,
+          [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
+          [maybe($.main.kit.option.apikey.path)]))))
 }
 
 # A credential and its placement are listed only where the client takes it.
+# Keyed by option id.
 main: kit: fact: optdoc: {
   apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
-  secret: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
+  password: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
   auth: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.basic': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.in': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)

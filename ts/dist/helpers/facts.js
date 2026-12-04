@@ -16,6 +16,8 @@ const resolve_1 = require("../action/resolve");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
+const option_1 = require("./option");
+const applicability_1 = require("./applicability");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -58,7 +60,10 @@ function applyFacts(model) {
     const server = ruleServer(kit.info);
     const servers = declaredServers(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
-    const optdoc = (0, optiondoc_1.optionDocRows)(model);
+    const options = (0, option_1.optionRecords)(model);
+    input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
+        .map((rec) => [rec.name, { path: rec.path }]));
+    const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
     const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
@@ -83,7 +88,8 @@ function applyFacts(model) {
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
     kit.fact.package = projectPackages(model);
-    kit.fact.option = optionRows(kit.optspec);
+    kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]));
+    kit.fact.optspec = (0, option_1.assembleOptionSpec)(options, (0, applicability_1.targetFeatures)(model, undefined));
     kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, kit.fact.optdoc);
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
@@ -196,19 +202,6 @@ function projectPackages(model) {
         jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
         py: String(project.Name ?? '').toLowerCase() + '_sdk',
     };
-}
-// One row per client option, in the order main.kit.optspec declares them.
-function optionRows(optspec) {
-    return Object.entries(mapOr(optspec)).map(([name, spec]) => ({ name, type: optionType(spec) }));
-}
-function optionType(spec) {
-    if (isMap(spec)) {
-        return 'object';
-    }
-    if ('string' === typeof spec && spec.startsWith('`$')) {
-        return (0, doctext_1.sentinelName)(spec);
-    }
-    return typeof spec;
 }
 // The tag before a version: `<prefix>/v`, else `v` for the tree's one npm
 // package or the ts SDK's, else `<target>/v`, and empty when switched off.

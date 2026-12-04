@@ -3,8 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.clientOptions = clientOptions;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
-// The options a caller sets, in the order a table lists them. Each is listed
-// only where the optspec declares it; `feature` the option spec adds per target.
+// The options a caller sets, in the order a table lists them, by path. Each is
+// listed only where an active option record is set at or under it.
 const DOCUMENTED = [
     ['apikey', 'string', 'API key for authentication.'],
     ['secret', 'string', 'API secret for authentication.'],
@@ -23,7 +23,9 @@ const DOCUMENTED = [
 function clientOptions(model) {
     const kit = model.main[apidef_1.KIT];
     const auth = (0, facts_1.fact)(kit, 'auth');
-    const declared = new Set((0, facts_1.fact)(kit, 'option').map((o) => o.name).concat('feature'));
+    const declared = new Set(Object.values((0, facts_1.fact)(kit, 'option'))
+        .filter((rec) => rec.active && null == rec.feature)
+        .map((rec) => rec.path.split('.')[0]));
     const svars = (0, facts_1.fact)(kit, 'server');
     const required = svars.filter((v) => v.required);
     const rows = 0 === svars.length ? [] : [{

@@ -488,12 +488,17 @@ describe('target, entity and project facts', () => {
     }
   })
 
-  test('option: one row per client option the optspec declares', () => {
+  test('option: a resolved record per option, keyed by id, and the spec they assemble', () => {
     const model = makeModel(['ts'])
-    const rows = fact(model.main[KIT], 'option')
-    deepStrictEqual(rows.map((r: any) => r.name), Object.keys(model.main[KIT].optspec))
-    deepStrictEqual(rows.filter((r: any) => ['apikey', 'auth', 'extend'].includes(r.name)),
-      [{ name: 'apikey', type: 'string' }, { name: 'auth', type: 'object' }, { name: 'extend', type: 'any' }])
+    const records = fact(model.main[KIT], 'option')
+    const paths = Object.fromEntries(Object.values(records)
+      .filter((r: any) => r.active && null == r.feature).map((r: any) => [r.name, r.path]))
+    deepStrictEqual(
+      [paths.password, paths['path.prefix'], paths['limit.buffer'], paths['server.name']],
+      ['secret', 'prefix', 'maxBuffer', 'server'])
+    deepStrictEqual(Object.keys(fact(model.main[KIT], 'optspec')),
+      [...new Set(Object.values(paths).map((p: any) => p.split('.')[0]))]
+        .filter((p) => 'feature' !== p).sort().concat('feature'))
   })
 
   test('the pass over 500 entities stays within seconds', () => {

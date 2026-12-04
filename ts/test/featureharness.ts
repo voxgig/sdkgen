@@ -11,7 +11,7 @@ const JS_FEATURE_DIR = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', 'j
 const UTILITY_DIR = Path.resolve(FEATURE_DIR, '..', 'utility')
 
 
-// The model's `main.kit.optspec.clean` defaults, restated for the sandbox
+// The defaults of the model's `clean.*` option records, restated for the sandbox
 // (which has no generated Schema module); clean.test.ts pins the two equal.
 const CLEAN_DEFAULTS = {
   active: true,

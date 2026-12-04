@@ -4,7 +4,7 @@ import { Aontu } from 'aontu'
 import { names } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
-import { docTexts, sentinelName } from './doctext'
+import { docTexts } from './doctext'
 import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
 import { hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
@@ -13,6 +13,8 @@ import { resolvesBundled } from '../action/resolve'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
+import { assembleOptionSpec, optionRecords } from './option'
+import { targetFeatures } from './applicability'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -66,7 +68,11 @@ function applyFacts(model: any): any {
   const servers = declaredServers(kit.info)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
 
-  const optdoc = optionDocRows(model)
+  const options = optionRecords(model)
+  input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
+    .map((rec) => [rec.name, { path: rec.path }]))
+
+  const optdoc = optionDocRows(model, options)
   const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
   const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]))
 
@@ -95,7 +101,8 @@ function applyFacts(model: any): any {
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
   kit.fact.package = projectPackages(model)
-  kit.fact.option = optionRows(kit.optspec)
+  kit.fact.option = Object.fromEntries(options.map((rec) => [rec.name, rec]))
+  kit.fact.optspec = assembleOptionSpec(options, targetFeatures(model, undefined))
   kit.fact.optdoc = optionDocFacts(optdoc, kit.fact.optdoc)
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
@@ -246,23 +253,6 @@ function projectPackages(model: any): { jvm: string, py: string } {
     jvm: word(String(model.origin || 'voxgig-sdk').replace(/-sdk$/, '')) + '.' + word(model.name) + 'sdk',
     py: String(project.Name ?? '').toLowerCase() + '_sdk',
   }
-}
-
-
-// One row per client option, in the order main.kit.optspec declares them.
-function optionRows(optspec: any): { name: string, type: string }[] {
-  return Object.entries(mapOr(optspec)).map(([name, spec]) => ({ name, type: optionType(spec) }))
-}
-
-
-function optionType(spec: any): string {
-  if (isMap(spec)) {
-    return 'object'
-  }
-  if ('string' === typeof spec && spec.startsWith('`$')) {
-    return sentinelName(spec)
-  }
-  return typeof spec
 }
 
 
