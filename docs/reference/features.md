@@ -2186,11 +2186,14 @@ and a source that can be read from its start is hashed up to the token's
 offset and compared with its `sha256`. A stream source cannot be read
 again, so a stream resumed at an offset is taken on the caller's word. On a
 session that was not resumed, a size disagreement fails with
-`binary_source_refused`. A session URL on another origin is followed by no
-append unless its host is in `hosts` (`binary_redirect_refused`), and a
-`Location` an answer gives on another origin is registered as a secret as
-the answer arrives. Without the dialect's plugin, `send()` fails with
-`binary_feature_inactive`, naming the plugin.
+`binary_source_refused`. Every request of a session goes to the route the
+API's definition gives for it, and none goes to the session URL: that URL is
+checked and kept in the token, and never followed. A session whose URL is on
+another origin is refused before any append unless its host is in `hosts`
+(`binary_redirect_refused`), and a `Location` an answer gives on another
+origin is registered as a secret as the answer arrives. Without the
+dialect's plugin, `send()` fails with `binary_feature_inactive`, naming the
+plugin.
 
 ### What a download must be
 
@@ -2282,8 +2285,11 @@ because the file changed or the server ignored the range, restarts the
 download from zero, truncating what was written, and progress reports
 `restarted: true`; with `restart: false` it fails with `binary_changed`
 instead. Within one `save()`, a partial answer that is not the rest of the
-same version (another or a missing `ETag`, another first byte, or another
-total) fails with `binary_truncated`. Every partial answer is held to the
+same version (another or a missing `ETag`, another first byte, another
+total, or a range that stops before the end) fails with `binary_truncated`.
+Where the first answer declared no length, the file's length is the total
+the partial answer declares, or the end of its range where it declares
+none, and the body is held to that length. Every partial answer is held to the
 checks the first answer passes: a media type the operation does not
 declare, or a compressed answer with `identity` on, fails with
 `binary_type_unexpected`, and nothing of it is written. A file whose

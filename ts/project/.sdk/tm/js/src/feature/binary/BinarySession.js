@@ -587,8 +587,8 @@ class BinarySessions {
     if (null == state.sha256) cursor.prefix = undefined
   }
 
-  // A session URL on another origin is a capability, followed by no append
-  // unless its host is one the hosts option names.
+  // A session URL is a capability and no request follows it. One on another
+  // origin refuses the session unless the hosts option names its host.
   #origins(ctx, state) {
     if (null == state.location) return
     if (!reachable(ctx, state.origin, new URL(state.location))) {
