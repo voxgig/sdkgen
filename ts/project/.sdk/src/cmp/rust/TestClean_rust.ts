@@ -1549,6 +1549,10 @@ fn capability_sdk(fetch: Value, sinks: &Sinks, listed: bool, cleanopts: Option<V
     setp(&opts, "base", Value::str("https://api.example.test"));
     let hosts = Value::list(if listed { vec![Value::str(CAP_HOST)] } else { Vec::new() });
     setp(&getp(&opts, "feature"), "binary", jo(vec![("active", Value::Bool(false)), ("hosts", hosts)]));
+    // Live, a signing scheme is refused without its feature.
+    if signs() {
+        setp(&getp(&opts, "feature"), "hmac", jo(vec![("active", Value::Bool(true))]));
+    }
     let sdk = construct_live(opts);
     extend(&sdk, sinks, Vec::new());
     sdk

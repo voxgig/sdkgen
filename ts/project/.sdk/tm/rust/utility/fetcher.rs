@@ -803,6 +803,13 @@ fn supplied_hops(
                 if let Some(refused) = getonly_refusal(&next, &next_method) {
                     return Err(refused);
                 }
+                // A signature covers one request, so a same-origin hop is signed afresh;
+                // a cross-origin hop has already lost the signature with the credentials.
+                let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+                let nextdef = match (cross, signer) {
+                    (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
+                    _ => nextdef,
+                };
                 url = next;
                 def = nextdef;
                 hops += 1;
