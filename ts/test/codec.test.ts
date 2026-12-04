@@ -875,10 +875,12 @@ describe('binary: only the scala fs plugin opens a file', () => {
 
 
 // S1 in perl: a file is opened only by the binary feature's fs plugin, and the
-// operating system's random device by the multipart boundary.
+// operating system's random device by the multipart boundary. A handle over a
+// string in memory opens no file.
 describe('binary: only the fs plugin opens a file (perl)', () => {
   const PERL_OPEN = /(?<!->)\b(?:CORE::)?(?:sys)?open(?:dir)?\s*\(|\bopen\s+(?:my\b|\$)|\bIO::File\b|\bFile::Slurp\b|\bPath::Tiny\b|(?<!->)\b(?:unlink|rename|link|symlink|mkdir|rmdir)\s*\(/
   const URANDOM = /(?:CORE::)?open\(my \$fh, '<:raw', '\/dev\/urandom'\)/g
+  const INMEMORY = /(?:CORE::)?open\(my \$\w+, '<(?::raw)?', \\(?:'[^'\n]*'|\$\w+)\)/g
   const PERL_OPENERS: RegExp[] = [
     /^feature\/binary\/plugin\/fs\//,
     /^feature\/secrets\//,
@@ -891,7 +893,8 @@ describe('binary: only the fs plugin opens a file (perl)', () => {
     const opens = ['utility', 'core', 'feature']
       .flatMap((dir) => files(Path.join(root, dir)).map((rel) => dir + '/' + rel))
       .filter((rel) => rel.endsWith('.pm'))
-      .filter((rel) => PERL_OPEN.test(readFileSync(Path.join(root, rel), 'utf8').replace(URANDOM, '')))
+      .filter((rel) => PERL_OPEN.test(readFileSync(Path.join(root, rel), 'utf8')
+        .replace(URANDOM, '').replace(INMEMORY, '')))
     deepStrictEqual(opens.filter((rel) => !PERL_OPENERS.some((re) => re.test(rel))), [],
       'perl: a file is opened outside the fs plugin')
     ok(opens.some((rel) => PERL_OPENERS[0].test(rel)),
