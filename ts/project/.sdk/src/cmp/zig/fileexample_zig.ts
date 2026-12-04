@@ -1,11 +1,19 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { zigVarName } from './utility_zig'
+
+
+// The names the file examples declare beside the entity's own variable, with
+// the imports and captures zig forbids a local to shadow.
+const LOCALS = [
+  'again', 'b', 'c', 'client', 'content', 'created', 'e', 'failed', 'h', 'handle', 'head', 'i',
+  'info', 'resumed', 'sdk', 'source', 'std', 't', 'token',
+]
 
 
 type Item = { name: string, code: string }
@@ -54,7 +62,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const Name = model.const.Name
   const slots = entitySlots(ent)
-  const eVar = zigVarName(ent.name)
+  const acc = zigVarName(ent.name)
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const err = '*' + Name + 'Error'
   const handle = (slot: string) => eVar + '.binary(' + JSON.stringify(slot) + ')'
@@ -65,7 +74,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     '    .ok => |c| c,\n' +
     '    ' + PANIC +
     '};\n' : ''
-  const instance = 'const ' + eVar + ' = client.' + eVar + '(h.vnull());\n'
+  const instance = 'const ' + eVar + ' = client.' + acc + '(h.vnull());\n'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
@@ -140,7 +149,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resume,
     session: sessionMethods(cls, err),
-    sessionExample: sessionExample(ent, eVar, opened),
+    sessionExample: sessionExample(ent, eVar, acc, opened),
     methods: {
       bytes: {
         name: '`bytes()`',
@@ -243,7 +252,8 @@ function sessionMethods(cls: string, err: string): FileLang['session'] {
 
 
 // A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(ent: any, eVar: string, opened: string): string | undefined {
+function sessionExample(ent: any, eVar: string, acc: string,
+  opened: string): string | undefined {
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
@@ -251,7 +261,7 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
     .map((it) => 'size' === it.name ? { ...it, code: 'h.vnum(4)' } : it)
   return opened +
     'const content = sdk.BinarySource.bytes(&.{ 1, 2, 3, 4 }, null, null);\n' +
-    'const ' + eVar + ' = switch (client.' + eVar + '(h.vnull()).create(' + mapLiteral(items) +
+    'const ' + eVar + ' = switch (client.' + acc + '(h.vnull()).create(' + mapLiteral(items) +
     ', h.vnull())) {\n' +
     '    .ok => |created| created,\n' +
     '    ' + PANIC +
@@ -264,7 +274,7 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
     '            ' + PANIC +
     '        };\n' +
     '        defer token.deinit(std.heap.page_allocator);\n' +
-    '        const resumed = switch (client.' + eVar + '(h.vnull()).@"resume"(&token)) {\n' +
+    '        const resumed = switch (client.' + acc + '(h.vnull()).@"resume"(&token)) {\n' +
     '            .ok => |again| again,\n' +
     '            ' + PANIC +
     '        };\n' +

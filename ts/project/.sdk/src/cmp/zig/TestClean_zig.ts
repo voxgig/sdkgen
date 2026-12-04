@@ -88,10 +88,18 @@ type Transfer = {
 }
 
 
-// The path parameters of the points that move a slot's bytes.
+// What a call on the points that move a slot's bytes must carry: their path
+// parameters, and the fields their selector requires.
 function slotParams(opdef: any, action: string): string[] {
   const points = (opdef?.points || []).filter((p: any) => (p?.select?.$action ?? '') === action)
-  return pointParams({ points: 0 < points.length ? points : opdef?.points })
+  const chosen = 0 < points.length ? points : (opdef?.points || [])
+  const names = pointParams({ points: chosen })
+  for (const point of chosen) {
+    for (const f of point?.select?.exist || []) {
+      if ('string' === typeof f && !names.includes(f)) names.push(f)
+    }
+  }
+  return names
 }
 
 
@@ -655,6 +663,12 @@ fn binaryOp() ?BinaryTarget {
             if (params == .array) {
                 for (params.array.data.items) |p| {
                     if (h.get_str(p, "name")) |pname| h.setp(mtch, pname, h.vstr("p1"));
+                }
+            }
+            const exist = h.getp(h.getp(point, "select"), "exist");
+            if (exist == .array) {
+                for (exist.array.data.items) |f| {
+                    if (f == .string and h.is_noval(h.getp(mtch, f.string))) h.setp(mtch, f.string, h.vstr("p1"));
                 }
             }
             const action = h.getp(h.getp(point, "select"), "$action");
@@ -1289,7 +1303,8 @@ test "clean: the sweep can see a response: clean switched off shows the bytes" {
 
 test "clean: no capability URL leaves the SDK in any form" {
     if (0 == TRANSFERS.len) {
-        std.debug.print(NO_SLOT, .{});
+        std.debug.print("clean: capability skipped, this SDK declares no binary slot\\n", .{});
+        std.debug.print("clean: capability swept 0 surface(s), 0 leak(s)\\n", .{});
         return error.SkipZigTest;
     }
 

@@ -142,7 +142,7 @@ pub fn binary(self: *${cls}, slot: []const u8) handle.BinaryHandle(${cls}) {
 // An upload session entity's send(), token() and resume().
 const SessionDriver = cmp(function SessionDriver(props: any) {
   const { session, cls, indent } = props
-  Content({ indent }, `const session_handle = @import("../utility/codec/handle.zig");
+  Content({ indent }, `const session_handle = @import("../utility/session.zig");
 const session_control = @import("../core/control.zig");
 
 // The upload session this entity is, as its model fact says.

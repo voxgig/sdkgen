@@ -367,12 +367,17 @@ fn keys(v: Value) []const []const u8 {
     return out.items;
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 fn params(point: Value) Value {
     const out = h.omap();
     for (items(h.getp(point, "parts"))) |part| {
         if (part != .string) continue;
         const s = part.string;
         if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+    }
+    for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
+        if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
     }
     return out;
 }
@@ -408,14 +413,20 @@ const Found = struct {
     multipart: std.ArrayList(Slot) = .empty,
 };
 
+// A slot is the generator's: the entity's own table names it, and the
+// config holds the point each of its directions runs on.
+fn slotted(table: []const ents.SlotInfo, opname: []const u8, name: []const u8) bool {
+    for (table) |t| {
+        if (eql(t.name, name) and (if (eql(opname, "load")) t.read else eql(t.writer, opname))) return true;
+    }
+    return false;
+}
+
 fn slots() Found {
     var out: Found = .{};
     const entmap = h.getp(sdk.make_config(), "entity");
     for (keys(entmap)) |ename| {
-        // An upload session's append is its driver's, not a slot.
-        if (ents.entity(plain(), ename)) |e| {
-            if (e.session != null) continue;
-        }
+        const table: []const ents.SlotInfo = if (ents.entity(plain(), ename)) |e| e.slots else &.{};
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |opname| {
             for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
@@ -424,10 +435,14 @@ fn slots() Found {
                 const res = h.getp(point, "response");
                 const body = h.getp(point, "body");
                 const writes = eql(opname, "update") or eql(opname, "patch") or eql(opname, "create");
-                if (eql(opname, "load") and eql(h.get_str(res, "kind") orelse "", "raw") and isTrue(h.getp(res, "binary"))) {
+                if (eql(opname, "load") and eql(h.get_str(res, "kind") orelse "", "raw") and isTrue(h.getp(res, "binary")) and
+                    slotted(table, opname, slot))
+                {
                     out.read.append(A(), one) catch {};
                 }
-                if (writes and eql(h.get_str(body, "kind") orelse "", "raw") and isTrue(h.getp(body, "binary"))) {
+                if (writes and eql(h.get_str(body, "kind") orelse "", "raw") and isTrue(h.getp(body, "binary")) and
+                    slotted(table, opname, slot))
+                {
                     var seen = false;
                     for (out.write.items) |w| {
                         if (eql(w.entity, ename) and eql(w.slot, slot)) seen = true;
@@ -1267,9 +1282,34 @@ fn run(c: Case) !void {
 var said_no_slot = false;
 
 fn noSlot() error{SkipZigTest} {
-    if (!said_no_slot) std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
+    if (!said_no_slot) {
+        std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
+        for ([_][]const u8{ "", "store ", "resume ", "session ", "hardening ", "transport " }) |block| {
+            std.debug.print("binary: {s}ran 0 case(s), 0 failed\n", .{block});
+        }
+    }
     said_no_slot = true;
     return error.SkipZigTest;
+}
+
+// Nothing at all to drive: no slot, no multipart file, no upload session.
+fn nothing(found: Found) bool {
+    return !any(found) and 0 == sessionsFound().len;
+}
+
+fn any(found: Found) bool {
+    return 0 < found.read.items.len + found.write.items.len + found.multipart.items.len;
+}
+
+const NO_READ = "this SDK declares no binary slot to read";
+const ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions";
+
+// A block that needs what this SDK lacks is left out, and says so once, with
+// its counted line at zero.
+fn lacking(block: []const u8, why: []const u8) void {
+    const sep = if (0 == block.len) "" else " ";
+    std.debug.print("binary: {s}{s}skipped, {s}\n", .{ block, sep, why });
+    std.debug.print("binary: {s}{s}ran 0 case(s), 0 failed\n", .{ block, sep });
 }
 
 test "binary: slots move through the feature" {
@@ -1288,7 +1328,8 @@ test "binary: slots move through the feature" {
         }
     }
     _ = &found;
-    if (0 == all.items.len) return noSlot();
+    if (nothing(found)) return noSlot();
+    if (!any(found)) return lacking("", ONLY_SESSIONS);
 
     var ran: usize = 0;
     var failed: usize = 0;
@@ -1475,7 +1516,8 @@ fn runStore(c: StoreCase) !void {
 test "binary: slots move through the store" {
     defer cleanup();
     const found = slots();
-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    if (nothing(found)) return noSlot();
+    if (0 == found.read.items.len) return lacking("store", NO_READ);
     var all: std.ArrayList(StoreCase) = .empty;
     const add = struct {
         fn f(o_: *std.ArrayList(StoreCase), sl: Slot, rd: Slot, w: StoreWhich, name: []const u8) void {
@@ -2289,7 +2331,8 @@ const HCase = struct { name: []const u8, run: *const fn () anyerror!void };
 
 test "binary: hardening" {
     const found = slots();
-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    if (nothing(found)) return noSlot();
+    if (!any(found)) return lacking("hardening", ONLY_SESSIONS);
     defer cleanup();
     hr = if (0 < found.read.items.len) found.read.items[0] else null;
     hw = if (0 < found.write.items.len) found.write.items[0] else null;
@@ -2557,7 +2600,8 @@ fn tH34Body() !void {
 
 test "binary: transport" {
     const found = slots();
-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    if (nothing(found)) return noSlot();
+    if (!any(found)) return lacking("transport", ONLY_SESSIONS);
     defer cleanup();
     hr = if (0 < found.read.items.len) found.read.items[0] else null;
     hw = if (0 < found.write.items.len) found.write.items[0] else null;
@@ -2923,7 +2967,8 @@ fn ro3() !void {
 
 test "binary: resume" {
     const found = slots();
-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    if (nothing(found)) return noSlot();
+    if (0 == found.read.items.len) return lacking("resume", NO_READ);
     defer cleanup();
     hr = if (0 < found.read.items.len) found.read.items[0] else null;
     if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
@@ -4441,7 +4486,8 @@ const SESSION_CASES = [_]SCase{
 
 test "binary: session" {
     const found = sessionsFound();
-    if (0 == found.len) return;
+    if (nothing(slots())) return noSlot();
+    if (0 == found.len) return lacking("session", "this SDK declares no upload session");
     defer cleanup();
     sfound = found;
     const write = slots().write;

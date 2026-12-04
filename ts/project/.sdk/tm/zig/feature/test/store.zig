@@ -55,14 +55,30 @@ pub fn binaryFields(point: Value) []const []const u8 {
     return out.items;
 }
 
+// Whether the entity answers its own bytes: an unnamed load point whose
+// response is raw and binary.
+fn unnamedRead(config: Value, entname: []const u8) bool {
+    const points = h.getpath(&.{ "entity", entname, "op", "load", "points" }, config);
+    if (points != .array) return false;
+    for (points.array.data.items) |p| {
+        const res = h.getp(p, "response");
+        if (eql(kindOf(res), "raw") and isTrue(h.getp(res, "binary")) and
+            h.get_str(h.getp(p, "select"), "$action") == null) return true;
+    }
+    return false;
+}
+
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-pub fn slotKind(point: Value, opname: []const u8) ?SlotKind {
+// body whose binary fields each fill a slot. A raw binary body is a slot
+// write only when the slot is named, or is the entity's own bytes; any other
+// is the plain operation's body, not kept.
+pub fn slotKind(config: Value, entname: []const u8, point: Value, opname: []const u8) ?SlotKind {
     const writes = eql(opname, "create") or eql(opname, "update") or eql(opname, "patch");
     const res = h.getp(point, "response");
     const body = h.getp(point, "body");
     if (eql(opname, "load") and eql(kindOf(res), "raw") and isTrue(h.getp(res, "binary"))) return .read;
-    if (writes and eql(kindOf(body), "raw") and isTrue(h.getp(body, "binary"))) return .write;
+    if (writes and eql(kindOf(body), "raw") and isTrue(h.getp(body, "binary")) and
+        (h.get_str(h.getp(point, "select"), "$action") != null or unnamedRead(config, entname))) return .write;
     if (writes and eql(kindOf(body), "multipart") and 0 < binaryFields(point).len) return .parts;
     return null;
 }

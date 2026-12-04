@@ -102,13 +102,17 @@ fn keys(v: Value) []const []const u8 {
     return out.items;
 }
 
-// A value for each path parameter a point names.
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 fn params(point: Value) Value {
     const out = h.omap();
     for (items(h.getp(point, "parts"))) |part| {
         if (part != .string) continue;
         const s = part.string;
         if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+    }
+    for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
+        if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
     }
     return out;
 }
@@ -288,7 +292,7 @@ fn expectCode(code: []const u8, got: ?*sdk.ProjectNameError) !void {
     }
 }
 
-const Kind = enum { encoded, raw_write, raw_read, refusals, store_read, store_write, store_parts };
+const Kind = enum { encoded, raw_write, raw_read, refusals, store_read, store_write, store_parts, store_plain };
 
 const Case = struct {
     name: []const u8,
@@ -383,7 +387,31 @@ fn runStore(c: Case) !void {
     }
 }
 
+// A raw binary body that is no slot is the operation's own: in test mode the
+// operation answers its record, and no bytes are kept.
+fn runPlain(c: Case) !void {
+    const cl = storeClient(c.entity, c.point, h.vnull());
+    const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
+    if (!eql(c.opname, "create")) e.set(e.ptr, params(c.point));
+    const bytes = content(c.name);
+    const media = h.get_str(h.getp(c.point, "body"), "media");
+    const sources = [_]sdk.SourceEntry{.{ .name = "$body", .source = sdk.BinarySource.bytes(bytes, null, media) }};
+    const made = switch (e.op(e.ptr, c.opname, args(c.point), h.vnull(), .{ .sources = &sources })) {
+        .err => |x| {
+            std.debug.print("codec: {s}\n", .{x.msg});
+            return error.OperationFailed;
+        },
+        .ok => |d| d,
+    };
+    if (h.get_str(made, "id") == null) return error.NoRecord;
+    if (std.mem.indexOf(u8, h.jsonify_compact(made), "file:") != null) return error.ContentInRecord;
+    const view = h.call_vfn(h.getp(cl.get_utility().custom, "testSlots"), h.vnull());
+    const kept = h.getp(view, c.entity);
+    if (kept == .object and 0 != kept.object.count()) return error.BytesKept;
+}
+
 fn runCase(c: Case) !void {
+    if (c.kind == .store_plain) return runPlain(c);
     if (c.kind == .store_read or c.kind == .store_write or c.kind == .store_parts) return runStore(c);
     const e = ents.entity(client(), c.entity) orelse return error.NoEntity;
     const rb = h.getp(c.point, "body");
@@ -413,7 +441,7 @@ fn runCase(c: Case) !void {
             answer("application/json", "{\"id\":\"p1\"}");
             e.set(e.ptr, params(c.point));
             const media = h.get_str(rb, "media") orelse "";
-            if (h.getp(rb, "binary") == .bool and h.getp(rb, "binary").bool) {
+            if (slotted(c.entity, c.opname, c.point)) {
                 const put = e.put orelse return error.NoSlot;
                 switch (put(e.ptr, action(c.point) orelse "", sdk.BinarySource.bytes(content(c.name), null, media), h.vnull())) {
                     .err => |x| {
@@ -423,10 +451,19 @@ fn runCase(c: Case) !void {
                     .ok => |same| if (!same) return error.PutNotTheEntity,
                 }
                 if (!eql((try arrived()).body, content(c.name))) return error.BodyDiffers;
+            } else if (rawBinary(rb)) {
+                const src = [_]sdk.SourceEntry{.{ .name = "$body", .source = sdk.BinarySource.bytes(content(c.name), null, media) }};
+                switch (e.op(e.ptr, c.opname, args(c.point), h.vnull(), .{ .sources = &src })) {
+                    .err => |x| {
+                        std.debug.print("codec: {s}\n", .{x.msg});
+                        return error.OperationFailed;
+                    },
+                    .ok => {},
+                }
+                if (!eql((try arrived()).body, content(c.name))) return error.BodyDiffers;
             } else {
                 const text = std.fmt.allocPrint(A(), "text \"{s}\"\n", .{c.name}) catch "";
-                const a = h.omap();
-                if (action(c.point)) |act| h.setp(a, "$action", h.vstr(act));
+                const a = args(c.point);
                 h.setp(a, "$body", h.vstr(text));
                 switch (e.op(e.ptr, c.opname, a, h.vnull(), .{})) {
                     .err => return error.OperationFailed,
@@ -491,14 +528,30 @@ fn runCase(c: Case) !void {
                 };
             }
         },
-        .store_read, .store_write, .store_parts => unreachable,
+        .store_read, .store_write, .store_parts, .store_plain => unreachable,
     }
 }
 
-// An upload session's append is its driver's, not a slot.
 fn isSession(ename: []const u8) bool {
     const e = ents.entity(client(), ename) orelse return false;
     return e.session != null;
+}
+
+fn rawBinary(side: Value) bool {
+    return eql(h.get_str(side, "kind") orelse "", "raw") and isTrue(h.getp(side, "binary"));
+}
+
+// A slot is the generator's (the entity's own table): a load point answering
+// bytes, or the write point of a slot of the same name.
+fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
+    const load = eql(opname, "load");
+    if (!rawBinary(h.getp(point, if (load) "response" else "body"))) return false;
+    const e = ents.entity(client(), ename) orelse return false;
+    const name = action(point) orelse "";
+    for (e.slots) |s| {
+        if (eql(s.name, name) and (if (load) s.read else eql(s.writer, opname))) return true;
+    }
+    return false;
 }
 
 fn cases() []const Case {
@@ -522,7 +575,15 @@ fn cases() []const Case {
                     c.kind = .encoded;
                     out.append(A(), c) catch {};
                 }
-                if (eql(rbkind, "raw") and writes and !isSession(ename)) {
+                // On a session entity a raw write that is no slot is the
+                // session's append, its driver's.
+                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and !slotted(ename, opname, point)) {
+                    var c = base;
+                    c.kind = .store_plain;
+                    c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";
+                    out.append(A(), c) catch {};
+                }
+                if (eql(rbkind, "raw") and writes and (!isSession(ename) or slotted(ename, opname, point))) {
                     var c = base;
                     c.kind = .raw_write;
                     out.append(A(), c) catch {};
@@ -548,8 +609,7 @@ fn cases() []const Case {
 fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
     var reads: std.ArrayList(Case) = .empty;
     for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
-        const rs = h.getp(point, "response");
-        if (!eql(h.get_str(rs, "kind") orelse "", "raw") or !(h.getp(rs, "binary") == .bool and h.getp(rs, "binary").bool)) continue;
+        if (!slotted(ename, "load", point)) continue;
         const slot = action(point) orelse "";
         const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "",
             .kind = .store_read, .entity = ename, .point = point, .slot = slot };
@@ -560,7 +620,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
         for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
             const rb = h.getp(point, "body");
             const slot = action(point) orelse "";
-            const raw = eql(h.get_str(rb, "kind") orelse "", "raw") and h.getp(rb, "binary") == .bool and h.getp(rb, "binary").bool;
+            const raw = slotted(ename, opname, point);
             for (reads.items) |r| {
                 if (raw and eql(r.slot, slot)) {
                     out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "",
@@ -638,10 +698,8 @@ test "codec: core read" {
     const entmap = h.getp(config, "entity");
     var found: ?struct { ename: []const u8, point: Value } = null;
     for (keys(entmap)) |ename| {
-        if (isSession(ename)) continue;
         for (items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "load"), "points"))) |point| {
-            const res = h.getp(point, "response");
-            if (found == null and eql(h.get_str(res, "kind") orelse "", "raw") and h.getp(res, "binary") == .bool and h.getp(res, "binary").bool) {
+            if (found == null and slotted(ename, "load", point)) {
                 found = .{ .ename = ename, .point = point };
             }
         }
@@ -800,15 +858,18 @@ test "codec: another origin" {
     var refused: usize = 0;
     var followed: usize = 0;
     var failed: usize = 0;
+    var reads: usize = 0;
+    var writes: usize = 0;
     for (keys(entmap)) |ename| {
-        if (isSession(ename)) continue;
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |op| {
             for (items(h.getp(h.getp(ops, op), "points"))) |point| {
                 const rs = h.getp(point, "response");
                 const rb = h.getp(point, "body");
-                const read = eql(op, "load") and eql(h.get_str(rs, "kind") orelse "", "raw") and isTrue(h.getp(rs, "binary"));
-                const write = !eql(op, "load") and eql(h.get_str(rb, "kind") orelse "", "raw") and isTrue(h.getp(rb, "binary"));
+                const read = eql(op, "load") and slotted(ename, op, point);
+                const write = !eql(op, "load") and slotted(ename, op, point);
+                if (read) reads += 1;
+                if (write) writes += 1;
                 const slot = action(point) orelse "";
                 const label = std.fmt.allocPrint(A(), "{s}.{s}:{s}", .{ ename, op, slot }) catch "";
                 if (read) {
@@ -862,8 +923,11 @@ test "codec: another origin" {
     }
     if (0 == cases_) {
         std.debug.print("binary: origins skipped, this SDK declares no binary slot\n", .{});
+        std.debug.print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n", .{});
         return;
     }
+    if (0 == reads) std.debug.print("binary: origins has no read slot to follow\n", .{});
+    if (0 == writes) std.debug.print("binary: origins has no write slot to refuse\n", .{});
     std.debug.print("binary: origins refused {d} redirect(s), followed {d}, leaked {d} credential(s)\n", .{ refused, followed, origin_leaked });
     try std.testing.expectEqual(@as(usize, 0), failed);
     try std.testing.expectEqual(@as(usize, 0), origin_leaked);

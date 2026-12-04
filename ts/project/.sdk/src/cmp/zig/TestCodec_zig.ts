@@ -35,7 +35,8 @@ const TestCodec = cmp(function TestCodec(props: any) {
     const m = zigVarName(e.name)
     const slots = entitySlots(e)
     const rows = slots.map((s: any) =>
-      `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write} }`)
+      `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write}, ` +
+      `.writer = ${JSON.stringify(s.write ?? '')} }`)
       .join(', ')
     const handle = 0 === slots.length ? '' : `
     fn bytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Value) Bytes {
@@ -239,6 +240,8 @@ pub const SlotInfo = struct {
     name: []const u8,
     read: bool,
     write: bool,
+    // The operation that writes the slot, "" for none.
+    writer: []const u8,
 };
 
 pub const CodecEntity = struct {

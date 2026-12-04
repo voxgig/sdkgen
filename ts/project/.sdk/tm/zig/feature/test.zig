@@ -373,7 +373,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         },
     };
 
-    const kind = store.slotKind(ctx.point, op.name);
+    const kind = store.slotKind(ctx.config, op.entity, ctx.point, op.name);
     if (kind == .read or kind == .write) {
         const ent = slotRecord(ctx, entmap);
         if (ent != .object) return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
