@@ -89,7 +89,7 @@ const FIXED: Row[] = [
   { target: 'clojure', error: 'clojure/src/sdk/core.clj', done: 'clojure/src/sdk/core.clj',
     log: 'clojure/src/sdk/features.clj', debug: 'clojure/src/sdk/features.clj',
     secrets: 'clojure/feature/secrets/sdk/feature/secrets.clj', call: CLEAN_CALL },
-  { target: 'elixir', error: 'elixir/lib/projectname/utility.ex', done: 'elixir/lib/projectname/utility.ex',
+  { target: 'elixir', error: 'elixir/lib/projectname/make_error.ex', done: 'elixir/lib/projectname/done.ex',
     log: 'elixir/lib/projectname/feature/log.ex', debug: 'elixir/lib/projectname/feature/debug.ex',
     secrets: 'elixir/lib/projectname/feature/secrets.ex', call: CLEAN_CALL },
   { target: 'ocaml', error: 'ocaml/sdk_runtime.ml', done: 'ocaml/sdk_runtime.ml',
@@ -192,6 +192,7 @@ describe('the explain record keeps the size of the request body', () => {
 
   // Where it is cleaned, when that is not the done file.
   const EXPLAIN: Record<string, string> = {
+    elixir: 'elixir/lib/projectname/clean.ex',
     java: 'java/utility/Clean.java',
     lua: 'lua/utility/clean_explain.lua',
   }
