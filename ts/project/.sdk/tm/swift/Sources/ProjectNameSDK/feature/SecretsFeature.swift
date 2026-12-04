@@ -202,6 +202,10 @@ public final class SecretsFeature: BaseFeature {
       return
     }
 
+    // The hmac feature signs with what this feature holds, without naming it.
+    let held: () -> String = { [weak self] in self?.credential() ?? "" }
+    ctx.shared?.entries["secrets"] = .nat(held)
+
     secretname = foptStr(options, "name", "apikey")
     cache = foptBool(options, "cache", true)
 

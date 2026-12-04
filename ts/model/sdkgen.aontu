@@ -104,6 +104,9 @@ main: kit: target: &: {
 
   codec: tier: *'none' | 'encoded' | 'streamed' | 'resumable'
 
+  # No default: aontu extends a default list by a shorter one, not replaces it.
+  sign: digest: [&: string]
+
   module: {
     name: string
 

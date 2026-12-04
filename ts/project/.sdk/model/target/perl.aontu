@@ -11,6 +11,7 @@ main: kit: target: perl: {
   # Applicability (docs/design/feature-tags.md): a vendored sekreto port
   # (tm/perl/feature/secrets/) and the hmac signer (`sign`) live here.
   provides: { sekreto: true, schema: true, sign: true }
+  sign: digest: ['sha256', 'sha512']
   codec: tier: 'encoded'
 
   # Files earlier toolchains generated that this target has RETIRED

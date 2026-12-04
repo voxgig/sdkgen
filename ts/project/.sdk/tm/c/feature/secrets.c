@@ -121,6 +121,8 @@ typedef struct {
   voxgig_value* liveopts;
   // The client's clean registry, which a resolved value joins.
   voxgig_value* cleancfg;
+  // The client's shared map, where a signer reads the held credential.
+  voxgig_value* shared;
 
   // What prepare_auth was generated from: the config declares auth only
   // where it places a credential, and Basic only where it composes one.
@@ -385,6 +387,7 @@ static void secrets_setcred(SecretsFeature* f, const char* value) {
   free(f->cred);
   f->cred = strdup(NULL == value ? "" : value);
   if ('\0' != f->cred[0]) clean_add_cfg(f->cleancfg, f->cred);
+  if (v_is_map(f->shared)) setp(f->shared, "secrets", cmap(1, "credential", v_str(f->cred)));
 }
 
 // ---- the exchange -----------------------------------------------------------
@@ -864,6 +867,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   f->client = ctx->client;
   f->liveopts = ctx->options;
   f->cleancfg = ctx->cleancfg;
+  f->shared = ctx->shared;
 
   voxgig_value* declared = NULL == ctx->config ? NULL : getpath2(ctx->config, "options", "auth");
   f->declared = voxgig_is_map(declared);

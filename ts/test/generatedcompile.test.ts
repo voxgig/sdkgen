@@ -5681,6 +5681,17 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   },
 ]
 
+// A suite that prints its own count of cases, and of checks failed.
+// A suite with no run-time skip prints one, so a SKIP line fails the count.
+function printedSkip(out: string): boolean {
+  return /^SKIP hmac:/m.test(out)
+}
+
+function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
+  const ran = out.match(/^hmac: ran (\d+) case\(s\)$/m)
+  return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
+}
+
 describe('the shipped hmac suite runs against a generated SDK', () => {
   let tmp = ''
 
@@ -5797,6 +5808,85 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
       const m = out.match(/(\d+)\/(\d+) tests passed((?: \([^)]*\))?(?:; \d+ skipped)?)/)
       return null == m || m[1] !== m[2] || /skipped|failed|crashed|timed out/.test(m[3]) ||
         /^ {2}SKIP hmac: /m.test(out) ? null : Number(m[1])
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/hmac/main.rs',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'hmac_feature', '--', '--nocapture'] }
+    },
+    passed: (out) => {
+      const res = out.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored/)
+      return null == res || printedSkip(out) ? null : Number(res[1])
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/hmac/hmac_test.c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == secretsCC() ? null
+      : { bin: Path.join('tests', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: ranCases,
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/hmac/hmac_test.cpp',
+    needs: 'make and a C++ compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: (out) => ranCases(out, /^hmac: \d+ tests, \d+ checks, 0 failures$/m),
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/hmac/t_hmac.ml',
+    needs: 'make and ocamlc',
+    command: () => {
+      const make = toolchain('make')
+      return null == make || null == toolchain('ocamlc') ? null
+        : { bin: make, args: ['OCAMLC=' + toolchain('ocamlc'), 'test-sdk'] }
+    },
+    passed: (out) => ranCases(out, /^SDK PASS \d+ {2}FAIL 0$/m),
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/hmac/hmac_feature_test.lua',
+    needs: 'lua5.4 with busted and dkjson',
+    command: () => {
+      const lua = toolchain('lua5.4')
+      const busted = toolchain('busted')
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"']) ? null
+        : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
+    },
+    passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', 'HmacFeatureTest'] }
+    },
+    passed: (out) => {
+      const res = [...out.matchAll(/Executed (\d+) tests?, with (.*)$/gm)].pop()
+      return null == res || /skipped/.test(res[2]) || !/^0 failures/.test(res[2])
+        ? null : Number(res[1])
     },
   },
 ]

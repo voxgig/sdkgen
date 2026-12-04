@@ -22,11 +22,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.c' }, () => {
-      Content(render({ active, where, name, prefix, basic }))
+      Content(render({ active, where, name, prefix, basic, signed }))
     })
   })
 })
@@ -38,6 +40,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -226,7 +229,7 @@ ${header ? `  if (own_header(ctx, options)) return spec;
 ${clear(spec.where, 'CRED_NAME', 4)}
     return spec;
   }
-${header ? `
+${signedBlock(spec)}${header ? `
   char* owned = NULL;
   const char* name = auth_name(options, &owned);
   if (NULL == name) {
@@ -244,6 +247,18 @@ ${header ? `
   // Any placement but query and cookie takes the header branch, which joins
   // a prefix, so the helper goes with its callers rather than with `header`.
   return preamble(/\bauth_join\(/.test(body)) + body
+}
+
+
+// A signing scheme places no credential: the hmac feature signs each attempt.
+function signedBlock(spec: AuthSpec): string {
+  return !spec.signed ? '' : `
+  voxgig_value* kind = getpath3(options, "__derived__", "scheme", "kind");
+  if (voxgig_is_string(kind) && 0 == strcmp("hmac", voxgig_as_string(kind))) {
+${clear(spec.where, 'CRED_NAME', 4)}
+    return spec;
+  }
+`
 }
 
 

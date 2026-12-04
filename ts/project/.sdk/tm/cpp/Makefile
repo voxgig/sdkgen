@@ -43,11 +43,13 @@ FEATURE_TEST_SRCS :=
 FEATURE_LIBS :=
 -include $(wildcard feature/*/kinds.mk)
 
-LIB_SRCS := $(wildcard utility/*.cpp) $(FEATURE_SRCS)
+# A feature whose payload is one level down (feature/<name>/*.cpp) is built
+# whenever its source is present; `target add` trims it with the feature.
+LIB_SRCS := $(sort $(wildcard utility/*.cpp feature/*/*.cpp) $(FEATURE_SRCS))
 LIB_OBJS := $(LIB_SRCS:.cpp=.o)
 LDLIBS := $(FEATURE_LIBS)
 
-TEST_SRCS := $(wildcard test/*.cpp) $(FEATURE_TEST_SRCS)
+TEST_SRCS := $(sort $(wildcard test/*.cpp test/feature/*/*.cpp) $(FEATURE_TEST_SRCS))
 TEST_BINS := $(TEST_SRCS:.cpp=.out)
 TEST_OBJS := $(TEST_SRCS:.cpp=.o)
 

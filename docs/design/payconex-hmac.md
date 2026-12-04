@@ -159,3 +159,56 @@ H2 moves part of the work into apidef: a guide entry for a security scheme
 the specification does not declare, the model field it writes, and the same
 in apidef's Go port, released before sdkgen's half can be generated from a
 real definition. sdkgen's tests can build the model by hand meanwhile.
+
+## 6. The ports
+
+Recorded on 2026-12-04, when the three porting groups were integrated.
+
+- **Every bundled target carries the feature.** Each is a mirror of the ts
+  feature and its eleven-test suite: the scheme choice (`auth.scheme`, else
+  the named server's default, else the default server's, else the first),
+  the `scheme_unknown`, `scheme_ambiguous` and `scheme_placement` refusals,
+  `hmac_inactive` outside test mode, a `prepareAuth` branch that places no
+  credential for a scheme that signs, the signer initialised after the last
+  base transport feature, every attempt signed afresh, the `system.now` and
+  `system.nonce` seams honoured in test mode only, the signature header
+  masked by name, and signed and refused requests counted. Where `secrets`
+  is active the signing id is that feature's credential, else `apikey`.
+- **Digest primitives.** go, py, rb, php, perl, java, kotlin, scala,
+  clojure, csharp, elixir and zig take the standard library's HMAC and
+  hashes, selecting SHA-256 or SHA-512 by the scheme's digest name. rust,
+  c, cpp, swift, ocaml and lua take sekreto's crypto by a second route in
+  `ts/vendor/routes.json`, placed in each target's `feature/hmac` container
+  at the shared tag. cpp's copy is named `HmacCrypto.hpp` and
+  `HmacCrypto.cpp` (namespace `hmaccrypto`), because the static archive
+  keys its members by file name and the secrets feature already vendors a
+  `Crypto.cpp`.
+- **Each target declares the digests its signer carries**, `sign: digest:
+  [...]` beside `provides: sign` in its model: `['sha256', 'sha512']` for
+  the twelve above and for ts and js, `['sha256']` for the six vendored
+  ports. The slot has no default, because an aontu default list is extended
+  by a target's shorter list rather than replaced, so every target states
+  its own. `unsignedDigests` in `ts/src/helpers/facts.ts` reads it: a
+  target that declares none is left alone, generation warns once per run,
+  beside `warnUngeneratedOps`, for each active target that lacks a digest a
+  declared scheme needs, and that target's client refuses the scheme at
+  construction with a cleaned `hmac_digest` error naming the digest, as H5
+  rules.
+- **Departures from the ts structure, each for a language reason.** rust,
+  c, cpp and ocaml, whose pipeline carries a closed value union with no
+  stream type, refuse a multipart body only. swift's construction refusal
+  is a `fatalError`. ocaml's hmac `feature.mk` is written by `Main_ocaml`,
+  because a file of that name in the feature container trips the vendored
+  directory guard, and the secrets `feature.mk` appends with `+=` so the
+  two compose.
+- **One lane per target** in `ts/test/generatedcompile.test.ts`: the eight
+  with a node-style tally in the hmac suite table, and twelve in the port
+  table, which asserts the suite file was generated before it looks for a
+  toolchain and skips, by name, without one. At integration, ts, js, go,
+  py, rb, php, perl, java, kotlin, rust, c and cpp built and ran the eleven
+  tests where their toolchains were present; scala, clojure, csharp,
+  elixir, zig, swift, ocaml and lua were read against ts by eye and wait
+  for the nightly, whose runners carry every toolchain.
+- The hmac corpus cases belong in create-sdkgen's corpus, outside this
+  repository, and the language pack's targets gain the feature when the
+  pack is updated.

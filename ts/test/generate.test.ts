@@ -5960,9 +5960,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: feature.mk lists the modules OUT of dependency order (ocamlc cannot reorder):\n' + mk)
     ok(!/(gcpsecrets|azuresecrets|aws|onepassword|doppler|infisical|secretspec)\.ml/.test(mk!),
       'ocaml: an inactive group reached feature.mk:\n' + mk)
-    ok(/^FEATURE_INC = -I \+unix /m.test(mk!) && /^FEATURE_LIB = unix\.cma$/m.test(mk!),
+    ok(/^FEATURE_INC \+= -I \+unix /m.test(mk!) &&
+      /^FEATURE_LIB := \$\(filter-out unix\.cma,\$\(FEATURE_LIB\)\) unix\.cma$/m.test(mk!),
       'ocaml: feature.mk must link unix.cma for the dotenv/file built-ins')
-    ok(/^FEATURE_TESTS = test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
+    ok(/^FEATURE_TESTS \+= test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
       'ocaml: feature.mk does not list the gated suite')
     ok(/plugin groups: vault\)/.test(mk!) &&
       /^FEATURE_LINK = -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&

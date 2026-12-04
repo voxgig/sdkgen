@@ -2126,7 +2126,16 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
          | _ -> ())
       | _ -> ())
     feature_order;
-  List.iter (fun ftr -> utility.u_feature_init rootctx ftr) client.cl_features;
+  (* A signer wraps the base transport wherever it sits in the order: it
+     inits after the last base feature and before every wrapping one. *)
+  let role ftr =
+    match getpath_s config ("feature." ^ ftr.f_name ^ ".transport") with Str r -> r | _ -> "" in
+  let signers, rest = List.partition (fun ftr -> role ftr = "sign") client.cl_features in
+  let at = snd (List.fold_left (fun (i, at) ftr ->
+      (i + 1, if role ftr = "base" then i + 1 else at)) (0, 0) rest) in
+  let before = List.filteri (fun i _ -> i < at) rest in
+  let after = List.filteri (fun i _ -> i >= at) rest in
+  List.iter (fun ftr -> utility.u_feature_init rootctx ftr) (before @ signers @ after);
   utility.u_feature_hook rootctx "PostConstruct";
   client
 

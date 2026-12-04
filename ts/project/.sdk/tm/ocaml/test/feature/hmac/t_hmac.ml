@@ -1,0 +1,275 @@
+(* Behavioural tests for the hmac feature - the ocaml port of
+ * tm/ts/test/feature/hmac/Hmac.test.ts. The client is in test mode unless a
+ * case says otherwise, and its system.fetch records what it is sent.
+ *
+ * This file lives in the test/feature/ container on purpose: `target add`
+ * trims it, with the feature source, for a project whose model does not
+ * select `hmac`. *)
+
+open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+open Testutil
+
+(* The vendor's published example request, and the same request as a POST. *)
+let apikey = "api_0c169931aa624727a6d7202ab1e9d320"
+let secret = "6bf6b48e1794489598bbef89aab69948"
+let nonce = "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67"
+let now = 1664932648.0
+let base = "https://api.payconex.net"
+let path = "/api/v4/accounts/220614966801/webhooks/wbh_5249941f13564471b3be9f96a6d532c1"
+let get_header = "Hmac id=\"" ^ apikey ^ "\", nonce=\"" ^ nonce ^ "\", timestamp=\"1664932648\", "
+                 ^ "response=\"9c478d98a80468e42c7acdcd070b7a531042725b28752e631d25118099f9460a\""
+let posted_body = "{\"url\":\"https://example.test/hook\",\"events\":[\"payment.created\"]}"
+let posted_header = "Hmac id=\"" ^ apikey ^ "\", nonce=\"" ^ nonce ^ "\", timestamp=\"1664932648\", "
+                    ^ "response=\"71defdfbb5d3835c147534dd8f8d35cf17980f63d51984e73254b7641d227882\""
+
+(* The vendor's format as the generator compiles it. *)
+let vendor_format =
+  "{\"header\":\"authorization\","
+  ^ "\"value\":[\"Hmac id=\\\"\",\"id\",\"\\\", nonce=\\\"\",\"nonce\",\"\\\", timestamp=\\\"\","
+  ^ "\"timestamp\",\"\\\", response=\\\"\",\"signature\",\"\\\"\"],"
+  ^ "\"sign\":[\"\",\"method\",\" \",\"path\",\"\\n\",\"nonce\",\"\\n\",\"timestamp\",\"\\n\\n\","
+  ^ "\"bodyhash\",\"\"],"
+  ^ "\"digest\":\"sha256\",\"decode\":\"utf8\",\"output\":\"hex\","
+  ^ "\"body\":{\"digest\":\"sha256\",\"output\":\"hex\"},"
+  ^ "\"nonce\":{\"bytes\":32,\"output\":\"hex\"},\"time\":\"unix\",\"path\":\"path\"}"
+
+let config = Sdk_config.make_config ()
+
+let scheme =
+  match getp config "schemes" with
+  | List r -> (match List.find_opt (fun s -> getp s "kind" = Str "hmac") !r with Some s -> s | None -> Noval)
+  | _ -> Noval
+
+let header = match getpath_s scheme "hmac.header" with Str h -> h | _ -> ""
+
+let contains (hay : string) (needle : string) : bool =
+  let lh = String.length hay and ln = String.length needle in
+  let rec at i = i + ln <= lh && (String.sub hay i ln = needle || at (i + 1)) in
+  ln = 0 || at 0
+
+(* Executed-case count, for the line the lane reads. *)
+let ran = ref 0
+
+(* The harness has no skip of its own, so a skip is a printed reason. *)
+let case (name : string) (skip : string option) (f : unit -> unit) : unit =
+  incr ran;
+  match skip with
+  | Some why -> Printf.printf "SKIP hmac: %s\n" why
+  | None -> Testutil.test ("hmac." ^ name) f
+
+let no_scheme = if scheme = Noval then Some "this SDK's API declares no hmac scheme" else None
+
+let no_vendor =
+  match no_scheme with
+  | Some _ -> no_scheme
+  | None ->
+    if veq (Sdk_json.json_read vendor_format) (getp scheme "hmac") then None
+    else Some "this SDK's hmac scheme does not sign as the vendor example does"
+
+let without (name : string) : string option =
+  match getpath_s config ("feature." ^ name) with
+  | Map _ -> None
+  | _ -> Some ("this SDK was generated without the " ^ name ^ " feature")
+
+let either a b = match a with Some _ -> a | None -> b
+
+(* ---- the recording transport ---- *)
+
+type wire = { sent : value list ref; mutable statuses : int list }
+
+let wire_fetch (w : wire) : value =
+  Func (fun _ args _ _ ->
+      let fd = match args with List l -> (match !l with _ :: fd :: _ -> fd | _ -> Noval) | _ -> Noval in
+      w.sent := !(w.sent) @ [clone fd];
+      let n = List.length !(w.sent) in
+      let status = List.nth w.statuses (min n (List.length w.statuses) - 1) in
+      jo [("status", Num (float_of_int status));
+          ("statusText", Str (if status < 400 then "OK" else "ERR"));
+          ("headers", jo [("content-type", Str "application/json")]);
+          ("body", Str "not-used");
+          ("json", json_thunk (jo [("id", Str "i1")]))])
+
+let sent_header (w : wire) (i : int) (name : string) : value =
+  match List.nth_opt !(w.sent) i with
+  | Some fd -> getp (getp fd "headers") name
+  | None -> Noval
+
+type over = {
+  feature : value;
+  statuses : int list;
+  seam : (string * value) list;
+  live : bool;
+  key : string;
+  secret_ : string;
+}
+
+let over () = {
+  feature = jo [("hmac", jo [("active", Bool true)])];
+  statuses = [200];
+  seam = [("now", Num now); ("nonce", Str nonce)];
+  live = false;
+  key = apikey;
+  secret_ = secret;
+}
+
+(* A client of the hmac scheme whose transport records what it is sent and
+   answers with the statuses given. *)
+let client (o : over) : sdk_client * wire =
+  let w = { sent = ref []; statuses = o.statuses } in
+  let c = Sdk_client.make (jo [
+      ("test", jo [("active", Bool (not o.live))]);
+      ("apikey", Str o.key);
+      ("secret", Str o.secret_);
+      ("base", Str base);
+      ("prefix", Str "");
+      ("suffix", Str "");
+      ("allow", jo [("op", Str "direct,graphql")]);
+      ("auth", jo [("scheme", getp scheme "name")]);
+      ("system", jo (o.seam @ [("fetch", wire_fetch w)]));
+      ("feature", o.feature)]) in
+  (c, w)
+
+let direct ?body ?headers (c : sdk_client) (meth : string) : value =
+  let args = jo [("method", Str meth); ("path", Str path)] in
+  (match body with Some b -> setp args "body" (Str b) | None -> ());
+  (match headers with Some h -> setp args "headers" h | None -> ());
+  Sdk_client.direct c args
+
+let res_ok (res : value) : bool = getp res "ok" = Bool true
+
+let res_err (res : value) : string =
+  match getp res "err" with
+  | Str s -> s
+  | Map _ as m -> (match getp m "message" with Str s -> s | _ -> stringify m)
+  | _ -> ""
+
+let record (c : sdk_client) (key : string) : int =
+  match getpath_s c.cl_track ("hmac." ^ key) with Num n -> int_of_float n | _ -> -1
+
+let retry () = jo [("active", Bool true); ("minDelay", Num 1.); ("maxDelay", Num 1.);
+                   ("jitter", Bool false)]
+
+let named name opts = setp opts "name" (Str name); opts
+
+let () =
+  case "a GET is signed as the vendor signs it" no_vendor (fun () ->
+      let c, w = client (over ()) in
+      check "get: the request completes" (res_ok (direct c "GET"));
+      check_vstr "get: the vendor's signature" (sent_header w 0 "authorization") get_header;
+      check_int "get: signed once" (record c "signed") 1;
+      check_int "get: refused none" (record c "refused") 0);
+
+  case "a POST hashes the body it sends" no_vendor (fun () ->
+      let c, w = client (over ()) in
+      check "post: the request completes" (res_ok (direct ~body:posted_body c "POST"));
+      check_vstr "post: the body as sent" (getp (List.hd !(w.sent)) "body") posted_body;
+      check_vstr "post: the body's signature" (sent_header w 0 "authorization") posted_header);
+
+  (* SHA-512 is not carried: the client refuses a scheme that needs it instead. *)
+  case "rfc 4231 case 2" None (fun () ->
+      check_str "rfc 4231: case 2"
+        (Hmac_crypto.hex (Hmac_feature.hmac "Jefe" "what do ya want for nothing?"))
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+  case "a digest the signer does not carry is refused" None (fun () ->
+      let body = jo [("digest", Str "sha512")] in
+      let s = jo [("name", Str "hmac");
+                  ("hmac", jo [("digest", Str "sha256"); ("body", body)])] in
+      check "digest: sha512 is not carried" (Sdk_runtime.uncarried_digest s = Some "sha512");
+      check "digest: the refusal names it"
+        (contains (Sdk_runtime.digest_refusal "SDK" "hmac" "sha512") "'hmac' signs with sha512");
+      setp body "digest" (Str "sha256");
+      check "digest: sha256 is carried" (Sdk_runtime.uncarried_digest s = None));
+
+  case "each attempt a retry makes is signed afresh" (either no_scheme (without "retry")) (fun () ->
+      let on () = jo [("active", Bool true)] in
+      List.iter (fun feature ->
+          let c, w = client { (over ()) with feature; statuses = [503; 200];
+                                             seam = [("now", Num now)] } in
+          check "retry: the request completes" (res_ok (direct c "GET"));
+          check_int "retry: two attempts" (List.length !(w.sent)) 2;
+          check "retry: one signature per attempt"
+            (not (veq (sent_header w 0 header) (sent_header w 1 header)));
+          check_int "retry: signed twice" (record c "signed") 2)
+        [ja [named "hmac" (on ()); named "retry" (retry ())];
+         ja [named "retry" (retry ()); named "hmac" (on ())];
+         jo [("hmac", on ()); ("retry", retry ())]]);
+
+  case "a cached response is never signed" (either no_scheme (without "cache")) (fun () ->
+      let c, w = client { (over ()) with
+                          feature = jo [("cache", jo [("active", Bool true); ("ttl", Num 10000.)]);
+                                        ("hmac", jo [("active", Bool true)])] } in
+      ignore (direct c "GET");
+      ignore (direct c "GET");
+      check_int "cache: one request sent" (List.length !(w.sent)) 1;
+      check_int "cache: signed once" (record c "signed") 1);
+
+  (* The value union carries no stream, so the body this signer cannot hash
+     without buffering is a multipart one. *)
+  case "a multipart body is refused" no_scheme (fun () ->
+      let h = getp scheme "hmac" in
+      if not (contains (stringify (getp h "sign") ^ stringify (getp h "value")) "bodyhash") then
+        print_endline "SKIP hmac: this SDK's hmac scheme does not hash the body"
+      else begin
+        let c, w = client (over ()) in
+        let res = direct ~body:"--x--"
+            ~headers:(jo [("content-type", Str "multipart/form-data; boundary=x")]) c "POST" in
+        check "multipart: refused" (not (res_ok res));
+        check ("multipart: " ^ res_err res) (contains (res_err res) "a multipart body");
+        check_int "multipart: nothing sent" (List.length !(w.sent)) 0;
+        check_int "multipart: signed none" (record c "signed") 0;
+        check_int "multipart: refused once" (record c "refused") 1
+      end);
+
+  case "the seams are read in test mode only" no_scheme (fun () ->
+      let c1, w1 = client (over ()) in
+      let c2, w2 = client (over ()) in
+      ignore (direct c1 "GET");
+      ignore (direct c2 "GET");
+      check "seam: the same signature twice in test mode"
+        (veq (sent_header w1 0 header) (sent_header w2 0 header));
+      let c3, w3 = client { (over ()) with live = true } in
+      ignore (direct c3 "GET");
+      let live = sent_header w3 0 header in
+      check "seam: live signs afresh"
+        (match live with Str _ -> not (veq live (sent_header w1 0 header)) | _ -> false);
+      check "seam: live ignores the nonce option"
+        (match live with Str s -> not (contains s nonce) | _ -> false));
+
+  case "a test client without a credential sends unsigned" no_scheme (fun () ->
+      let c, w = client { (over ()) with key = ""; secret_ = "" } in
+      check "unsigned: the request completes" (res_ok (direct c "GET"));
+      check "unsigned: no signature" (sent_header w 0 header = Noval);
+      check_int "unsigned: signed none" (record c "signed") 0;
+      check_int "unsigned: refused none" (record c "refused") 0);
+
+  case "a live client without the feature is refused" no_scheme (fun () ->
+      let msg =
+        try ignore (client { (over ()) with live = true; feature = empty_map () }); ""
+        with Sdk_error_exc e -> e.err_msg in
+      check "inactive: refused at construction" (msg <> "");
+      check ("inactive: " ^ msg) (contains msg "signs every request"));
+
+  case "nothing secret reaches a diagnostic" no_scheme (fun () ->
+      let canary = ["CANARY-ID-r4t7y1u3i9"; "CANARY-SECRET-o2p5a8s1d4"] in
+      let c, w = client { (over ()) with key = List.nth canary 0; secret_ = List.nth canary 1;
+                                         statuses = [200; 401; 200; 401] } in
+      let results = List.map (fun body ->
+          match body with
+          | Some b -> direct ~body:b c "POST"
+          | None -> direct c "GET") [None; Some posted_body; None; Some posted_body] in
+      check_int "sweep: every call sent" (List.length !(w.sent)) 4;
+      let swept = String.concat "\n" (List.map stringify results) in
+      List.iter (fun v ->
+          check ("sweep: " ^ v) (not (contains swept v));
+          check ("sweep: encoded " ^ v) (not (contains swept (base64_encode v)))) canary;
+      List.iteri (fun i _ ->
+          match sent_header w i header with
+          | Str sig_ -> check "sweep: a signature was emitted" (not (contains swept sig_))
+          | _ -> check "sweep: every call signed" false) !(w.sent))
+
+(* The generator's lane reads this line: a suite that RAN fewer cases than it
+   declares was trimmed, not passed. *)
+let () = Printf.printf "hmac: ran %d case(s)\n" !ran
