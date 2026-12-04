@@ -80,17 +80,16 @@ extension BinaryPlugin {
     }
 
     // A partial answer that continues a partial file: the same strong
-    // validator, from the offset, to the end of the same total.
-    static func continues(_ res: Response, _ offset: Int64, _ total: Int64?, _ etag: String) -> Bool {
+    // validator, from the offset, to the end of the file. The file's length,
+    // or nil where it does not continue; one not yet known is the answer's.
+    static func continues(_ res: Response, _ offset: Int64, _ total: Int64?, _ etag: String) -> Int64? {
       guard 206 == res.status, strong(etag), etagOf(res) == etag,
         let range = contentRange(Response.headerValue(res.headers, "content-range")), range.first == offset
       else {
-        return false
+        return nil
       }
-      guard let total = total else {
-        return true
-      }
-      return range.total == total && range.last == total - 1
+      let end = total ?? range.total ?? range.last + 1
+      return (total == nil || range.total == total) && range.last == end - 1 ? end : nil
     }
 
     static func invalid(_ ctx: Context, _ why: String) -> ProjectNameError {
@@ -294,7 +293,7 @@ extension BinaryPlugin {
         let fromOffset = from.entries["offset"]?.asInt ?? 0
         let fromSize = from.entries["size"]?.asInt
         let fromEtag = from.entries["etag"]?.asString ?? ""
-        if ResumeRun.continues(res, fromOffset, fromSize, fromEtag) {
+        if ResumeRun.continues(res, fromOffset, fromSize, fromEtag) != nil {
           offset = fromOffset
           total = fromSize
           let repr = expect.coded ? nil : env.offeredDigest(Response.headerValue(res.headers, "repr-digest"))
@@ -370,10 +369,12 @@ extension BinaryPlugin {
 
           if 206 == next.status {
             res = next
-            if !ResumeRun.continues(next, offset, total, etag) {
+            guard let end = ResumeRun.continues(next, offset, total, etag) else {
               throw failed(ctx.makeError("binary_truncated", "The server answered a resume with a range " +
                 "other than the rest of the file."))
             }
+            total = end
+            transfer.entries["total"] = .int(end)
             do {
               _ = try answeredFile(ctx, next.headers, gp(options, "identity") != .bool(false))
             } catch {

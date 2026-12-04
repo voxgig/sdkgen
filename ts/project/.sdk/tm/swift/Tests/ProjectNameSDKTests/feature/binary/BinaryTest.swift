@@ -166,6 +166,20 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // A body in one chunk, and the last chunk where it ends.
+  static func chunk(_ body: Data, _ ends: Bool) -> Data {
+    var out = Data()
+    if !body.isEmpty {
+      out.append(Data((String(body.count, radix: 16) + "\r\n").utf8))
+      out.append(body)
+      out.append(Data("\r\n".utf8))
+    }
+    if ends {
+      out.append(Data("0\r\n\r\n".utf8))
+    }
+    return out
+  }
+
   static func find(_ hay: [UInt8], _ needle: [UInt8], _ from: Int) -> Int? {
     if needle.isEmpty || hay.count < needle.count {
       return nil
@@ -248,7 +262,10 @@ final class BinaryTest: XCTestCase {
 
     // What the resume block's file does per request: each answer in turn
     // sends `cuts` bytes of its body and closes; `retagAfter` requests in,
-    // the file is version 2.
+    // the file is version 2. `unsized` sends a 200 with no length,
+    // `shortRange` ends a 206's range and body that many bytes early,
+    // `starShort` answers one 206 of total `*` that many bytes short, and
+    // `nodigest` offers no digest of the file.
     struct Resume {
       var cuts: [Int] = []
       var version = 1
@@ -256,6 +273,10 @@ final class BinaryTest: XCTestCase {
       var norange = false
       var lie = false
       var retagAfter: Int? = nil
+      var unsized = false
+      var shortRange = 0
+      var starShort: Int? = nil
+      var nodigest = false
     }
 
     func plan(_ given: Resume) {
@@ -397,23 +418,36 @@ final class BinaryTest: XCTestCase {
     {
       let body = BinaryTest.version(plan.version)
       let tag = (plan.weak ? "W/" : "") + "\"r\(plan.version)\""
-      var out: [(String, String)] = [
-        ("content-type", media), ("etag", tag), ("accept-ranges", "bytes"),
-        ("repr-digest", BinaryTest.sha("sha-256", body)),
-      ]
+      var out: [(String, String)] = [("content-type", media), ("etag", tag), ("accept-ranges", "bytes")]
+      if !plan.nodigest {
+        out.append(("repr-digest", BinaryTest.sha("sha-256", body)))
+      }
       var status = 200
       var part = body
+      var star = false
       if let asked = headers["range"], asked.hasPrefix("bytes=") {
         let spec = asked.dropFirst("bytes=".count).components(separatedBy: "-")
         let start = 2 == spec.count ? Int(spec[0]) : nil
         let end = 2 == spec.count ? (spec[1].isEmpty ? BinaryTest.size - 1 : Int(spec[1])) : nil
         let ifRange = headers["if-range"]
         let honour = !plan.norange && (ifRange == nil || ifRange == tag)
-        if let start = start, let end = end, start <= end, end < BinaryTest.size, honour || plan.lie {
+        if let start = start, var end = end, start <= end, end < BinaryTest.size, honour || plan.lie {
+          end -= plan.shortRange
           part = body.subdata(in: start..<(end + 1))
           status = 206
-          out.append(("content-range", "bytes \(start)-\(end)/\(BinaryTest.size)"))
+          star = plan.starShort != nil
+          out.append(("content-range", "bytes \(start)-\(end)/" + (star ? "*" : String(BinaryTest.size))))
+          if let short = plan.starShort {
+            part = part.prefix(part.count - short)
+          }
         }
+      }
+      // A body of no declared length goes chunked, so that a cut is not an end.
+      if star || (plan.unsized && 200 == status) {
+        out.append(("transfer-encoding", "chunked"))
+        let sent = cut.map { part.prefix($0) } ?? part
+        answer(conn, status, out, BinaryTest.chunk(sent, cut == nil), false)
+        return
       }
       guard let cut = cut else {
         answer(conn, status, out, part)
@@ -575,8 +609,11 @@ final class BinaryTest: XCTestCase {
           plan.version = 2
         }
         let cut = plan.cuts.isEmpty ? nil : plan.cuts.removeFirst()
-        resume = plan
         resumed = (plan: plan, cut: cut)
+        if headers["range"] != nil {
+          plan.starShort = nil
+        }
+        resume = plan
       }
       lock.unlock()
 
@@ -1728,6 +1765,36 @@ final class BinaryTest: XCTestCase {
       try check(last?.entries["count"]?.asInt == Int64(size) && last?.entries["attempt"]?.asInt == 2 &&
         last?.entries["restarted"] == .bool(false), jsonify(.map(last ?? VMap()), indent: 0))
       try check(partials(dir).isEmpty, partials(dir).joined(separator: ","))
+    }
+
+    add("a cut body of no declared length takes its length from the resume") { net in
+      net.plan(Server.Resume(cuts: [1000], unsized: true))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      let reports = Reports()
+      _ = try h.save(dir + "/r.bin", nil, vm(("progress", .nat(reports.report))))
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try check(ranges(net) == ["", "bytes=1000-"], ranges(net).joined(separator: ","))
+      try check(reports.last?.entries["total"]?.asInt == Int64(size), jsonify(.map(reports.last ?? VMap()), indent: 0))
+    }
+
+    add("a resume of no declared length that stops short of the file is refused") { net in
+      net.plan(Server.Resume(cuts: [1000], unsized: true, shortRange: 100, nodigest: true))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      let err = refused { _ = try h.save(dir + "/r.bin", nil, nil) }
+      try check(code(err) == "binary_truncated", seenIn(err))
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+    }
+
+    add("a resume of unknown total is held to its own range, and asked again") { net in
+      net.plan(Server.Resume(cuts: [1000], unsized: true, starShort: 2000, nodigest: true))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      _ = try h.save(dir + "/r.bin", nil, nil)
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try check(Array(ranges(net).dropFirst()) == ["bytes=1000-", "bytes=\(size - 2000)-\(size - 1)"],
+        ranges(net).joined(separator: ","))
     }
 
     // The reference cuts at 500; Apple's loader holds an answer back until
