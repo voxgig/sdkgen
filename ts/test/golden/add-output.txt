@@ -1200,7 +1200,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts b5c1700d9d0e
 src/cmp/lua/ReadmeTopQuick_lua.ts 065f0c2f3774
 src/cmp/lua/ReadmeTopTest_lua.ts a5647e458051
 src/cmp/lua/Schema_lua.ts e64ff9cff3b1
-src/cmp/lua/TestClean_lua.ts 1b1abf5859e6
+src/cmp/lua/TestClean_lua.ts 040578c03ba2
 src/cmp/lua/TestDirect_lua.ts f0a67de65ffa
 src/cmp/lua/TestEntity_lua.ts 901e7acab965
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1230,7 +1230,7 @@ tm/lua/feature/test_feature.lua cbbd0a900807
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
-tm/lua/test/codec_test.lua 898cd94a6c5d
+tm/lua/test/codec_test.lua 9ce79c79b13a
 tm/lua/test/extend_test.lua 5975d659b0ed
 tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua 4aaccd9bc4b0

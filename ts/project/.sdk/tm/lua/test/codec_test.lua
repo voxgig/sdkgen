@@ -487,7 +487,7 @@ local function store_cases(acc)
     if next(reads) ~= nil then
       out[#out + 1] = { name = ename .. ": data_set() refuses a binary source, and keeps the record it had",
         run = function()
-        local client = sdk.new({ base = "http://127.0.0.1:1" })
+        local client = sdk.new({ base = "http://127.0.0.1:1", auth = false })
         local ent = client[accessor](client)
         ent:data_set({ title = "kept" })
         local ok, refused = pcall(ent.data_set, ent, { title = "lost", meta = { file = client.binary.bytes("x") } })
@@ -667,7 +667,7 @@ local function cases()
         if type(rb) == "table" and writes and rb.kind == "raw" then
           out[#out + 1] = { name = label .. " refuses a bare stream past maxBuffer, read no further",
             run = function()
-            local client = sdk.new({ base = "http://127.0.0.1:1", maxBuffer = 1024 })
+            local client = sdk.new({ base = "http://127.0.0.1:1", auth = false, maxBuffer = 1024 })
             local pulled = 0
             local stream = function()
               if 64 <= pulled then return nil end
@@ -683,7 +683,7 @@ local function cases()
             assert.is_true(pulled <= 4, "read past the bound: " .. pulled)
 
             local net = serve({ body = '{"id":"p1"}' })
-            local sclient = sdk.new({ base = net.base })
+            local sclient = sdk.new({ base = net.base, auth = false })
             local sent = sclient[accessor](sclient)
             sent:data_set(params(point))
             sent:match_set(params(point))
@@ -999,8 +999,8 @@ describe("binary: origins", function()
     assert.are.equal(0, tally.leaked, "a credential reached another origin")
   end
   local function client_with(extra)
-    return sdk.new(merge({ base = api.base, clean = { values = SECRET },
-      headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
+    return sdk.new(merge({ base = api.base, apikey = SECRET, secret = SECRET,
+      clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
   end
   local function fetch(client, path, def)
     local ctx = client:get_root_ctx()
@@ -1042,8 +1042,8 @@ describe("binary: origins", function()
       "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
       clear()
       local want = s.way == "read" and s.point.response.media or "application/json"
-      local client = sdk.new({ base = api.base, apikey = SECRET, clean = { values = SECRET },
-        headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
+      local client = sdk.new({ base = api.base, apikey = SECRET, secret = SECRET,
+        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
       local ent = client[s.accessor](client)
       ent:data_set(params(s.point))
       ent:match_set(params(s.point))
@@ -1170,7 +1170,7 @@ describe("binary: limits", function()
   teardown(function() net.stop() end)
 
   local function fetch(binary, path, def, extra)
-    local client = sdk.new({ base = net.base, feature = merge({ binary = binary }, extra or {}) })
+    local client = sdk.new({ base = net.base, auth = false, feature = merge({ binary = binary }, extra or {}) })
     local ctx = client:get_root_ctx()
     return ctx.utility.fetcher(ctx, net.base .. path, merge({ method = "GET" }, def))
   end
@@ -1216,10 +1216,7 @@ describe("binary: limits", function()
   end)
 
   it("L7: under the timeout feature", function()
-    local timed = sdk.new({ feature = { timeout = { active = true } } })
-    local present = false
-    for _, f in ipairs(timed.features or {}) do present = present or f.name == "timeout" end
-    if not present then
+    if type(CONFIG.feature) ~= "table" or CONFIG.feature.timeout == nil then
       print("L7: this SDK carries no timeout feature")
       return
     end
@@ -1254,7 +1251,7 @@ describe("codec: core read", function()
     local media = read.point.response.media
     local function core(status, headers, body)
       local sent = {}
-      local c = sdk.new({ base = "http://api.test", system = { fetch = function(_, def)
+      local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = function(_, def)
         sent[#sent + 1] = def.headers
         local once = body
         return { status = status, statusText = "X", headers = headers, json = function() return nil end,

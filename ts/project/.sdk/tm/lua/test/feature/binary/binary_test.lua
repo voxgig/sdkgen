@@ -9,12 +9,12 @@
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 
-local PROBE = sdk.new({ base = "http://127.0.0.1:1" })
+local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
 local CONFIG = PROBE:get_root_ctx().config
 
 -- The plugins this SDK was generated with, as the active feature holds them.
 local PLUGINS = {}
-for _, name in ipairs(rawget(sdk.new({ base = "http://127.0.0.1:1",
+for _, name in ipairs(rawget(sdk.new({ base = "http://127.0.0.1:1", auth = false,
   feature = { binary = { active = true } } }), "_binary"):plugin_names()) do
   PLUGINS[name] = true
 end
@@ -436,7 +436,7 @@ end
 
 
 local function client(base, opts, sdkopts)
-  local options = { base = base }
+  local options = { base = base, auth = false }
   for k, v in pairs(sdkopts or {}) do
     options[k] = v
   end
@@ -2263,7 +2263,7 @@ local function hardening_cases(listener)
   if read ~= nil and has("stream") and featured("metrics") and featured("audit") then
     add("A6: a stream() is recorded as handed over, with no byte count", function()
       local _, fetch = scripted(function() return reply(200, typed({ ["content-length"] = #FILE }), FILE) end)
-      local c = sdk.new({ base = "http://api.test", system = { fetch = fetch },
+      local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = fetch },
         feature = { binary = { active = true }, metrics = { active = true }, audit = { active = true } } })
       local _, h = handle(c, read)
       local reader = assert(h:stream())
@@ -2397,7 +2397,7 @@ local function transport_cases(listener)
           end
           return reply(200, typed(), FILE)
         end)
-        local c = sdk.new({ base = "http://api.test", system = { fetch = fetch },
+        local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = fetch },
           feature = { binary = { active = true },
             netsim = { active = true, body = { cut = { after = 10 }, corrupt = { at = 2 } } } } })
         local plain = c:direct({ path = "/plain" })

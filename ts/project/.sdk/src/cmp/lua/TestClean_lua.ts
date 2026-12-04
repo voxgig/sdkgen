@@ -925,6 +925,7 @@ local function capability_sdk(sinks, listed, cleanopts)
   local ok, client = pcall(sdk.new, {
     base = "https://api.example.test",
     apikey = CANARY.apikey,
+    secret = CANARY.secret,
     feature = feature,
     extend = { CaptureFeature.new(sinks) },
     clean = clean,
