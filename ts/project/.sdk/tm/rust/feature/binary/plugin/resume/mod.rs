@@ -47,16 +47,16 @@ fn strong(etag: &str) -> bool {
 }
 
 // A partial answer that continues a partial file: the same strong validator,
-// from the offset, to the end of the same total. The token's first answer
-// and a resume inside one save() are both held to it.
-fn continues(res: &Response, offset: u64, total: Option<u64>, etag: &str) -> bool {
-    let range = content_range(&header_value(&res.headers, "content-range"));
-    206 == res.status
-        && strong(etag)
-        && header_value(&res.headers, "etag").trim() == etag
-        && range.map_or(false, |(first, last, answered)| {
-            first == offset && total.map_or(true, |t| answered == Some(t) && last == t - 1)
-        })
+// from the offset, to the end of the file. The file's length, or None where it
+// does not continue; one not yet known is the answer's. The token's first
+// answer and a resume inside one save() are both held to it.
+fn continues(res: &Response, offset: u64, total: Option<u64>, etag: &str) -> Option<u64> {
+    let (first, last, answered) = content_range(&header_value(&res.headers, "content-range"))?;
+    if 206 != res.status || !strong(etag) || header_value(&res.headers, "etag").trim() != etag || first != offset {
+        return None;
+    }
+    let end = total.or(answered).unwrap_or(last + 1);
+    (total.map_or(true, |t| answered == Some(t)) && last + 1 == end).then_some(end)
 }
 
 fn sha256_form(text: &str) -> bool {
@@ -364,7 +364,7 @@ impl ResumePlugin for Plugin {
         // A token's partial takes only its continuation, or a whole file where
         // a restart is allowed; anything else leaves it as it was.
         if let Some(from) = &from {
-            if continues(&response.borrow(), from.offset, Some(from.size), &from.etag) {
+            if continues(&response.borrow(), from.offset, Some(from.size), &from.etag).is_some() {
                 run.offset = from.offset;
                 run.total = Some(from.size);
                 let offered = if expect.coded { None } else { (env.offered_digest)(&header_value(&headers, "repr-digest")) };
@@ -437,10 +437,12 @@ impl ResumePlugin for Plugin {
                 };
 
                 if 206 == next.status {
-                    if !continues(&next, run.offset, run.total, &run.etag) {
+                    let Some(end) = continues(&next, run.offset, run.total, &run.etag) else {
                         let e = err("binary_truncated", "The server answered a resume with a range other than the rest of the file.");
                         return Err(run.fail(e));
-                    }
+                    };
+                    run.total = Some(end);
+                    transfer.borrow_mut().total = run.total;
                     run.body = Some((env.body)(&mut next));
                     if let Err(e) = answered_file(ctx, &next.headers, identity) {
                         return Err(run.fail(e));

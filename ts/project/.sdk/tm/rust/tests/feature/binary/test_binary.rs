@@ -2533,6 +2533,7 @@ fn binary_transport() {
 // file per version, honours ranges and If-Range, and cuts each answer where
 // a case says; and the same loop against the test feature's faults.
 const RESUME_SIZE: usize = 70000;
+const STALL_IDLE: u64 = 1000;
 
 fn version(v: usize) -> Vec<u8> {
     (0..RESUME_SIZE).map(|i| ((i * 7 + v * 31) & 255) as u8).collect()
@@ -2546,6 +2547,10 @@ struct Plan {
     norange: bool,
     lie: bool,
     retag_after: Option<usize>,
+    no_length: bool,
+    short_range: usize,
+    star_short: Option<usize>,
+    nodigest: bool,
 }
 
 #[derive(Clone)]
@@ -2586,8 +2591,10 @@ fn resume_serve(stream: TcpStream, net: &ResumeNet, media: &str) -> std::io::Res
         h("content-type", media),
         h("etag", &tag),
         h("accept-ranges", "bytes"),
-        h("repr-digest", &sha("sha-256", &body)),
     ];
+    if !plan.nodigest {
+        headers.push(h("repr-digest", &sha("sha-256", &body)));
+    }
     let range = req.header("range").and_then(|r| {
         let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
         let start = a.parse::<usize>().ok()?;
@@ -2595,19 +2602,32 @@ fn resume_serve(stream: TcpStream, net: &ResumeNet, media: &str) -> std::io::Res
         Some((start, end))
     });
     let honour = range.is_some() && !plan.norange && req.header("if-range").map_or(true, |t| t == tag);
+    let star = plan.star_short.is_some() && range.is_some() && (honour || plan.lie);
     let (status, part) = match range {
         Some((start, end)) if honour || plan.lie => {
-            headers.push(h("content-range", &format!("bytes {}-{}/{}", start, end, RESUME_SIZE)));
-            ("206 Partial Content", body[start..=end].to_vec())
+            let end = end - plan.short_range;
+            if star {
+                net.plan.lock().unwrap().star_short = None;
+            }
+            let total = if star { "*".to_string() } else { RESUME_SIZE.to_string() };
+            headers.push(h("content-range", &format!("bytes {}-{}/{}", start, end, total)));
+            let part = body[start..=end].to_vec();
+            ("206 Partial Content", part[..part.len() - plan.star_short.unwrap_or(0)].to_vec())
         }
         _ => ("200 OK", body),
     };
-    headers.push(h("content-length", &part.len().to_string()));
+    // ureq reads a close, chunked or not, as the end of a body of no declared
+    // length: a stall past the idle limit cuts one instead.
+    let sized = !star && !(plan.no_length && "200 OK" == status);
+    if sized {
+        headers.push(h("content-length", &part.len().to_string()));
+    }
     match cut {
         None => respond(&mut out, status, &headers, &part),
         Some(n) => {
             respond(&mut out, status, &headers, &part[..n.min(part.len())])?;
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let wait = if sized { 20 } else { 3 * STALL_IDLE };
+            std::thread::sleep(std::time::Duration::from_millis(wait));
             out.shutdown(std::net::Shutdown::Both)
         }
     }
@@ -2714,6 +2734,38 @@ fn resume_cases(read: &Slot) -> Vec<ResumeCase> {
             let h = handle(&rc(net, Value::Noval), &rd);
             eq(code(h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "code")?;
             eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        let rd = read.clone();
+        add("a cut body of no declared length takes its length from the resume", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], no_length: true, ..Default::default() });
+            let dir = tmpdir();
+            let seen: Rc<RefCell<Vec<Progress>>> = Rc::new(RefCell::new(Vec::new()));
+            handle(&rc(net, o(vec![("idle", n(STALL_IDLE))])), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, ctrl_progress(seen.clone())).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(1), "file")?;
+            eq(net.gets()[1].header("range").as_deref(), Some("bytes=1000-"), "range")?;
+            let last = seen.borrow().last().cloned().ok_or("no progress")?;
+            eq(last.total, Some(RESUME_SIZE as u64), "last progress total")
+        }));
+
+        let rd = read.clone();
+        add("a resume of no declared length that stops short of the file is refused", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], no_length: true, short_range: 100, nodigest: true, ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, o(vec![("idle", n(STALL_IDLE))])), &rd);
+            eq(code(h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "code")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        let rd = read.clone();
+        add("a resume of unknown total is held to its own range, and asked again", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], no_length: true, star_short: Some(2000), nodigest: true, ..Default::default() });
+            let dir = tmpdir();
+            handle(&rc(net, o(vec![("idle", n(STALL_IDLE))])), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(1), "file")?;
+            let ranges: Vec<Option<String>> = net.gets().iter().skip(1).map(|g| g.header("range")).collect();
+            let closed = format!("bytes={}-{}", RESUME_SIZE - 2000, RESUME_SIZE - 1);
+            eq(ranges, vec![Some("bytes=1000-".into()), Some(closed)], "ranges")
         }));
 
         let rd = read.clone();
