@@ -854,8 +854,8 @@ class ProjectNameTransferTest < Minitest::Test
   end
 
   def ctx_for(binary = {}, extra = {})
-    client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "clean" => { "values" => SECRET },
-      "feature" => { "binary" => binary } }.merge(extra))
+    client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil,
+      "clean" => { "values" => SECRET }, "feature" => { "binary" => binary } }.merge(extra))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
       client.get_root_ctx)
