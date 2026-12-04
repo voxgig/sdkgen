@@ -5803,7 +5803,7 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
 
 // The same suite in each port that has no node runner: built and run by the
 // target's own toolchain, every test counted, none skipped.
-const HMAC_PORT_LANES: FeatureSuiteLane[] = [
+const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
@@ -5890,6 +5890,7 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
     target: 'rust',
     runner: 'tests/feature/hmac/main.rs',
     needs: 'cargo',
+    tests: 14,
     command: () => {
       const cargo = toolchain('cargo')
       return null == cargo ? null
@@ -6007,9 +6008,10 @@ describe('the shipped hmac suite runs in each port', () => {
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
         (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
-      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      strictEqual(lane.passed(seen), tests,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+      t.diagnostic(lane.target + ': hmac suite passed ' + tests + ' of ' + tests)
     })
   }
 })

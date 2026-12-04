@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, json_thunk, setp, vfn};
-use RUSTCRATE::feature::hmac::hmac;
+use RUSTCRATE::core::helpers::{get_str, getp, getpath, ja, jo, json_thunk, setp, vfn};
+use RUSTCRATE::core::types::FetcherFn;
+use RUSTCRATE::feature::hmac::{crypto, hmac};
 use RUSTCRATE::utility::jsonparse::json_parse;
 use RUSTCRATE::utility::make_options::{digest_refusal, uncarried_digest};
 use RUSTCRATE::utility::voxgigstruct::jsonify;
@@ -165,6 +166,34 @@ fn client(over: Over) -> (Result<Rc<ProjectNameSDK>, String>, Rc<RefCell<Vec<Sen
     (ProjectNameSDK::new(opts).map_err(|e| e.msg.clone()), sent)
 }
 
+// The client signing with the format given in place of its API's.
+fn signing_as(sdk: &Rc<ProjectNameSDK>, format: &Value) {
+    let held = getpath(&["__derived__", "scheme", "hmac"], &sdk.get_root_ctx().options.borrow());
+    if let Value::Map(m) = format {
+        for (k, v) in m.borrow().iter() {
+            setp(&held, k, v.clone());
+        }
+    }
+}
+
+fn vendor_format() -> Value {
+    json_parse(VENDOR_FORMAT).expect("the vendor format")
+}
+
+// What the vendor's format signs for a request the transport received, keyed
+// by the secret given; the nonce it was signed with.
+fn verify(method: &str, path: &str, authorization: &str, body: &str, secret: &str) -> String {
+    let field = |name: &str| {
+        let from = authorization.find(&format!("{}=\"", name)).expect(name) + name.len() + 2;
+        authorization[from..from + authorization[from..].find('"').expect(name)].to_string()
+    };
+    let (nonce, timestamp) = (field("nonce"), field("timestamp"));
+    let signed = format!("{} {}\n{}\n{}\n\n{}", method, path, nonce, timestamp,
+        crypto::hex(&crypto::sha256(body.as_bytes())));
+    assert_eq!(field("response"), crypto::hex(&hmac(secret.as_bytes(), signed.as_bytes())));
+    nonce
+}
+
 fn direct(sdk: &Rc<ProjectNameSDK>, method: &str, body: Option<&str>, headers: Value) -> Value {
     let args = jo(vec![("method", Value::str(method)), ("path", Value::str(PATH))]);
     if let Some(body) = body {
@@ -250,6 +279,132 @@ fn a_scheme_signing_with_a_digest_this_sdk_lacks_is_refused_naming_it() {
     assert!(why.contains("'hmac' signs with sha512"), "{}", why);
     setp(&getp(&scheme, "hmac"), "body", jo(vec![("digest", Value::str("sha256"))]));
     assert_eq!(uncarried_digest(&scheme), None);
+}
+
+#[test]
+fn an_untyped_body_is_signed_with_the_type_it_is_sent_with() {
+    if skipped(no_scheme()) {
+        return;
+    }
+    let (sdk, sent) = client(Over::default());
+    let sdk = sdk.unwrap();
+    let format = vendor_format();
+    setp(&format, "sign", ja(["", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n",
+        "timestamp", ""].iter().map(|p| Value::str(*p)).collect()));
+    signing_as(&sdk, &format);
+    // The request reaches the signer untyped, whatever this SDK's default headers say.
+    let util = sdk.get_root_ctx().util();
+    let signing: FetcherFn = util.fetcher.borrow().clone();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, url, def| {
+        let untyped = Value::empty_map();
+        if let Value::Map(m) = def {
+            for (k, v) in m.borrow().iter() {
+                setp(&untyped, k, v.clone());
+            }
+        }
+        let headers = Value::empty_map();
+        if let Value::Map(m) = getp(def, "headers") {
+            for (k, v) in m.borrow().iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-type")) {
+                setp(&headers, k, v.clone());
+            }
+        }
+        setp(&untyped, "headers", headers);
+        signing(ctx, url, &untyped)
+    });
+    let res = direct(&sdk, "POST", Some(POSTED_BODY), Value::Noval);
+    assert!(ok(&res), "{}", jsonify(&res, None));
+    // ureq's send_bytes adds no type of its own, so none is signed or sent.
+    let sent = sent.borrow();
+    assert_eq!(sent[0].header("content-type"), None);
+    let signed = format!("POST {}\n\n{}\n{}", PATH, NONCE, NOW as i64);
+    let expected = format!("response=\"{}\"", crypto::hex(&hmac(SECRET.as_bytes(), signed.as_bytes())));
+    assert!(sent[0].header("authorization").unwrap_or_default().contains(&expected));
+}
+
+#[test]
+fn a_hex_key_signs_as_the_bytes_it_spells() {
+    if skipped(no_scheme()) {
+        return;
+    }
+    let mut headers = Vec::new();
+    for (secret, decode) in [("Jefe", "utf8"), ("4a656665", "hex")] {
+        let (sdk, sent) = client(Over { secret: secret.to_string(), ..Over::default() });
+        let sdk = sdk.unwrap();
+        let format = vendor_format();
+        setp(&format, "decode", Value::str(decode));
+        signing_as(&sdk, &format);
+        let res = direct(&sdk, "GET", None, Value::Noval);
+        assert!(ok(&res), "{}", jsonify(&res, None));
+        assert_eq!(record(&sdk), (1, 0), "{}", decode);
+        let authorization = sent.borrow()[0].header("authorization").unwrap_or_default();
+        verify("GET", PATH, &authorization, "", "Jefe");
+        headers.push(authorization);
+    }
+    assert_eq!(headers[0], headers[1]);
+}
+
+#[test]
+fn a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    if skipped(no_scheme()) {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let mut stream = stream.expect("a connection");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if 0 == n {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let head = String::from_utf8_lossy(&raw).to_string();
+            let mut line = head.lines().next().unwrap_or("").split(' ');
+            let (method, path) = (line.next().unwrap_or("").to_string(), line.next().unwrap_or("").to_string());
+            let authorization = head.lines()
+                .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("authorization")))
+                .map(|(_, v)| v.trim().to_string())
+                .unwrap_or_default();
+            let reply = if "/first" == path {
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"id\":\"i1\"}"
+                    .to_string()
+            };
+            log.lock().unwrap().push((method, path, authorization));
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+
+    let sdk = ProjectNameSDK::new(jo(vec![
+        ("test", jo(vec![("active", Value::Bool(false))])),
+        ("apikey", Value::str(APIKEY)),
+        ("secret", Value::str(SECRET)),
+        ("base", Value::str(format!("http://127.0.0.1:{}", port))),
+        ("prefix", Value::str("")),
+        ("suffix", Value::str("")),
+        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
+        ("feature", jo(vec![("hmac", active())])),
+    ])).map_err(|e| e.msg.clone()).unwrap();
+    signing_as(&sdk, &vendor_format());
+    let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
+        .expect("direct");
+    assert!(ok(&res), "{}", jsonify(&res, None));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), vec!["/first", "/second"]);
+    let nonces: Vec<String> = seen.iter().map(|(m, p, a)| verify(m, p, a, "", SECRET)).collect();
+    assert_ne!(nonces[0], nonces[1]);
+    assert_eq!(record(&sdk), (2, 0));
 }
 
 #[test]
