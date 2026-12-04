@@ -105,7 +105,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### kotlin
 
-(pending)
+- (a) A data class, `core/ParamDef.kt`: `name`, `orig`, `type` and
+  `kind` as `String?`, `reqd: Boolean`, `example: Any?`.
+- (b) The point stays a `Map`. `ParamDef.list(point)` in its companion
+  is the one conversion from `args.params`, through `ParamDef.of(entry)`;
+  `prepareParams`, `paramValue`'s default and `modelNames` read it.
+- (c) kotlinc is the checker: `Utility.param` is typed
+  `(Context, ParamDef) -> Any?`, and the kotlin lanes compile it.
+- (d) `param` loses its `typify` test for a string; the test feature
+  calls the top-level `paramValue(ctx, ctx.point, key)`, already public.
 
 ### lua
 
