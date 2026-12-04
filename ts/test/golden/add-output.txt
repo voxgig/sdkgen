@@ -54,7 +54,7 @@ tm/c/core/operation.c fb16ed309ed9
 tm/c/core/point.c 1539404e1bcc
 tm/c/core/response.c df5fbe817f57
 tm/c/core/result.c f5dab9470adb
-tm/c/core/sdk.h 52c2f438bf14
+tm/c/core/sdk.h ee9a322c13c5
 tm/c/core/spec.c cb3f60193af1
 tm/c/core/utility.c aa3d741eb6e3
 tm/c/feature/base.c bb9766d14bfc
@@ -89,7 +89,7 @@ tm/c/utility/done.c 5a9336f4c2e4
 tm/c/utility/feature_add.c d77b2f280d84
 tm/c/utility/feature_hook.c 2519ac12e079
 tm/c/utility/feature_init.c c4d6683438aa
-tm/c/utility/fetcher.c 362a14d40749
+tm/c/utility/fetcher.c ffc46f6775be
 tm/c/utility/graphql.c a21a86e03521
 tm/c/utility/http.c de62ab7a3a9f
 tm/c/utility/jsonparse.c cffd3f2ac8b1

@@ -593,6 +593,9 @@ struct ProjectNameSDK {
   size_t features_len;
   size_t features_cap;
   Context* rootctx;
+  // A signing feature's signer, which the base transport asks to sign each
+  // redirect hop it follows itself; NULL where none is installed.
+  Fetcher* signer;
 };
 
 // Feature-list mutation (used by feature_add).

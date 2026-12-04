@@ -5905,6 +5905,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'c',
     runner: 'tests/feature/hmac/hmac_test.c',
     needs: 'make and a C compiler',
+    tests: 14,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
         sdkroot)
