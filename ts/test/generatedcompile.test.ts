@@ -5944,11 +5944,12 @@ const HMAC_PORT_LANES: FeatureSuiteLane[] = [
   {
     target: 'lua',
     runner: 'test/feature/hmac/hmac_feature_test.lua',
-    needs: 'lua5.4 with busted and dkjson',
+    needs: 'lua5.4 with busted, dkjson and luasocket',
+    tests: 14,
     command: () => {
       const lua = toolchain('lua5.4')
       const busted = toolchain('busted')
-      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"']) ? null
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"; require "socket"']) ? null
         : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
     },
     passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
@@ -6011,9 +6012,10 @@ describe('the shipped hmac suite runs in each port', () => {
       ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
       const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
         (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      strictEqual(lane.passed(seen), HMAC_SUITE_TESTS,
-        lane.target + ': the hmac suite did not run all ' + HMAC_SUITE_TESTS + ' tests:\n' + tail(seen))
-      t.diagnostic(lane.target + ': hmac suite passed ' + HMAC_SUITE_TESTS + ' of ' + HMAC_SUITE_TESTS)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      strictEqual(lane.passed(seen), tests,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+      t.diagnostic(lane.target + ': hmac suite passed ' + tests + ' of ' + tests)
     })
   }
 })
@@ -9868,6 +9870,8 @@ type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
+  // A suite that has gained tests other ports have yet to follow.
+  tests?: number,
   prepare?: (sdkroot: string) => string | null,
   // The suite's source, for the names a filter selects it by.
   command: (suite: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
