@@ -65,8 +65,8 @@ CORPUS = SDKREL/.sdk/test/test.json
 # because ocaml links a FIXED order and compiles a module before anything
 # that calls it — there is no link-time reordering.
 #
-# sdk_schema.ml is the model's option spec and entity specs; sdk_runtime.ml's
-# make_options reads it, and the validate feature reads its entity specs.
+# sdk_schema.ml is the model's option spec and entity specs; sdk_make_options.ml
+# reads it, and the validate feature reads its entity specs.
 #
 # sdk_prepare_auth.ml is GENERATED (src/cmp/ocaml/PrepareAuth_ocaml.ts), not
 # copied from the template tree: WHERE the credential goes - a header, a query
@@ -81,10 +81,22 @@ CORPUS = SDKREL/.sdk/test/test.json
 CODEC_SRC = $(wildcard codec/form_codec.ml codec/multipart_codec.ml \
   codec/raw_codec.ml codec/handle_codec.ml)
 
+# One module per utility, each after the utilities it calls by name;
+# sdk_runtime.ml includes them all and registers them.
+UTILITY_SRC = sdk_media.ml sdk_prepare_method.ml sdk_clean.ml sdk_op_key.ml \
+  sdk_make_error.ml sdk_done.ml sdk_feature_hook.ml sdk_feature_add.ml \
+  sdk_feature_init.ml sdk_param.ml sdk_prepare_headers.ml sdk_prepare_params.ml \
+  sdk_prepare_path.ml sdk_prepare_query.ml sdk_transform_request.ml \
+  sdk_prepare_body.ml sdk_graphql.ml sdk_transform_response.ml \
+  sdk_result_basic.ml sdk_result_body.ml sdk_result_headers.ml \
+  sdk_make_point.ml sdk_make_spec.ml sdk_make_url.ml sdk_make_fetch_def.ml \
+  sdk_make_request.ml sdk_make_response.ml sdk_make_result.ml sdk_fetcher.ml \
+  sdk_make_options.ml sdk_make_context.ml
+
 RUNTIME = utility/vregex.ml utility/voxgig_struct.ml sdk_json.ml \
   sdk_types.ml sdk_helpers.ml sdk_schema.ml sdk_prepare_auth.ml \
   sdk_binary.ml $(CODEC_SRC) sdk_codec.ml \
-  sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
+  $(UTILITY_SRC) sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
 
 # The vendored corpus engine plus the adapter that drives it. Order matters:
 # the adapter references the vendored module.

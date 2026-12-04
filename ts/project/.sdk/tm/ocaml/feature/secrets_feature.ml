@@ -49,7 +49,7 @@
  * nothing and answers with a deterministic fake token.
  *
  * THE EXCHANGE TRANSPORT. This SDK's core bundles no HTTP client
- * (sdk_runtime.ml fetch_no_transport). The token purchase therefore rides
+ * (sdk_fetcher.ml fetch_no_transport). The token purchase therefore rides
  * `options.system.fetch` - the RAW platform seam below every wrapper, so no
  * recursion and no routing through the test mock - or, when the generated
  * config activated a plugin group that needs a transport, the vendored

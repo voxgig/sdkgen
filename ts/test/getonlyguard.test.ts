@@ -46,7 +46,7 @@ const GUARDED: Record<string, { fetcher: string, test: string }> = {
   zig: { fetcher: 'zig/core/utility.zig', test: 'zig/test/primary_utility_test.zig' },
   clojure: { fetcher: 'clojure/src/sdk/core.clj', test: 'clojure/test/sdk/test/pipeline.clj' },
   elixir: { fetcher: 'elixir/lib/projectname/utility.ex', test: 'elixir/test/pipeline_test.exs' },
-  ocaml: { fetcher: 'ocaml/sdk_runtime.ml', test: 'ocaml/test/t_pipeline.ml' },
+  ocaml: { fetcher: 'ocaml/sdk_fetcher.ml', test: 'ocaml/test/t_pipeline.ml' },
 }
 
 

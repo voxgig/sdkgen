@@ -1831,7 +1831,7 @@ describe('feature:test-mintid', () => {
       ['js', 'src/feature/test/TestFeature.js', PADSTART],
       ['kotlin', 'feature/TestFeature.kt', HEX4X4],
       ['lua', 'feature/test_feature.lua', HEX4X4],
-      ['ocaml', 'sdk_runtime.ml',
+      ['ocaml', 'sdk_helpers.ml',
         /random_hex4 \(\) = Printf\.sprintf "%04x"[\s\S]{0,120}(random_hex4 \(\)\s*\^?\s*){4}/],
       ['perl', 'feature/test_feature.pm', HEX4X4],
       ['php', 'feature/TestFeature.php', HEX4X4],

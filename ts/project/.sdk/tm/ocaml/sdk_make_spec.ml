@@ -1,0 +1,84 @@
+(* ProjectName SDK utility: make_spec *)
+
+open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+open Sdk_media
+open Sdk_prepare_method
+open Sdk_graphql
+
+let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
+  match Hashtbl.find_opt ctx.c_out "spec" with
+  | Some (OErr e) -> (None, Some e)
+  | Some (OSpec s) -> ctx.c_spec <- Some s; (Some s, None)
+  | _ ->
+    let options = ctx.c_options in
+    let u = cu ctx in
+    let base = match getp options "base" with Str s -> s | _ -> "" in
+    let prefix = match getp options "prefix" with Str s -> s | _ -> "" in
+    let suffix = match getp options "suffix" with Str s -> s | _ -> "" in
+    let parts = match getp ctx.c_point "parts" with List _ as l -> l | _ -> empty_list () in
+    let refused = ref None in
+    let sp = new_spec (jo [("base", Str base); ("prefix", Str prefix);
+                           ("parts", parts); ("suffix", Str suffix); ("step", Str "start")]) in
+    ctx.c_spec <- Some sp;
+    sp.sp_method <- u.u_prepare_method ctx;
+    let allow_method = match getpath_s options "allow.method" with Str s -> s | _ -> "" in
+    if not (allow_list_has (getpath_s options "allow.method") sp.sp_method) then
+      (None, Some (ctx_make_error ctx "spec_method_allow"
+        ("Method \"" ^ sp.sp_method ^ "\" not allowed by SDK option allow.method value: \"" ^ allow_method ^ "\"")))
+    else begin
+      sp.sp_params <- u.u_prepare_params ctx;
+      sp.sp_query <- u.u_prepare_query ctx;
+      sp.sp_headers <- u.u_prepare_headers ctx;
+      (* A call's accept names one declared response type, and wins over the client's. *)
+      let accerr = match ctx.c_ctrl.ctrl_accept with
+        | None -> None
+        | Some want ->
+          (match chosen_media ctx.c_point want with
+           | Some accept ->
+             List.iter (fun k ->
+                 if String.lowercase_ascii k = "accept" then ignore (delprop sp.sp_headers (Str k)))
+               (keysof sp.sp_headers);
+             setp sp.sp_headers "accept" (Str accept);
+             None
+           | None ->
+             let declared = String.concat ", " (declared_media ctx.c_point) in
+             Some (ctx_make_error ctx "spec_accept_undeclared"
+                     ("Accept \"" ^ want ^ "\" is not a response type operation \"" ^
+                      ctx.c_op.op_name ^ "\" declares (declared: " ^
+                      (if declared = "" then "none" else declared) ^ ")."))) in
+      if get_str_d ctx.c_point "kind" "" = "graphql" then begin
+        (* GraphQL addresses one endpoint: no path parts, no query string, and
+         * the body carries the operation. prepare_body is skipped
+         * deliberately — it builds only a REST body, whereas
+         * every GraphQL op posts one, including load/list/remove. *)
+        sp.sp_body <- u.u_graphql_body ctx;
+        sp.sp_path <- "";
+        (* prepare_query already copied the op's match arguments into the query
+         * string. Those same values are bound as operation variables, so
+         * leaving them would send /graphql?id=i1. *)
+        sp.sp_query <- empty_map ();
+        setp sp.sp_headers "content-type" (Str graphql_content_type)
+      end
+      else begin
+        sp.sp_body <- (try u.u_prepare_body ctx with Body_error err -> refused := Some err; Noval);
+        sp.sp_path <- u.u_prepare_path ctx
+      end;
+      match !refused with
+      | Some err -> (None, Some err)
+      | None ->
+      (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "spec" (spec_to_value sp) | _ -> ());
+      (* Whatever prepare_auth sets in the query, under whichever name, is the
+       * credential; a key it leaves as it was is the caller's. *)
+      let query = List.map (fun k -> (k, getp sp.sp_query k)) (keysof sp.sp_query) in
+      let note (s : spec) =
+        s.sp_authquery <- List.filter (fun k ->
+            match List.assoc_opt k query with
+            | Some was -> not (deepequal was (getp s.sp_query k))
+            | None -> true) (keysof s.sp_query) in
+      match (match accerr with Some e -> (None, Some e) | None -> u.u_prepare_auth ctx) with
+      | (_, Some err) -> (None, Some err)
+      | (Some spec2, None) -> note spec2; ctx.c_spec <- Some spec2; (Some spec2, None)
+      | (None, None) -> note sp; (Some sp, None)
+    end
