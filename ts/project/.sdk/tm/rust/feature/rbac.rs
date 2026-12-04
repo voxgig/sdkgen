@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{get_str, op_action, op_keys, setp};
+use crate::core::helpers::{get_str, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
+use crate::utility::op_key::{op_action, op_keys};
 use crate::utility::voxgigstruct::Value;
 
 pub struct RbacFeature {

@@ -296,6 +296,17 @@ its string branch; the test feature calls `param_value(ctx, ctx.point, key)`.
 - (c) `param_util` and `Utility::param` take `&ParamDef`; rustc checks it.
 - (d) The `typify` branch goes. The test feature calls
   `param_value(ctx, &point, key)`, and the corpus runner wraps a name.
+- (e) The split (D19): full. A Rust module is its file, and every utility
+  already had one under `utility/` but the op keys, which leave
+  `core/helpers.rs` for `utility/op_key.rs` as the free functions
+  `op_action`, `op_keys` and `op_file_key`, declared `pub mod op_key;` in
+  `utility/mod.rs`. `helpers` was their home, not a facade, so
+  `make_point.rs` and the audit, cost, metrics and rbac features import
+  them from `crate::utility::op_key`, as the ts features import
+  `OpKeyUtility`. No re-export stays in `helpers`, since a second path to
+  the same function is the drift ADR-007 forbids; `unsupported_op` and
+  `allowed` are not op keys and stay. The crate root re-exported none of
+  the three, so `Main_rust` is unchanged. `PENDING.rust` is deleted.
 
 ### scala
 
@@ -350,3 +361,4 @@ D19 decision is recorded here as it is made.
 - kotlin: the full split, one file per utility; see its (e) in section 2.
 - java: the full split, one file per utility; see its (e) in section 2.
 - lua: the full split, one module per utility; see its (e) in section 2.
+- rust: the full split, one file per utility; see its (e) in section 2.
