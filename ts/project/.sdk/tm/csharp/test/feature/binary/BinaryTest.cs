@@ -405,7 +405,7 @@ public partial class BinaryTest
         var read = new List<Slot>();
         var write = new List<Slot>();
         var multipart = new List<Slot>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
         var accessors = Accessors(probe);
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -517,6 +517,7 @@ public partial class BinaryTest
         var options = new Dictionary<string, object?>
         {
             ["base"] = net.Base,
+            ["auth"] = null,
             ["feature"] = new Dictionary<string, object?> { ["binary"] = binary },
         };
         foreach (var kv in sdkopts ?? new Dictionary<string, object?>())

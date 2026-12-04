@@ -500,6 +500,7 @@ public class CodecTest
                             var small = new ProjectNameSDK(new Dictionary<string, object?>
                             {
                                 ["base"] = net.Base,
+                                ["auth"] = null,
                                 ["maxBuffer"] = 1024,
                             });
                             var stream = new Pulled(64, 512);
@@ -1112,7 +1113,7 @@ public class CodecTest
     {
         var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
         var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -1245,6 +1246,7 @@ public class CodecTest
             {
                 ["base"] = api.Base,
                 ["apikey"] = OriginSecret,
+                ["secret"] = OriginSecret,
                 ["clean"] = new Dictionary<string, object?> { ["values"] = OriginSecret },
                 ["headers"] = new Dictionary<string, object?>
                 {
@@ -1390,6 +1392,7 @@ public class CodecTest
             var client = new ProjectNameSDK(new Dictionary<string, object?>
             {
                 ["base"] = wire.Base,
+                ["auth"] = null,
                 ["feature"] = new Dictionary<string, object?> { ["binary"] = limits },
             });
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
@@ -1486,6 +1489,7 @@ public class CodecTest
             var client = new ProjectNameSDK(new Dictionary<string, object?>
             {
                 ["base"] = "http://api.test",
+                ["auth"] = null,
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             });
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;

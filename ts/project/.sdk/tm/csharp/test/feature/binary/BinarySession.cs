@@ -47,7 +47,7 @@ public partial class BinaryTest
     private static List<SessionRef> Sessions()
     {
         var out_ = new List<SessionRef>();
-        var probe = new ProjectNameSDK(Map(("base", "http://127.0.0.1:1")));
+        var probe = new ProjectNameSDK(Map(("base", "http://127.0.0.1:1"), ("auth", null)));
         var active = SessionClient("http://127.0.0.1:1");
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -89,7 +89,7 @@ public partial class BinaryTest
         {
             binary[kv.Key] = kv.Value;
         }
-        var options = Map(("base", base_), ("feature", Map(("binary", binary))));
+        var options = Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary))));
         foreach (var kv in sdkopts ?? new Dictionary<string, object?>())
         {
             options[kv.Key] = kv.Value;

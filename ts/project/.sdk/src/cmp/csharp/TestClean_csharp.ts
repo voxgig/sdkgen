@@ -1441,6 +1441,7 @@ ${candidateLines}
         {
             ["base"] = "https://api.example.test",
             ["apikey"] = CanaryApikey,
+            ["secret"] = CanarySecret,
             ["feature"] = feature,
             ["extend"] = new List<object?> { new CaptureFeature(sinks) },
             ["clean"] = clean,

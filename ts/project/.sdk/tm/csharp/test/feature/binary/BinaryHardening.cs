@@ -140,6 +140,7 @@ public partial class BinaryTest
         return new ProjectNameSDK(new Dictionary<string, object?>
         {
             ["base"] = "http://api.test",
+            ["auth"] = null,
             ["feature"] = feature,
             ["system"] = Map(("fetch", (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)s.Fetch)),
         });
@@ -1597,7 +1598,7 @@ public partial class BinaryTest
         {
             binary[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(Map(("base", base_), ("feature", Map(("binary", binary)))));
+        return new ProjectNameSDK(Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary)))));
     }
 
     private static List<Case> TransportCases(List<Slot> reads, List<Slot> writes, List<Slot> multiparts)
