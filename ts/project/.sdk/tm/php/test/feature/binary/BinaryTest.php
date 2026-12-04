@@ -238,7 +238,7 @@ class BinaryTest extends TestCase
 
     private static function plugins(): array
     {
-        $sdk = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'feature' => ['binary' => ['active' => true]]]);
+        $sdk = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null, 'feature' => ['binary' => ['active' => true]]]);
         $names = array_keys($sdk->_binary->plugins);
         sort($names);
         return $names;
@@ -292,7 +292,7 @@ class BinaryTest extends TestCase
     private static function found(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null]);
         $acc = self::accessors();
         $out = ['read' => [], 'write' => [], 'multipart' => []];
         $entities = array_keys($config['entity'] ?? []);
@@ -336,7 +336,7 @@ class BinaryTest extends TestCase
     private static function accessors(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null]);
         $acc = [];
         foreach (get_class_methods($probe) as $m) {
             if (1 !== preg_match('/^[A-Z]/', $m)) {
@@ -447,7 +447,7 @@ class BinaryTest extends TestCase
 
     private static function client(array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(array_merge(['base' => self::$base], $sdkopts,
+        return new ProjectNameSDK(array_merge(['base' => self::$base, 'auth' => null], $sdkopts,
             ['feature' => ['binary' => array_merge(['active' => true], $opts)]]));
     }
 
@@ -1254,7 +1254,7 @@ class BinaryTest extends TestCase
 
     private static function rclient(array $opts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(['base' => self::resumeListener(),
+        return new ProjectNameSDK(['base' => self::resumeListener(), 'auth' => null,
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]);
     }
 
@@ -1576,7 +1576,7 @@ class BinaryTest extends TestCase
 
     private static function via(callable $fetch, array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(array_merge(['base' => 'http://api.test'], $sdkopts, ['system' => ['fetch' => $fetch],
+        return new ProjectNameSDK(array_merge(['base' => 'http://api.test', 'auth' => null], $sdkopts, ['system' => ['fetch' => $fetch],
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
     }
 
@@ -2384,7 +2384,7 @@ class BinaryTest extends TestCase
                 return;
             case 'A6 stream record':
                 $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' => (string)strlen($file)]), $file), $calls);
-                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'system' => ['fetch' => $fetch],
+                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'auth' => null, 'system' => ['fetch' => $fetch],
                     'feature' => ['binary' => ['active' => true], 'metrics' => ['active' => true], 'audit' => ['active' => true]]]);
                 $h = self::h($sdk, $read);
                 $size = 0;
@@ -2683,7 +2683,7 @@ class BinaryTest extends TestCase
         $read = self::readSlot();
         $file = self::hfile();
         $calls = [];
-        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(['base' => $base,
+        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(['base' => $base, 'auth' => null,
             'feature' => ['binary' => array_merge(['active' => true], $opts)]]);
         switch ($name) {
             case 'H23 slow reader':
@@ -2723,7 +2723,7 @@ class BinaryTest extends TestCase
                 $calls = [];
                 $fetch = self::scripted(fn ($url) => str_contains($url, '/plain') ?
                     self::json('{"id":"p1","pad":"' . str_repeat('z', 40) . '"}') : self::answer(200, self::typed(), $file), $calls);
-                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'system' => ['fetch' => $fetch],
+                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'auth' => null, 'system' => ['fetch' => $fetch],
                     'feature' => ['binary' => ['active' => true],
                         'netsim' => ['active' => true, 'body' => ['cut' => ['after' => 10], 'corrupt' => ['at' => 2]]]]]);
                 $plain = $sdk->direct(['path' => '/plain']);
@@ -3034,7 +3034,7 @@ class BinaryTest extends TestCase
     private static function sessions(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null]);
         $acc = [];
         foreach (get_class_methods($probe) as $m) {
             if (1 !== preg_match('/^[A-Z]/', $m)) {
@@ -3074,7 +3074,7 @@ class BinaryTest extends TestCase
 
     private static function sclient(string $base, array $opts = [], array $sdkopts = []): ProjectNameSDK
     {
-        return new ProjectNameSDK(array_merge(['base' => $base], $sdkopts,
+        return new ProjectNameSDK(array_merge(['base' => $base, 'auth' => null], $sdkopts,
             ['feature' => ['binary' => array_merge(['active' => true], $opts)]]));
     }
 

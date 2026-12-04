@@ -1508,7 +1508,7 @@ src/cmp/php/ReadmeTopHowto_php.ts af2e65c4f889
 src/cmp/php/ReadmeTopQuick_php.ts a1a62cedb477
 src/cmp/php/ReadmeTopTest_php.ts 4715112d63fa
 src/cmp/php/Schema_php.ts 247e70d3a652
-src/cmp/php/TestClean_php.ts 5497fed4731b
+src/cmp/php/TestClean_php.ts 227b3a6af8d5
 src/cmp/php/TestDirect_php.ts 88ec83d68315
 src/cmp/php/TestEntity_php.ts 2d2904bff896
 src/cmp/php/Test_php.ts 4b04d7202c7a
@@ -1539,7 +1539,7 @@ tm/php/feature/TestFeature.php a5aab0011af8
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php d202c26dec19
+tm/php/test/CodecTest.php a834aa82cede
 tm/php/test/ConstructionTest.php 99dce26d3201
 tm/php/test/FeatureCorpusTest.php 48eeaf17ca37
 tm/php/test/FeatureTest.php 2be58262bc0c
@@ -1551,7 +1551,7 @@ tm/php/test/PipelineTest.php 1169d13ded64
 tm/php/test/PrimaryUtilityTest.php d18f83efac1a
 tm/php/test/Runner.php 6f7d552784dd
 tm/php/test/StructUtilityTest.php f5c4300b3091
-tm/php/test/TransferTest.php abbf5222f070
+tm/php/test/TransferTest.php 332106f87ba0
 tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 47f924734460
 tm/php/test/vendor/omni/Util.php f3833a4f5894

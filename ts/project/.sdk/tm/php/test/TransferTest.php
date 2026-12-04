@@ -233,7 +233,7 @@ class TransferTest extends TestCase
 
     private function ctxFor(array $binary = []): array
     {
-        $client = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'clean' => ['values' => self::SECRET],
+        $client = new ProjectNameSDK(['base' => 'http://127.0.0.1:1', 'auth' => null, 'clean' => ['values' => self::SECRET],
             'feature' => ['binary' => $binary]]);
         $utility = $client->get_utility();
         $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client, 'utility' => $utility],

@@ -786,6 +786,7 @@ class CleanTest extends TestCase
             $sdk = new ${Name}SDK([
                 'base' => 'https://api.example.test',
                 'apikey' => self::CANARY['apikey'],
+                'secret' => self::CANARY['secret'],
                 'feature' => $feature,
                 'extend' => [$watcher],
                 'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
