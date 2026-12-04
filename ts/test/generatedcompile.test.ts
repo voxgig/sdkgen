@@ -3689,6 +3689,18 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 }
 
 
+// The lines of a failed run that say what failed, then its tail. A runner
+// prints its verdicts on stdout, which run() puts before stderr, so a
+// compiler's warnings and a log feature's lines can fill the whole tail.
+function failureExcerpt(out: string, lines = 40): string {
+  const said = out.split(/\r?\n/)
+    .filter((l) => /^(hmac: |\s*FAIL\b|SKIP |not ok|SOME TESTS FAILED)|FAILED|Exception|[Ee]rror[: ]/.test(l) &&
+      !/\[warn\]|warning:/.test(l))
+    .slice(0, lines)
+  return (0 < said.length ? said.join('\n') + '\n...\n' : '') + tail(out, lines)
+}
+
+
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
   return all.length <= lines ? out : all.slice(-lines).join('\n')
@@ -5803,7 +5815,7 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
       const failed = lane.prepare?.(sdkroot)
       ok(null == failed, lane.target + ': ' + failed)
       const ran = run(command.bin, command.args, sdkroot, command.env)
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
       const counted = lane.tally(ran.out)
       const tests = lane.tests ?? HMAC_SUITE_TESTS
       t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
@@ -6030,7 +6042,7 @@ describe('the shipped hmac suite runs in each port', () => {
           tail(ran.out))
       }
 
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + tail(ran.out, 80))
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
       const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
         (null == lane.report ? '' : '\n' + lane.report(sdkroot))
       const tests = lane.tests ?? HMAC_SUITE_TESTS
