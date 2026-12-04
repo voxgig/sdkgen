@@ -189,6 +189,21 @@ describe('feature:hmac', () => {
   })
 
 
+  test('a hex key signs as the bytes it spells', { skip: NO_SCHEME }, async () => {
+    const headers = []
+    for (const [secret, decode] of [[RFC4231_2.key, 'utf8'], ['4a656665', 'hex']]) {
+      const { sdk, sent } = client({ secret })
+      signingAs(sdk, { ...VENDOR_FORMAT, decode })
+      const res = await sdk.direct({ method: 'GET', path: VENDOR.path })
+      assert.ok(res.ok, String(res.err))
+      assert.deepEqual(sdk._hmac, { signed: 1, refused: 0 }, decode)
+      verify(sent[0], RFC4231_2.key)
+      headers.push(sent[0].headers.authorization)
+    }
+    assert.equal(headers[0], headers[1])
+  })
+
+
   test('a retry is signed afresh, wherever hmac is activated', { skip: NO_SCHEME || without('retry') },
     async () => {
       const retry = { name: 'retry', active: true, minDelay: 1, jitter: false }

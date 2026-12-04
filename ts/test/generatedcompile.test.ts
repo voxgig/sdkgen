@@ -5657,7 +5657,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'ts',
     needs: 'the local typescript (run `npm install`)',
-    tests: 13,
+    tests: 14,
     prepare: (sdkroot) => {
       for (const tree of ['src', 'test']) {
         const built = tsc(sdkroot, tree)
@@ -5672,7 +5672,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'js',
     needs: 'node',
-    tests: 13,
+    tests: 14,
     command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
     tally: tapTally,
   },
