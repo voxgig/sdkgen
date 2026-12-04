@@ -75,7 +75,6 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
   lua: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.lua' },
   ocaml: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one module, sdk_runtime.ml' },
-  rust: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.rs' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
