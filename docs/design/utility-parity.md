@@ -147,6 +147,17 @@ string branch; `param_value` becomes public and the test feature calls
 - (d) `param` loses its `typify` test for a string. `Param` and
   `paramValue` become public, and the test feature calls
   `Param.paramValue(ctx, ctx.point, key)`.
+- (e) The split (D19): full. Java names a public class after its file,
+  so the two renames rename the class too: `utility/Sources.java` becomes
+  `utility/Binary.java` (`class Binary`, beside `core.Binary`, which no
+  utility file imports) and the package-private `FeatureHookUtil` becomes
+  `FeatureHook`. The codecs, `MakePoint`, `PrepareBody` and `Register`
+  follow; method names are unchanged. `opAction`, `opKeys` and `opFileKey`
+  leave `core/Helpers.java` for `utility/OpKey.java`, a final class of
+  static methods. Helpers was their home, not a facade, so `MakePoint` and
+  the audit, cost, metrics and rbac features call `OpKey.opKeys(ctx)` and
+  so on, and no copy stays in Helpers; `unsupportedOp` and `allowed` do.
+  The `PENDING.java` entry is deleted.
 
 ### kotlin
 
@@ -278,3 +289,5 @@ scala, swift, kotlin, then the three names java, lua and rust still group
 (`ts/test/utilitytree.test.ts` holds the measure, with a reason per
 target). Each split is its own pull request, run on its toolchain, and its
 D19 decision is recorded here as it is made.
+
+- java: the full split, one file per utility; see its (e) in section 2.
