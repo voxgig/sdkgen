@@ -90,7 +90,7 @@
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts]
-   (client/make-sdk (jmap (concat [["base" base]] sdkopts
+   (client/make-sdk (jmap (concat [["base" base] ["auth" nil]] sdkopts
                                   [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]])))))
 
 (defn- handle-of [c slot]
@@ -617,7 +617,7 @@
       (run-cases rec found))))
 
 (defn- run-cases [rec found]
-  (let [probe (client/make-sdk (jmap [["base" "http://127.0.0.1:1"]
+  (let [probe (client/make-sdk (jmap [["base" "http://127.0.0.1:1"] ["auth" nil]
                                      ["feature" (jmap [["binary" (jmap [["active" true]])]])]]))
         plugins (set (keys (:plugins @(core/client-track probe :_binary))))
         has (fn [p] (contains? plugins p))
@@ -1293,20 +1293,22 @@
                 (t/is-true (re-find #"^\w+SDK: \w+: The file does not match" (:msg e)) (:msg e)))))]
          ["A6: a stream() is recorded as handed over, with no byte count"
           (fn []
-            (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
-                  c (client/make-sdk (jmap [["base" "http://api.test"] ["system" (jmap [["fetch" f]])]
-                                            ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
-                                                              ["audit" (jmap [["active" true]])]])]]))
-                  hh (h c)
-                  track (fn [k] (or (core/client-track c k) (core/client-track c (keyword k))))
-                  last-rec (fn [] (let [^java.util.List recs (vs/getprop (track "_audit") "records")] (.get recs (dec (.size recs)))))]
-              (t/is-eq (reduce + (map alength (handle-stream hh))) (alength HFILE) "streamed")
-              (t/is-nil (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "a streamed transfer counted bytes")
-              (t/is-eq (vs/getprop (last-rec) "streamed") true "streamed mark")
-              (t/is-false (vs/haskey (last-rec) "bytes") "bytes on a stream")
-              (handle-bytes hh)
-              (t/is-eq (vs/getprop (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "read") (alength HFILE) "read bytes")
-              (t/is-eq (vs/getprop (last-rec) "bytes") (alength HFILE) "audit bytes")))]])
+            (when (let [fcfg (vs/getprop (config/make-config) "feature")]
+                    (and (some? (vs/getprop fcfg "metrics")) (some? (vs/getprop fcfg "audit"))))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
+                    c (client/make-sdk (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                                              ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
+                                                                ["audit" (jmap [["active" true]])]])]]))
+                    hh (h c)
+                    track (fn [k] (or (core/client-track c k) (core/client-track c (keyword k))))
+                    last-rec (fn [] (let [^java.util.List recs (vs/getprop (track "_audit") "records")] (.get recs (dec (.size recs)))))]
+                (t/is-eq (reduce + (map alength (handle-stream hh))) (alength HFILE) "streamed")
+                (t/is-nil (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "a streamed transfer counted bytes")
+                (t/is-eq (vs/getprop (last-rec) "streamed") true "streamed mark")
+                (t/is-false (vs/haskey (last-rec) "bytes") "bytes on a stream")
+                (handle-bytes hh)
+                (t/is-eq (vs/getprop (vs/getprop (vs/getprop (track "_metrics") "total") "bytes") "read") (alength HFILE) "read bytes")
+                (t/is-eq (vs/getprop (last-rec) "bytes") (alength HFILE) "audit bytes"))))]])
       (when (and r (has "fs"))
         [["H1: a 304 to a conditional save leaves the file and creates nothing"
           (fn []
@@ -1640,7 +1642,7 @@
             (fn []
               (let [[f _] (scripted (fn [url _ _] (if (str/ends-with? url "/ping") (json-answer 200 "{\"x\":\"whole\"}")
                                                       (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE))))
-                    c (client/make-sdk (jmap [["base" "http://api.test"] ["system" (jmap [["fetch" f]])]
+                    c (client/make-sdk (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
                                               ["feature" (jmap [["binary" (jmap [["active" true]])]
                                                                 ["netsim" (jmap [["active" true]
                                                                                  ["body" (jmap [["cut" (jmap [["after" 10]])]

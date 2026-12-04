@@ -218,7 +218,7 @@
         (t/is-eq (get-in (arrived) [:headers "content-type"]) (vs/getprop rb "media") "content type"))
 
       :bare
-      (let [small (client/make-sdk (vs/jm "base" base "maxBuffer" 1024))
+      (let [small (client/make-sdk (vs/jm "base" base "auth" nil "maxBuffer" 1024))
             ent ((ens entity "make") small nil)
             pulled (atom 0)
             stream (proxy [java.io.InputStream] []
@@ -418,7 +418,7 @@
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
   ([api want hosts]
-   (client/make-sdk (vs/jm "base" api "apikey" SECRET "clean" (vs/jm "values" SECRET)
+   (client/make-sdk (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
                            "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                                        want (doto (.put "x-want" want)))
                            "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm))))))
@@ -630,7 +630,7 @@
     [server pool]))
 
 (defn- limits-sdk [base limits]
-  (client/make-sdk (vs/jm "base" base "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))))))
+  (client/make-sdk (vs/jm "base" base "auth" nil "feature" (vs/jm "binary" (apply vs/jm (mapcat identity limits))))))
 
 (defn- run-limits [rec]
   (let [[server ^java.util.concurrent.ExecutorService pool] (limits-listener)
@@ -702,7 +702,7 @@
                 (reset! sent (vs/getprop fd "headers"))
                 [(vs/jm "status" 200 "statusText" "OK" "headers" (apply vs/jm (mapcat identity headers))
                         "json" (fn [] nil) "stream" body) nil])
-        c (client/make-sdk (vs/jm "base" "http://api.test" "system" (vs/jm "fetch" fetch)))
+        c (client/make-sdk (vs/jm "base" "http://api.test" "auth" nil "system" (vs/jm "fetch" fetch)))
         ens (fn [sym] (requiring-resolve (symbol (str "sdk.entity." (:entity slot)) sym)))
         ent ((ens "make") c nil)
         ids (apply vs/jm (mapcat (fn [p] [p "p1"]) (:params slot)))]

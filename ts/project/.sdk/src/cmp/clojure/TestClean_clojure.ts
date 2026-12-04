@@ -483,6 +483,7 @@ ${candidates(entity)}
           (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
     (api/make-sdk (vs/jm "base" "https://api.example.test"
                          "apikey" (:apikey CANARY)
+                         "secret" (:secret CANARY)
                          "feature" feature
                          "extend" (vs/jt (capture-feature sinks))
                          "clean" (clean-opts cleanopts)
