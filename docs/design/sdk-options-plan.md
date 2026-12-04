@@ -1,30 +1,33 @@
 # Plan: a standard set of SDK options
 
-Status: **plan, revised to the maintainer's rulings** (drafted 2026-12-02,
-ruled and revised 2026-12-03 and 2026-12-04). Nothing here is implemented,
-and the maintainer reviews it before anything is. Checked against sdkgen
-`main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d (8.38.0), and
-read beside sdkgen pull request #579 at 0ddd61b3, which is the PayConex
-review's second release and changes the options, and beside the HMAC
-work that follows it, in review as #596 and read at 191db509 (section
-3.7). #579 merged as built on 2026-12-04, and sdkgen `main` was read
-again at ef62c08d: F29 and F30 record what reached it beside #579.
+Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
+and revised 2026-12-03 and 2026-12-04, approved 2026-12-04). The packages
+are built in the order of section 11, starting with P1. Checked against
+sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d (8.38.0),
+and read beside sdkgen pull request #579 at 0ddd61b3, which is the
+PayConex review's second release and changes the options, and beside the
+HMAC work that follows it, in review as #596 and read at 191db509
+(section 3.7). #579 merged as built on 2026-12-04, and sdkgen `main` was
+read again at ef62c08d: F29 and F30 record what reached it beside #579.
+The binary feature, in review as #557 and #606 and read at 2dd371f0, is
+F31, which this plan missed until after it merged.
 Paths are relative to the sdkgen repository root unless another repository
 is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 `ts/project/.sdk/src/cmp/`.
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the twenty-three rulings given on it, one of which replaces
-another, and sections 6 to 11 are written to them. The draft the first
-thirteen were given on is commit 06453bf7 of this file; decisions and
-packages are renumbered here.
+records the twenty-seven rulings given on it: one replaces another, R24
+approves the plan, and R25 to R27 settle the binary feature's names.
+Sections 6 to 11 are written to them. The draft the first thirteen were
+given on is commit 06453bf7 of this file; decisions and packages are
+renumbered here.
 
 **Identifiers.** RQ names a requirement of the request, F a finding about
 what exists, R a ruling of the maintainer, D a decision this plan makes
-under the rulings, which review can still reverse, P a work package and S a
-release stage. An identifier of another plan is written with that plan's
-name: PayConex WP2 is a work package of
+under the rulings, which a later ruling can still reverse, P a work
+package and S a release stage. An identifier of another plan is written
+with that plan's name: PayConex WP2 is a work package of
 `docs/design/payconex-review-plan.md`.
 
 ## 1. Summary
@@ -350,6 +353,28 @@ sections 3.1 to 3.6, which describe `main` at 3b14ad14.
   (`main.kit.fact.optdoc.auth.listed`). P1, whose proof is the same table
   before and after, therefore carries a description for a block as well
   as for each option in it.
+
+The binary feature is a third track. It was in review before this plan
+was drafted, and the plan did not cover it until after it merged.
+
+- **F31.** The `binary` feature, files in the entity model, has been in
+  review since 2026-12-01 as #557, and again on the new `main` as #606,
+  read at 2dd371f0. It carries the feature to every bundled target, on
+  today's declarations, with thirteen options: `active`; `read` and
+  `write`, which refuse every download or upload of bytes when false;
+  `maxBytes`, the cap on a download whose length the server does not
+  declare; `requireDigest`, which refuses a download that offers no
+  SHA-256 or SHA-512 digest; `identity`, which asks for the bytes as
+  stored and refuses a compressed answer; `hosts`, the hosts a transfer
+  may reach by a redirect to another origin; `connect` and `idle`, two
+  limits in milliseconds that replace a deadline on the whole exchange;
+  `attempts`, the attempts of one resumed `save()`, the first included;
+  `restart`, which restarts a file that changed between attempts from
+  zero; and, for an upload session, `session.chunk`, the bytes of one
+  append, and `session.attempts`, the appends that may fail in a row.
+  Two of the names break rule 1 of section 8.1, and R25 and R26 rename
+  them. A transfer's own settings, its range, condition, progress and
+  cancellation, are arguments of the call and not options.
 
 ## 4. What is accidental
 
@@ -762,8 +787,8 @@ layout writes `path`.
   without the feature's switch still sends live requests, to a
   placeholder host where `base` is templated. Ruling R21 kept the option
   on a question that described it as switching test mode on, and this
-  decision makes that true. The review can choose today's narrower
-  meaning instead.
+  decision makes that true. The maintainer's approval of the plan (R24)
+  accepts it.
 
 ## 7. What stays as it is
 
@@ -910,10 +935,14 @@ Twenty-eight of the 34 are the camel-case names, which rule 1 ends. The
 others are `retries` (rule 7), `latency` (rule 4) and the four
 credentials of the `secrets` feature. `feature.secrets.exchange.url`, new
 in 4.59.0, keeps its name. So do `feature.debug.trace`, which #579 adds
-(F27), and the one option of the `hmac` feature, `active` (F28).
+(F27), and the one option of the `hmac` feature, `active` (F28). Of the
+binary feature's thirteen (F31), two are camel case and change by R25
+and R26, so 36 options change in all, and the other eleven keep their
+names.
 
 | Feature | Today | Canonical |
 | --- | --- | --- |
+| binary | `maxBytes`, `requireDigest` | `size.max`, `digest.required` |
 | clienttrack | `clientName`, `clientVersion`, `sessionId` | `name`, `version`, `session` |
 | cost | `perUnit`, `onBudget` | `price`, `overrun` |
 | debug | `onEntry` | `sink` |
@@ -940,9 +969,13 @@ map for the top level, since a credential is a client option (D31).
 The other 75 keep their names, among them `feature.timeout.ms`,
 `feature.cache.ttl` and every `active`, `now`, `sleep`, `sink`, `ops`,
 `methods` and `max`. The map a caller gives `feature.test.net` is not a
-declared option, and its keys take netsim's names with it.
+declared option, and its keys take netsim's names with it. The binary
+feature's other eleven meet the rules as they are. Its `session.chunk`
+counts bytes where streaming's `chunk.size` counts items, so rule 8 does
+not join them, and its `attempts` counts the first attempt where retry's
+`count` does not.
 
-A feature's source keeps the keys it reads today (D4), so these 34 names
+A feature's source keeps the keys it reads today (D4), so these 36 names
 change in the feature models, the documents, the tests and the corpus,
 and in no feature's code.
 
@@ -976,9 +1009,10 @@ and in no feature's code.
 
 The draft of 2026-12-02 put its questions to the maintainer, who ruled on
 thirteen points on 2026-12-03. Ten more were put when the revised plan
-was reported, and ruled on 2026-12-04; R14 replaces R13. Two rulings were
-given in the maintainer's own words and are quoted. The others chose one
-of the answers offered.
+was reported, and ruled on 2026-12-04; R14 replaces R13. The maintainer
+approved the plan the same day (R24) and ruled on the binary feature it
+had missed (R25 to R27). Three rulings were given in the maintainer's own
+words and are quoted. The others chose one of the answers offered.
 
 | | Question | Ruling |
 | --- | --- | --- |
@@ -1005,6 +1039,10 @@ of the answers offered.
 | R21 | Which of `auth.basic` and `test.active` are retired? | `auth.basic`. `test.active` stays. |
 | R22 | What is `feature.retry.retries` called? | `count`. |
 | R23 | Do the feature renames of section 8.4 stand? | Yes, `price` and `overrun`, `env` and `bypass`, and `latency.min` and `latency.max` among them. |
+| R24 | Does the plan stand as revised? | "the plan is approved" |
+| R25 | What is the binary feature's `maxBytes` called? | `size.max`. |
+| R26 | What is the binary feature's `requireDigest` called? | `digest.required`. |
+| R27 | When do #596's scheme kind and #606's two options take their new names? | In P6, the 5.0.0 release. Both pull requests merge as they are. |
 
 What the rulings changed, against the draft:
 
@@ -1033,15 +1071,22 @@ What the rulings changed, against the draft:
 - **R18 to R20, R22 and R23** kept the names of section 8 as this plan
   chose them, `limit.buffer` among them where `buffer.max` was offered.
 - **R21** kept `test.active`, which D40 makes a full switch of test mode.
+- **R24** approved the plan, with the names no question asked about and
+  D40.
+- **R25 and R26** named the binary feature's two camel-case options, so
+  36 feature options change (section 8.4).
+- **R27** put the renames in two pull requests under review into P6: the
+  HMAC work's kind `key`, and the binary feature's two options.
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
-is 28, and 34 feature options change in all (section 8.4). The example
-shown with R5 carried a top-level `timeout`, which R10 then ruled out, so
-the set has none. And the question behind R21 said that `test.active`
-switches test mode on, as `feature.test.active` does. It relaxes
-construction and does not switch the mock transport on (F20), and D40
-proposes that it should.
+is 28, and 34 feature options change in all, 36 with the binary feature's
+two (section 8.4). The example shown with R5 carried a top-level
+`timeout`, which R10 then ruled out, so the set has none. And the question
+behind R21 said that `test.active` switches test mode on, as
+`feature.test.active` does. It relaxes construction and does not switch
+the mock transport on (F20), and D40, accepted with the plan (R24), makes
+it do so.
 
 The question on the feature renames was first answered with both "All
 stand" and every change it offered, so its three judgement calls were
@@ -1083,8 +1128,10 @@ target whose toolchain is absent named as unverified in the pull request.
   guide's row on adding an option.
 
 No template or component of any target changes. By ruling R14 this
-package follows #579, which merged on 2026-12-04, so it starts after the
-maintainer's review of this plan.
+package follows #579, which merged on 2026-12-04, and it started on the
+maintainer's approval (R24). The options of the binary feature and of
+the HMAC work become records in whichever of P1 and their pull requests
+lands second.
 
 ### P2. The boundary, in ts and js
 
@@ -1151,6 +1198,12 @@ alone, so it is one window.
 - **The server option.** The string form of `server` that #579 adds
   becomes `server.name`, and the map becomes `server.variable`. Both old
   forms sit at one path, so the refusal tells them apart by type.
+- **The two pull requests of R27.** The HMAC work's kind `key` becomes
+  `apikey` or `bearer` by the scheme's type (R17), in the fact that
+  computes a scheme's kind and in each target's check of it. The binary
+  feature's `maxBytes` and `requireDigest` become `size.max` and
+  `digest.required` (R25, R26), in its model, documents, tests and
+  corpus, and in no feature's code (D4).
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.
@@ -1218,15 +1271,15 @@ Where it meets other plans:
   may itself be called `name`, so the string form that #579 ships moves
   at P6 with the rest.
 - **HMAC, the PayConex review's fourth release.** Ruled in its own note
-  and in review as #596, in every target (F28). It meets this plan in
-  four places. Its scheme is D23's `hmac` kind, served by its feature as
-  `client` is served by `secrets`. `auth.scheme` is the first rule of
-  D27. Its kinds take D23's names (R17): its `key` becomes `apikey` or
+  and in review as #596, in every target (F28). It meets this plan in four
+  places. Its scheme is D23's `hmac` kind, served by its feature as
+  `client` is served by `secrets`. `auth.scheme` is the first rule of D27.
+  Its kinds take D23's names (R17): its `key` becomes `apikey` or
   `bearer`, by the scheme's type, since a kind is a value a caller types.
-  #596 still spells it `key` in every target, so the rename lands in #596
-  before it merges or in P6 (section 14). And it is written on today's
-  keys, so its credentials are `apikey` and `secret` until P6 gives them
-  the role names `key.id` and `key.secret` (R16).
+  #596 still spells it `key` in every target and merges so, and P6 renames
+  it (R27). And it is written on today's keys, so its credentials are
+  `apikey` and `secret` until P6 gives them the role names `key.id` and
+  `key.secret` (R16).
 - **Compatibility and migration.** An investigation merged on main on
   2026-12-03 (`docs/design/compatibility-and-migration.md`) proposes an
   `alias.option` record: a map from an old key to its new one, applied by
@@ -1238,8 +1291,11 @@ Where it meets other plans:
   the old ones; R7, ruled before the investigation reached main, has the
   canonical release do both. The migration page of P6 is the manifest of
   old and new names that it asks an SDK's major to carry.
-- **File handling.** A transfer's options are per call already and are
-  untouched.
+- **File handling, the binary feature (F31).** In review as #557 and
+  #606, on today's declarations. Its thirteen options are feature options
+  like any other: they become records in whichever of P1 and #606 lands
+  second, and P6 renames two of them (R25 to R27). A transfer's own
+  settings are arguments of the call and are untouched.
 - **API versioning.** Its version option arrives as a record.
 - **Typed signatures, PayConex WP6.** The accessor's return type is the
   option's type where the language can say so, which is decided there.
@@ -1295,33 +1351,20 @@ To be confirmed and filed, and fixed in P4 unless noted.
   after P6, and the migration page says so.
 - **The fleet.** A generated runner skips a corpus section its project
   does not have yet, as the standing rule requires.
-- **A second track adds options while this plan is in review.** #579,
-  now merged, and the HMAC release, in review as #596, add options on
-  today's declarations, and #595 added a refusal (section 3.7). #579's
-  become records in P1 (R14). An option added after P1 is a record
-  from the start, and one added before it is one more key for P1 to
-  convert and P6 to move.
+- **Other tracks add options while this plan is built.** #579, now
+  merged, the HMAC release, in review as #596, and the binary feature, in
+  review as #557 and #606, add options on today's declarations, and #595
+  added a refusal (section 3.7). #579's become records in P1 (R14). An
+  option added after P1 is a record from the start, and one added before
+  it is one more key for P1 to convert and P6 to move. The binary feature
+  shows the cost of a track the plan does not see: it was open before the
+  plan was drafted and was found only after the plan merged.
 - **Test mode changes meaning for one option.** Under D40 a client built
   with `test.active` alone answers from the mock and not the network. P6
   is a major, and the migration page says so.
 
 ## 14. Open points
 
-- **Review of this revision.** The maintainer reviews the plan before any
-  package starts, as ruled on 2026-12-04. The names no question asked
-  about stand under the rules of section 8.1 and are part of that review,
-  among them `system.fetch` keeping its name beside `system.now` and
-  `system.nonce`, and `feature.timeout.ms` keeping its own.
-- **What `test.active` does (D40).** The question behind R21 described it
-  as switching test mode on, which it does only in part today (F20). D40
-  proposes to make it a full switch; today's narrower meaning is the
-  alternative.
-- **Where R17's kinds land.** The HMAC work is in review as #596 and is
-  ported to every target with the kinds `basic`, `key` and `hmac`, ahead
-  of R17's rename of `key` to `apikey` or `bearer`. The rename lands
-  either in #596 before it merges or in P6, the breaking release, which
-  then refuses the old kind as D8 refuses an old key. That work is
-  outside this plan's packages.
 - **The binding of PayConex's two schemes.** Its Basic and HMAC schemes
   send one key pair. By default each kind takes its own role options, so
   its project binds both to one pair (D24). Whether the generator should
