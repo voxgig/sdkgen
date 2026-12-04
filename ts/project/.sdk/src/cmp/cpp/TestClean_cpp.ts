@@ -1266,6 +1266,7 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
     sdk = std::make_shared<${ProjectName}SDK>(vmap({
       {"base", Value("https://api.example.test")},
       {"apikey", Value(CANARY_APIKEY)},
+      {"secret", Value(CANARY_SECRET)},
       {"feature", feature},
       {"clean", clean},
       {"system", vmap({{"fetch", fetch}})},

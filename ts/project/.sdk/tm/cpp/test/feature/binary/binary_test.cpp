@@ -266,7 +266,7 @@ bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, cons
 
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
-  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") } }));
+  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) } }));
   for (const auto& ename : sortedKeys(entities)) {
     SdkEntityPtr e = probe.entityByName(ename);
     if (!e) continue;
@@ -482,7 +482,7 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   if (opts.is_map()) {
     for (const auto& kv : *opts.as_map()) map_put(binary, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", fetchValue() } }) },
     { "feature", vmap({ { "binary", binary } }) } });
   if (sdkopts.is_map()) {
@@ -1142,7 +1142,7 @@ std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::und
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", recordingFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -1602,7 +1602,7 @@ std::shared_ptr<ProjectNameSDK> scripted(Script fn, const Value& binary = Value:
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://api.test") },
+  Value all = vmap({ { "base", Value("http://api.test") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", scriptFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -3228,7 +3228,7 @@ std::shared_ptr<ProjectNameSDK> sessionClient(const std::string& base, Value fet
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
   keep.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(base) },
-    { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
+    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
   return keep.back();
 }
 
