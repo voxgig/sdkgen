@@ -339,7 +339,7 @@ func followRedirects(
         throw unfollowed(why)
       }
       body = resent.body
-    } else if (method != "GET" && method != "HEAD") || (cross && !isNil(body)) {
+    } else if !(toget && gov) && ((method != "GET" && method != "HEAD") || (cross && !isNil(body))) {
       return res
     }
 
