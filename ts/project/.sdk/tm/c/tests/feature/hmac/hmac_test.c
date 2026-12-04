@@ -18,6 +18,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 static int CASES = 0;
 #define RUN(fn)                                                                 \
   do {                                                                         \
@@ -238,6 +249,83 @@ static voxgig_value* named(const char* name, voxgig_value* opts) {
   return opts;
 }
 
+// The client signing with the format given in place of its API's.
+static void signing_as(ProjectNameSDK* sdk, voxgig_value* format) {
+  const char* keys[4] = { "__derived__", "scheme", "hmac", NULL };
+  voxgig_value* held = getpath_c(sdk->rootctx->options, keys);
+  voxgig_map* fm = voxgig_as_map(format);
+  for (size_t i = 0; i < fm->len; i++) setp(held, fm->entries[i].key, fm->entries[i].value);
+}
+
+static void hex_of(const unsigned char* bytes, size_t len, char* out) {
+  for (size_t i = 0; i < len; i++) snprintf(out + 2 * i, 3, "%02x", bytes[i]);
+}
+
+// A field of the vendor's header value, into out.
+static void field_of(const char* value, const char* name, char out[128]) {
+  char key[32];
+  snprintf(key, sizeof(key), "%s=\"", name);
+  const char* at = NULL == value ? NULL : strstr(value, key);
+  out[0] = '\0';
+  if (NULL == at) return;
+  at += strlen(key);
+  size_t n = strcspn(at, "\"");
+  if (n > 127) n = 127;
+  memcpy(out, at, n);
+  out[n] = '\0';
+}
+
+// Whether the vendor's format, keyed by the secret given, signs a bodiless
+// request as the value says; its nonce into nonce.
+static bool verify(const char* method, const char* path, const char* value, const char* secret,
+                   char nonce[128]) {
+  char timestamp[128], response[128];
+  field_of(value, "nonce", nonce);
+  field_of(value, "timestamp", timestamp);
+  field_of(value, "response", response);
+  unsigned char sum[32], mac[32];
+  char bodyhash[65], expected[65];
+  sek_sha256((const unsigned char*)"", 0, sum);
+  hex_of(sum, 32, bodyhash);
+  char signing[512];
+  snprintf(signing, sizeof(signing), "%s %s\n%s\n%s\n\n%s", method, path, nonce, timestamp,
+    bodyhash);
+  feature_hmac_sha256((const unsigned char*)secret, strlen(secret),
+    (const unsigned char*)signing, strlen(signing), mac);
+  hex_of(mac, 32, expected);
+  return '\0' != nonce[0] && 0 == strcmp(response, expected);
+}
+
+static bool is_content_type(const char* name) {
+  const char* want = "content-type";
+  for (; '\0' != *name && '\0' != *want; name++, want++) {
+    char c = ('A' <= *name && *name <= 'Z') ? (char)(*name - 'A' + 'a') : *name;
+    if (c != *want) return false;
+  }
+  return *name == *want;
+}
+
+// The fetcher beneath which the request reaches the signer untyped.
+typedef struct {
+  Fetcher* inner;
+} Untyped;
+
+static voxgig_value* untyped_fetch(Fetcher* self, Context* ctx, const char* url,
+                                   voxgig_value* fetchdef, PNError** err) {
+  Fetcher* inner = ((Untyped*)self->state)->inner;
+  voxgig_value* def = voxgig_clone(fetchdef);
+  voxgig_value* given = getp(fetchdef, "headers");
+  voxgig_value* headers = v_map();
+  voxgig_map* hm = v_is_map(given) ? voxgig_as_map(given) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    if (!is_content_type(hm->entries[i].key)) {
+      setp(headers, hm->entries[i].key, v_share(hm->entries[i].value));
+    }
+  }
+  setp(def, "headers", headers);
+  return inner->fn(inner, ctx, url, def, err);
+}
+
 // ---- the cases --------------------------------------------------------------
 
 static void t_get_signed_as_vendor(void) {
@@ -265,6 +353,182 @@ static void t_post_hashes_body(void) {
 }
 
 // SHA-512 is not carried: the client refuses a scheme that needs it instead.
+static void t_untyped_body_signed_as_sent(void) {
+  if (skipped(no_scheme())) return;
+  Wire w;
+  ProjectNameSDK* sdk = client(over(), &w, NULL);
+  voxgig_value* format = json_parse(VENDOR_FORMAT);
+  setp(format, "sign", clist(11, v_str(""), v_str("method"), v_str(" "), v_str("path"),
+    v_str("\n"), v_str("contenttype"), v_str("\n"), v_str("nonce"), v_str("\n"),
+    v_str("timestamp"), v_str("")));
+  signing_as(sdk, format);
+  // The request reaches the signer untyped, whatever this SDK's default headers say.
+  Utility* util = context_util(sdk->rootctx);
+  static Untyped state;
+  static Fetcher untyped = { untyped_fetch, &state };
+  state.inner = util->fetcher;
+  util->fetcher = &untyped;
+  voxgig_value* res = direct(sdk, "POST", POSTED_BODY, NULL);
+  CHECK(res_ok(res), "type: the request completes");
+  // The transport adds no type of its own, so none is signed or sent.
+  CHECK(NULL == sent_header(&w, 0, "content-type"), "type: sent untyped");
+  char signing[512], response[128], expected[65];
+  snprintf(signing, sizeof(signing), "POST " PATH "\n\n" NONCE "\n%lld", (long long)NOW);
+  unsigned char mac[32];
+  feature_hmac_sha256((const unsigned char*)SECRET, strlen(SECRET),
+    (const unsigned char*)signing, strlen(signing), mac);
+  hex_of(mac, 32, expected);
+  field_of(sent_header(&w, 0, "authorization"), "response", response);
+  CHECK_STR_EQ(response, expected, "type: the type sent is the type signed");
+}
+
+static void t_hex_key_signs_as_its_bytes(void) {
+  if (skipped(no_scheme())) return;
+  const char* secrets[2] = { "Jefe", "4a656665" };
+  const char* decodes[2] = { "utf8", "hex" };
+  const char* headers[2] = { NULL, NULL };
+  for (int i = 0; i < 2; i++) {
+    Over o = over();
+    o.secret = secrets[i];
+    Wire w;
+    ProjectNameSDK* sdk = client(o, &w, NULL);
+    voxgig_value* format = json_parse(VENDOR_FORMAT);
+    setp(format, "decode", v_str(decodes[i]));
+    signing_as(sdk, format);
+    CHECK(res_ok(direct(sdk, "GET", NULL, NULL)), decodes[i]);
+    int64_t s, r;
+    record(sdk, &s, &r);
+    CHECK_INT_EQ(s, 1, "hex: signed once");
+    CHECK_INT_EQ(r, 0, "hex: refused none");
+    headers[i] = sent_header(&w, 0, "authorization");
+    char nonce[128];
+    CHECK(verify("GET", PATH, headers[i], "Jefe", nonce), "hex: verifies keyed by Jefe");
+  }
+  CHECK(NULL != headers[0] && same(headers[0], headers[1]), "hex: the same signature");
+}
+
+#if !defined(_WIN32)
+// Answers /first with a 307 to /second, and /second with what both requests carried.
+static void serve_redirect(int fd) {
+  char seen[2][1024];
+  for (int n = 0; n < 2; n++) {
+    int c = accept(fd, NULL, NULL);
+    if (c < 0) return;
+    char head[8192];
+    size_t got = 0;
+    while (got < sizeof(head) - 1) {
+      ssize_t r = read(c, head + got, sizeof(head) - 1 - got);
+      if (r <= 0) break;
+      got += (size_t)r;
+      head[got] = '\0';
+      if (NULL != strstr(head, "\r\n\r\n")) break;
+    }
+    head[got] = '\0';
+    size_t ml = strcspn(head, " ");
+    const char* target = head + ml + 1;
+    size_t tl = strcspn(target, " ");
+    char auth[512] = "";
+    for (const char* line = strstr(head, "\r\n"); NULL != line; line = strstr(line + 2, "\r\n")) {
+      if (0 == strncasecmp(line + 2, "authorization:", 14)) {
+        const char* v = line + 16;
+        while (' ' == *v) v++;
+        size_t vl = strcspn(v, "\r");
+        if (vl > sizeof(auth) - 1) vl = sizeof(auth) - 1;
+        memcpy(auth, v, vl);
+        auth[vl] = '\0';
+      }
+    }
+    // As a JSON string: the value's quotes escaped.
+    size_t o = (size_t)snprintf(seen[n], sizeof(seen[n]), "{\"method\":\"%.*s\",\"path\":\"%.*s\","
+      "\"authorization\":\"", (int)ml, head, (int)tl, target);
+    for (const char* a = auth; *a && o < sizeof(seen[n]) - 4; a++) {
+      if ('"' == *a || '\\' == *a) seen[n][o++] = '\\';
+      seen[n][o++] = *a;
+    }
+    snprintf(seen[n] + o, sizeof(seen[n]) - o, "\"}");
+    char reply[4096];
+    if (0 == strncmp(target, "/first ", 7)) {
+      snprintf(reply, sizeof(reply), "HTTP/1.1 307 Temporary Redirect\r\nLocation: /second\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n");
+    } else {
+      char body[3000];
+      snprintf(body, sizeof(body), "{\"seen\":[%s,%s]}", seen[0], seen[1]);
+      snprintf(reply, sizeof(reply), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: %lu\r\nConnection: close\r\n\r\n%s", (unsigned long)strlen(body), body);
+    }
+    for (size_t at = 0, len = strlen(reply); at < len; ) {
+      ssize_t w = write(c, reply + at, len - at);
+      if (w <= 0) break;
+      at += (size_t)w;
+    }
+    close(c);
+  }
+}
+#endif
+
+static void t_redirect_signed_afresh(void) {
+  if (skipped(no_scheme())) return;
+#if defined(_WIN32)
+  printf("SKIP hmac: this platform has no POSIX sockets for a local server\n");
+#else
+  struct sockaddr_in addr;
+  socklen_t alen = sizeof(addr);
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  CHECK(0 <= fd && 0 == bind(fd, (struct sockaddr*)&addr, sizeof(addr)) && 0 == listen(fd, 4),
+    "redirect: a loopback listener");
+  getsockname(fd, (struct sockaddr*)&addr, &alen);
+  fflush(NULL);
+  pid_t server = fork();
+  if (0 == server) {
+    serve_redirect(fd);
+    _exit(0);
+  }
+  close(fd);
+
+  char base[64];
+  snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
+  voxgig_value* name = getp(scheme(), "name");
+  ProjectNameSDK* sdk = projectname_sdk_new(cmap(9,
+    "test", cmap(1, "active", v_bool(false)),
+    "apikey", v_str(APIKEY),
+    "secret", v_str(SECRET),
+    "base", v_str(base),
+    "prefix", v_str(""),
+    "suffix", v_str(""),
+    "allow", cmap(1, "op", v_str("direct,graphql")),
+    "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
+    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true)))), NULL);
+  CHECK(NULL != sdk, "redirect: a live client");
+  if (NULL == sdk) {
+    kill(server, SIGKILL);
+    waitpid(server, NULL, 0);
+    return;
+  }
+  signing_as(sdk, json_parse(VENDOR_FORMAT));
+  PNError* err = NULL;
+  voxgig_value* res = sdk_direct(sdk, cmap(2, "method", v_str("GET"), "path", v_str("/first")), &err);
+  waitpid(server, NULL, 0);
+  CHECK(res_ok(res), "redirect: the request completes");
+  voxgig_value* seen = getp(getp(res, "data"), "seen");
+  char nonces[2][128];
+  const char* paths[2] = { "/first", "/second" };
+  for (int i = 0; i < 2; i++) {
+    voxgig_value* req = voxgig_getelem(seen, v_int(i), voxgig_new_undef());
+    CHECK_STR_EQ(get_str(req, "path"), paths[i], "redirect: each path asked");
+    CHECK(verify("GET", paths[i], get_str(req, "authorization"), SECRET, nonces[i]),
+      "redirect: each request verifies over its own path");
+  }
+  CHECK(0 != strcmp(nonces[0], nonces[1]), "redirect: the nonces differ");
+  int64_t s, r;
+  record(sdk, &s, &r);
+  CHECK_INT_EQ(s, 2, "redirect: signed twice");
+  CHECK_INT_EQ(r, 0, "redirect: refused none");
+#endif
+}
+
 static void t_rfc4231_case_2(void) {
   unsigned char mac[32];
   const char* key = "Jefe";
@@ -438,6 +702,9 @@ static void t_nothing_reaches_a_diagnostic(void) {
 int main(void) {
   RUN(t_get_signed_as_vendor);
   RUN(t_post_hashes_body);
+  RUN(t_untyped_body_signed_as_sent);
+  RUN(t_redirect_signed_afresh);
+  RUN(t_hex_key_signs_as_its_bytes);
   RUN(t_rfc4231_case_2);
   RUN(t_uncarried_digest_refused);
   RUN(t_retry_signed_afresh);

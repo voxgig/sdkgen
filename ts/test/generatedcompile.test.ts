@@ -5882,6 +5882,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'zig',
     runner: 'test/feature/hmac/hmac_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    tests: 13,
     command: () => {
       const zig = toolchain('zig')
       if (null == zig) return null
@@ -5901,6 +5902,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'rust',
     runner: 'tests/feature/hmac/main.rs',
     needs: 'cargo',
+    tests: 14,
     command: () => {
       const cargo = toolchain('cargo')
       return null == cargo ? null
@@ -5915,6 +5917,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'c',
     runner: 'tests/feature/hmac/hmac_test.c',
     needs: 'make and a C compiler',
+    tests: 14,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -5928,6 +5931,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'cpp',
     runner: 'test/feature/hmac/hmac_test.cpp',
     needs: 'make and a C++ compiler',
+    tests: 13,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
         sdkroot)
@@ -5941,6 +5945,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'ocaml',
     runner: 'test/feature/hmac/t_hmac.ml',
     needs: 'make and ocamlc',
+    tests: 13,
     command: () => {
       const make = toolchain('make')
       return null == make || null == toolchain('ocamlc') ? null
@@ -5966,6 +5971,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
+    tests: 14,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null

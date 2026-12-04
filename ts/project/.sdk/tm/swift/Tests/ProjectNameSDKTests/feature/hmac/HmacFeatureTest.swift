@@ -191,6 +191,162 @@ final class HmacFeatureTest: XCTestCase {
     XCTAssertEqual(w.header(0, "authorization"), POSTED_HEADER, "post: the body's signature")
   }
 
+  // The client signing with the format given in place of its API's.
+  private func signingAs(_ sdk: ProjectNameSDK, _ format: VMap) {
+    let held = gpath(sdk.getRootCtx().options, "__derived__", "scheme", "hmac").asMap ?? VMap()
+    for (k, v) in format.entries { held.entries[k] = v }
+  }
+
+  private func vendorFormat() -> VMap {
+    ((try? JSON.parse(VENDOR_FORMAT)) ?? .noval).asMap ?? VMap()
+  }
+
+  private func field(_ value: String, _ name: String) -> String {
+    guard let start = value.range(of: name + "=\"") else { return "" }
+    let rest = value[start.upperBound...]
+    return String(rest[..<(rest.firstIndex(of: "\"") ?? rest.endIndex)])
+  }
+
+  private func hexMac(_ key: String, _ data: String) -> String {
+    hexDigest(HmacFeature.hmac(Array(key.utf8), Array(data.utf8)))
+  }
+
+  // What the vendor's format signs for a bodiless request, keyed by the
+  // secret given; the nonce it was signed with.
+  private func verify(_ method: String, _ path: String, _ value: String, _ secret: String) -> String {
+    let nonce = field(value, "nonce")
+    let signing = method + " " + path + "\n" + nonce + "\n" + field(value, "timestamp") + "\n\n"
+      + hexDigest(digestSHA256([]))
+    XCTAssertEqual(field(value, "response"), hexMac(secret, signing), "verifies over " + path)
+    return nonce
+  }
+
+  func testUntypedBodySignedWithItsType() throws {
+    try skipped(noScheme())
+    let w = HmacWire()
+    let sdk = client(HmacOver(), w)
+    let format = vendorFormat()
+    format.entries["sign"] = .list(VList(["", "method", " ", "path", "\n", "contenttype", "\n",
+      "nonce", "\n", "timestamp", ""].map { Value.string($0) }))
+    signingAs(sdk, format)
+    // The request reaches the signer untyped, whatever this SDK's default headers say.
+    let util = sdk.getRootCtx().utility!
+    let signing = util.fetcher!
+    util.fetcher = { ctx, url, def in
+      let untyped = VMap(def.entries)
+      if let headers = gp(def, "headers").asMap {
+        untyped.entries["headers"] = .map(VMap(headers.entries.filter { $0.key.lowercased() != "content-type" }))
+      }
+      return try signing(ctx, url, untyped)
+    }
+    XCTAssertTrue(ok(direct(sdk, "POST", POSTED_BODY)), "type: the request completes")
+    // sendOnce sends text as JSON when no type is given.
+    let type = w.header(0, "content-type")
+    XCTAssertEqual(type, "application/json", "type: the type sent")
+    let signed = "POST " + PATH + "\n" + (type ?? "") + "\n" + NONCE + "\n" + String(Int64(NOW))
+    XCTAssertEqual(field(w.header(0, "authorization") ?? "", "response"), hexMac(SECRET, signed),
+      "type: the type sent is the type signed")
+  }
+
+  func testHexKeySignsAsItsBytes() throws {
+    try skipped(noScheme())
+    var headers: [String] = []
+    for (key, decode) in [("Jefe", "utf8"), ("4a656665", "hex")] {
+      var o = HmacOver()
+      o.secret = key
+      let w = HmacWire()
+      let sdk = client(o, w)
+      let format = vendorFormat()
+      format.entries["decode"] = .string(decode)
+      signingAs(sdk, format)
+      XCTAssertTrue(ok(direct(sdk, "GET")), "hex: the request completes, " + decode)
+      XCTAssertEqual(feature(sdk)?.signed, 1, "hex: signed once, " + decode)
+      XCTAssertEqual(feature(sdk)?.refused, 0, "hex: refused none, " + decode)
+      let value = w.header(0, "authorization") ?? ""
+      _ = verify("GET", PATH, value, "Jefe")
+      headers.append(value)
+    }
+    XCTAssertEqual(headers[0], headers[1], "hex: the same signature")
+  }
+
+  func testRedirectOnSameOriginSignedAfresh() throws {
+    try skipped(noScheme())
+    #if os(Linux)
+    let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+    #else
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    #endif
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
+        #if os(Linux)
+        return bind(fd, sa, len)
+        #else
+        // A bare bind here names an instance method XCTestCase inherits.
+        return Darwin.bind(fd, sa, len)
+        #endif
+      }
+    }
+    listen(fd, 8)
+    _ = withUnsafeMutablePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+    }
+    let base = "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))"
+    defer { close(fd) }
+
+    let lock = NSLock()
+    var seen: [(path: String, authorization: String)] = []
+    Thread.detachNewThread {
+      for _ in 0..<2 {
+        let conn = accept(fd, nil, nil)
+        if conn < 0 { return }
+        var head = ""
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while !head.contains("\r\n\r\n") {
+          let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+          if got <= 0 { break }
+          head += String(decoding: buf[0..<got], as: UTF8.self)
+        }
+        let lines = head.components(separatedBy: "\r\n")
+        let first = lines[0].split(separator: " ")
+        let path = 1 < first.count ? String(first[1]) : ""
+        let authorization = lines.first { $0.lowercased().hasPrefix("authorization:") }
+          .map { String($0.dropFirst(14)).trimmingCharacters(in: .whitespaces) } ?? ""
+        lock.lock(); seen.append((path: path, authorization: authorization)); lock.unlock()
+        let body = path == "/first" ? "" : "{\"id\":\"i1\"}"
+        let status = path == "/first" ? "307 X\r\nLocation: /second" : "200 X"
+        let reply = Array(("HTTP/1.1 \(status)\r\nContent-Type: application/json\r\n" +
+          "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
+        _ = reply.withUnsafeBytes { write(conn, $0.baseAddress, $0.count) }
+        close(conn)
+      }
+    }
+
+    let sdk = ProjectNameSDK(vm(
+      ("test", .map(vm(("active", .bool(false))))),
+      ("apikey", .string(APIKEY)),
+      ("secret", .string(SECRET)),
+      ("base", .string(base)),
+      ("prefix", .string("")),
+      ("suffix", .string("")),
+      ("allow", .map(vm(("op", .string("direct,graphql"))))),
+      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))))
+    signingAs(sdk, vendorFormat())
+    let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
+    XCTAssertTrue(ok(res), "redirect: the request completes: " + message(res))
+    lock.lock(); let arrived = seen; lock.unlock()
+    XCTAssertEqual(arrived.map { $0.path }, ["/first", "/second"], "redirect: each path asked")
+    let nonces = arrived.map { verify("GET", $0.path, $0.authorization, SECRET) }
+    XCTAssertEqual(nonces.count, 2)
+    XCTAssertNotEqual(nonces.first, nonces.last, "redirect: the nonces differ")
+    XCTAssertEqual(feature(sdk)?.signed, 2, "redirect: signed twice")
+    XCTAssertEqual(feature(sdk)?.refused, 0, "redirect: refused none")
+  }
+
   // SHA-512 is not carried: the client refuses a scheme that needs it instead.
   func testRfc4231Case2() {
     let mac = HmacFeature.hmac(Array("Jefe".utf8), Array("what do ya want for nothing?".utf8))
