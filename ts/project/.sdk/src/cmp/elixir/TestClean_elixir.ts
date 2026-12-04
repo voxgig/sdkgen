@@ -1071,6 +1071,7 @@ ${candidates(Name, entity, model)}
       S.jm([
         "base", "https://api.example.test",
         "apikey", @canary.apikey,
+        "secret", @canary.secret,
         "feature", feature,
         "extend", S.jt([capture_feature(sinks)]),
         "clean", clean,

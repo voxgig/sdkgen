@@ -103,7 +103,7 @@ defmodule ProjectName.BinaryTestSlots do
   end
 
   defp module(ename) do
-    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1", "auth", nil]))
     mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
     if Code.ensure_loaded?(mod), do: mod
   end
@@ -307,7 +307,7 @@ defmodule ProjectName.BinaryFeatureTest do
   defp select(slot), do: if(slot.action == nil, do: [], else: [{"$action", slot.action}])
 
   defp client(base, opts \\ [], sdkopts \\ []) do
-    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+    ProjectName.new(jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
   end
 
   defp handle(client, slot) do
@@ -1367,7 +1367,7 @@ defmodule ProjectName.BinaryHardeningTest do
   defp typed(extra \\ []), do: [{"content-type", @r.media} | extra]
 
   defp client(base, opts \\ [], sdkopts \\ []) do
-    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+    ProjectName.new(jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
   end
 
   defp via(fetch, opts \\ [], sdkopts \\ []), do: client("http://api.test", opts, [{"system", jmap([{"fetch", fetch}])} | sdkopts])
@@ -1711,7 +1711,7 @@ defmodule ProjectName.BinaryHardeningTest do
     on = @found.recorders
 
     sdk =
-      ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", f}])},
+      ProjectName.new(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", f}])},
         {"feature", jmap([{"binary", jmap([{"active", true}])} | Enum.map(on, &{&1, jmap([{"active", true}])})])}]))
 
     hh = h(sdk)
@@ -2483,7 +2483,7 @@ defmodule ProjectName.BinaryTransportTest do
   defp typed(extra \\ []), do: [{"content-type", @r.media} | extra]
 
   defp client(base, opts \\ [], sdkopts \\ []) do
-    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+    ProjectName.new(jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
   end
 
   defp via(fetch), do: client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
@@ -2557,7 +2557,7 @@ defmodule ProjectName.BinaryTransportTest do
     end)
 
     sdk =
-      ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", f}])},
+      ProjectName.new(jmap([{"base", "http://api.test"}, {"auth", nil}, {"system", jmap([{"fetch", f}])},
         {"feature", jmap([{"binary", jmap([{"active", true}])},
           {"netsim", ProjectName.Helpers.deep(%{"active" => true, "body" => %{"cut" => %{"after" => 10}, "corrupt" => %{"at" => 2}}})}])}]))
 
@@ -2818,7 +2818,7 @@ defmodule ProjectName.BinaryResumeTest do
   end
 
   defp client(base, opts \\ []) do
-    ProjectName.new(jmap([{"base", base}, {"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+    ProjectName.new(jmap([{"base", base}, {"auth", nil}, {"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
   end
 
   defp h(sdk) do
@@ -3120,7 +3120,7 @@ defmodule ProjectName.BinarySessionTest do
   @found (fn ->
             alias ProjectName.Helpers, as: H
             ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
-            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1", "auth", nil]))
 
             for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
                 function_exported?(ProjectName, String.to_atom(ename), 2),
@@ -3235,7 +3235,7 @@ defmodule ProjectName.BinarySessionTest do
   defp content(seed), do: for(i <- 0..(@size - 1), into: <<>>, do: <<Bitwise.band(i * 13 + seed, 255)>>)
 
   defp client(base, opts \\ [], sdkopts \\ []) do
-    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+    ProjectName.new(jmap([{"base", base}, {"auth", nil} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
   end
 
   defp session(chunk, more \\ []), do: [{"session", jmap([{"chunk", chunk} | more])}]
