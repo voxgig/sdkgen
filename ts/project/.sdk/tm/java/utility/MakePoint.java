@@ -78,8 +78,8 @@ final class MakePoint {
   // sources its binary fields carry are lifted out of the data.
   static Map<String, Object> makePoint(Context ctx) {
     Map<String, Object> point = selectPoint(ctx);
-    Sources.bytesRefused(ctx);
-    Sources.liftSources(ctx);
+    Binary.bytesRefused(ctx);
+    Binary.liftSources(ctx);
     return point;
   }
 
@@ -103,8 +103,8 @@ final class MakePoint {
 
     Object allowOpRaw = Struct.getpath(options, List.of("allow", "op"));
     String allowOp = allowOpRaw instanceof String ? (String) allowOpRaw : "";
-    if (Helpers.opKeys(ctx).stream().noneMatch((key) -> Helpers.allowed(allowOpRaw, key))) {
-      String action = Helpers.opAction(ctx);
+    if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Helpers.allowed(allowOpRaw, key))) {
+      String action = OpKey.opAction(ctx);
       throw ctx.makeError("point_op_allow",
           "Operation \"" + op.name + (action == null ? "" : ":" + action)
               + "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"");

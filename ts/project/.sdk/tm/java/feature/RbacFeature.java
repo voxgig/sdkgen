@@ -7,6 +7,7 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
+import JAVAPACKAGE.utility.OpKey;
 
 // Client-side role/permission enforcement. Before an operation resolves its
 // endpoint, the required permission for that entity+operation is checked
@@ -78,7 +79,7 @@ public class RbacFeature extends BaseFeature {
       return null;
     }
 
-    for (String key : Helpers.opKeys(ctx)) {
+    for (String key : OpKey.opKeys(ctx)) {
       Object r = rules.get(key);
       if (r instanceof String) {
         return (String) r;
@@ -94,7 +95,7 @@ public class RbacFeature extends BaseFeature {
     if (ctx.op != null) {
       opname = ctx.op.name;
     }
-    String action = Helpers.opAction(ctx);
+    String action = OpKey.opAction(ctx);
     if (action != null) {
       opname = opname + ":" + action;
     }
@@ -121,7 +122,7 @@ public class RbacFeature extends BaseFeature {
     rec.put("required", required);
     rec.put("allowed", wasAllowed);
     rec.put("op", opname);
-    String action = Helpers.opAction(ctx);
+    String action = OpKey.opAction(ctx);
     if (action != null) {
       rec.put("action", action);
     }

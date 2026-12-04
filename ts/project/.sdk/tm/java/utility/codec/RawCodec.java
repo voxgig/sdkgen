@@ -15,7 +15,7 @@ import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The bounded reader of a raw response body. */
@@ -99,7 +99,7 @@ public final class RawCodec {
       }
     }
     else if (body != null) {
-      byte[] bytes = Sources.isBytes(body) ? Sources.toBytes(body)
+      byte[] bytes = Binary.isBytes(body) ? Binary.toBytes(body)
           : String.valueOf(body).getBytes(StandardCharsets.UTF_8);
       take(ctx, code, max, out, bytes, bytes.length);
     }

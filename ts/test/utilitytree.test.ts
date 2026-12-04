@@ -66,9 +66,6 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   elixir: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one module, lib/projectname/utility.ex' },
-  java: { missing: ['Binary', 'FeatureHook', 'OpKey'],
-    reason: 'Binary is utility/Sources.java, FeatureHook is utility/FeatureHookUtil.java ' +
-      'and the op keys are in core/Helpers.java' },
   kotlin: { missing: allBut('Fetcher', 'Graphql', 'MakeOptions', 'MakePoint', 'Media', 'PrepareAuth'),
     reason: 'grouped: CoreUtil.kt, FeatureUtil.kt, MakeReqRes.kt, MakeSpecUrl.kt, ' +
       'Prepare.kt, ResultTransform.kt and Sources.kt' },
