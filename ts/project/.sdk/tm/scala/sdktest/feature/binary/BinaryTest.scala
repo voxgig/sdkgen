@@ -46,16 +46,18 @@ object SdkBinaryTestMain {
 
   private def has(plugin: String): Boolean = PLUGINS.contains(plugin)
 
-  // A feature this SDK was generated with: on when asked for.
+  // A feature this SDK was generated with: on when asked for. Only the
+  // refusal of an unknown feature means "not generated"; any other failure
+  // to build the probe is the suite's own.
   private def featured(feature: String): Boolean =
     try {
-      val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "feature" -> om(feature -> om("active" -> B(true)))))
+      val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "feature" -> om(feature -> om("active" -> B(true)))))
       sdk.features.toArray.exists {
         case f: SCALAPACKAGE.core.Feature => feature == f.getName()
         case _ => false
       }
     }
-    catch { case _: RuntimeException => false }
+    catch { case e: SdkError if e.code == "feature_unknown" => false }
 
   // A loopback origin that serves a generated file per URL and keeps each request.
   final class Net {
@@ -355,7 +357,7 @@ object SdkBinaryTestMain {
 
   private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK = {
     val binary = merge(om("active" -> B(true)), opts)
-    new ProjectNameSDK(merge(om("base" -> base), sdkopts, om("feature" -> om("binary" -> binary))))
+    new ProjectNameSDK(merge(om("base" -> base, "auth" -> null), sdkopts, om("feature" -> om("binary" -> binary))))
   }
 
   // An entity of the slot addressed at its path parameters, and its handle.
@@ -535,7 +537,8 @@ object SdkBinaryTestMain {
     add("origins through the handle: a download follows, an upload does not") { net =>
       net.fault = "far"
       net.farMedia = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
-      val sdk = new ProjectNameSDK(om("base" -> net.base, "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
+      val sdk = new ProjectNameSDK(om("base" -> net.base, "apikey" -> "CRED-z7x1", "secret" -> "CRED-z7x1",
+        "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
         "feature" -> om("binary" -> om("active" -> B(true)))))
       val (ent, h) = handle(sdk, slot)
       same("bytes", "FAR-BYTES", new String(bytes(h), StandardCharsets.UTF_8))
@@ -1367,9 +1370,11 @@ object SdkBinaryTestMain {
           val keepM: java.util.function.Consumer[JMap[String, Object]] = m => metrics = m
           val keepA: java.util.function.Consumer[JMap[String, Object]] = a => audit = a
           s.answer = (_, _, _) => s.reply(media, Seq(body))
-          val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "system" -> om("fetch" -> s.fetch),
-            "feature" -> om("binary" -> om("active" -> B(true)), "metrics" -> om("active" -> B(true), "sink" -> keepM),
-              "audit" -> om("active" -> B(true), "sink" -> keepA))))
+          val feature = om("binary" -> om("active" -> B(true)))
+          if (featured("metrics")) feature.put("metrics", om("active" -> B(true), "sink" -> keepM))
+          if (featured("audit")) feature.put("audit", om("active" -> B(true), "sink" -> keepA))
+          val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "system" -> om("fetch" -> s.fetch),
+            "feature" -> feature))
           val (_, h) = handle(sdk, r)
           readAll(call(h, "stream", null, null).asInstanceOf[InputStream])
           if (metrics == null || audit == null) println("skip A6 record: this SDK has no metrics and audit features on")
@@ -1842,7 +1847,7 @@ object SdkBinaryTestMain {
           om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
             "json" -> json, "body" -> "{\"name\":\"whole\"}")
         } else s.reply(media, Seq(file))
-        val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "system" -> om("fetch" -> s.fetch),
+        val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "system" -> om("fetch" -> s.fetch),
           "feature" -> om("binary" -> om("active" -> B(true)), "netsim" -> om("active" -> B(true),
             "body" -> om("cut" -> om("after" -> I(10)), "corrupt" -> om("at" -> I(2)))))))
         val res = sdk.direct(om("path" -> "json"))

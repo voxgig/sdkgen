@@ -1088,6 +1088,7 @@ object SdkCleanTestMain {
     new ${SDK}(om(
       "base" -> "https://api.example.test",
       "apikey" -> CANARY_APIKEY,
+      "secret" -> CANARY_SECRET,
       "feature" -> feature,
       "extend" -> SdkTestSupport.jl(new CaptureFeature(sinks)),
       "clean" -> clean))
