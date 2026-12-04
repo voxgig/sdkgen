@@ -2,7 +2,6 @@ package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.Objects
-import scala.jdk.CollectionConverters._
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -488,7 +487,7 @@ object MakeOptions {
 
     // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, givenOptspec(optspec, merged))
+      try Struct.validate(merged, optspec)
       catch {
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
@@ -686,7 +685,7 @@ object MakeOptions {
   // The caller's scheme, else the named server's, else the default server's
   // where the caller gave no base, else the primary.
   private def authScheme(ctx: Context, cleancfg: CleanConfig, config: JMap[String, Object],
-      given: JMap[String, Object], sdkname: String): JMap[String, Object] = {
+      passed: JMap[String, Object], sdkname: String): JMap[String, Object] = {
     def maps(v: Object): List[JMap[String, Object]] = v match {
       case l: JList[_] => l.toArray.toList.map(Helpers.toMapAny).filter(_ != null)
       case _ => Nil
@@ -696,19 +695,19 @@ object MakeOptions {
       case mm => mm.get(key) match { case s: String => s; case _ => null }
     }
     val schemes = maps(config.get("schemes"))
-    if ((given.containsKey("auth") && null == given.get("auth")) || schemes.isEmpty) return null
+    if ((passed.containsKey("auth") && null == passed.get("auth")) || schemes.isEmpty) return null
     val refuse = (code: String, msg: String) =>
       new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
 
     val servers = maps(config.get("servers"))
-    val server = given.get("server") match {
+    val server = passed.get("server") match {
       case gs: String => servers.find(s => gs == s.get("name")).orNull
-      case _ => given.get("base") match {
+      case _ => passed.get("base") match {
         case gb: String if gb.nonEmpty => null
         case _ => servers.headOption.orNull
       }
     }
-    val asked = str(given.get("auth"), "scheme")
+    val asked = str(passed.get("auth"), "scheme")
     val name = if (asked != null && asked.nonEmpty) asked else str(server, "scheme")
     if (name == null || name.isEmpty) return schemes.head
 
@@ -738,49 +737,6 @@ object MakeOptions {
         ", and this client places one in the " + primary)
     }
     found
-  }
-
-  // The spec less the optional entries the options leave out, one per set:
-  // validating their alternatives is the bulk of a client's construction.
-  private val givenOptspecs =
-    new java.util.concurrent.ConcurrentHashMap[(List[String], List[String]), JMap[String, Object]]()
-
-  private def givenOptspec(optspec: JMap[String, Object], opts: Object): JMap[String, Object] = {
-    val top = unusedOptional(optspec, opts)
-    val named = unusedOptional(optspec.get("feature"), Struct.getprop(opts, "feature", null))
-    if (top.isEmpty && named.isEmpty) optspec
-    else givenOptspecs.computeIfAbsent((top, named), _ => {
-      val spec = Struct.clone(optspec).asInstanceOf[JMap[String, Object]]
-      top.foreach(spec.remove(_))
-      spec.get("feature") match {
-        case feature: JMap[_, _] => named.foreach(feature.remove(_))
-        case _ =>
-      }
-      spec
-    })
-  }
-
-  // An absent value gives no keys. A map spec left with no named key validates
-  // as open, unless its `$CHILD` names every given key anyway.
-  private def unusedOptional(spec: Object, values: Object): List[String] =
-    (spec, if (values == null) new LinkedHashMap[String, Object]() else values) match {
-      case (smap: JMap[_, _], gmap: JMap[_, _]) =>
-        val keys = Struct.keysof(smap).asScala.toList.filterNot(_.contains("$"))
-        val drop = keys.filter(key =>
-          !gmap.containsKey(key) && optionalEntry(smap.get(key).asInstanceOf[Object]))
-        if (keys.exists(key => !drop.contains(key)) || Struct.haskey(smap, "`$CHILD`")) drop
-        else Nil
-      case _ => Nil
-    }
-
-  // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
-  private def optionalEntry(spec: Object): Boolean = {
-    val count = Struct.getelem(spec, 1, null)
-    val least = Struct.getprop(count, "min", null)
-    Struct.islist(spec) && "`$NOF`" == Struct.getelem(spec, 0, null) &&
-      "`$NIL`" == Struct.getelem(spec, -1, null) &&
-      (count match { case cmap: JMap[_, _] => 1 == cmap.size; case _ => false }) &&
-      (least match { case n: Number => 1.0 == n.doubleValue; case _ => false })
   }
 
   // The model's options for a feature sit beneath the caller's, key by key: a
