@@ -28,13 +28,16 @@ let strong (etag : string) : bool =
   n >= 2 && e.[0] = '"' && e.[n - 1] = '"' && not (String.contains (String.sub e 1 (n - 2)) '"')
 
 (* A partial answer that continues a partial file: the same strong
- * validator, from the offset, to the end of the same total. *)
-let continues (res : response) (offset : int) (total : int option) (etag : string) : bool =
-  res.rs_status = 206 && strong etag && String.trim (header res.rs_headers "etag") = etag
-  && (match Sdk_binary.content_range (header res.rs_headers "content-range") with
-      | Some (first, last, t) ->
-        first = offset && (match total with None -> true | Some n -> t = Some n && last = n - 1)
-      | None -> false)
+ * validator, from the offset, to the end of the file. The file's length, or
+ * None where it does not continue; one not yet known is the answer's. *)
+let continues (res : response) (offset : int) (total : int option) (etag : string) : int option =
+  if res.rs_status <> 206 || not (strong etag) || String.trim (header res.rs_headers "etag") <> etag
+  then None
+  else match Sdk_binary.content_range (header res.rs_headers "content-range") with
+    | Some (first, last, t) when first = offset ->
+      let end_ = match total, t with Some n, _ | None, Some n -> n | None, None -> last + 1 in
+      if (total = None || t = total) && last = end_ - 1 then Some end_ else None
+    | _ -> None
 
 let invalid why = error "binary_resume_invalid" ("The resume token does not fit this download: " ^ why ^ ".")
 
@@ -123,7 +126,7 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
   (match from with
    | None -> ()
    | Some tk ->
-     if continues !res tk.tk_offset (Some tk.tk_size) tk.tk_etag then begin
+     if continues !res tk.tk_offset (Some tk.tk_size) tk.tk_etag <> None then begin
        offset := tk.tk_offset;
        total := Some tk.tk_size;
        let offered = if first.re_coded then None else env.rv_offered (header !res.rs_headers "repr-digest") in
@@ -247,8 +250,12 @@ let receive (env : resume_env) (ctx : ctx) (response : response) (tmap : value)
           ask ()
         | Ok next when next.rs_status = 206 ->
           res := next;
-          if not (continues next !offset !total !etag) then
-            fail (error "binary_truncated" "The server answered a resume with a range other than the rest of the file.");
+          (match continues next !offset !total !etag with
+           | Some end_ ->
+             total := Some end_;
+             set "total" (vint_of end_)
+           | None ->
+             fail (error "binary_truncated" "The server answered a resume with a range other than the rest of the file."));
           (try ignore (Sdk_binary.answered_file ctx.c_point next.rs_headers (getp opts "identity" <> Bool false))
            with e -> fail e);
           part_of next;

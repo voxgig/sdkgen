@@ -1701,10 +1701,16 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
  * (range, if-range) and answers what a listener would, its body a reader
  * that fails after a case's cut. It answers one call at a time and reads the
  * plan as the call arrives, so no late answer can take another case's cut. *)
+(* unsized: a 200 declares no length; short_range: a 206's range and body
+ * end that many bytes early; star_short: once, a 206 of total * whose body
+ * is that many bytes short. *)
 type plan = { mutable cuts : int list; mutable version : int; mutable weak : bool;
-              mutable norange : bool; mutable lie : bool; mutable retag_after : int option }
+              mutable norange : bool; mutable lie : bool; mutable retag_after : int option;
+              mutable unsized : bool; mutable short_range : int; mutable star_short : int option;
+              mutable nodigest : bool }
 
-let plan = { cuts = []; version = 1; weak = false; norange = false; lie = false; retag_after = None }
+let plan = { cuts = []; version = 1; weak = false; norange = false; lie = false; retag_after = None;
+             unsized = false; short_range = 0; star_short = None; nodigest = false }
 let gets : (string * string) list list ref = ref []
 let resume_media = ref "application/octet-stream"
 
@@ -1734,13 +1740,22 @@ let resume_fetch = Func (fun _ args _ _ ->
         | _ -> None
       else None in
     let honour = asked <> None && not plan.norange && (hv "if-range" = "" || hv "if-range" = tag plan.version) in
-    let (status, part, extra) = match asked with
+    let (status, part, extra, star) = match asked with
       | Some (a, b) when honour || plan.lie ->
-        (206, String.sub body a (b - a + 1), [("content-range", Printf.sprintf "bytes %d-%d/%d" a b size)])
-      | _ -> (200, body, []) in
-    let h = [("content-type", !resume_media); ("etag", tag plan.version); ("accept-ranges", "bytes");
-             ("repr-digest", sha_field "sha-256" body); ("content-length", string_of_int (String.length part))]
-            @ extra in
+        let b = b - plan.short_range in
+        let part = String.sub body a (b - a + 1) in
+        (match plan.star_short with
+         | Some n ->
+           plan.star_short <- None;
+           (206, String.sub part 0 (String.length part - n),
+            [("content-range", Printf.sprintf "bytes %d-%d/*" a b)], true)
+         | None -> (206, part, [("content-range", Printf.sprintf "bytes %d-%d/%d" a b size)], false))
+      | _ -> (200, body, [], false) in
+    let length = if star || (plan.unsized && status = 200) then []
+      else [("content-length", string_of_int (String.length part))] in
+    let digest = if plan.nodigest then [] else [("repr-digest", sha_field "sha-256" body)] in
+    let h = [("content-type", !resume_media); ("etag", tag plan.version); ("accept-ranges", "bytes")]
+            @ digest @ length @ extra in
     match cut with
     | Some c -> reply ~status ~headers:h ~broken:"connection reset by the peer" ""
                   (pieces (String.sub part 0 (min c (String.length part))))
@@ -1832,6 +1847,40 @@ let resume_cases (r : slot) =
         let dir = tmpdir () in
         check_eq "code" (code (fun () -> h.bh_save (save_in dir))) "binary_truncated";
         check "empty" (listing dir = []));
+
+    add "a cut body of no declared length takes its length from the resume" (fun () ->
+        plan.cuts <- [1000];
+        plan.unsized <- true;
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        let seen = ref [] in
+        ignore (h.bh_save ~ctrl:(progress_into seen) file);
+        check "v1" (read_file file = version 1);
+        check_eq "range" (get_header 1 "range") "bytes=1000-";
+        check "total" (getp (last_progress seen) "total" = Num (float_of_int size)));
+
+    add "a resume of no declared length that stops short of the file is refused" (fun () ->
+        plan.cuts <- [1000];
+        plan.unsized <- true;
+        plan.short_range <- 100;
+        plan.nodigest <- true;
+        let (_, h) = handle (rclient ()) r in
+        let dir = tmpdir () in
+        check_eq "code" (code (fun () -> h.bh_save (save_in dir))) "binary_truncated";
+        check "empty" (listing dir = []));
+
+    add "a resume of unknown total is held to its own range, and asked again" (fun () ->
+        plan.cuts <- [1000];
+        plan.unsized <- true;
+        plan.star_short <- Some 2000;
+        plan.nodigest <- true;
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        ignore (h.bh_save file);
+        check "v1" (read_file file = version 1);
+        check_eq "requests" (string_of_int (List.length !gets)) "3";
+        check "ranges" (List.map (fun n -> get_header n "range") [1; 2]
+                        = ["bytes=1000-"; Printf.sprintf "bytes=%d-%d" (size - 2000) (size - 1)]));
 
     add "a weak validator means no resume: one request, and the failure is final" (fun () ->
         plan.cuts <- [1000];
@@ -1957,7 +2006,8 @@ let resume_cases (r : slot) =
   end;
   List.map (fun (name, run) -> (name, fun () ->
       plan.cuts <- []; plan.version <- 1; plan.weak <- false; plan.norange <- false; plan.lie <- false;
-      plan.retag_after <- None; gets := [];
+      plan.retag_after <- None; plan.unsized <- false; plan.short_range <- 0; plan.star_short <- None;
+      plan.nodigest <- false; gets := [];
       run ())) !out
 
 (* ---- resume, hardened: a token takes only its continuation, and each
