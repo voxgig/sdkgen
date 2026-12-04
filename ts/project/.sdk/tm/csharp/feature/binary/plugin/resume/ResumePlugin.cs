@@ -37,13 +37,18 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
     private static string Header(Response? res, string name) => Response.HeaderValue(res?.Headers, name);
 
     // A partial answer that continues a partial file: the same strong
-    // validator, from the offset, to the end of the same total.
-    internal static bool Continues(Response? res, long offset, long? total, string etag)
+    // validator, from the offset, to the end of the file. The file's length, or
+    // null where it does not continue; one not yet known is the answer's.
+    internal static long? Continues(Response? res, long offset, long? total, string etag)
     {
         var range = SdkUtility.ContentRange(Header(res, "content-range"));
-        return res != null && 206 == res.Status && Strong(etag) && Header(res, "etag").Trim() == etag &&
-            range != null && range.First == offset &&
-            (total == null || (range.Total == total && range.Last == total - 1));
+        if (res == null || 206 != res.Status || !Strong(etag) || Header(res, "etag").Trim() != etag ||
+            range == null || range.First != offset)
+        {
+            return null;
+        }
+        var end = total ?? range.Total ?? range.Last + 1;
+        return (total == null || range.Total == total) && range.Last == end - 1 ? end : null;
     }
 
     // A match compared whatever its keys' order and its numbers' types.
@@ -276,7 +281,7 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
             var fo = Convert.ToInt64(from["offset"]);
             var fs = Convert.ToInt64(from["size"]);
             var fe = from["etag"] as string ?? "";
-            if (Continues(_res, fo, fs, fe))
+            if (Continues(_res, fo, fs, fe) != null)
             {
                 _offset = fo;
                 _total = fs;
@@ -461,11 +466,14 @@ public sealed class BinaryResumePlugin : IBinaryResumePlugin
                     if (206 == next.Status)
                     {
                         _res = next;
-                        if (!Continues(next, _offset, _total, _etag))
+                        var end = Continues(next, _offset, _total, _etag);
+                        if (end == null)
                         {
                             throw Fail(_ctx.MakeError("binary_truncated", "The server answered a resume with a " +
                                 "range other than the rest of the file."));
                         }
+                        _total = end;
+                        _transfer["total"] = _total;
                         try
                         {
                             SdkUtility.AnsweredFile(_ctx, next.Headers,

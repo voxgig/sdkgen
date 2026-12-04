@@ -26,6 +26,10 @@ public partial class BinaryTest
         public bool NoRange;
         public bool Lie;
         public int? RetagAfter;
+        public bool Unsized;
+        public int ShortRange;
+        public int? StarShort;
+        public bool NoDigest;
     }
 
     private static byte[] Version(int v)
@@ -130,8 +134,9 @@ public partial class BinaryTest
             }
 
             int version;
-            bool weak, norange, lie;
-            int? cut;
+            bool weak, norange, lie, unsized, nodigest;
+            int shortRange;
+            int? starShort, cut;
             lock (_lock)
             {
                 _gets.Add(headers);
@@ -143,6 +148,10 @@ public partial class BinaryTest
                 weak = _plan.Weak;
                 norange = _plan.NoRange;
                 lie = _plan.Lie;
+                unsized = _plan.Unsized;
+                nodigest = _plan.NoDigest;
+                shortRange = _plan.ShortRange;
+                starShort = _plan.StarShort;
                 cut = 0 < _plan.Cuts.Count ? _plan.Cuts.Dequeue() : null;
             }
 
@@ -150,25 +159,48 @@ public partial class BinaryTest
             var tag = (weak ? "W/" : "") + "\"r" + version + "\"";
             var lines = new List<string>
             {
-                "content-type: " + _media, "etag: " + tag, "accept-ranges: bytes",
-                "repr-digest: " + Sha("sha-256", body), "connection: close",
+                "content-type: " + _media, "etag: " + tag, "accept-ranges: bytes", "connection: close",
             };
+            if (!nodigest)
+            {
+                lines.Add("repr-digest: " + Sha("sha-256", body));
+            }
             var range = Regex.Match(headers.GetValueOrDefault("range") ?? "", "^bytes=(\\d+)-(\\d*)$");
             var ifRange = headers.GetValueOrDefault("if-range");
             var honour = range.Success && !norange && (ifRange == null || ifRange == tag);
             var status = "200 OK";
             var part = body;
+            var star = false;
             if (honour || (lie && range.Success))
             {
                 var start = int.Parse(range.Groups[1].Value);
-                var end = "" == range.Groups[2].Value ? ResumeSize - 1 : int.Parse(range.Groups[2].Value);
+                var end = ("" == range.Groups[2].Value ? ResumeSize - 1 : int.Parse(range.Groups[2].Value)) - shortRange;
                 part = body[start..(end + 1)];
                 status = "206 Partial Content";
-                lines.Add("content-range: bytes " + start + "-" + end + "/" + ResumeSize);
+                star = starShort != null;
+                if (star)
+                {
+                    lock (_lock)
+                    {
+                        _plan.StarShort = null;
+                    }
+                }
+                lines.Add("content-range: bytes " + start + "-" + end + "/" + (star ? "*" : ResumeSize.ToString()));
+                if (starShort is { } short_)
+                {
+                    part = part[..(part.Length - short_)];
+                }
             }
-            lines.Add("content-length: " + part.Length);
+            // A body of no declared length is chunked, as Node sends one: a
+            // reset ends a close-delimited body as if it were whole in .NET.
+            var chunked = star || (unsized && "200 OK" == status);
+            lines.Add(chunked ? "transfer-encoding: chunked" : "content-length: " + part.Length);
             stream.Write(Encoding.ASCII.GetBytes("HTTP/1.1 " + status + "\r\n" + string.Join("\r\n", lines) +
                 "\r\n\r\n"));
+            if (chunked && 0 < part.Length)
+            {
+                stream.Write(Encoding.ASCII.GetBytes(part.Length.ToString("x") + "\r\n"));
+            }
             if (cut is { } n)
             {
                 stream.Write(part, 0, Math.Min(n, part.Length));
@@ -178,6 +210,10 @@ public partial class BinaryTest
                 return;
             }
             stream.Write(part);
+            if (chunked)
+            {
+                stream.Write(Encoding.ASCII.GetBytes((0 < part.Length ? "\r\n" : "") + "0\r\n\r\n"));
+            }
             stream.Flush();
             conn.Client.Shutdown(SocketShutdown.Send);
             stream.ReadByte();
@@ -280,6 +316,44 @@ public partial class BinaryTest
                 var dir = Tmpdir();
                 RefusedAs("binary_truncated", () => h.Save(Path.Combine(dir, "r.bin")));
                 Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
+            });
+
+            Add("a cut body of no declared length takes its length from the resume", net =>
+            {
+                net.Reset(new ResumePlan { Cuts = new Queue<int>(new[] { 1000 }), Unsized = true });
+                var (_, h) = HandleOf(Live(net.Base), read);
+                var file = Path.Combine(Tmpdir(), "r.bin");
+                var seen = new List<Dictionary<string, object?>>();
+                h.Save(file, null, ProgressInto(seen));
+                Check(File.ReadAllBytes(file).SequenceEqual(Version(1)), "the file differs");
+                Check("bytes=1000-" == Range(net.Gets[1]), Range(net.Gets[1]));
+                Check(Equals((long)ResumeSize, seen[^1]["total"]), Text(seen[^1]));
+            });
+
+            Add("a resume of no declared length that stops short of the file is refused", net =>
+            {
+                net.Reset(new ResumePlan
+                {
+                    Cuts = new Queue<int>(new[] { 1000 }), Unsized = true, ShortRange = 100, NoDigest = true,
+                });
+                var (_, h) = HandleOf(Live(net.Base), read);
+                var dir = Tmpdir();
+                RefusedAs("binary_truncated", () => h.Save(Path.Combine(dir, "r.bin")));
+                Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
+            });
+
+            Add("a resume of unknown total is held to its own range, and asked again", net =>
+            {
+                net.Reset(new ResumePlan
+                {
+                    Cuts = new Queue<int>(new[] { 1000 }), Unsized = true, StarShort = 2000, NoDigest = true,
+                });
+                var (_, h) = HandleOf(Live(net.Base), read);
+                var file = Path.Combine(Tmpdir(), "r.bin");
+                h.Save(file);
+                Check(File.ReadAllBytes(file).SequenceEqual(Version(1)), "the file differs");
+                Check(net.Gets.Skip(1).Select(Range).SequenceEqual(new[]
+                    { "bytes=1000-", "bytes=" + (ResumeSize - 2000) + "-" + (ResumeSize - 1) }), Text(net.Gets));
             });
 
             Add("a weak validator means no resume: one request, and the failure is final", net =>
