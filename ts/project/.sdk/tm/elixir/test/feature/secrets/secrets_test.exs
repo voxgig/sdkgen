@@ -829,8 +829,9 @@ defmodule ProjectName.SecretsTest do
           exit(:boom)
         end)
 
-      # A builder that crashes says why; one still building after ten seconds
-      # is a slow runner's construction, which can take seconds on its own.
+      # A builder that crashes says why; one still building after a minute is
+      # a slow runner's construction, which took over ten seconds on a loaded
+      # macOS runner.
       client =
         receive do
           {:client, ^builder, c} ->
@@ -839,7 +840,7 @@ defmodule ProjectName.SecretsTest do
           {:DOWN, ^ref, :process, ^builder, reason} ->
             flunk("the builder process exited before handing the client back: " <> inspect(reason))
         after
-          10_000 -> flunk("the builder process never handed the client back")
+          60_000 -> flunk("the builder process never handed the client back")
         end
 
       Process.demonitor(ref, [:flush])

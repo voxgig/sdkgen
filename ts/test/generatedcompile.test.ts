@@ -15196,15 +15196,16 @@ describe('an npm SDK installed alone loads, logs and passes its own suite', () =
 
 // A generated project built, tested and cleaned by its own Makefile's
 // recipes. Each line windows reads must be one command, run with no shell.
-const RECIPE_LANES: { target: string, needs: string[], node?: boolean, without?: string[] }[] = [
+// Every feature is declared, in the model the whole suites run with: the
+// harness generates from the untrimmed scaffold, so a feature left out of
+// the model still has its suite generated, against a config that refuses it.
+const RECIPE_LANES: { target: string, needs: string[], node?: boolean }[] = [
   { target: 'ts', needs: ['npm'], node: true },
   { target: 'js', needs: ['npm'], node: true },
   { target: 'go', needs: ['go'] },
   { target: 'csharp', needs: ['dotnet'] },
   { target: 'rust', needs: ['cargo'] },
-  // Its clean suite configures the secrets feature with settings that
-  // feature's own option spec refuses, so it cannot pass with secrets active.
-  { target: 'java', needs: ['mvn', 'java'], without: ['secrets'] },
+  { target: 'java', needs: ['mvn', 'java'] },
 ]
 
 const RECIPE_TIMEOUT_MS = 20 * 60 * 1000
@@ -15241,10 +15242,9 @@ describe('a generated project runs its own recipes without a shell', () => {
       const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
         .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
         .map((f: string) => f.replace(/\.aontu$/, ''))
-        .filter((f: string) => !(lane.without ?? []).includes(f))
-      await generateTo(lane.target, sdkroot, undefined, every, { top: true })
+      await generateTo(lane.target, sdkroot, SECRETS_MODEL, every, { top: true })
       if (lane.node) linkDeps(sdkroot)
-      writeEntityData(tmp, makeModel([lane.target], undefined, undefined, every))
+      writeEntityData(tmp, makeModel([lane.target], undefined, SECRETS_MODEL, every))
 
       const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
       ok(/### On Windows\n\nThe Makefile's `publish` recipe runs Unix shell commands/.test(readme),
