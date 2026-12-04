@@ -24,11 +24,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.pm' }, () => {
-      Content(render({ Name: model.const.Name, active, where, name, basic }))
+      Content(render({ Name: model.const.Name, active, where, name, basic, signed }))
     })
   })
 })
@@ -40,6 +42,17 @@ type AuthSpec = {
   where: string,
   name: string,
   basic: boolean,
+  signed: boolean,
+}
+
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(spec: AuthSpec): string {
+  return !spec.signed ? '' : `
+  if ('hmac' eq (${spec.Name}Helpers::gpath($options, '__derived__.scheme.kind') // '')) {
+${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
+  }
+`
 }
 
 
@@ -153,7 +166,7 @@ ${'header' !== spec.where ? '' : `
   if (!defined ${spec.Name}Helpers::gp($options, 'auth')) {
 ${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
   }
-
+${signedBlock(spec)}
   my $name = $auth_name->($options);
 
   # A credential left under the declared name would travel beside the renamed one.

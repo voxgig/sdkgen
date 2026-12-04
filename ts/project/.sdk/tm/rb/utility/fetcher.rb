@@ -163,11 +163,20 @@ module ProjectNameUtilities
     return nil, untrusted if untrusted
     method = fetchdef["method"].to_s.upcase
     follow = ["", "GET", "HEAD"].include?(method) && fetchdef["redirect"] != "manual"
+    client = ctx.respond_to?(:client) ? ctx.client : nil
+    signer = client.nil? ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     hops = 0
+    resign = false
     loop do
       refused = getonly_refusal(ctx, url, fetchdef["method"])
       return nil, refused if refused
+      # A signature covers one request, so a same-origin hop is signed afresh;
+      # a cross-origin hop has already lost it with the credentials.
+      if resign
+        fetchdef, refused = signer.call(ctx, url, fetchdef)
+        return nil, refused if refused
+      end
       res, err = DefaultHttpFetch.call(url, fetchdef, trust)
       location = res.is_a?(Hash) && res["headers"].is_a?(Hash) ? res["headers"]["location"] : nil
       return res, err unless follow && location.is_a?(String) && hops < REDIRECT_MAX &&
@@ -178,11 +187,13 @@ module ProjectNameUtilities
         nil
       end
       return res, err if nxt.nil?
-      if redirect_origin(nxt) != redirect_origin(url)
+      crosses = redirect_origin(nxt) != redirect_origin(url)
+      if crosses
         return res, err unless fetchdef["body"].nil?
         headers = (fetchdef["headers"] || {}).reject { |k, v| credential?(ctx, k, v) }
         fetchdef = fetchdef.merge("headers" => headers)
       end
+      resign = !crosses && !signer.nil?
       url = nxt
       hops += 1
     end

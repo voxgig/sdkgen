@@ -105,7 +105,13 @@ class ProjectNameSDK {
       }
     }
 
-    for (let f of this._features) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    const role = (f: any) => this._rootctx.config.feature[f.name]?.transport
+    const rest = this._features.filter((f: any) => 'sign' !== role(f))
+    const at = rest.map(role).lastIndexOf('base') + 1
+    const signers = this._features.filter((f: any) => 'sign' === role(f))
+    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 

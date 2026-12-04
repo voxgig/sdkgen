@@ -97,7 +97,8 @@ const Config = cmp(async function Config(props: any) {
       '    "' + fname + '" to listOf(' +
       featurePlugins[fname].join(', ') + '),\n').join('')
 
-  // The servers a caller names, and the options a client is refused without.
+  // The servers a caller names, the options a client is refused without, and
+  // the security schemes it can choose between.
   const config = {
     main: configDef.main,
     feature: featureConfig,
@@ -105,6 +106,7 @@ const Config = cmp(async function Config(props: any) {
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
+    ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {

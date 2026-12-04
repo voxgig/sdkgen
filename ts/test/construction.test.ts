@@ -83,6 +83,7 @@ describe('construction facts: each server is named once', () => {
       'production_server', 'sandbox_test_environment', '2', 'production_server_3', 'production_server_2'])
     deepStrictEqual(fact(model.main[KIT], 'servers')[2], {
       name: '2', url: 'https://{zone}.edge.example.test', description: '', variables: { zone: 'z1' },
+      scheme: '',
     })
   })
 
@@ -268,6 +269,56 @@ for (const lang of ['ts', 'js'] as const) {
 
     test('a value that is neither a name nor a map is refused', () => {
       throws(() => make({ server: 5 }), /server/)
+    })
+  })
+
+
+  describe(lang + ' makeOptions: the scheme the caller names', () => {
+    const makeOptions = shipped(lang)
+    const header = (prefix: string, name: string) => ({ prefix, in: 'header', name })
+    const config = {
+      ...CONFIG,
+      schemes: [
+        { name: 'basicAuth', kind: 'basic', credential: ['apikey', 'secret'],
+          auth: { ...header('Basic', 'Authorization'), basic: true } },
+        { name: 'keyA', kind: 'key', credential: ['apikey'], auth: header('Bearer', 'Authorization') },
+        { name: 'keyB', kind: 'key', credential: ['apikey'], auth: header('Token', 'X-Key') },
+      ],
+    }
+    const make = (scheme: string) =>
+      construct(makeOptions, { apikey: 'k1', secret: 's1', auth: { scheme } }, config)
+
+    test('a declared name chooses that scheme', () => {
+      strictEqual(make('keyB').auth.scheme, 'keyB')
+    })
+
+    test('a kind exactly one scheme has chooses that scheme', () => {
+      strictEqual(make('basic').auth.scheme, 'basicAuth')
+    })
+
+    test('a kind several schemes share is refused, naming them', () => {
+      refused(() => make('key'), 'scheme_ambiguous', "'key'", 'keyA, keyB')
+    })
+
+    test('a name the API does not declare is refused, listing the names', () => {
+      refused(() => make('hmac'), 'scheme_unknown', "'hmac'", 'basicAuth, keyA, keyB')
+    })
+  })
+
+
+  describe(lang + ' makeOptions: a signing scheme needs the hmac feature', () => {
+    const makeOptions = shipped(lang)
+    const schemes = [{ name: 'sig', kind: 'hmac', credential: ['apikey', 'secret'],
+      auth: { prefix: '', in: 'header', name: 'Authorization' } }]
+    const make = (feature: any) => construct(makeOptions,
+      { apikey: 'k1', secret: 's1', auth: { scheme: 'sig' } }, { ...CONFIG, schemes, feature })
+
+    test('with the feature generated and off, the refusal says to switch it on', () => {
+      refused(() => make({ hmac: {} }), 'hmac_inactive', "'sig'", 'is not active', 'feature.hmac.active')
+    })
+
+    test('with the feature not generated, the refusal says the SDK lacks it', () => {
+      refused(() => make({}), 'hmac_inactive', "'sig'", 'is not in this SDK')
     })
   })
 }

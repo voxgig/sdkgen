@@ -21,14 +21,17 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
       Content(HEADER)
     })
     File({ name: 'prepare_auth.cpp' }, () => {
-      Content(render({ active, where, name, prefix, basic }))
+      Content(render({ active, where, name, prefix, basic, signed }))
     })
   })
 })
@@ -65,6 +68,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -146,7 +150,13 @@ ${'header' !== spec.where ? '' : `
 ${clear(spec.where, 'CRED_NAME', 4)}
     return spec;
   }
-
+${!spec.signed ? '' : `
+  // A signing scheme places no credential: the hmac feature signs each attempt.
+  if ("hmac" == as_str(Struct::getpath(options, {"__derived__", "scheme", "kind"}))) {
+${clear(spec.where, 'CRED_NAME', 4)}
+    return spec;
+  }
+`}
   // The client's auth.name option, when set, replaces the name the API declares.
   std::string name = as_str(Struct::getpath(options, {"auth", "name"}));
   if (name.empty()) {

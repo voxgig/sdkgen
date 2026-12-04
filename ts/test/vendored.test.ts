@@ -140,6 +140,12 @@ const VENDOR_DIRS = [
   'tm/cpp/feature/secrets/plugin',
   'tm/cpp/feature/secrets/plugins',
   'tm/cpp/feature/secrets/sekreto',
+  'tm/rust/feature/hmac',
+  'tm/c/feature/hmac',
+  'tm/cpp/feature/hmac',
+  'tm/swift/Sources/ProjectNameSDK/feature/hmac',
+  'tm/ocaml/feature/hmac',
+  'tm/lua/feature/hmac',
 ]
 
 

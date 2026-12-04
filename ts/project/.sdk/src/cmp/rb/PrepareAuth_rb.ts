@@ -22,12 +22,14 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
-      Content(render({ Name: model.const.Name, active, where, name, basic, secrets }))
+      Content(render({ Name: model.const.Name, active, where, name, basic, signed, secrets }))
     })
   })
 })
@@ -35,7 +37,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: {
   Name: string, active: boolean, where: string, name: string, basic: boolean,
-  secrets: boolean,
+  signed: boolean, secrets: boolean,
 }): string {
   const head = `# ${spec.Name} SDK utility: prepare_auth
 require_relative 'struct/voxgig_struct'
@@ -133,7 +135,7 @@ end
       ${clear(CRED)}
       return spec, nil
     end
-
+${signedBlock(spec, clear(CRED))}
     # The client's auth.name option, when set, replaces the name the API declares.
     auth_name = ${spec.Name}Struct.getpath(options, "auth.name")
     name = auth_name.is_a?(String) && !auth_name.empty? ? auth_name${query || cookie ? '' : '.downcase'} : ${CRED}
@@ -179,6 +181,17 @@ end
 `
 }
 
+
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(spec: { Name: string, signed: boolean }, clear: string): string {
+  return !spec.signed ? '' : `
+    if ${spec.Name}Struct.getpath(options, "__derived__.scheme.kind") == "hmac"
+      ${clear}
+      return spec, nil
+    end
+`
+}
 
 function credential(Name: string, secrets: boolean): string {
   return secrets ? `    # The secrets feature holds what it resolved or bought; the options hold what the caller set.

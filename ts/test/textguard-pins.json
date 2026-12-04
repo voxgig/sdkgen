@@ -214,16 +214,6 @@
     {
       "relation": "reaction",
       "chain": "AgentGuide > AgentGuideFeatureTable",
-      "cause": "feature",
-      "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
-      "line": "| Feature | Template | Active hooks |",
-      "variations": [
-        "feature-secrets"
-      ]
-    },
-    {
-      "relation": "reaction",
-      "chain": "AgentGuide > AgentGuideFeatureTable",
       "cause": "lone",
       "reason": "Per-target fact: the Template column shows only where a feature has a template of its own; clojure and ocaml have one for secrets alone, so without secrets their tables drop the column while their siblings keep it.",
       "line": "| Feature | Template | Active hooks |",

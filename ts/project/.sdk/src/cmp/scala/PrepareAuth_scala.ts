@@ -25,7 +25,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolved = authFact.name
   const name = 'header' === where ? resolved.toLowerCase() : resolved
 
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   const prefix = authFact.prefix
 
@@ -35,7 +38,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
-      Content(render({ scalapackage, active, where, name, prefix, basic }))
+      Content(render({ scalapackage, active, where, name, prefix, basic, signed }))
     })
   })
 })
@@ -48,6 +51,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -122,7 +126,7 @@ ${authName(true)}
       headers.remove(CRED_NAME)
       return spec
     }
-
+` + signedBlock(spec.signed, 'headers.remove(CRED_NAME)') + `
     val name = authName(options)
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -222,7 +226,7 @@ ${authName(false)}
       query.remove(CRED_NAME)
       return spec
     }
-
+` + signedBlock(spec.signed, 'query.remove(CRED_NAME)') + `
     val name = authName(options)
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -307,7 +311,7 @@ ${authName(false)}
       place(headers, CRED_NAME, null)
       return spec
     }
-
+` + signedBlock(spec.signed, 'place(headers, CRED_NAME, null)') + `
     val name = authName(options)
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -342,6 +346,18 @@ ${authName(false)}
 
 // The client's `auth.name` option, when set, replaces the declared name; a
 // header name travels lower-cased.
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+    if ("hmac" == Struct.getpath(options, java.util.List.of("__derived__", "scheme", "kind"))) {
+      ${clear}
+      return spec
+    }
+`
+}
+
+
 function authName(header: boolean): string {
   return `
   // The client's auth.name option, when set, replaces the name the API declares.

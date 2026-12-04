@@ -33,7 +33,7 @@ import { EntityTypes } from './EntityTypes_lua'
 import { CodecIndex } from './CodecIndex_lua'
 
 
-const CONTAINED = ['secrets']
+const CONTAINED = ['hmac', 'secrets']
 
 
 const Main = cmp(async function Main(props: any) {

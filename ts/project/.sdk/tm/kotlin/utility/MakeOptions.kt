@@ -72,6 +72,16 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
   }
 
+  val mainName = Struct.getpath(config, listOf("main", "name"))
+  val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
+
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  val scheme = authScheme(ctx, cleancfg, config, options, sdkname)
+  val schemeAuth = Helpers.toMapAny(scheme?.get("auth"))
+  if (schemeAuth != null) {
+    cfgopts = LinkedHashMap(cfgopts).also { it["auth"] = schemeAuth }
+  }
+
   var opts = Struct.clone(options) as MutableMap<String, Any?>
 
   if (authSuppressed) {
@@ -161,8 +171,6 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   val testmode = true == Struct.getpath(opts, listOf("test", "active")) ||
     true == Struct.getpath(opts, listOf("feature", "test", "active"))
-  val mainName = Struct.getpath(config, listOf("main", "name"))
-  val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
 
   // A server named by the caller gives the base URL, unless the caller gave
   // one, and its own variables' defaults.
@@ -217,9 +225,10 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
         (if (generated.isEmpty()) "none" else generated.joinToString(", ")), ctx)) as SdkError
   }
 
-  // Refused without the credential the API's scheme needs, unless auth is off,
+  // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
-  val missing = ((config["credential"] as? List<*>) ?: listOf<Any?>())
+  val missing = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
+    ?: listOf<Any?>())
     .filterIsInstance<String>()
     .filter { val v = opts[it]; v !is String || "" == v }
   if (missing.isNotEmpty() && !authSuppressed && !testmode &&
@@ -228,6 +237,17 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
       "$sdkname: the API requires a credential: set the ${missing.joinToString(" and ")} option" +
         (if (1 < missing.size) "s" else "") + ", or, for a client that calls only endpoints " +
         "needing no credential, pass \"auth\" to null", ctx)) as SdkError
+  }
+
+  if (scheme != null && !authSuppressed) {
+    Helpers.toMapAny(opts["auth"])?.put("scheme", scheme["name"])
+    if ("hmac" == scheme["kind"] && !testmode &&
+      true != Struct.getpath(opts, listOf("feature", "hmac", "active"))) {
+      throw cleanWith(cleancfg, SdkError("hmac_inactive",
+        "$sdkname: the auth scheme '${scheme["name"]}' signs every request, and the hmac feature " +
+          "that signs " + (if ("hmac" in generated) "is not active: set feature.hmac.active, or"
+          else "is not in this SDK:") + " choose another scheme with auth.scheme", ctx)) as SdkError
+    }
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -264,6 +284,10 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   val derived = linkedMapOf<String, Any?>()
   derived["featureorder"] = featureorder
+  derived["testmode"] = testmode
+  if (scheme != null && !authSuppressed) {
+    derived["scheme"] = Struct.clone(scheme)
+  }
   opts["__derived__"] = derived
 
   // Beside the options, not in them: optionsMap hands them to callers.
@@ -273,6 +297,58 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   registerSensitive(cleancfg, opts - "clean" - "__derived__")
 
   return opts
+}
+
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+internal fun authScheme(ctx: Context, cleancfg: CleanConfig, config: Map<String, Any?>,
+  given: Map<String, Any?>, sdkname: String): Map<String, Any?>? {
+  val schemes = (config["schemes"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
+  if ((given.containsKey("auth") && null == given["auth"]) || schemes.isEmpty()) {
+    return null
+  }
+
+  val servers = (config["servers"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
+  val givenServer = given["server"]
+  val givenBase = given["base"]
+  val server = when {
+    givenServer is String -> servers.firstOrNull { givenServer == it["name"] }
+    givenBase !is String || "" == givenBase -> servers.firstOrNull()
+    else -> null
+  }
+  val asked = (given["auth"] as? Map<*, *>)?.get("scheme")
+  val name = if (asked is String && "" != asked) asked else server?.get("scheme") as? String
+  if (name == null || "" == name) {
+    return schemes[0]
+  }
+
+  // A declared name, else a kind exactly one scheme has.
+  val kinded = schemes.filter { name == it["kind"] }
+  val found = schemes.firstOrNull { name == it["name"] } ?: (if (1 == kinded.size) kinded[0] else null)
+  val names = schemes.mapNotNull { it["name"] as? String }.filter { "" != it }
+  if (found == null && 1 < kinded.size) {
+    throw cleanWith(cleancfg, SdkError("scheme_ambiguous",
+      "$sdkname: the API declares ${kinded.size} '$name' schemes: name one of " +
+        kinded.joinToString(", ") { it["name"].toString() }, ctx)) as SdkError
+  }
+  if (found == null) {
+    throw cleanWith(cleancfg, SdkError("scheme_unknown",
+      "$sdkname: no auth scheme is named '$name': the API declares " +
+        (if (names.isEmpty()) "none" else names.joinToString(", ")), ctx)) as SdkError
+  }
+
+  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+  fun where(auth: Any?): String =
+    (Struct.getprop(auth, "in", null) as? String)?.takeIf { "" != it } ?: "header"
+  val primary = where(Struct.getpath(config, listOf("options", "auth")))
+  if ("hmac" != found["kind"] && where(found["auth"]) != primary) {
+    throw cleanWith(cleancfg, SdkError("scheme_placement",
+      "$sdkname: the auth scheme '$name' sends its credential in the ${where(found["auth"])}, " +
+        "and this client places one in the $primary", ctx)) as SdkError
+  }
+
+  return found
 }
 
 

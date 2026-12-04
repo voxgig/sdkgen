@@ -14,7 +14,9 @@ main: kit: target: kotlin: {
   # import nor the registry entry.
   codec: tier: 'encoded'
 
-  provides: { sekreto: true, schema: true }
+  # `sign`: it carries the hmac signer.
+  provides: { sekreto: true, schema: true, sign: true }
+  sign: digest: ['sha256', 'sha512']
 
   superseded: [
     'test/StructRunner.kt'

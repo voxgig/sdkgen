@@ -36,6 +36,7 @@ import { CodecIndex } from './CodecIndex_zig'
 
 
 const FEATURE_TESTS: Record<string, string> = {
+  hmac: 'test/feature/hmac/hmac_test.zig',
   secrets: 'test/feature/secrets/secrets_test.zig',
 }
 

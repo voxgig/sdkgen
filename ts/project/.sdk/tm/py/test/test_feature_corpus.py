@@ -45,24 +45,27 @@ FEATURE_CORPUS_NAMES = _corpus_feature_names()
 # The standard operation names, in the order the runner prefers them.
 FEATURE_CORPUS_OPS = ["load", "list", "create", "update", "patch", "remove"]
 
+DIRECT = {"key": "direct", "accessor": "", "entity": "", "op": "direct"}
+
 
 def _load_corpus():
     with open(os.path.join(_TEST_DIR, "../SDKREL/.sdk/test/test.json"), "r", encoding="utf-8") as f:
         return json.loads(f.read())
 
 
-def _scripted_fetcher(res, sent=None, at=None):
+def _scripted_fetcher(res, sent=None, at=None, got=None):
     """A scripted transport built from a case's `res` list.
 
     Responses are consumed in order and the last one repeats, so a case that
     does not care how many attempts happen need only declare one. Each URL it
-    is sent is kept in `sent`, and when it arrived in `at`; a `cut` response
-    is one whose body stops before its end.
+    is sent is kept in `sent`, when it arrived in `at`, and its headers and
+    body in `got`; a `cut` response is one whose body stops before its end.
     """
     state = {"n": -1}
     lock = threading.Lock()
     sent = [] if sent is None else sent
     at = [] if at is None else at
+    got = [] if got is None else got
 
     def fetcher(ctx, fullurl, fetchdef):
         with lock:
@@ -70,6 +73,8 @@ def _scripted_fetcher(res, sent=None, at=None):
             n = state["n"]
             sent.append(fullurl)
             at.append(time.monotonic() * 1000)
+            got.append({"headers": dict((fetchdef or {}).get("headers") or {}),
+                        "body": (fetchdef or {}).get("body")})
         spec = {}
         if res:
             i = n
@@ -116,7 +121,7 @@ def _scripted_fetcher(res, sent=None, at=None):
     return fetcher
 
 
-def _client(kase, sent=None, at=None):
+def _client(kase, sent=None, at=None, got=None):
     """Build a client the way a caller would.
 
     ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
@@ -129,10 +134,10 @@ def _client(kase, sent=None, at=None):
     # construction (see make_options). It installs no transport, so the
     # scripted fetcher still stands - the FEATURE is transport: 'base' and
     # would shadow it, which is why this cannot just turn the feature on.
-    opts = {
-        "test": {"active": True},
-        "utility": {"fetcher": _scripted_fetcher(kase.get("res"), sent, at)},
-    }
+    # A case's `options` are client options beside its features: a
+    # credential, a seam, even `test` itself.
+    opts = dict({"test": {"active": True}}, **(kase.get("options") or {}))
+    opts["utility"] = {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}
     if kase.get("feature") is not None:
         opts["feature"] = kase["feature"]
     return ProjectNameSDK(opts)
@@ -315,7 +320,7 @@ def _sinks(node, sunk):
 def _refusal(kase, label):
     """A `refused` case builds no client: construction fails, naming the text."""
     try:
-        _client({"feature": _sinks(kase.get("feature"), [])})
+        _client({"feature": _sinks(kase.get("feature"), []), "options": kase.get("options")})
     except Exception as err:
         assert kase["refused"] in str(err), \
             "{}: refused with {!r}, which does not name {}".format(label, str(err), kase["refused"])
@@ -330,10 +335,18 @@ def _stream(client, op, ctrl, args=None):
     return sum(1 for _ in ent.stream(op["op"], dict(args or {}), {"ctrl": ctrl}))
 
 
-def _check_sent(sent, expect, label):
-    """Each request a case expects, in order: its path, and its whole query.
-    A path is compared without its leading slash, which an SDK with no base
-    omits."""
+def _signing_scheme(client, fmt):
+    """#HMAC: the name of a declared scheme that signs; where the case carries
+    `format`, one that signs with exactly that compiled format."""
+    return next((s for s in (client._rootctx.config.get("schemes") or [])
+                 if "hmac" == s.get("kind") and (fmt is None or s.get("hmac") == fmt)), None)
+
+
+def _check_sent(sent, got, expect, label):
+    """Each request a case expects, in order: its path, its whole query, the
+    headers it names, matched in any case and None where one must be absent,
+    and its body as the text sent. A path is compared without its leading
+    slash, which an SDK with no base omits."""
     assert len(sent) == len(expect), \
         "{}: {} request(s) sent, want {}: {}".format(label, len(sent), len(expect), " | ".join(sent))
     for i, want in enumerate(expect):
@@ -345,6 +358,15 @@ def _check_sent(sent, expect, label):
             query = dict(parse_qsl(url.query, keep_blank_values=True))
             assert query == want["query"], \
                 "{}: request {} query: got {!r}, want {!r}".format(label, i, query, want["query"])
+        for hname, hwant in (want.get("headers") or {}).items():
+            have = got[i]["headers"]
+            key = next((k for k in have if k.lower() == hname.lower()), None)
+            assert (None if key is None else have[key]) == hwant, \
+                "{}: request {} header {}: got {!r}, want {!r}".format(
+                    label, i, hname, None if key is None else have[key], hwant)
+        if want.get("body") is not None:
+            assert got[i]["body"] == want["body"], \
+                "{}: request {} body: got {!r}, want {!r}".format(label, i, got[i]["body"], want["body"])
 
 
 def _step(client, op, step, ctrl):
@@ -378,6 +400,12 @@ def _step_call(client, op, step, ctrl):
     if step.get("headers") is not None:
         options["headers"] = dict(prior or {}, **step["headers"])
     try:
+        # A `direct` step is a raw request, which fails unless it answers 2xx.
+        if step.get("direct") is not None:
+            res = client.direct(dict(step["direct"], ctrl=ctrl))
+            if res.get("ok") is not True:
+                raise res.get("err") or RuntimeError("direct: {}".format(res.get("status")))
+            return res
         if step.get("stream") is True:
             items = _stream(client, op, ctrl, step.get("args"))
             if step.get("items") is not None:
@@ -569,6 +597,7 @@ class TestFeatureCorpus:
         ran = 0
         failed = []
         have = {}
+        probe = _client({})
         for raw in cases:
             need = _tokens_used(raw)
             if need > len(ops):
@@ -583,7 +612,8 @@ class TestFeatureCorpus:
                 continue
             lacking = next((tok for tok, found in (
                 ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
-                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt))
+                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt),
+                ("#HMAC", _signing_scheme(probe, raw.get("format"))))
                 if found is None and re.search(tok + r"\b", json.dumps(raw))), None)
             if lacking is not None:
                 print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), lacking))
@@ -608,6 +638,9 @@ class TestFeatureCorpus:
                 tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1]
             if alt is not None:
                 tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1]
+            signing = _signing_scheme(probe, raw.get("format"))
+            if signing is not None:
+                tokens["#HMAC"] = signing["name"]
             kase = _resolve(raw, tokens)
             label = kase.get("name")
             ran += 1
@@ -620,24 +653,25 @@ class TestFeatureCorpus:
 
                 sent = []
                 at = []
+                got = []
                 sunk = []
-                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at)
+                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at, got)
 
                 # A case-level ctrl is one control object every step shares.
                 shared = kase.get("ctrl")
                 for step in (kase.get("op") or []):
-                    op = by_key.get(step["op"])
-                    assert op is not None, "{}: no operation {}".format(label, step["op"])
+                    op = DIRECT if step.get("direct") is not None else by_key.get(step.get("op"))
+                    assert op is not None, "{}: no operation {}".format(label, step.get("op"))
                     ctrl = step.get("ctrl") or (shared if shared is not None else {})
                     wanterr = step.get("err")
 
                     for err in _calls(client, op, step, ctrl):
                         if err is None:
                             assert wanterr is None, \
-                                "{}: {} was expected to fail, and did not".format(label, step["op"])
+                                "{}: {} was expected to fail, and did not".format(label, op["key"])
                             continue
                         assert wanterr is not None, \
-                            "{}: {} failed unexpectedly: {}".format(label, step["op"], err)
+                            "{}: {} failed unexpectedly: {}".format(label, op["key"], err)
                         if isinstance(wanterr, str):
                             # The CODE, not the message: makeError prefixes and
                             # humanises the text, so matching it would pass on any
@@ -655,7 +689,7 @@ class TestFeatureCorpus:
                             label, most, pace["ms"], pace["max"])
 
                 if kase.get("sent") is not None:
-                    _check_sent(sent, kase["sent"], label)
+                    _check_sent(sent, got, kase["sent"], label)
                 if kase.get("sink") is not None:
                     _subset(sunk, kase["sink"], "{}: sink".format(label))
                 _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))

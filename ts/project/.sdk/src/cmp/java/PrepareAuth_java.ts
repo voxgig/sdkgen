@@ -25,11 +25,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const name = authFact.name
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
-      Content(render({ javapackage, active, where, name, basic }))
+      Content(render({ javapackage, active, where, name, basic, signed }))
     })
   })
 })
@@ -37,7 +39,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: {
   javapackage: string, active: boolean, where: string, name: string,
-  basic: boolean
+  basic: boolean, signed: boolean
 }): string {
   const jp = spec.javapackage
 
@@ -189,7 +191,13 @@ ${!header ? '' : `
       ${clear(spec.where, 'CRED_NAME')}
       return spec;
     }
-
+${spec.signed ? `
+    // The hmac feature writes a signing scheme's credential on each attempt.
+    if ("hmac".equals(Struct.getpath(options, List.of("__derived__", "scheme", "kind")))) {
+      ${clear(spec.where, 'CRED_NAME')}
+      return spec;
+    }
+` : ''}
     String name = authName(options);
 
     // A credential left under the declared name would travel beside the renamed one.

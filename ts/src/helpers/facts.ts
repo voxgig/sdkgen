@@ -10,6 +10,7 @@ import { CANON_OP_ORDER } from './opShape'
 import { hasPackageName, packageName, registryState, repoInfo } from './packageMeta'
 import { SdkGenError } from '../utility'
 import { resolvesBundled } from '../action/resolve'
+import { providedBy } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
@@ -64,6 +65,7 @@ function applyFacts(model: any): any {
 
   const server = ruleServer(kit.info)
   const servers = declaredServers(kit.info)
+  const schemes = declaredSchemes(kit.info)
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
 
   const optdoc = optionDocRows(model)
@@ -75,6 +77,7 @@ function applyFacts(model: any): any {
     name: 'string' === typeof model.name ? model.name : '',
     main: { [KIT]: input }, server: server.rule, entity, escape,
     servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
+    schemes: Object.fromEntries(schemes.map((s, i) => [String(i), s])),
   }).slice(1, -1) + '\n' + readFileSync(path, 'utf8')
 
   const errs: any[] = []
@@ -89,14 +92,16 @@ function applyFacts(model: any): any {
   kit.fact = isMap(kit.fact) ? kit.fact : {}
   kit.fact.active = activeNames(kit.target)
   serverFacts(kit.fact, server, out.server.variables)
-  kit.fact.servers = serverNames(servers, mapOr(out.servers))
+  kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes))
+  kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes)
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>
     [name, out.entity[name].fact.entid]))
   kit.fact.ops = entityOps(kit.entity)
   kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops)
   kit.fact.package = projectPackages(model)
   kit.fact.option = optionRows(kit.optspec)
-  kit.fact.optdoc = optionDocFacts(optdoc, kit.fact.optdoc)
+  kit.fact.optdoc = optionDocFacts(optdoc,
+    schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes))
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
   kit.fact.field = mapOr(kit.fact.field)
@@ -167,16 +172,19 @@ function variableDefault(decl: any): string {
 type DeclaredServer = {
   rule: { url: string, description: string, name: string }
   variables: Record<string, string>
+  scheme: string
 }
+
+const text = (v: any) => 'string' === typeof v ? v : ''
 
 // Every server in the order the model lists them, with each variable's default.
 function declaredServers(info: any): DeclaredServer[] {
-  const text = (v: any) => 'string' === typeof v ? v : ''
   return (Array.isArray(info?.servers) ? info.servers : []).map((server: any) => {
     const { url, order, declared } = serverVariableOrder(server)
     return {
       rule: { url, description: text(server?.description), name: text(server?.name) },
       variables: Object.fromEntries(order.map((name) => [name, variableDefault(declared[name])])),
+      scheme: text(server?.scheme),
     }
   })
 }
@@ -185,8 +193,9 @@ function declaredServers(info: any): DeclaredServer[] {
 // aontu cannot compare the members of a map, so a name servers share is made
 // unique here: the first keeps it, and each later one takes the lowest suffix
 // `_<n>` no server holds, so no server loses a name of its own.
-function serverNames(servers: DeclaredServer[], decided: any):
-  { name: string, url: string, description: string, variables: Record<string, string> }[] {
+function serverNames(servers: DeclaredServer[], decided: any, schemes: SchemeFact[]):
+  { name: string, url: string, description: string, variables: Record<string, string>,
+    scheme: string }[] {
   const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i))
   const taken = new Set<string>()
   return servers.map((server, i) => {
@@ -195,9 +204,142 @@ function serverNames(servers: DeclaredServer[], decided: any):
       name = own[i] + '_' + n
     }
     taken.add(name)
+    if ('' !== server.scheme && !schemes.some((s) => server.scheme === s.scheme)) {
+      throw new SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
+        '", which the API does not declare: it declares ' + schemeList(schemes) + '.')
+    }
     return { name, url: server.rule.url, description: server.rule.description,
-      variables: server.variables }
+      variables: server.variables, scheme: server.scheme }
   })
+}
+
+
+type SchemeFact = {
+  scheme: string
+  primary: boolean
+  kind: 'key' | 'basic' | 'hmac'
+  in: string
+  name: string
+  prefix: string
+  credential: string[]
+  hmac?: Record<string, any>
+}
+
+const HMAC_TOKENS = ['method', 'path', 'query', 'host', 'contenttype', 'nonce', 'timestamp',
+  'bodyhash', 'id', 'signature']
+const HMAC_CHOICES: Record<string, string[]> = {
+  digest: ['sha256', 'sha512'],
+  decode: ['utf8', 'hex', 'base64'],
+  output: ['hex', 'base64', 'base64url'],
+  time: ['unix', 'unixms', 'iso'],
+  path: ['path', 'path+query'],
+}
+
+// The primary, then each alternative a credential alone can meet, the first of
+// a name kept: a set that sends several together is not one a client chooses.
+function declaredSchemes(info: any): any[] {
+  const security = info?.security
+  if (!isMap(security)) {
+    return []
+  }
+  const alone = (Array.isArray(security.alternatives) ? security.alternatives : [])
+    .filter((set: any) => Array.isArray(set) && 1 === set.length && isMap(set[0]))
+  const seen = new Set<string>()
+  return [{ ...security, primary: true }, ...alone.map((set: any) => set[0])]
+    .filter((s: any) => {
+      const name = text(s.scheme)
+      const keep = true === s.primary || ('' !== name && !seen.has(name))
+      seen.add(name)
+      return keep
+    })
+    .map((s: any) => {
+      const rule: any = { scheme: text(s.scheme), type: text(s.type), primary: true === s.primary }
+      for (const key of ['in', 'name', 'prefix']) {
+        if ('string' === typeof s[key]) {
+          rule[key] = s[key]
+        }
+      }
+      if (isMap(s.hmac)) {
+        rule.hmac = s.hmac
+      }
+      return rule
+    })
+}
+
+
+function schemeFacts(schemes: any[], decided: any): SchemeFact[] {
+  return schemes.map((s: any, i: number) => {
+    const f = decided[String(i)]?.fact ?? {}
+    const out: SchemeFact = {
+      scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
+      prefix: f.prefix, credential: f.credential,
+    }
+    if ('hmac' === f.kind) {
+      out.hmac = signingFormat(s.scheme, f.hmac)
+    }
+    return out
+  })
+}
+
+
+// The rules split the templates; what no target could sign with fails here.
+function signingFormat(scheme: string, format: any): Record<string, any> {
+  const refuse = (why: string) => {
+    throw new SdkGenError('The hmac security scheme "' + scheme + '" ' + why + '.')
+  }
+  if (!isMap(format) || 'string' !== typeof format.header || '' === format.header) {
+    refuse('declares no `header` to send its signature in')
+  }
+  for (const part of ['value', 'sign']) {
+    const parts = format[part]
+    if (!Array.isArray(parts) || 0 === parts.length % 2) {
+      refuse('declares no `' + part + '` template, or one whose braces do not pair')
+    }
+    const unknown = parts.filter((p: string, j: number) => 1 === j % 2 && !HMAC_TOKENS.includes(p))
+    if (0 < unknown.length) {
+      refuse('names ' + unknown.map((t: string) => '{' + t + '}').join(', ') + ' in its `' + part +
+        '` template; the tokens are ' + HMAC_TOKENS.map((t) => '{' + t + '}').join(', '))
+    }
+  }
+  if (!format.value.includes('signature') || format.sign.includes('signature')) {
+    refuse('must send {signature} in its `value` template and cannot sign it')
+  }
+  const choices: [string, any][] = [['digest', format.digest], ['decode', format.decode],
+    ['output', format.output], ['time', format.time], ['path', format.path],
+    ['digest', format.body?.digest], ['output', format.body?.output],
+    ['output', format.nonce?.output]]
+  for (const [kind, value] of choices) {
+    if (!HMAC_CHOICES[kind].includes(value)) {
+      refuse('declares ' + JSON.stringify(value) + ' where it takes one of ' +
+        HMAC_CHOICES[kind].join(', '))
+    }
+  }
+  if (!Number.isInteger(format.nonce?.bytes) || format.nonce.bytes < 1) {
+    refuse('declares a nonce of ' + JSON.stringify(format.nonce?.bytes) + ' bytes')
+  }
+  return format
+}
+
+
+function schemeList(schemes: SchemeFact[]): string {
+  const names = schemes.map((s) => s.scheme).filter((name) => '' !== name)
+  return 0 === names.length ? 'none' : names.join(', ')
+}
+
+
+// Rows that depend on every scheme, which aontu cannot iterate. A scheme is
+// worth naming only where there is another to choose.
+function schemeListings(decided: any, auth: any, schemes: SchemeFact[]): any {
+  const listed = (yes: boolean) => ({ listed: true === auth.apikey && yes })
+  const signed = schemes.some((s) => 'hmac' === s.kind)
+  return {
+    ...mapOr(decided),
+    secret: listed(true === auth.secret ||
+      schemes.some((s) => !s.primary && s.credential.includes('secret'))),
+    'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
+    'system.now': listed(signed),
+    'system.nonce': listed(signed),
+  }
 }
 
 
@@ -408,8 +550,52 @@ function refuseRootPlan(model: any, external: string[] = []): void {
 }
 
 
+type UnsignedDigest = { target: string, scheme: string, digest: string }
+
+// Each digest a declared hmac scheme needs that an active signing target's
+// signer lacks; that target's client refuses the scheme at construction.
+function unsignedDigests(model: any): UnsignedDigest[] {
+  const kit = model?.main?.[KIT]
+  const schemes: SchemeFact[] = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : []
+  const targets = isMap(kit?.target) ? kit.target : {}
+  const out: UnsignedDigest[] = []
+  for (const name of activeNames(targets)) {
+    const target = targets[name]
+    const carried = target.sign?.digest
+    if (!Array.isArray(carried) || !providedBy(target).includes('sign')) {
+      continue
+    }
+    for (const s of schemes.filter((s) => 'hmac' === s.kind)) {
+      const needed = [...new Set([s.hmac?.digest, s.hmac?.body?.digest])]
+      for (const digest of needed.filter((d) => 'string' === typeof d && !carried.includes(d))) {
+        out.push({ target: name, scheme: s.scheme, digest })
+      }
+    }
+  }
+  return out
+}
+
+
+function warnUnsignedDigests(model: any, log: any): UnsignedDigest[] {
+  const unsigned = unsignedDigests(model)
+  if (0 < unsigned.length) {
+    log?.warn?.({
+      point: 'hmac-digest-unsigned', unsigned,
+      note: 'a target\'s request signer does not carry the digest a security scheme needs: ' +
+        unsigned.map((u) => `${u.target} lacks ${u.digest}, which "${u.scheme}" signs with`)
+          .join('; ') +
+        '. Its client refuses that scheme at construction: choose another scheme with ' +
+        'auth.scheme, or generate a target whose signer carries the digest',
+    })
+  }
+  return unsigned
+}
+
+
 export {
   applyFacts,
   fact,
   refuseRootPlan,
+  unsignedDigests,
+  warnUnsignedDigests,
 }

@@ -6,6 +6,7 @@ type FeatureDoc = {
     titleCell: string;
     transport: string;
     wraps: boolean;
+    signs: boolean;
     on: boolean;
     hooks: string[];
     options: Array<{

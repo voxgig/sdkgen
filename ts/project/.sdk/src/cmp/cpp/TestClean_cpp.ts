@@ -426,6 +426,20 @@ static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
   }
 }
 
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+static bool signs() {
+  auto sdk = construct(vmap({{"apikey", Value(CANARY_APIKEY)}, {"secret", Value(CANARY_SECRET)}}));
+  Value options = sdk->getRootCtx()->options;
+  Value name = Struct::getpath(options, {"auth", "scheme"});
+  Value schemes = getp(sdk->getRootCtx()->config, "schemes");
+  if (!schemes.is_list()) return false;
+  for (const auto& s : *schemes.as_list()) {
+    if (name == getp(s, "name") && "hmac" == as_str(getp(s, "kind"))) return true;
+  }
+  return false;
+}
+
 static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std::vector<Sink>* sinks,
                                               const Value& cleanopts,
                                               FeaturePtr extra = nullptr,
@@ -776,7 +790,7 @@ static void no_credential_leaves_the_sdk() {
     SdkErrorPtr notfound = nf->second;
     ASSERT_EQ(notfound->status, 404, "the 404 scenario reports its status");
     Value spec = notfound->spec;
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !signs()) {
       if ("query" == AUTH_WHERE) {
         ASSERT_EQ_VAL(header(getp(spec, "query"), AUTH_NAME), Value(MASK), "query credential masked");
       } else if ("cookie" == AUTH_WHERE) {
@@ -826,7 +840,7 @@ static void the_sweep_can_see_a_leak() {
   }
   ASSERT_TRUE(0 < leaked, "with clean off, nothing showed the canary: the sweep is blind");
 
-  if (!AUTH_SUPPRESSED) {
+  if (!AUTH_SUPPRESSED && !signs()) {
     std::string text = vs::jsonify(err->spec, 0);
     ASSERT_TRUE(std::string::npos != text.find(CANARY_APIKEY) ||
                 std::string::npos != text.find(util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET)),

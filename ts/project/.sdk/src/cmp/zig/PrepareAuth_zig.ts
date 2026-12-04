@@ -21,10 +21,12 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
-    Content(render({ active, where, name, prefix, basic }))
+    Content(render({ active, where, name, prefix, basic, signed }))
   })
 })
 
@@ -35,6 +37,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -129,7 +132,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         h.del_prop(headers, h.vstr(CRED_NAME));
         return spec;
     }
-
+` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
     const name = auth_name(options);
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -190,7 +193,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         h.del_prop(query, h.vstr(CRED_NAME));
         return spec;
     }
-
+` + signedBlock(spec.signed, 'h.del_prop(query, h.vstr(CRED_NAME));') + `
     const name = auth_name(options);
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -281,7 +284,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         apply_cookie(headers, CRED_NAME, null);
         return spec;
     }
-
+` + signedBlock(spec.signed, 'apply_cookie(headers, CRED_NAME, null);') + `
     const name = auth_name(options);
 
     // A credential left under the declared name would travel beside the renamed one.
@@ -309,6 +312,19 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 
     return spec;
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, clear: string): string {
+  return !signed ? '' : `
+    const kind = h.getpath(&.{ "__derived__", "scheme", "kind" }, options);
+    if (kind == .string and std.mem.eql(u8, kind.string, "hmac")) {
+        ${clear}
+        return spec;
+    }
 `
 }
 

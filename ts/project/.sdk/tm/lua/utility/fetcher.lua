@@ -346,12 +346,23 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
+  local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
+  local resign = false
   local url = fullurl
   local hops = 0
   while true do
     local refused = getonly_refusal(url, fetchdef["method"])
     if refused then
       return nil, refused
+    end
+    -- A signature covers one request, so a same-origin hop is signed afresh;
+    -- a cross-origin hop has already lost it with the credentials.
+    if resign then
+      local signed, serr = signer(ctx, url, fetchdef)
+      if serr ~= nil then
+        return nil, serr
+      end
+      fetchdef = signed
     end
     local res, err = send_once(url, fetchdef, trust)
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
@@ -360,7 +371,9 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       return res, err
     end
     local nexturl = string.gsub(require("socket.url").absolute(url, (string.gsub(location, "%s", ""))), "#.*$", "")
-    if origin(nexturl) ~= origin(url) then
+    local crosses = origin(nexturl) ~= origin(url)
+    resign = not crosses and type(signer) == "function"
+    if crosses then
       if fetchdef["body"] ~= nil then
         return res, err
       end

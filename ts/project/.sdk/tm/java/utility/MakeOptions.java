@@ -25,6 +25,102 @@ final class MakeOptions {
 
   private MakeOptions() {}
 
+  private static List<Map<String, Object>> maps(Object list) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    if (list instanceof List) {
+      for (Object item : (List<Object>) list) {
+        Map<String, Object> m = Helpers.toMapAny(item);
+        if (m != null) {
+          out.add(m);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static boolean filled(Object value) {
+    return value instanceof String && !"".equals(value);
+  }
+
+  // prepareAuth places a credential where the primary scheme does, and nowhere else.
+  private static String where(Object auth) {
+    Map<String, Object> m = Helpers.toMapAny(auth);
+    Object in = m == null ? null : m.get("in");
+    return filled(in) ? (String) in : "header";
+  }
+
+  // The caller's scheme, else the named server's, else the default server's
+  // where the caller gave no base, else the primary.
+  private static Map<String, Object> authScheme(Context ctx, Map<String, Object> cleancfg,
+      Map<String, Object> config, Map<String, Object> given, boolean authSuppressed,
+      String sdkname) {
+    List<Map<String, Object>> schemes = maps(config.get("schemes"));
+    if (authSuppressed || schemes.isEmpty()) {
+      return null;
+    }
+
+    List<Map<String, Object>> servers = maps(config.get("servers"));
+    Map<String, Object> server = null;
+    if (given.get("server") instanceof String) {
+      for (Map<String, Object> s : servers) {
+        if (given.get("server").equals(s.get("name"))) {
+          server = s;
+          break;
+        }
+      }
+    }
+    else if (!filled(given.get("base")) && !servers.isEmpty()) {
+      server = servers.get(0);
+    }
+    Object asked = Struct.getpath(given, List.of("auth", "scheme"));
+    Object name = filled(asked) ? asked : (server == null ? null : server.get("scheme"));
+    if (!filled(name)) {
+      return schemes.get(0);
+    }
+
+    // A declared name, else a kind exactly one scheme has.
+    Map<String, Object> found = null;
+    List<Map<String, Object>> kinded = new ArrayList<>();
+    List<String> names = new ArrayList<>();
+    for (Map<String, Object> s : schemes) {
+      if (found == null && name.equals(s.get("name"))) {
+        found = s;
+      }
+      if (name.equals(s.get("kind"))) {
+        kinded.add(s);
+      }
+      if (filled(s.get("name"))) {
+        names.add((String) s.get("name"));
+      }
+    }
+    if (found == null && 1 == kinded.size()) {
+      found = kinded.get(0);
+    }
+    if (found == null && 1 < kinded.size()) {
+      List<String> kindnames = new ArrayList<>();
+      for (Map<String, Object> s : kinded) {
+        kindnames.add(String.valueOf(s.get("name")));
+      }
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("scheme_ambiguous",
+          sdkname + ": the API declares " + kinded.size() + " '" + name
+          + "' schemes: name one of " + String.join(", ", kindnames)));
+    }
+    if (found == null) {
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("scheme_unknown",
+          sdkname + ": no auth scheme is named '" + name + "': the API declares "
+          + (names.isEmpty() ? "none" : String.join(", ", names))));
+    }
+
+    Object cfgauth = Struct.getpath(config, List.of("options", "auth"));
+    if (!"hmac".equals(found.get("kind")) && !where(found.get("auth")).equals(where(cfgauth))) {
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("scheme_placement",
+          sdkname + ": the auth scheme '" + name + "' sends its credential in the "
+          + where(found.get("auth")) + ", and this client places one in the " + where(cfgauth)));
+    }
+
+    return found;
+  }
+
   static Map<String, Object> makeOptions(Context ctx) {
     Map<String, Object> options = ctx.options;
     if (options == null) {
@@ -127,6 +223,20 @@ final class MakeOptions {
       opts.put("feature", fdefaults);
     }
 
+    String sdkname = "SDK";
+    Object mainName = Struct.getpath(config, List.of("main", "name"));
+    if (mainName instanceof String && !"".equals(mainName)) {
+      sdkname = (String) mainName;
+    }
+
+    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    Map<String, Object> scheme =
+        authScheme(ctx, cleancfg, config, options, authSuppressed, sdkname);
+    if (scheme != null && Helpers.toMapAny(scheme.get("auth")) != null) {
+      cfgopts = new LinkedHashMap<>(cfgopts);
+      cfgopts.put("auth", scheme.get("auth"));
+    }
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options,
@@ -197,11 +307,6 @@ final class MakeOptions {
         Boolean.TRUE.equals(Struct.getpath(opts, List.of("test", "active")))
         || Boolean.TRUE.equals(
             Struct.getpath(opts, List.of("feature", "test", "active")));
-    String sdkname = "SDK";
-    Object mainName = Struct.getpath(config, List.of("main", "name"));
-    if (mainName instanceof String && !"".equals(mainName)) {
-      sdkname = (String) mainName;
-    }
 
     // A server named by the caller gives the base URL, unless the caller gave
     // one, and its own variables' defaults.
@@ -269,12 +374,12 @@ final class MakeOptions {
 
     // An active feature is one this SDK generates, or one an extend instance
     // carries (station's adopt path): the constructor can add no other.
+    Map<String, Object> cfgFeature = Helpers.toMapAny(config.get("feature"));
+    List<String> generated = new ArrayList<>();
+    if (cfgFeature != null) {
+      generated.addAll(cfgFeature.keySet());
+    }
     {
-      Map<String, Object> cfgFeature = Helpers.toMapAny(config.get("feature"));
-      List<String> generated = new ArrayList<>();
-      if (cfgFeature != null) {
-        generated.addAll(cfgFeature.keySet());
-      }
       Collections.sort(generated);
       List<String> known = new ArrayList<>(generated);
       if (opts.get("extend") instanceof List) {
@@ -297,10 +402,11 @@ final class MakeOptions {
       }
     }
 
-    // Refused without the credential the API's scheme needs, unless auth is
-    // off, the client is in test mode, or the secrets feature supplies it later.
+    // Refused without the credential the scheme needs, unless auth is off,
+    // the client is in test mode, or the secrets feature supplies it later.
     List<String> missing = new ArrayList<>();
-    Object credential = config.get("credential");
+    Object credential = scheme != null && scheme.get("credential") instanceof List
+        ? scheme.get("credential") : config.get("credential");
     if (credential instanceof List) {
       for (Object n : (List<Object>) credential) {
         Object val = opts.get(String.valueOf(n));
@@ -315,6 +421,22 @@ final class MakeOptions {
           sdkname + ": the API requires a credential: set the " + String.join(" and ", missing)
           + " option" + (1 < missing.size() ? "s" : "") + ", or, for a client that calls only "
           + "endpoints needing no credential, pass options.put(\"auth\", null)"));
+    }
+
+    if (scheme != null) {
+      Map<String, Object> auth = Helpers.toMapAny(opts.get("auth"));
+      if (auth != null) {
+        auth.put("scheme", scheme.get("name"));
+      }
+      if ("hmac".equals(scheme.get("kind")) && !testmode
+          && !Boolean.TRUE.equals(Struct.getpath(opts, List.of("feature", "hmac", "active")))) {
+        String which = generated.contains("hmac")
+            ? "is not active: set feature.hmac.active, or" : "is not in this SDK:";
+        throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("hmac_inactive",
+            sdkname + ": the auth scheme '" + scheme.get("name") + "' signs every request, "
+            + "and the hmac feature that signs " + which + " choose another scheme with "
+            + "auth.scheme"));
+      }
     }
 
     // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -359,6 +481,8 @@ final class MakeOptions {
 
     Map<String, Object> derived = new LinkedHashMap<>();
     derived.put("featureorder", featureorder);
+    derived.put("testmode", testmode);
+    derived.put("scheme", scheme == null ? null : Struct.clone(scheme));
     opts.put("__derived__", derived);
 
     // Beside the options, not in them: optionsMap hands them to callers.

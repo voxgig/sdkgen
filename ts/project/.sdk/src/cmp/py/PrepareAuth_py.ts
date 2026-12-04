@@ -18,6 +18,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
+  const schemes = fact(model.main[KIT], 'schemes')
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
@@ -27,7 +28,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         active: !authFact.suppressed,
         where: authFact.in,
         name: authFact.name,
-        basic: authFact.basic,
+        basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
+        signed: schemes.some((s: any) => 'hmac' === s.kind),
         prefix: authFact.prefix,
         secrets: null != targetFeatures(model, target).secrets,
       }))
@@ -43,6 +45,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
   secrets: boolean
 }
@@ -115,7 +118,7 @@ def prepare_auth_util(ctx):
     if options.get("auth") is None:
         headers.pop(HEADER_AUTH, None)
         return spec, None
-
+` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
     name = _auth_name(options)
 
     # A credential left under the declared name would travel beside the renamed one.
@@ -197,6 +200,16 @@ function basicBlock(spec: AuthSpec): string {
 }
 
 
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(spec: AuthSpec, clear: string): string {
+  return !spec.signed ? '' : `
+    if "hmac" == vs.getpath(options, "__derived__.scheme.kind"):
+        ${clear}
+        return spec, None
+`
+}
+
+
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
 
@@ -218,7 +231,7 @@ def prepare_auth_util(ctx):
     if options.get("auth") is None:
         query.pop(QUERY_AUTH, None)
         return spec, None
-
+` + signedBlock(spec, 'query.pop(QUERY_AUTH, None)') + `
     name = _auth_name(options)
 
     # A credential left under the declared name would travel beside the renamed one.
@@ -298,7 +311,7 @@ def prepare_auth_util(ctx):
     if options.get("auth") is None:
         _apply_cookie(headers, COOKIE_AUTH, None)
         return spec, None
-
+` + signedBlock(spec, '_apply_cookie(headers, COOKIE_AUTH, None)') + `
     name = _auth_name(options)
 
     # A credential left under the declared name would travel beside the renamed one.

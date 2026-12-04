@@ -31,6 +31,8 @@ const ENTERPRISE = [
   // generated Schema module, so it applies only where the module AND this
   // feature's own source both exist.
   'validate',
+  // Gated on `sign`: only a target carrying the request signer.
+  'hmac',
 ]
 
 const HOOK_NAMES = [
@@ -97,6 +99,7 @@ describe('feature-model', () => {
     audit: 'none', clienttrack: 'none', debug: 'none', idempotency: 'none',
     log: 'none', metrics: 'none', paging: 'none', rbac: 'none',
     secrets: 'wrap',
+    hmac: 'sign',
     streaming: 'none', telemetry: 'none',
     validate: 'none',
   }
@@ -239,6 +242,10 @@ describe('feature-language-parity', () => {
     validate: ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js',
       'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala',
       'swift', 'ts', 'zig'],
+
+    hmac: ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin',
+      'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift',
+      'ts', 'zig'],
   }
 
   function expectedTargets(name: string, all: string[]): string[] {
