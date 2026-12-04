@@ -114,7 +114,7 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 	for k, v := range opts {
 		binary[k] = v
 	}
-	options := map[string]any{"base": base, "feature": map[string]any{"binary": binary}}
+	options := map[string]any{"base": base, "auth": nil, "feature": map[string]any{"binary": binary}}
 	for k, v := range sdkopts {
 		options[k] = v
 	}
@@ -126,12 +126,12 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 }
 
 func plugins() map[string]bool {
-	client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1",
+	client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
 		"feature": map[string]any{"binary": map[string]any{"active": true}}})
-	out := map[string]bool{}
 	if nil != err {
-		return out
+		panic(err)
 	}
+	out := map[string]bool{}
 	if seam, ok := client.BinarySeam().(interface{ Plugins() []string }); ok {
 		for _, name := range seam.Plugins() {
 			out[name] = true
@@ -230,9 +230,9 @@ func action(point map[string]any) string {
 // An unnamed upload beside no unnamed load is no slot: it is a session's
 // append, or a plain operation's body.
 func slots() (reads []slot, writes []slot, multiparts []slot) {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil})
 	if nil != err {
-		return
+		panic(err)
 	}
 	acc := accessors(probe)
 	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)

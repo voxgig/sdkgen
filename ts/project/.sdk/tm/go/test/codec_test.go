@@ -402,7 +402,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 						name: label + " refuses a bare stream past maxBuffer, read no further",
 						run: func(t *testing.T, client *sdk.ProjectNameSDK, net *codecNet) {
 							small, err := sdk.NewProjectNameSDK(map[string]any{
-								"base": client.OptionsMap()["base"], "maxBuffer": 1024})
+								"base": client.OptionsMap()["base"], "auth": nil, "maxBuffer": 1024})
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -1134,7 +1134,7 @@ func codecOrigins(t *testing.T) {
 	defer other.Close()
 	otherbase = strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1211,7 +1211,7 @@ func codecOrigins(t *testing.T) {
 			if "read" == one.way {
 				want, _ = one.point["response"].(map[string]any)["media"].(string)
 			}
-			client, err := sdk.NewProjectNameSDK(map[string]any{"base": api.URL, "apikey": originSecret,
+			client, err := sdk.NewProjectNameSDK(map[string]any{"base": api.URL, "apikey": originSecret, "secret": originSecret,
 				"clean":   map[string]any{"values": originSecret},
 				"headers": map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}})
 			if err != nil {
@@ -1280,7 +1280,7 @@ func codecOrigins(t *testing.T) {
 
 // A live client, and a context to call its fetcher with directly.
 func codecLive(t *testing.T, base string, binary map[string]any) (*sdk.ProjectNameSDK, func() *core.Context) {
-	options := map[string]any{"base": base, "clean": map[string]any{"values": originSecret}}
+	options := map[string]any{"base": base, "auth": nil, "clean": map[string]any{"values": originSecret}}
 	if nil != binary {
 		options["feature"] = map[string]any{"binary": binary}
 	}
@@ -1631,7 +1631,7 @@ func (codecEndless) Read(buf []byte) (int, error) {
 // Without the binary feature, a slot's Bytes() holds the same type, identity
 // and length rules as the feature, through the same functions.
 func codecCoreRead(t *testing.T) {
-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1", "auth": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1674,7 +1674,7 @@ func codecCoreRead(t *testing.T) {
 			}
 			return map[string]any{"status": status, "statusText": "OK", "headers": hm, "stream": body}, nil
 		}
-		client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://api.test",
+		client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://api.test", "auth": nil,
 			"system": map[string]any{"fetch": fetch}})
 		if err != nil {
 			t.Fatal(err)
