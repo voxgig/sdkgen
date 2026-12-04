@@ -336,8 +336,8 @@ const SITES: Record<string, { query: Site, body: Site }> = {
     body: ['clojure/src/sdk/core.clj', '(defn u-transform-request'],
   },
   ocaml: {
-    query: ['ocaml/sdk_runtime.ml', 'let prepare_query_util '],
-    body: ['ocaml/sdk_runtime.ml', 'let transform_request_util '],
+    query: ['ocaml/sdk_prepare_query.ml', 'let prepare_query_util '],
+    body: ['ocaml/sdk_transform_request.ml', 'let transform_request_util '],
   },
 }
 
@@ -418,7 +418,7 @@ const BODY_SITES: Record<string, Site> = {
   scala: ['scala/utility/Prepare.scala', 'def prepareBody('],
   elixir: ['elixir/lib/projectname/prepare_body.ex', 'defp match_body('],
   clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body'],
-  ocaml: ['ocaml/sdk_runtime.ml', 'let prepare_body_util '],
+  ocaml: ['ocaml/sdk_prepare_body.ml', 'let prepare_body_util '],
 }
 
 

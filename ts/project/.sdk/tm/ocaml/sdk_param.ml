@@ -1,0 +1,150 @@
+(* ProjectName SDK utility: param *)
+
+open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+(* The arguments a point declares in one location, query or header, each as
+ * (name, wire, value): the name it travels under and the value this call
+ * passes in its match or else its data. Unlike a path parameter, the
+ * entity's stored match and data never supply one. *)
+let call_args (ctx : ctx) (kind : string) : (string * string * value) list =
+  match getp (getp ctx.c_point "args") kind with
+  | List r ->
+    List.filter_map (fun ad ->
+        match getp ad "name" with
+        | Str name when name <> "" ->
+          let wire = match getp ad "orig" with Str o when o <> "" -> o | _ -> name in
+          let v = match getp ctx.c_reqmatch name with
+            | Noval | Null -> getp ctx.c_reqdata name
+            | v -> v
+          in
+          Some (name, wire, v)
+        | _ -> None) !r
+  | _ -> []
+
+(* The name a point gives a parameter in the call, if it renames it. *)
+let param_alias (point : value) (key : string) : string =
+  match to_map (getp point "alias") with
+  | Map _ as alias -> (match getp alias key with Str s -> s | _ -> "")
+  | _ -> ""
+
+(* The client's params option for a parameter, under the model's name for it,
+   else the API's. *)
+let param_default (ctx : ctx) (name : string) (orig : string) : value =
+  let params = getp ctx.c_options "params" in
+  match getp params name with
+  | Noval when orig <> "" -> getp params orig
+  | v -> v
+
+(* The value the call or its entity gives a point's parameter, under its name
+   or the point's alias for it, else the client's default for a declared one. *)
+let param_value (ctx : ctx) (point : value) (key : string) : value =
+  let akey = param_alias point key in
+  let v = ref (getp ctx.c_reqmatch key) in
+  if is_noval !v then v := getp ctx.c_match key;
+  if is_noval !v && akey <> "" then v := getp ctx.c_reqmatch akey;
+  if is_noval !v then v := getp ctx.c_reqdata key;
+  if is_noval !v then v := getp ctx.c_data key;
+  if is_noval !v && akey <> "" then begin
+    v := getp ctx.c_reqdata akey;
+    if is_noval !v then v := getp ctx.c_data akey
+  end;
+  if is_noval !v then begin
+    match getp (getp point "args") "params" with
+    | List r ->
+      (match List.find_opt (fun pd -> match getp pd "name" with Str n -> n = key | _ -> false) !r with
+       | Some pd -> v := param_default ctx key (match getp pd "orig" with Str o -> o | _ -> "")
+       | None -> ())
+    | _ -> ()
+  end;
+  !v
+
+let param_def_of_value (pd : value) : param_def =
+  { pd_name = get_str_d pd "name" "";
+    pd_orig = get_str_d pd "orig" "";
+    pd_type = get_str_d pd "type" "";
+    pd_kind = get_str_d pd "kind" "";
+    pd_reqd = (match get_bool pd "reqd" with Some b -> b | None -> false);
+    pd_example = (match getp pd "example" with Noval -> None | v -> Some v) }
+
+let param_util (ctx : ctx) (paramdef : param_def) : value =
+  let key = paramdef.pd_name in
+  let akey = param_alias ctx.c_point key in
+  if akey <> "" && is_noval (getp ctx.c_reqmatch key) && is_noval (getp ctx.c_match key) then
+    (match ctx.c_spec with Some sp -> setp sp.sp_alias akey (Str key) | None -> ());
+  param_value ctx ctx.c_point key
+
+(* The {name} placeholders in a text, in order. *)
+let placeholders (s : string) : string list =
+  let n = String.length s in
+  let rec close j = if j < n && not (String.contains "{}/" s.[j]) then close (j + 1) else j in
+  let rec scan i acc =
+    if i >= n then List.rev acc
+    else if s.[i] <> '{' then scan (i + 1) acc
+    else
+      let j = close (i + 1) in
+      if j < n && s.[j] = '}' && j > i + 1 then scan (j + 1) (String.sub s i (j - i + 1) :: acc)
+      else scan (i + 1) acc
+  in
+  scan 0 []
+
+(* A model-names table beside the config it came from. *)
+let model_names_memo : (omap * (string * string list) list) option ref = ref None
+
+(* The model's names for each name the API gives a path parameter, sorted,
+   from every point the config declares. Derived once per config. *)
+let model_names (config : value) : (string * string list) list =
+  match config, !model_names_memo with
+  | Map m, Some (known, names) when known == m -> names
+  | _ ->
+    let values v = match v with Map m -> List.map snd m.entries | _ -> [] in
+    let items v = match v with List r -> !r | _ -> [] in
+    let found = Hashtbl.create 16 in
+    List.iter (fun entity ->
+        List.iter (fun op ->
+            List.iter (fun point ->
+                List.iter (fun pd ->
+                    match getp pd "name", getp pd "orig" with
+                    | Str name, Str orig when name <> "" && orig <> "" ->
+                      Hashtbl.replace found orig
+                        (name :: Option.value (Hashtbl.find_opt found orig) ~default:[])
+                    | _ -> ())
+                  (items (getp (getp point "args") "params")))
+              (items (getp op "points")))
+          (values (getp entity "op")))
+      (values (getp config "entity"));
+    let names =
+      Hashtbl.fold (fun orig named acc -> (orig, List.sort_uniq compare named) :: acc) found [] in
+    (match config with Map m -> model_names_memo := Some (m, names) | _ -> ());
+    names
+
+(* The client's params option for a placeholder of a direct call's path, which
+   has no point to name its parameter: under the first model name the API's
+   name stands for, in sorted order, that the option holds, else the API's. *)
+let direct_default (ctx : ctx) (name : string) : value =
+  let models = Option.value (List.assoc_opt name (model_names ctx.c_config)) ~default:[] in
+  let held model =
+    match param_default ctx model "" with Noval | Null -> None | v -> Some v in
+  match List.find_map held models with
+  | Some v -> v
+  | None -> param_default ctx name ""
+
+(* A direct call's path parameters: the call's own, and the client's params
+   option for each other placeholder its path names. It follows placeholders,
+   which it reads, rather than param_default. *)
+let direct_params (ctx : ctx) (path : string) (params : value) : value =
+  let out = empty_map () in
+  (match params with
+   | Map _ -> List.iter (fun k -> setp out k (getp params k)) (keysof params)
+   | _ -> ());
+  List.iter (fun ph ->
+      let name = String.sub ph 1 (String.length ph - 2) in
+      match getp out name with
+      | Noval | Null ->
+        (match direct_default ctx name with
+         | Noval | Null -> ()
+         | v -> setp out name v)
+      | _ -> ())
+    (placeholders path);
+  out

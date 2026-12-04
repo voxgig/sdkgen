@@ -879,7 +879,7 @@ describe('config representation is chosen by size', () => {
     ['zig', 'core/utility.zig'],
     ['elixir', 'lib/projectname/make_options.ex'],
     ['clojure', 'src/sdk/core.clj'],
-    ['ocaml', 'sdk_runtime.ml'],
+    ['ocaml', 'sdk_make_options.ml'],
     ['csharp', 'utility/MakeOptions.cs'],
   ]
 

@@ -69,7 +69,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, trust\)/] },
   cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/fetcher.cpp' },
   zig: { none: 'live transport unavailable', fetcher: 'zig/core/utility.zig' },
-  ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_runtime.ml' },
+  ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_fetcher.ml' },
 }
 
 
