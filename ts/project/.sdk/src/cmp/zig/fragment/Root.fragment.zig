@@ -55,6 +55,7 @@ pub const cancel_signal = @import("core/control.zig").cancel_signal;
 pub const signal_cancelled = @import("core/control.zig").signal_cancelled;
 pub const Fetcher = types.Fetcher;
 pub const Entity = types.Entity;
+pub const ParamDef = types.ParamDef;
 pub const make_config = @import("core/config.zig").make_config;
 
 // Feature types, exposed so per-feature behaviour tests can construct and

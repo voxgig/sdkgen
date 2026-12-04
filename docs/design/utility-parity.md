@@ -160,7 +160,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### zig
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.zig`, exported from the SDK root;
+  `type` is spelled `@"type"` and `example` is `?Value`. The point stays a
+  `Value`, as the context carries it.
+- (b) `ParamDef.from_value` is the one conversion, called where
+  `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and `Utility.param` take a `ParamDef`. No zig compiler
+  was found where this was written, so it is unchecked until a lane runs it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value(ctx, ctx.point, key)`; the corpus runner wraps a name.
 
 ## 3. The file splits (#558)
 

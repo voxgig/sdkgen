@@ -8,6 +8,7 @@ const vs = @import("voxgig-struct");
 const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
+const utilmod = @import("../core/utility.zig");
 const sup = @import("support.zig");
 
 const Value = h.Value;
@@ -285,7 +286,7 @@ fn build_args(ctx: *Context, args: Value) Value {
             !h.is_empty(vs.select(h.A(), reqd_query, h.vstr(key)) catch h.olist());
 
         if (is_id or is_reqd) {
-            const v = ctx.util().param(ctx, h.vstr(key));
+            const v = utilmod.param_value(ctx, ctx.point, key);
             const ka = h.getp(op.alias, key);
 
             const qor = h.ja(&.{h.jo(&.{.{ key, v }})});
@@ -374,7 +375,7 @@ fn test_fetch(entity: Value, ctx: *Context, _: []const u8, _: Value) err.E!Value
         return respond(ctx, 200, h.vnull(), &.{});
     } else if (std.mem.eql(u8, op.name, "create")) {
         _ = build_args(ctx, ctx.reqdata);
-        var id = ctx.util().param(ctx, h.vstr("id"));
+        var id = utilmod.param_value(ctx, ctx.point, "id");
         if (h.is_noval(id)) {
             id = h.vstr(std.fmt.allocPrint(h.A(), "{x:0>4}{x:0>4}{x:0>4}{x:0>4}", .{
                 @as(u64, @intCast(h.rand_int(0x10000))),

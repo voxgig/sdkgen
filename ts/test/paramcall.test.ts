@@ -37,7 +37,6 @@ const PENDING: Record<string, { files: string[], reason: string }> = {
   scala: { files: ['feature/TestFeature.scala'], reason: 'the test feature looks up the id by name' },
   swift: { files: ['Sources/ProjectNameSDK/feature/TestFeature.swift'],
     reason: 'the test feature looks up the id by name' },
-  zig: { files: ['feature/test.zig'], reason: 'the test feature looks up the id by name' },
 }
 
 
