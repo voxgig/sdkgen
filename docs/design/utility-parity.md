@@ -174,13 +174,26 @@ the test feature calls `helpers.param_value(ctx, ctx.point, key)`.
 - (a) A `param_def` record type in `sdk_types.ml`, its fields prefixed
   `pd_` as the module's other records are, with `pd_example : value option`.
   The point stays a `value`, as the context carries it.
-- (b) `param_def_of_value` in `sdk_runtime.ml` is the one conversion, called
+- (b) `param_def_of_value` in `sdk_param.ml` is the one conversion, called
   where `prepare_params_util` walks the point's `args.params`.
 - (c) `param_util` and the `u_param` slot are `ctx -> param_def -> value`;
   the compiler checks it.
 - (d) The `typify` branch goes. The test feature calls
   `param_value ctx ctx.c_point key`, the harness's `u_param` stub goes as
   the ts one did, and the corpus runner wraps a name.
+- (e) The split (D19): the file is OCaml's unit of compilation, so the split
+  is full. Each utility is `sdk_<name>.ml` at the template root, and the
+  generated Makefile's `UTILITY_SRC` lists them in dependency order, since
+  ocamlc links a fixed order. `Sdk_runtime` stays the module every caller
+  reaches: it includes every utility module, binds `prepare_auth_util`, and
+  builds and registers the utility record, so no feature, codec, test or
+  component changed. A helper two utilities share has one home, as ts places
+  it: `header_ci`, `raw_body_key`, `is_text_media` and `is_binary_response`
+  in Media, `allow_list_has` in PrepareMethod, `placeholders`, `model_names`
+  and `direct_params` in Param, and the op keys with `op_file_key` in OpKey.
+  The string helpers and the pipeline object constructors (`new_spec`,
+  `spec_to_value` and the rest) join `Sdk_helpers`, which `Sdk_runtime`
+  re-binds. No two utilities form a cycle. The `PENDING` entry is deleted.
 
 ### perl
 
@@ -278,3 +291,5 @@ scala, swift, kotlin, then the three names java, lua and rust still group
 (`ts/test/utilitytree.test.ts` holds the measure, with a reason per
 target). Each split is its own pull request, run on its toolchain, and its
 D19 decision is recorded here as it is made.
+
+- ocaml: the full split, one module per utility; see its (e) in section 2.
