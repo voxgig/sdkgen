@@ -28,7 +28,7 @@
 
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
-local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 
 local CostFeature = {}
 CostFeature.__index = CostFeature
@@ -261,10 +261,10 @@ function CostFeature:_finish(ctx, done)
   end
 
   self:_commit(ctx, pending, {
-    key = helpers.op_file_key(ctx),
+    key = op_key.op_file_key(ctx),
     entity = entity,
     op = opname,
-    action = helpers.op_action(ctx),
+    action = op_key.op_action(ctx),
   })
 end
 
@@ -358,7 +358,7 @@ end
 -- The rate table is keyed as rbac's rules are.
 function CostFeature:_rate(ctx)
   local rates = self.options["rates"] or {}
-  for _, key in ipairs(helpers.op_keys(ctx)) do
+  for _, key in ipairs(op_key.op_keys(ctx)) do
     if type(rates[key]) == "number" then
       return rates[key]
     end

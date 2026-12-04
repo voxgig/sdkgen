@@ -1168,7 +1168,7 @@ tm/lua/Makefile 402b61d3c82b
 tm/lua/core/context.lua 8cf3a0007001
 tm/lua/core/control.lua 1de721a94bc3
 tm/lua/core/error.lua fb61113aaa6f
-tm/lua/core/helpers.lua ab44f679df6d
+tm/lua/core/helpers.lua 0a1c42ed29b3
 tm/lua/core/operation.lua dc1ee0de0695
 tm/lua/core/response.lua 61f76dbc7857
 tm/lua/core/result.lua bd744baa768a
@@ -1212,13 +1212,14 @@ tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua abbe0453d2d9
 tm/lua/utility/make_fetch_def.lua ed8f2262821e
 tm/lua/utility/make_options.lua 8ae83cbb8213
-tm/lua/utility/make_point.lua 99974171673f
+tm/lua/utility/make_point.lua 28e7ecc8a25c
 tm/lua/utility/make_request.lua b567039cc6ea
 tm/lua/utility/make_response.lua 3da76d967ae6
 tm/lua/utility/make_result.lua 4bf6d8ddab3b
 tm/lua/utility/make_spec.lua db65907d4df8
 tm/lua/utility/make_url.lua 34b3dfaa5700
 tm/lua/utility/media.lua fc12e014ff2c
+tm/lua/utility/op_key.lua 04ceb0af3295
 tm/lua/utility/param.lua 419dfec17de9
 tm/lua/utility/prepare_body.lua 8445ac9e2c58
 tm/lua/utility/prepare_headers.lua 225d09a7417c

@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 local binary = require("utility.binary")
 
 -- How many path segments a point has.
@@ -85,14 +86,14 @@ local function select_point(ctx)
 
   local allow_op = vs.getpath(options, "allow.op")
   local admitted = false
-  for _, key in ipairs(helpers.op_keys(ctx)) do
+  for _, key in ipairs(op_key.op_keys(ctx)) do
     if helpers.allowed(allow_op, key) then
       admitted = true
       break
     end
   end
   if not admitted then
-    local action = helpers.op_action(ctx)
+    local action = op_key.op_action(ctx)
     return nil, ctx:make_error("point_op_allow",
       'Operation "' .. op.name .. (action == nil and "" or ":" .. action) ..
       '" not allowed by SDK option allow.op value: "' .. tostring(allow_op or "") .. '"')
