@@ -20,17 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !CODEC_HAS_HANDLE
-
-// The handle is generated only for an SDK that declares a slot.
-int main(void) {
-  (void)CT_CHECKS;
-  (void)CT_FAILS;
-  printf("binary: skipped, this SDK declares no binary slot\n");
-  return 0;
-}
-
-#elif defined(_WIN32)
+#if defined(_WIN32)
 
 int main(void) {
   printf("binary: skipped, this platform has no POSIX sockets\n");
@@ -38,6 +28,73 @@ int main(void) {
 }
 
 #else
+
+#if !CODEC_HAS_HANDLE
+// The handle is generated only for an SDK that declares a slot. Without one
+// the slot blocks find nothing to call these on, and the session block runs.
+static PNError* no_slot(PNError** err) {
+  if (NULL != err) *err = pn_error_new("binary_slot_unknown", "This SDK declares no binary slot.");
+  return NULL;
+}
+BinaryHandle entity_binary(Entity* e, const char* slot) {
+  BinaryHandle h = { e, NULL == slot ? "" : slot, NULL };
+  return h;
+}
+uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl, size_t* len,
+                             PNError** err) {
+  (void)h; (void)opts; (void)ctrl; (void)len;
+  no_slot(err);
+  return NULL;
+}
+Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
+                          voxgig_value* ctrl, PNError** err) {
+  (void)h; (void)source; (void)opts; (void)ctrl;
+  no_slot(err);
+  return NULL;
+}
+BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                       PNError** err) {
+  (void)h; (void)opts; (void)ctrl;
+  no_slot(err);
+  return NULL;
+}
+BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                     PNError** err) {
+  return binary_handle_stream(h, opts, ctrl, err);
+}
+Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  (void)h; (void)sink; (void)user; (void)opts; (void)ctrl;
+  no_slot(err);
+  return NULL;
+}
+Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  (void)h; (void)path; (void)opts; (void)ctrl;
+  no_slot(err);
+  return NULL;
+}
+Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
+                                voxgig_value* ctrl, PNError** err) {
+  return binary_handle_save(h, dir, opts, ctrl, err);
+}
+Entity* binary_handle_save_resume(BinaryHandle* h, const char* path,
+                                  const BinaryResumeToken* token, voxgig_value* opts,
+                                  voxgig_value* ctrl, PNError** err) {
+  (void)token;
+  return binary_handle_save(h, path, opts, ctrl, err);
+}
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
+  (void)h; (void)out;
+  no_slot(err);
+  return false;
+}
+BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
+  (void)h;
+  no_slot(err);
+  return NULL;
+}
+#endif
 
 #include <arpa/inet.h>
 #include <math.h>
@@ -212,6 +269,8 @@ static void url_of(voxgig_value* point, char* out, size_t cap) {
   out[o] = '\0';
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 static voxgig_value* params(voxgig_value* point) {
   voxgig_value* out = voxgig_new_map();
   voxgig_value* parts = getp(point, "parts");
@@ -225,7 +284,31 @@ static voxgig_value* params(voxgig_value* point) {
       setp(out, name, v_str("p1"));
     }
   }
+  voxgig_value* exist = getp(getp(point, "select"), "exist");
+  voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
+  for (size_t i = 0; NULL != xl && i < xl->len; i++) {
+    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i])))) {
+      setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
+    }
+  }
   return out;
+}
+
+// A block that needs what this SDK lacks is left out, and says so once, with
+// its counted line at zero.
+static void lacking(const char* block, const char* why) {
+  printf("binary: %s%sskipped, %s\n", block, '\0' == block[0] ? "" : " ", why);
+  printf("binary: %s%sran 0 case(s), 0 failed\n", block, '\0' == block[0] ? "" : " ");
+}
+
+#define NO_READ "this SDK declares no binary slot to read"
+#define ONLY_SESSIONS "this SDK declares no binary slot, only upload sessions"
+
+// The data a call on the slot's point carries, its selector's action with it.
+static voxgig_value* call_data(const Slot* s) {
+  voxgig_value* data = params(s->point);
+  if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
+  return data;
 }
 
 static int key_cmp(const void* a, const void* b) {
@@ -245,15 +328,26 @@ static bool is_binary(voxgig_value* side) {
   return v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &b) && b;
 }
 
-static bool is_session(const char* ename);
+// A slot is the generator's: the entity's own table names it, and the config
+// holds the point each of its directions runs on.
+static bool slotted(const BinarySlotDef* defs, size_t n, const char* op, const char* action) {
+  for (size_t i = 0; NULL != defs && i < n; i++) {
+    const char* way = 0 == strcmp(op, "load") ? defs[i].read : defs[i].write;
+    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
+  }
+  return false;
+}
 
-// A session entity's append is its driver's, never a slot.
 static void find_slots(void) {
   voxgig_value* entities = getp(shared_config(), "entity");
+  ProjectNameSDK* probe = projectname_sdk_new(cmap(1, "base", v_str("http://127.0.0.1:1")), NULL);
   size_t ne = 0;
   const char** enames = sorted_keys(entities, &ne);
   for (size_t i = 0; i < ne; i++) {
-    if (is_session(enames[i])) continue;
+    Entity* e = NULL == probe ? NULL : sdk_entity(probe, enames[i], NULL);
+    size_t nd = 0;
+    const BinarySlotDef* defs = NULL == e || NULL == e->vt->binary_slots ? NULL :
+      e->vt->binary_slots(e, &nd);
     voxgig_value* ops = getp(getp(entities, enames[i]), "op");
     size_t no = 0;
     const char** onames = sorted_keys(ops, &no);
@@ -273,11 +367,13 @@ static void find_slots(void) {
         snprintf(one.op, sizeof(one.op), "%s", op);
         url_of(point, one.url, sizeof(one.url));
         one.point = point;
-        if (0 == strcmp(op, "load") && is_binary(getp(point, "response")) && NREAD < 32) {
+        if (0 == strcmp(op, "load") && is_binary(getp(point, "response")) &&
+            slotted(defs, nd, op, one.slot) && NREAD < 32) {
           snprintf(one.media, sizeof(one.media), "%s", get_str(getp(point, "response"), "media"));
           READS[NREAD++] = one;
         }
-        if (writes && is_binary(getp(point, "body")) && NWRITE < 32) {
+        if (writes && is_binary(getp(point, "body")) && slotted(defs, nd, op, one.slot) &&
+            NWRITE < 32) {
           bool seen = false;
           for (size_t w = 0; w < NWRITE; w++) {
             seen = seen || (0 == strcmp(WRITES[w].entity, one.entity) &&
@@ -1362,8 +1458,7 @@ static bool w_denied(const Slot* s) {
   PNError* err = NULL;
   binary_handle_put(&h, binary_bytes(c.data, c.len, NULL, NULL), NULL, NULL, &err);
   bool handle_refused = code_is(err, "binary_denied");
-  voxgig_value* data = params(s->point);
-  if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
+  voxgig_value* data = call_data(s);
   BinaryField body = { "$body", binary_bytes(c.data, c.len, NULL, NULL) };
   if (0 == strcmp(s->op, "update")) entity_update_with(e, data, &body, 1, NULL, &err);
   else if (0 == strcmp(s->op, "patch")) entity_patch_with(e, data, &body, 1, NULL, &err);
@@ -1531,8 +1626,7 @@ static bool m_part(const Slot* s) {
   }
   bool ok = NULL == err;
   if (ok) {
-    voxgig_value* data = params(s->point);
-    if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
+    voxgig_value* data = call_data(s);
     BinaryField part = { s->field, src };
     Entity* e = sdk_entity(sdk, s->entity, NULL);
     if (0 == strcmp(s->op, "update")) entity_update_with(e, data, &part, 1, NULL, &err);
@@ -2690,8 +2784,7 @@ static char* drain_body(voxgig_value* def) {
 static bool part_create(PNError** err) {
   ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
   Entity* e = sdk_entity(sdk, PART0->entity, NULL);
-  voxgig_value* data = params(PART0->point);
-  if ('\0' != PART0->slot[0]) setp(data, "$action", v_str(PART0->slot));
+  voxgig_value* data = call_data(PART0);
   BinaryField src = { PART0->field, binary_bytes("PART-FILE", 9, "part.bin", NULL) };
   *err = NULL;
   entity_create_with(e, data, &src, 1, NULL, err);
@@ -2725,8 +2818,7 @@ static bool h34_case(bool multipart) {
     } else {
       ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
       Entity* e = sdk_entity(sdk, WRITE0->entity, NULL);
-      voxgig_value* data = params(WRITE0->point);
-      if ('\0' != WRITE0->slot[0]) setp(data, "$action", v_str(WRITE0->slot));
+      voxgig_value* data = call_data(WRITE0);
       BinaryField src = { "$body", binary_bytes("RAW-FILE", 8, NULL, WRITE0->media) };
       if (0 == strcmp(WRITE0->op, "update")) entity_update_with(e, data, &src, 1, NULL, &err);
       else if (0 == strcmp(WRITE0->op, "patch")) entity_patch_with(e, data, &src, 1, NULL, &err);
@@ -6117,12 +6209,11 @@ int main(void) {
   snprintf(BASE, sizeof(BASE), "http://127.0.0.1:%d", PORT);
   find_slots();
   find_sessions();
-  if (0 == NREAD + NWRITE + NPART) {
-    if (0 < NSESSION) {
-      run_sessions();
-      return 0 == SESSION_FAILED ? 0 : 1;
-    }
+  bool any = 0 < NREAD + NWRITE + NPART;
+  if (!any && 0 == NSESSION) {
     printf("binary: skipped, this SDK declares no binary slot\n");
+    const char* blocks[] = { "", "store ", "resume ", "session ", "hardening ", "transport " };
+    for (size_t i = 0; i < 6; i++) printf("binary: %sran 0 case(s), 0 failed\n", blocks[i]);
     return 0;
   }
 
@@ -6231,13 +6322,14 @@ int main(void) {
       if (has("stream")) run_store(label, "put() of a stream reads back whole", s_stream_put, s);
     }
   }
-  for (size_t i = 0; i < NPART; i++) {
+  for (size_t i = 0; 0 < NREAD && i < NPART; i++) {
     if (0 == strcmp(PARTS[i].op, "create")) {
       run_store(PARTS[i].entity, "a multipart create fills the field's slot", mock_parts_case, &PARTS[i]);
       break;
     }
   }
-  printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
+  if (0 < NREAD) printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
+  else lacking("store", NO_READ);
 
   READ0 = 0 < NREAD ? &READS[0] : NULL;
   WRITE0 = 0 < NWRITE ? &WRITES[0] : NULL;
@@ -6310,8 +6402,10 @@ int main(void) {
     hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
       h26_on_error);
   }
-  printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
-  CHECK(0 < HARD_RAN && 0 == HARD_FAILED, "every hardening case passes");
+  // A block runs nothing only where this SDK lacks what it drives.
+  if (any) printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
+  else lacking("hardening", ONLY_SESSIONS);
+  CHECK((0 < HARD_RAN || !any) && 0 == HARD_FAILED, "every hardening case passes");
 
   if (NULL != READ0) {
     if (has("stream")) {
@@ -6333,9 +6427,10 @@ int main(void) {
     wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
       "fails", h34_raw);
   }
-  printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
-  CHECK(0 < WIRE_RAN && 0 == WIRE_FAILED, "every transport case passes");
-  CHECK(0 < STORE_RAN && 0 == STORE_FAILED, "every store case passes");
+  if (any) printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
+  else lacking("transport", ONLY_SESSIONS);
+  CHECK((0 < WIRE_RAN || !any) && 0 == WIRE_FAILED, "every transport case passes");
+  CHECK((0 < STORE_RAN || 0 == NREAD) && 0 == STORE_FAILED, "every store case passes");
 
   if (NULL != READ0 && has("fs") && has("resume")) {
     resumed("a cut body is asked again from where it stopped, If-Range on its validator", rs1_cut);
@@ -6363,15 +6458,20 @@ int main(void) {
     printf("binary: resume ran %d case(s), %d failed\n", RESUME_RAN, RESUME_FAILED);
     CHECK(0 < RESUME_RAN || !has("fs"), "this SDK has a save() to resume");
     CHECK(0 == RESUME_FAILED, "every resume case passes");
+  } else {
+    lacking("resume", NO_READ);
   }
 
   if (0 < NSESSION) {
     run_sessions();
     CHECK(0 < SESSION_RAN && 0 == SESSION_FAILED, "every session case passes");
+  } else {
+    lacking("session", "this SDK declares no upload session");
   }
 
-  printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);
-  CHECK(0 < RAN, "this SDK has a binary slot to drive");
+  if (any) printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);
+  else lacking("", ONLY_SESSIONS);
+  CHECK(0 < RAN || !any, "this SDK has a binary slot to drive");
   CHECK(0 == FAILED, "every case passes");
   TEST_SUMMARY("binary");
 }

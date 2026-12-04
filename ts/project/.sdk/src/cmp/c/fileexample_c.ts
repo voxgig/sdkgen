@@ -1,11 +1,21 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileMethods,
-  entitySession,
+  entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { cIdent, cVarName, cString, cLit } from './utility_c'
+
+
+// The names the file examples declare or call beside the entity's own variable.
+const LOCALS = [
+  'binary_bytes', 'binary_handle_bytes', 'binary_handle_info', 'binary_handle_put',
+  'binary_handle_save', 'binary_handle_save_resume', 'binary_session_token_free', 'client',
+  'cmap', 'content', 'created', 'err', 'failed', 'fprintf', 'free', 'handle', 'head', 'info',
+  'len', 'printf', 'resumed', 'size_t', 'source', 'stderr', 'token', 'uint8_t', 'v_bool',
+  'v_int', 'v_list', 'v_map', 'v_null', 'v_num', 'v_str', 'written',
+]
 
 
 // The record a file example addresses: what a slot's read is matched by, or
@@ -36,14 +46,15 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const ident = cIdent(model)
   const slots = entitySlots(ent)
-  const evar = cVarName(ent.name)
-  const handle = (slot: string) => evar + '_binary(' + evar + ', ' +
+  const fn = cVarName(ent.name)
+  const evar = fileExampleVarName(ent.name, target.name, LOCALS)
+  const handle = (slot: string) => fn + '_binary(' + evar + ', ' +
     ('' === slot ? 'NULL' : cString(slot)) + ')'
   const opened = feature ?
     'PNError* err = NULL;\n' +
     Name + 'SDK* client = ' + ident + '_sdk_new(cmap(1,\n' +
     '    "feature", cmap(1, "binary", cmap(1, "active", v_bool(true)))), &err);\n' : ''
-  const instance = 'Entity* ' + evar + ' = ' + ident + '_' + evar + '(client, NULL);\n'
+  const instance = 'Entity* ' + evar + ' = ' + ident + '_' + fn + '(client, NULL);\n'
   const digest = plugins.includes('digest')
 
   const reader = slots.find((s: any) => null != s.read)
@@ -120,8 +131,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       error: 'the `PNError`\'s `resume` field',
     },
     resume,
-    session: sessionMethods(evar),
-    sessionExample: sessionExample(ent, evar, ident, opened),
+    session: sessionMethods(fn),
+    sessionExample: sessionExample(ent, evar, fn, ident, opened),
     methods: {
       bytes: {
         name: '`binary_handle_bytes()`',
@@ -201,11 +212,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
 }
 
 
-function sessionMethods(evar: string): FileLang['session'] {
+function sessionMethods(fn: string): FileLang['session'] {
   return {
     send: {
-      name: '`' + evar + '_send()`',
-      sig: evar + '_send(Entity* e, BinarySource source, voxgig_value* opts, voxgig_value* ctrl, ' +
+      name: '`' + fn + '_send()`',
+      sig: fn + '_send(Entity* e, BinarySource source, voxgig_value* opts, voxgig_value* ctrl, ' +
         'PNError** err)',
       returns: 'Entity*',
       desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
@@ -213,8 +224,8 @@ function sessionMethods(evar: string): FileLang['session'] {
         'The control is the handle\'s: `signal` and `progress`.',
     },
     token: {
-      name: '`' + evar + '_token()`',
-      sig: evar + '_token(Entity* e, PNError** err)',
+      name: '`' + fn + '_token()`',
+      sig: fn + '_token(Entity* e, PNError** err)',
       returns: 'BinarySessionToken*',
       desc: 'Plain data that resumes this session in another client or process: the entity, ' +
         'its match, the offset, the size, and the session URL where the server gave one. It is ' +
@@ -222,8 +233,8 @@ function sessionMethods(evar: string): FileLang['session'] {
         '`binary_session_token_free`.',
     },
     resume: {
-      name: '`' + evar + '_resume()`',
-      sig: evar + '_resume(Entity* e, const BinarySessionToken* token, PNError** err)',
+      name: '`' + fn + '_resume()`',
+      sig: fn + '_resume(Entity* e, const BinarySessionToken* token, PNError** err)',
       returns: 'Entity*',
       desc: 'A new instance of the entity, ready to send from the token\'s offset; the token ' +
         'is borrowed. A token for another entity or dialect, or a malformed one, fails with ' +
@@ -234,12 +245,12 @@ function sessionMethods(evar: string): FileLang['session'] {
 
 
 // A session opened by its create, sent, and on failure resumed from its token.
-function sessionExample(ent: any, evar: string, ident: string,
+function sessionExample(ent: any, evar: string, fn: string, ident: string,
   opened: string): string | undefined {
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const acc = ident + '_' + evar
+  const acc = ident + '_' + fn
   return opened +
     'static const uint8_t content[] = {1, 2, 3, 4};\n' +
     'BinarySource source = binary_bytes(content, sizeof(content), NULL, NULL);\n' +
@@ -247,15 +258,15 @@ function sessionExample(ent: any, evar: string, ident: string,
     'Entity* created = ' + evar + '->vt->create(' + evar + ', ' +
     cmapOf(fileIdentity(ent, 'create', 'write')) + ', NULL, &err);\n' +
     'if (NULL == created) {\n' + FAIL + '    return;\n}\n\n' +
-    'if (NULL == ' + evar + '_send(created, source, NULL, NULL, &err)) {\n' +
-    '    BinarySessionToken* token = ' + evar + '_token(created, &err);\n' +
+    'if (NULL == ' + fn + '_send(created, source, NULL, NULL, &err)) {\n' +
+    '    BinarySessionToken* token = ' + fn + '_token(created, &err);\n' +
     '    if (NULL == token) {\n' +
     '        fprintf(stderr, "%s\\n", err->msg);\n' +
     '        return;\n' +
     '    }\n' +
-    '    Entity* resumed = ' + evar + '_resume(' + acc + '(client, NULL), token, &err);\n' +
+    '    Entity* resumed = ' + fn + '_resume(' + acc + '(client, NULL), token, &err);\n' +
     '    binary_session_token_free(token);\n' +
-    '    if (NULL == resumed || NULL == ' + evar + '_send(resumed, source, NULL, NULL, &err)) {\n' +
+    '    if (NULL == resumed || NULL == ' + fn + '_send(resumed, source, NULL, NULL, &err)) {\n' +
     '        fprintf(stderr, "%s\\n", err->msg);\n' +
     '    }\n' +
     '}'

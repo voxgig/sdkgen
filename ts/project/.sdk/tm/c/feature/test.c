@@ -426,14 +426,35 @@ static bool side_binary(voxgig_value* side, const char* kind) {
   return v_str_eq(getp(side, "kind"), kind) && get_bool(side, "binary", &binary) && binary;
 }
 
+// Whether the entity answers its own bytes: an unnamed load point whose
+// response is raw and binary.
+static bool unnamed_read(voxgig_value* config, const char* entname) {
+  const char* lpath[6] = {"entity", entname, "op", "load", "points", NULL};
+  voxgig_value* points = getpath_c(config, lpath);
+  voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+  for (size_t i = 0; NULL != pl && i < pl->len; i++) {
+    if (side_binary(getp(pl->items[i], "response"), "raw") &&
+        NULL == get_str(getp(pl->items[i], "select"), "$action")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-static SlotKind slot_kind(voxgig_value* point, const char* opname) {
+// body whose binary fields each fill a slot. A raw binary body is a slot
+// write only when the slot is named, or is the entity's own bytes; any
+// other is the plain operation's body, not kept.
+static SlotKind slot_kind(voxgig_value* config, const char* entname, voxgig_value* point,
+                          const char* opname) {
   bool writes = 0 == strcmp(opname, "create") || 0 == strcmp(opname, "update") ||
     0 == strcmp(opname, "patch");
   if (0 == strcmp(opname, "load") && side_binary(getp(point, "response"), "raw")) return SLOT_READ;
   voxgig_value* body = getp(point, "body");
-  if (writes && side_binary(body, "raw")) return SLOT_WRITE;
+  if (writes && side_binary(body, "raw") &&
+      (NULL != get_str(getp(point, "select"), "$action") || unnamed_read(config, entname))) {
+    return SLOT_WRITE;
+  }
   if (writes && v_str_eq(getp(body, "kind"), "multipart")) {
     voxgig_value* fields = getp(body, "fields");
     if (voxgig_is_list(fields)) {
@@ -863,7 +884,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
   }
 
   const char* opname = op->name;
-  SlotKind slotkind = slot_kind(ctx->point, opname);
+  SlotKind slotkind = slot_kind(ctx->config, op->entity, ctx->point, opname);
   if (SLOT_READ == slotkind || SLOT_WRITE == slotkind) {
     return slot_answer(ts, ctx, entmap, fetchdef, slotkind);
   }

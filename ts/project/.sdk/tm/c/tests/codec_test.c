@@ -368,7 +368,8 @@ static const char* str_of(voxgig_value* m, const char* k) {
   return NULL == s ? "" : s;
 }
 
-// A value for each path parameter a point names.
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
 static voxgig_value* params(voxgig_value* point) {
   voxgig_value* out = voxgig_new_map();
   voxgig_value* parts = getp(point, "parts");
@@ -383,11 +384,40 @@ static voxgig_value* params(voxgig_value* point) {
       setp(out, name, v_str("p1"));
     }
   }
+  voxgig_value* exist = getp(getp(point, "select"), "exist");
+  voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
+  for (size_t i = 0; NULL != xl && i < xl->len; i++) {
+    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i])))) {
+      setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
+    }
+  }
   return out;
 }
 
 static const char* action_of(voxgig_value* point) {
   return get_str(getp(point, "select"), "$action");
+}
+
+static bool raw_binary(voxgig_value* side) {
+  bool bin = false;
+  return v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &bin) && bin;
+}
+
+// A slot is the generator's (the entity's own table): a load point answering
+// bytes, or the write point of a slot of the same name.
+static bool is_slot(Entity* e, const char* op, voxgig_value* point) {
+  bool read = 0 == strcmp(op, "load");
+  if (NULL == e || NULL == e->vt->binary_slots || !raw_binary(getp(point, read ? "response" : "body"))) {
+    return false;
+  }
+  const char* action = NULL == action_of(point) ? "" : action_of(point);
+  size_t n = 0;
+  const BinarySlotDef* defs = e->vt->binary_slots(e, &n);
+  for (size_t i = 0; NULL != defs && i < n; i++) {
+    const char* way = read ? defs[i].read : defs[i].write;
+    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
+  }
+  return false;
 }
 
 static voxgig_value* call_data(voxgig_value* point) {
@@ -503,7 +533,7 @@ static void raw_send_case(const char* ename, const char* op, voxgig_value* point
   Bytes want = { NULL, 0 };
 
   serve("application/json", "{\"id\":\"p1\"}", 11);
-  if (binary) {
+  if (is_slot(e, op, point)) {
 #if CODEC_HAS_HANDLE
     want = content(label);
     BinaryHandle h = entity_binary(e, action_of(point));
@@ -513,6 +543,11 @@ static void raw_send_case(const char* ename, const char* op, voxgig_value* point
 #else
     ok = false;
 #endif
+  } else if (binary) {
+    want = content(label);
+    BinaryField src = { "$body", binary_bytes(want.data, want.len, NULL, media) };
+    Entity* got = send_with(e, op, call_data(point), &src, 1, &err);
+    ok = got == e;
   } else {
     char text[256];
     snprintf(text, sizeof(text), "text \"%s\"\n", label);
@@ -640,15 +675,53 @@ static Entity* offline_entity(ProjectNameSDK* client, const char* ename, voxgig_
   return e;
 }
 
+// A raw binary body that is no slot is the operation's own: in test mode the
+// operation answers its record, and no bytes are kept.
+static void plain_cases(const char* ename, voxgig_value* ops) {
+  Entity* probe = sdk_entity(CLIENT, ename, NULL);
+  if (NULL == probe || NULL != probe->vt->session) return;
+  const char* writes[] = { "create", "update", "patch" };
+  for (size_t w = 0; w < 3; w++) {
+    voxgig_value* points = getp(getp(ops, writes[w]), "points");
+    voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+    for (size_t i = 0; NULL != pl && i < pl->len; i++) {
+      voxgig_value* point = pl->items[i];
+      voxgig_value* rb = getp(point, "body");
+      if (!raw_binary(rb) || is_slot(probe, writes[w], point)) continue;
+      char label[200];
+      snprintf(label, sizeof(label), "%s.%s: a plain raw binary body answers a record offline", ename,
+        writes[w]);
+      ProjectNameSDK* client = offline(ename, point, NULL);
+      Entity* e = sdk_entity(client, ename, NULL);
+      if (0 != strcmp(writes[w], "create")) {
+        e->vt->data(e, params(point));
+        e->vt->matchv(e, params(point));
+      }
+      Bytes c = content(label);
+      BinaryField src = { "$body", binary_bytes(c.data, c.len, NULL, str_of(rb, "media")) };
+      PNError* err = NULL;
+      Entity* got = send_with(e, writes[w], call_data(point), &src, 1, &err);
+      voxgig_value* made = e->vt->data(e, NULL);
+      char* record = voxgig_jsonify(made, NULL);
+      voxgig_value* kept = getp(test_slots(client), ename);
+      bool ok = NULL == err && got == e && voxgig_is_string(getp(made, "id")) &&
+        NULL == strstr(record, "file:") && (!voxgig_is_map(kept) || 0 == voxgig_size(kept));
+      report(ok, label, err);
+      free(record);
+      free(c.data);
+    }
+  }
+}
+
 static void store_cases(const char* ename, voxgig_value* ops) {
 #if CODEC_HAS_HANDLE
+  Entity* probe = sdk_entity(CLIENT, ename, NULL);
   voxgig_value* loads = getp(getp(ops, "load"), "points");
   voxgig_list* ll = voxgig_is_list(loads) ? voxgig_as_list(loads) : NULL;
   for (size_t i = 0; NULL != ll && i < ll->len; i++) {
     voxgig_value* point = ll->items[i];
     voxgig_value* rs = getp(point, "response");
-    bool binary = false;
-    if (!v_str_eq(getp(rs, "kind"), "raw") || !get_bool(rs, "binary", &binary) || !binary) continue;
+    if (!is_slot(probe, "load", point)) continue;
     const char* slot = action_of(point);
     const char* key = NULL == slot ? "$body" : slot;
     char label[200];
@@ -700,7 +773,7 @@ static void store_cases(const char* ename, voxgig_value* ops) {
           read = ll->items[j];
         }
       }
-      if (raw && NULL != read) {
+      if (raw && NULL != read && is_slot(probe, writes[w], point)) {
         char label[200];
         snprintf(label, sizeof(label), "%s.%s: slot \"%s\" round-trips offline, outside the record",
           ename, writes[w], NULL == slot ? "" : slot);
@@ -988,6 +1061,8 @@ static int REFUSED = 0;
 static int FOLLOWED = 0;
 static int LEAKED = 0;
 static int ORIGIN_CASES = 0;
+static int ORIGIN_READS = 0;
+static int ORIGIN_WRITES = 0;
 
 static void origins_case(int apifd, const char* ename, voxgig_value* point, bool download,
                          const char* label) {
@@ -1096,7 +1171,6 @@ int main(void) {
     const char* ename = enames[i];
     Entity* probe = sdk_entity(CLIENT, ename, NULL);
     if (NULL == probe) continue;
-    // An upload session's append is its driver's, not a slot.
     bool session = NULL != probe->vt->session;
     voxgig_value* ops = getp(getp(entities, ename), "op");
     size_t no = 0;
@@ -1117,20 +1191,23 @@ int main(void) {
         if (writes && (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart"))) {
           encoded_case(ename, op, point, label);
         }
-        if (writes && 0 == strcmp(rbk, "raw") && !session) {
+        bool slot = is_slot(probe, op, point);
+        // On a session entity a raw write that is no slot is the session's
+        // append, its driver's.
+        if (writes && 0 == strcmp(rbk, "raw") && (!session || slot)) {
           raw_send_case(ename, op, point, label);
           bare_stream_case(ename, op, point, label);
         }
-        if (0 == strcmp(op, "load") && !session &&
+        if (0 == strcmp(op, "load") && (!session || slot) &&
             v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
           raw_read_case(ename, point, label);
-          bool bin = false;
-          if (get_bool(getp(point, "response"), "binary", &bin) && bin) core_cases(ename, point, label);
+          if (slot) core_cases(ename, point, label);
         }
       }
     }
     free(onames);
     store_cases(ename, ops);
+    plain_cases(ename, ops);
   }
 
   // A slot's transfer redirected to another origin (localhost): a download
@@ -1142,7 +1219,7 @@ int main(void) {
   for (size_t i = 0; NULL != CLIENT && i < ne; i++) {
     const char* ename = enames[i];
     Entity* probe = sdk_entity(CLIENT, ename, NULL);
-    if (NULL == probe || NULL != probe->vt->session) continue;
+    if (NULL == probe) continue;
     voxgig_value* ops = getp(getp(entities, ename), "op");
     size_t no = 0;
     const char** onames = sorted_keys(ops, &no);
@@ -1153,16 +1230,16 @@ int main(void) {
       voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
       for (size_t k = 0; NULL != pl && k < pl->len; k++) {
         voxgig_value* point = pl->items[k];
-        bool binary = false;
-        voxgig_value* side = getp(point, load ? "response" : "body");
         if (load || 0 == strcmp(op, "update") || 0 == strcmp(op, "patch") || 0 == strcmp(op, "create")) {
-          if (v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &binary) && binary) {
+          if (is_slot(probe, op, point)) {
             const char* action = action_of(point);
             char label[200];
             snprintf(label, sizeof(label), "%s.%s%s%s: %s", ename, op, NULL == action ? "" : ":",
               NULL == action ? "" : action, load ? "a download follows to another origin, bare"
               : "an upload never follows to another origin");
             ORIGIN_CASES++;
+            if (load) ORIGIN_READS++;
+            else ORIGIN_WRITES++;
             origins_case(apifd, ename, point, load, label);
           }
         }
@@ -1174,8 +1251,14 @@ int main(void) {
   free(enames);
   // An SDK that declares no binary slot has no transfer to redirect.
   if (0 < ORIGIN_CASES) {
+    if (0 == ORIGIN_READS || 0 == ORIGIN_WRITES) {
+      printf("binary: origins has %s\n", 0 == ORIGIN_READS ? "no read slot to follow" : "no write slot to refuse");
+    }
     printf("binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n",
       REFUSED, FOLLOWED, LEAKED);
+  } else {
+    printf("binary: origins skipped, this SDK declares no binary slot\n");
+    printf("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n");
   }
 
   printf("codec: ran %d case(s), %d failed\n", RAN, FAILED);

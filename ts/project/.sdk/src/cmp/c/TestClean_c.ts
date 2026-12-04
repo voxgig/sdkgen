@@ -107,7 +107,8 @@ static void build_cap_forms(void) {
 }
 
 static void capability_sweep(void) {
-  printf("SKIP: no slot of this SDK moves bytes; nothing to sweep\\n");
+  printf("clean: capability skipped, this SDK declares no binary slot\\n");
+  printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
 }
 
 `
@@ -572,6 +573,25 @@ static bool usable_op(Target* target) {
   return false;
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
+static voxgig_value* call_match(voxgig_value* point) {
+  voxgig_value* mtch = v_map();
+  voxgig_value* params = getp(getp(point, "args"), "params");
+  for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
+    const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
+    if (pname) setp(mtch, pname, v_str("p1"));
+  }
+  voxgig_value* exist = getp(getp(point, "select"), "exist");
+  for (size_t a = 0; v_is_list(exist) && a < voxgig_as_list(exist)->len; a++) {
+    voxgig_value* f = voxgig_as_list(exist)->items[a];
+    if (voxgig_is_string(f) && v_is_noval(getp(mtch, voxgig_as_string(f)))) {
+      setp(mtch, voxgig_as_string(f), v_str("p1"));
+    }
+  }
+  return mtch;
+}
+
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
@@ -592,12 +612,7 @@ static bool binary_op(Target* target, const char** media) {
       if (!v_str_eq(getp(body, "kind"), "raw") || !get_bool(body, "binary", &binary) || !binary) {
         continue;
       }
-      voxgig_value* mtch = v_map();
-      voxgig_value* params = getp(getp(pl->items[p], "args"), "params");
-      for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
-        const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
-        if (pname) setp(mtch, pname, v_str("p1"));
-      }
+      voxgig_value* mtch = call_match(pl->items[p]);
       voxgig_value* action = getp(getp(pl->items[p], "select"), "$action");
       if (!v_is_noval(action) && !v_is_null(action)) setp(mtch, "$action", action);
       target->fn = CANDIDATES[i].fn;
@@ -1164,6 +1179,16 @@ typedef struct {
 static CapSlot* CAP_SLOTS = NULL;
 static size_t NCAP = 0;
 
+static bool slotted(Entity* inst, const char* op, const char* action) {
+  size_t n = 0;
+  const BinarySlotDef* defs = NULL == inst->vt->binary_slots ? NULL : inst->vt->binary_slots(inst, &n);
+  for (size_t i = 0; NULL != defs && i < n; i++) {
+    const char* way = 0 == strcmp(op, "load") ? defs[i].read : defs[i].write;
+    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
+  }
+  return false;
+}
+
 static void binary_slots(void) {
   static const char* OPS[4] = { "load", "update", "patch", "create" };
   ${Name}SDK* plain = ${ident}_sdk_new(offline(cmap(1, "apikey", v_str(CANARY_APIKEY))), NULL);
@@ -1187,15 +1212,11 @@ static void binary_slots(void) {
         bool write = 0 != o && v_str_eq(getp(body, "kind"), "raw") &&
           get_bool(body, "binary", &wb) && wb;
         if (!read && !write) continue;
-        voxgig_value* mtch = v_map();
-        voxgig_value* params = getp(getp(pl->items[p], "args"), "params");
-        for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
-          const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
-          if (pname) setp(mtch, pname, v_str("p1"));
-        }
+        voxgig_value* mtch = call_match(pl->items[p]);
         const char* slot = get_str(getp(pl->items[p], "select"), "$action");
-        // An upload session's append is no slot: its handle does not know it.
-        if (NULL == entity_binary(inst, slot).def) continue;
+        // A slot is the entity's own table's: a raw write it does not name
+        // is a plain body or a session's append.
+        if (!slotted(inst, OPS[o], NULL == slot ? "" : slot)) continue;
         CAP_SLOTS = (CapSlot*)realloc(CAP_SLOTS, (NCAP + 1) * sizeof(CapSlot));
         CAP_SLOTS[NCAP].entity = entity;
         CAP_SLOTS[NCAP].slot = NULL == slot ? "" : slot;
@@ -1326,7 +1347,8 @@ static PNError* transfer(${Name}SDK* sdk, const CapSlot* slot, voxgig_value* ctr
 static void capability_sweep(void) {
   binary_slots();
   if (0 == NCAP) {
-    printf("SKIP: no slot of this SDK moves bytes; nothing to sweep\\n");
+    printf("clean: capability skipped, this SDK declares no binary slot\\n");
+    printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
     return;
   }
   size_t first = NSINKS;
