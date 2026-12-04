@@ -320,8 +320,8 @@ const SITES: Record<string, { query: Site, body: Site }> = {
     body: ['swift/Sources/ProjectNameSDK/utility/ResultUtil.swift', 'func transformRequestUtil('],
   },
   kotlin: {
-    query: ['kotlin/utility/Prepare.kt', 'fun prepareQuery('],
-    body: ['kotlin/utility/ResultTransform.kt', 'fun transformRequest('],
+    query: ['kotlin/utility/PrepareQuery.kt', 'fun prepareQuery('],
+    body: ['kotlin/utility/TransformRequest.kt', 'fun transformRequest('],
   },
   scala: {
     query: ['scala/utility/Prepare.scala', 'def prepareQuery('],
@@ -414,7 +414,7 @@ const BODY_SITES: Record<string, Site> = {
   cpp: ['cpp/utility/prepare_body.cpp', 'Value prepareBody('],
   zig: ['zig/core/utility.zig', 'pub fn prepare_body_util('],
   swift: ['swift/Sources/ProjectNameSDK/utility/Prepare.swift', 'func prepareBodyUtil('],
-  kotlin: ['kotlin/utility/Prepare.kt', 'fun prepareBody('],
+  kotlin: ['kotlin/utility/PrepareBody.kt', 'fun prepareBody('],
   scala: ['scala/utility/Prepare.scala', 'def prepareBody('],
   elixir: ['elixir/lib/projectname/utility.ex', 'defp match_body('],
   clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body'],

@@ -80,7 +80,7 @@ const FIXED: Row[] = [
     log: 'swift/Sources/ProjectNameSDK/feature/LogFeature.swift',
     debug: 'swift/Sources/ProjectNameSDK/feature/DebugFeature.swift',
     secrets: 'swift/Sources/ProjectNameSDK/feature/SecretsFeature.swift', call: CLEAN_CALL },
-  { target: 'kotlin', error: 'kotlin/utility/CoreUtil.kt', done: 'kotlin/utility/CoreUtil.kt',
+  { target: 'kotlin', error: 'kotlin/utility/MakeError.kt', done: 'kotlin/utility/Done.kt',
     log: 'kotlin/feature/LogFeature.kt', debug: 'kotlin/feature/DebugFeature.kt',
     secrets: 'kotlin/feature/SecretsFeature.kt', call: CLEAN_CALL },
   { target: 'scala', error: 'scala/utility/Make.scala', done: 'scala/utility/Misc.scala',

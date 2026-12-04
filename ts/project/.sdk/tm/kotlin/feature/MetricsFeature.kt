@@ -5,6 +5,7 @@ import java.util.function.Consumer
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.opFileKey
 
 // Statistics capture. Records per-operation counters and latency for every
 // call: totals plus a breakdown keyed by `<entity>.<op>`, or
@@ -70,7 +71,7 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
       dur = 0
     }
 
-    val key = Helpers.opFileKey(ctx)
+    val key = opFileKey(ctx)
 
     var op = this.ops[key]
     if (op == null) {
