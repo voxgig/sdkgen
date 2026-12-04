@@ -1,12 +1,16 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
   phpEntityAccessor,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
+
+
+// The names the file examples declare beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'token']
 
 
 type Item = { name: string, code: string, value: any }
@@ -48,7 +52,7 @@ function arrayLiteral(items: Item[]): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = '$' + exampleVarName(ent.name, 'php')
+  const eVar = '$' + fileExampleVarName(ent.name, target.name, LOCALS)
   const accessor = '$client->' + phpEntityAccessor(ent.Name) + '()'
   const cls = entityClassName(ent, entityCollection(model), true)
   const err = model.const.Name + 'Error'

@@ -187,15 +187,28 @@ class BinaryTest extends TestCase
     public static function tearDownAfterClass(): void
     {
         if (self::noSlot() && [] === self::sessions()) {
-            fwrite(STDOUT, "binary: skipped, this SDK declares no binary slot\n");
+            fwrite(STDOUT, 'binary: skipped, ' . self::NOSLOT . "\n");
+            foreach (['', 'store ', 'resume ', 'session ', 'hardening ', 'transport '] as $block) {
+                fwrite(STDOUT, "binary: {$block}ran 0 case(s), 0 failed\n");
+            }
         } else {
-            fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
-            fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
-            fwrite(STDOUT, 'binary: hardening ran ' . self::$hardRan . ' case(s), ' . self::$hardFailed . " failed\n");
-            fwrite(STDOUT, 'binary: transport ran ' . self::$wireRan . ' case(s), ' . self::$wireFailed . " failed\n");
-            fwrite(STDOUT, 'binary: resume ran ' . self::$resumeRan . ' case(s), ' . self::$resumeFailed . " failed\n");
-            fwrite(STDOUT, 'binary: session ran ' . self::$sessionRan . ' case(s), ' . self::$sessionFailed .
-                " failed\n");
+            $any = self::noSlot() ? self::NOSLOT . ', only upload sessions' : null;
+            $read = null === self::readSlot() ? self::NOSLOT . ' to read' : null;
+            foreach ([
+                ['', self::$ran, self::$failed, $any],
+                ['store ', self::$storeRan, self::$storeFailed, $read],
+                ['hardening ', self::$hardRan, self::$hardFailed, $any],
+                ['transport ', self::$wireRan, self::$wireFailed, $any],
+                ['resume ', self::$resumeRan, self::$resumeFailed, $read],
+                ['session ', self::$sessionRan, self::$sessionFailed,
+                    [] === self::sessions() ? 'this SDK declares no upload session' : null],
+            ] as [$block, $ran, $failed, $why]) {
+                // A block left out says why, with its counted line at zero.
+                if (null !== $why) {
+                    fwrite(STDOUT, "binary: {$block}skipped, {$why}\n");
+                }
+                fwrite(STDOUT, "binary: {$block}ran {$ran} case(s), {$failed} failed\n");
+            }
         }
         if (null !== self::$sessionProc) {
             fclose(self::$sessionPipes[0]);
@@ -241,6 +254,8 @@ class BinaryTest extends TestCase
             $point['parts'] ?? []));
     }
 
+    // What a call on a point must give: each path parameter, and each field
+    // its selector requires.
     private static function params(array $point): array
     {
         $out = [];
@@ -248,6 +263,9 @@ class BinaryTest extends TestCase
             if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
                 $out[$m[1]] = 'p1';
             }
+        }
+        foreach ($point['select']['exist'] ?? [] as $name) {
+            $out[(string)$name] ??= 'p1';
         }
         return $out;
     }
@@ -266,9 +284,55 @@ class BinaryTest extends TestCase
         return $alg . '=:' . base64_encode(hash('sha-512' === $alg ? 'sha512' : 'sha256', $body, true)) . ':';
     }
 
-    // The slots: an action's (or the entity's own) raw binary load, and its
-    // raw binary upload by update, patch or create.
+    // The slots, as the entity's own table names them (the generator's one
+    // definition): a read is its raw binary load, a write its raw binary
+    // upload by the table's operation. Multipart points with a binary field
+    // are found on every entity.
     private static function found(): array
+    {
+        $config = ProjectNameConfig::shared_config();
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $acc = self::accessors();
+        $out = ['read' => [], 'write' => [], 'multipart' => []];
+        $entities = array_keys($config['entity'] ?? []);
+        sort($entities);
+        foreach ($entities as $ename) {
+            $accessor = $acc[$ename] ?? null;
+            if (null === $accessor) {
+                continue;
+            }
+            $table = self::slotTable($probe->$accessor());
+            $ops = $config['entity'][$ename]['op'] ?? [];
+            $opnames = array_keys($ops);
+            sort($opnames);
+            foreach ($opnames as $opname) {
+                foreach ($ops[$opname]['points'] ?? [] as $point) {
+                    $slot = (string)($point['select']['$action'] ?? '');
+                    $one = ['entity' => $ename, 'accessor' => $accessor, 'slot' => $slot, 'op' => $opname,
+                        'point' => $point];
+                    $res = $point['response'] ?? [];
+                    $body = $point['body'] ?? [];
+                    if ('load' === ($table[$slot]['read'] ?? null) && 'load' === $opname &&
+                        'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null)) {
+                        $out['read'][] = $one;
+                    }
+                    if ($opname === ($table[$slot]['write'] ?? null) && 'raw' === ($body['kind'] ?? null) &&
+                        true === ($body['binary'] ?? null)) {
+                        $out['write'][] = $one;
+                    }
+                    $binaryField = array_filter($body['fields'] ?? [], fn ($f) => true === ($f['binary'] ?? null));
+                    if (in_array($opname, ['create', 'update', 'patch'], true) &&
+                        'multipart' === ($body['kind'] ?? null) && !empty($binaryField)) {
+                        $out['multipart'][] = $one;
+                    }
+                }
+            }
+        }
+        return $out;
+    }
+
+    // The client's entity accessors, by entity name.
+    private static function accessors(): array
     {
         $config = ProjectNameConfig::shared_config();
         $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
@@ -286,42 +350,14 @@ class BinaryTest extends TestCase
                 $acc[$ent->get_name()] = $m;
             }
         }
-        $out = ['read' => [], 'write' => [], 'multipart' => []];
-        $entities = array_keys($config['entity'] ?? []);
-        sort($entities);
-        foreach ($entities as $ename) {
-            $accessor = $acc[$ename] ?? null;
-            // An upload session's append is its driver's, not a slot.
-            if (null === $accessor || method_exists($probe->$accessor(), 'send')) {
-                continue;
-            }
-            $ops = $config['entity'][$ename]['op'] ?? [];
-            $opnames = array_keys($ops);
-            sort($opnames);
-            foreach ($opnames as $opname) {
-                foreach ($ops[$opname]['points'] ?? [] as $point) {
-                    $slot = $point['select']['$action'] ?? '';
-                    $one = ['entity' => $ename, 'accessor' => $accessor, 'slot' => $slot, 'op' => $opname,
-                        'point' => $point];
-                    $res = $point['response'] ?? [];
-                    $body = $point['body'] ?? [];
-                    if ('load' === $opname && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null)) {
-                        $out['read'][] = $one;
-                    }
-                    $seen = array_filter($out['write'], fn ($w) => $w['entity'] === $ename && $w['slot'] === $slot);
-                    if (in_array($opname, ['update', 'patch', 'create'], true) && 'raw' === ($body['kind'] ?? null) &&
-                        true === ($body['binary'] ?? null) && empty($seen)) {
-                        $out['write'][] = $one;
-                    }
-                    $binaryField = array_filter($body['fields'] ?? [], fn ($f) => true === ($f['binary'] ?? null));
-                    if (in_array($opname, ['create', 'update', 'patch'], true) &&
-                        'multipart' === ($body['kind'] ?? null) && !empty($binaryField)) {
-                        $out['multipart'][] = $one;
-                    }
-                }
-            }
-        }
-        return $out;
+        return $acc;
+    }
+
+    // The entity's slot table, by slot name: ['action', 'read'?, 'write'?].
+    private static function slotTable(object $ent): array
+    {
+        $class = new \ReflectionClass($ent);
+        return $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
     }
 
     // An SDK built with every feature need not declare a binary slot; the
@@ -936,7 +972,7 @@ class BinaryTest extends TestCase
 
     public static function storeCases(): array
     {
-        if (self::noSlot()) {
+        if (null === self::readSlot()) {
             return [self::NOSLOT => ['none', [], []]];
         }
         $found = self::found();
@@ -976,8 +1012,8 @@ class BinaryTest extends TestCase
 
     public function test_this_sdk_has_a_slot_to_store(): void
     {
-        if (self::noSlot()) {
-            $this->markTestSkipped(self::NOSLOT);
+        if (null === self::readSlot()) {
+            $this->markTestSkipped('this SDK declares no binary slot to read');
         }
         $this->assertNotEmpty(self::storeCases(), 'no binary slot was found');
     }

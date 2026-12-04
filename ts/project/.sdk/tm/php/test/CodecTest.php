@@ -36,6 +36,7 @@ class CodecTest extends TestCase
 
     private const ORIGIN_SECRET = 'ORIGIN-SECRET-w2e3r4t5';
     private const CAPABILITY = 'CAPSIG-q1w2e3r4t5';
+    private const NOSLOT = 'this SDK declares no binary slot';
 
     // The API redirects every request to the other origin, which records what
     // reaches it and answers 200; each prints what it received.
@@ -142,6 +143,14 @@ class CodecTest extends TestCase
     public static function tearDownAfterClass(): void
     {
         fwrite(STDOUT, 'codec: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
+        $ways = array_column(self::originSlots(), 3);
+        $lack = array_filter([in_array('read', $ways, true) ? '' : 'no read slot to follow',
+            in_array('write', $ways, true) ? '' : 'no write slot to refuse']);
+        if ([] === $ways) {
+            fwrite(STDOUT, 'binary: origins skipped, ' . self::NOSLOT . "\n");
+        } elseif ([] !== $lack) {
+            fwrite(STDOUT, 'binary: origins has ' . implode(' and ', $lack) . "\n");
+        }
         fwrite(STDOUT, 'binary: origins refused ' . self::$tally['refused'] . ' redirect(s), followed ' .
             self::$tally['followed'] . ', leaked ' . self::$tally['leaked'] . " credential(s)\n");
         foreach ([[self::$proc, self::$pipes], [self::$oproc, self::$opipes]] as [$proc, $pipes]) {
@@ -196,7 +205,8 @@ class CodecTest extends TestCase
         return $out;
     }
 
-    // A value for each path parameter a point names.
+    // What a call on a point must give: each path parameter, and each field
+    // its selector requires.
     private static function params(array $point): array
     {
         $out = [];
@@ -205,7 +215,25 @@ class CodecTest extends TestCase
                 $out[$m[1]] = 'p1';
             }
         }
+        foreach ($point['select']['exist'] ?? [] as $name) {
+            $out[(string)$name] ??= 'p1';
+        }
         return $out;
+    }
+
+    // Whether a point moves a slot's bytes, as the entity's own table (the
+    // generator's one definition of a slot) names its read and write.
+    private static function isSlot(object $ent, string $opname, array $point): bool
+    {
+        $class = new \ReflectionClass($ent);
+        $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
+        $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
+        if ('load' === $opname) {
+            return 'load' === ($slot['read'] ?? null) && 'raw' === ($point['response']['kind'] ?? null) &&
+                true === ($point['response']['binary'] ?? null);
+        }
+        return $opname === ($slot['write'] ?? null) && 'raw' === ($point['body']['kind'] ?? null) &&
+            true === ($point['body']['binary'] ?? null);
     }
 
     private static function select(array $point): array
@@ -323,10 +351,12 @@ class CodecTest extends TestCase
                         $out["{$label} sends a {$rb['kind']} body"] = ['send', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rb['kind'] ?? null) && $writes) {
-                        // An upload session's append is its driver's, not a slot.
-                        if (!method_exists($probe->$accessor(), 'send')) {
-                            $out["{$label} sends a raw " . (true === ($rb['binary'] ?? null) ? 'binary' : 'text') .
-                                ' body'] = ['raw', $accessor, $opname, $point];
+                        $binary = true === ($rb['binary'] ?? null);
+                        $slot = $binary && self::isSlot($probe->$accessor(), $opname, $point);
+                        // Beside no slot, an upload session's append is its driver's.
+                        if ($slot || !$binary || !method_exists($probe->$accessor(), 'send')) {
+                            $out["{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body'] =
+                                [$slot ? 'raw' : 'plain', $accessor, $opname, $point];
                         }
                         $out["{$label} refuses a bare stream past maxBuffer, read no further"] =
                             ['bare', $accessor, $opname, $point];
@@ -337,14 +367,14 @@ class CodecTest extends TestCase
                     }
                 }
             }
-            $out += self::storeCases($ename, $accessor, $ops);
+            $out += self::storeCases($probe, $ename, $accessor, $ops);
         }
         return $out;
     }
 
     // The slots of an entity that answer bytes, by name, and the write points
     // of any binary field, so the test feature's byte store is driven offline.
-    private static function storeCases(string $ename, string $accessor, array $ops): array
+    private static function storeCases(ProjectNameSDK $probe, string $ename, string $accessor, array $ops): array
     {
         $out = [];
         $reads = [];
@@ -353,11 +383,10 @@ class CodecTest extends TestCase
                 $reads[(string)($point['select']['$action'] ?? '')] = $point;
             }
         }
-        if (0 === count($reads)) {
-            return $out;
+        if (0 < count($reads)) {
+            $out["{$ename}: data() refuses a binary source, and keeps the record it had"] =
+                ['refuse', $accessor, $ename, ['reads' => $reads]];
         }
-        $out["{$ename}: data() refuses a binary source, and keeps the record it had"] =
-            ['refuse', $accessor, $ename, ['reads' => $reads]];
         foreach ($reads as $slot => $point) {
             $out["{$ename}: slot \"{$slot}\" never written answers 404, and a seeded one its bytes"] =
                 ['seeded', $accessor, $ename, ['slot' => (string)$slot, 'point' => $point]];
@@ -369,6 +398,13 @@ class CodecTest extends TestCase
                 if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) && isset($reads[$slot])) {
                     $out["{$ename}.{$opname}: slot \"{$slot}\" round-trips offline, outside the record"] =
                         ['offline', $accessor, $ename, ['slot' => $slot, 'point' => $point]];
+                }
+                // A raw binary body that is no slot is the operation's own: in
+                // test mode the operation answers its record, and no bytes are kept.
+                if ('raw' === ($rb['kind'] ?? null) && true === ($rb['binary'] ?? null) &&
+                    !self::isSlot($probe->$accessor(), $opname, $point) && !method_exists($probe->$accessor(), 'send')) {
+                    $out["{$ename}.{$opname}: a plain raw binary body answers a record offline"] =
+                        ['record', $accessor, $ename, ['op' => $opname, 'point' => $point]];
                 }
                 if ('multipart' !== ($rb['kind'] ?? null) || 'create' !== $opname) {
                     continue;
@@ -439,6 +475,25 @@ class CodecTest extends TestCase
             $this->assertSame("seed\0" . $slot, self::handle($seeded, '' === $slot ? null : $slot)->bytes());
             return;
         }
+        if ('record' === $kind) {
+            $point = $c['point'];
+            $create = 'create' === $c['op'];
+            $client = ProjectNameSDK::test(['entity' => [$ename => ['p1' => self::params($point)]]]);
+            $ent = $client->$accessor();
+            if (!$create) {
+                $ent->data_set(self::params($point));
+                $ent->match_set(self::params($point));
+            }
+            $got = $ent->{$c['op']}(array_merge(self::params($point), self::select($point),
+                ['$body' => $client->binary()->bytes(self::content('plain ' . $c['op']),
+                    ['type' => $point['body']['media'] ?? null])]));
+            $this->assertSame($ent, $got);
+            $record = $ent->data_get();
+            $this->assertNotNull($record['id'] ?? null, 'the record has no id: ' . json_encode($record));
+            $this->assertStringNotContainsString('plain ', (string)json_encode($record), 'the bytes reached the record');
+            $this->assertSame([], self::store($client)->slots()[$ename] ?? [], 'the bytes were kept');
+            return;
+        }
         if ('offline' === $kind) {
             $slot = $c['slot'];
             [$client, $ent] = self::offline($accessor, $ename, $c['point']);
@@ -483,16 +538,15 @@ class CodecTest extends TestCase
         $entities = array_keys($config['entity'] ?? []);
         sort($entities);
         foreach ($entities as $ename) {
-            if (null === ($acc[$ename] ?? null) || method_exists($probe->{$acc[$ename]}(), 'send')) {
+            if (null === ($acc[$ename] ?? null)) {
                 continue;
             }
+            $ent = $probe->{$acc[$ename]}();
             $ops = $config['entity'][$ename]['op'] ?? [];
             foreach (['load', 'update', 'patch', 'create'] as $opname) {
                 foreach ($ops[$opname]['points'] ?? [] as $point) {
-                    $read = 'load' === $opname && 'raw' === ($point['response']['kind'] ?? null) &&
-                        true === ($point['response']['binary'] ?? null);
-                    $write = 'load' !== $opname && 'raw' === ($point['body']['kind'] ?? null) &&
-                        true === ($point['body']['binary'] ?? null);
+                    $read = 'load' === $opname && self::isSlot($ent, $opname, $point);
+                    $write = 'load' !== $opname && self::isSlot($ent, $opname, $point);
                     if ($read || $write) {
                         $slot = (string)($point['select']['$action'] ?? '');
                         $out["{$ename}.{$opname}:{$slot} " . ($read ? 'download follows bare' : 'upload refused')] =
@@ -539,13 +593,25 @@ class CodecTest extends TestCase
 
     public function test_this_sdk_has_a_slot_to_send_to_another_origin(): void
     {
+        if ([] === self::originSlots()) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         $this->assertNotEmpty(self::originSlots(), 'no binary slot was found');
     }
 
-    /** @dataProvider originSlots */
-    #[DataProvider('originSlots')]
+    // A provider gives one row to skip, as an empty one is an error.
+    public static function origins(): array
+    {
+        return self::originSlots() ?: [self::NOSLOT => ['', '', [], 'none']];
+    }
+
+    /** @dataProvider origins */
+    #[DataProvider('origins')]
     public function test_origins(string $accessor, string $slot, array $point, string $way): void
     {
+        if ('none' === $way) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         $this->originArrivals();
         $want = 'read' === $way ? $point['response']['media'] : 'application/json';
         $client = new ProjectNameSDK(['base' => self::$obase, 'apikey' => self::ORIGIN_SECRET,
@@ -607,7 +673,7 @@ class CodecTest extends TestCase
 
     private function run_case(string $kind, string $accessor, string $opname, array $point, ProjectNameSDK $client): void
     {
-        if (in_array($kind, ['refuse', 'seeded', 'offline', 'parts'], true)) {
+        if (in_array($kind, ['refuse', 'seeded', 'offline', 'parts', 'record'], true)) {
             $this->run_store($kind, $accessor, $opname, $point);
             return;
         }
@@ -676,19 +742,25 @@ class CodecTest extends TestCase
             return;
         }
 
+        if ('plain' === $kind) {
+            self::answer(['body' => json_encode(['id' => 'p1'])]);
+            $sent = true === ($rb['binary'] ?? null) ?
+                $client->binary()->bytes(self::content($label), ['type' => $rb['media']]) : "text \"{$label}\"\n";
+            $this->assertSame($ent, $ent->$opname(array_merge(self::params($point), self::select($point),
+                ['$body' => $sent])));
+            $arrived = $this->arrived();
+            $this->assertSame(is_string($sent) ? $sent : self::content($label), $arrived['body']);
+            $this->assertSame($rb['media'], $arrived['headers']['content-type'] ?? null);
+            return;
+        }
+
         if ('raw' === $kind) {
             self::answer(['body' => json_encode(['id' => 'p1'])]);
-            if (true === ($rb['binary'] ?? null)) {
-                $got = self::handle($ent, $action)->put($client->binary()->bytes(self::content($label),
-                    ['type' => $rb['media']]));
-                $this->assertSame($ent, $got);
-                $arrived = $this->arrived();
-                $this->assertSame(self::content($label), $arrived['body']);
-            } else {
-                $ent->$opname(array_merge(self::select($point), ['$body' => "text \"{$label}\"\n"]));
-                $arrived = $this->arrived();
-                $this->assertSame("text \"{$label}\"\n", $arrived['body']);
-            }
+            $got = self::handle($ent, $action)->put($client->binary()->bytes(self::content($label),
+                ['type' => $rb['media']]));
+            $this->assertSame($ent, $got);
+            $arrived = $this->arrived();
+            $this->assertSame(self::content($label), $arrived['body']);
             $this->assertSame($rb['media'], $arrived['headers']['content-type'] ?? null);
             return;
         }

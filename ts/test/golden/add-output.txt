@@ -1440,11 +1440,11 @@ src/cmp/php/ReadmeTopHowto_php.ts af2e65c4f889
 src/cmp/php/ReadmeTopQuick_php.ts a1a62cedb477
 src/cmp/php/ReadmeTopTest_php.ts 4715112d63fa
 src/cmp/php/Schema_php.ts 247e70d3a652
-src/cmp/php/TestClean_php.ts f477f1ae250a
+src/cmp/php/TestClean_php.ts 22e0f828e493
 src/cmp/php/TestDirect_php.ts ce7bfe66ec73
 src/cmp/php/TestEntity_php.ts 3ecde9e48ade
 src/cmp/php/Test_php.ts 4b04d7202c7a
-src/cmp/php/fileexample_php.ts 829a71bc3318
+src/cmp/php/fileexample_php.ts da88aa105e0d
 src/cmp/php/fragment/Entity.fragment.php f8b7d9b4afc0
 src/cmp/php/fragment/EntityCreateOp.fragment.php 041ff22ba385
 src/cmp/php/fragment/EntityListOp.fragment.php 637b252a605f
@@ -1467,11 +1467,11 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php fa1a0f00a842
 tm/php/core/UtilityType.php d6ab80e2221f
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php b20267d767fe
+tm/php/feature/TestFeature.php a18796bfc694
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php d2d15c10a76b
+tm/php/test/CodecTest.php fba2653aa18c
 tm/php/test/FeatureCorpusTest.php 2dbc3c0155e0
 tm/php/test/FeatureTest.php 5b4f492ee8f3
 tm/php/test/FileContentTest.php dc06f07d556f

@@ -652,12 +652,7 @@ class CleanTest extends TestCase
                         || true !== ($body['binary'] ?? null)) {
                         continue;
                     }
-                    $match = [];
-                    foreach ((array)($point['args']['params'] ?? []) as $p) {
-                        if (is_string($p['name'] ?? null)) {
-                            $match[$p['name']] = 'p1';
-                        }
-                    }
+                    $match = self::given($point);
                     if (null !== ($point['select']['$action'] ?? null)) {
                         $match['$action'] = $point['select']['$action'];
                     }
@@ -685,36 +680,47 @@ class CleanTest extends TestCase
         ];
     }
 
-    // Every transfer this SDK can make: a slot's read and a slot's write,
-    // with the path parameters of its point filled in.
+    // What a call on a point must give: each path parameter, and each field
+    // its selector requires.
+    private static function given(array $point): array
+    {
+        $match = [];
+        foreach ((array)($point['args']['params'] ?? []) as $p) {
+            if (is_string($p['name'] ?? null)) {
+                $match[$p['name']] = 'p1';
+            }
+        }
+        foreach ((array)($point['select']['exist'] ?? []) as $name) {
+            $match[(string)$name] ??= 'p1';
+        }
+        return $match;
+    }
+
+    // Every transfer this SDK can make: a slot's read and a slot's write, as
+    // the entity's own table (the generator's one definition of a slot)
+    // names them, with what its point needs filled in.
     private static function binary_slots(): array
     {
         $plain = self::construct(['apikey' => self::CANARY['apikey']]);
         $entities = ${Name}Config::shared_config()['entity'] ?? [];
         $out = [];
         foreach (self::accessors($plain) as $entname => $accessor) {
-            if (!method_exists($plain->$accessor(), 'binary')) {
-                continue;
-            }
+            $class = new \\ReflectionClass($plain->$accessor());
+            $table = $class->hasConstant('BINARY_SLOTS') ? (array)$class->getConstant('BINARY_SLOTS') : [];
             foreach (['load', 'update', 'patch', 'create'] as $op) {
                 foreach ((array)($entities[$entname]['op'][$op]['points'] ?? []) as $point) {
                     $res = $point['response'] ?? null;
                     $body = $point['body'] ?? null;
-                    $read = 'load' === $op && is_array($res) && 'raw' === ($res['kind'] ?? null)
-                        && true === ($res['binary'] ?? null);
-                    $write = 'load' !== $op && is_array($body) && 'raw' === ($body['kind'] ?? null)
-                        && true === ($body['binary'] ?? null);
+                    $slot = $table[(string)($point['select']['$action'] ?? '')] ?? [];
+                    $read = 'load' === $op && 'load' === ($slot['read'] ?? null) && is_array($res)
+                        && 'raw' === ($res['kind'] ?? null) && true === ($res['binary'] ?? null);
+                    $write = 'load' !== $op && $op === ($slot['write'] ?? null) && is_array($body)
+                        && 'raw' === ($body['kind'] ?? null) && true === ($body['binary'] ?? null);
                     if (!$read && !$write) {
                         continue;
                     }
-                    $match = [];
-                    foreach ((array)($point['args']['params'] ?? []) as $p) {
-                        if (is_string($p['name'] ?? null)) {
-                            $match[$p['name']] = 'p1';
-                        }
-                    }
                     $out[] = ['accessor' => $accessor, 'slot' => (string)($point['select']['$action'] ?? ''),
-                        'way' => $read ? 'read' : 'write', 'match' => $match,
+                        'way' => $read ? 'read' : 'write', 'match' => self::given($point),
                         'media' => $read ? ($res['media'] ?? null) : ($body['media'] ?? null)];
                 }
             }
@@ -1433,6 +1439,8 @@ class CleanTest extends TestCase
     {
         $slots = self::binary_slots();
         if ([] === $slots) {
+            fwrite(STDERR, "clean: capability skipped, this SDK declares no binary slot\\n");
+            fwrite(STDERR, "clean: capability swept 0 surface(s), 0 leak(s)\\n");
             $this->markTestSkipped('no slot of this SDK moves bytes; nothing to sweep');
         }
 

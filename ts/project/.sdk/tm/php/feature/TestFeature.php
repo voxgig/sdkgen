@@ -217,7 +217,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             };
 
             $alias = is_object($op) ? ($op->alias ?? null) : \Voxgig\Struct\Struct::getprop($op, 'alias');
-            $slotkind = self::slotKind($fctx->point, $op->name);
+            $slotkind = self::slotKind($fctx->point, $op->name,
+                $fctx->config['entity'][$entname]['op']['load']['points'] ?? []);
 
             // Every op filters through buildArgs, which keeps `id` and the
             // point's required params and drops the rest. find_first/find_all
@@ -332,8 +333,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
     }
 
     // What a point moves: bytes out of a slot, bytes into one, or a multipart
-    // body whose binary fields each fill a slot.
-    public static function slotKind(mixed $point, string $opname): ?string
+    // body whose binary fields each fill a slot. An unnamed raw write is a
+    // slot's only beside an unnamed read among the entity's load points;
+    // else it is the operation's own body, and its bytes are not kept.
+    public static function slotKind(mixed $point, string $opname, mixed $loads = []): ?string
     {
         if (!is_array($point)) {
             return null;
@@ -345,7 +348,15 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             return 'read';
         }
         if ($writes && 'raw' === ($body['kind'] ?? null) && true === ($body['binary'] ?? null)) {
-            return 'write';
+            if (null !== ($point['select']['$action'] ?? null)) {
+                return 'write';
+            }
+            foreach (is_array($loads) ? $loads : [] as $load) {
+                if (is_array($load) && null === ($load['select']['$action'] ?? null) &&
+                    'read' === self::slotKind($load, 'load')) {
+                    return 'write';
+                }
+            }
         }
         if ($writes && 'multipart' === ($body['kind'] ?? null)) {
             foreach ($body['fields'] ?? [] as $field) {
