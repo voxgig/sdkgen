@@ -3,6 +3,11 @@
 // nonce and timestamp, so a retry is never a replay; a response that never
 // reaches the transport is never signed.
 
+// rand_s is declared only when asked for, before the first <stdlib.h>.
+#if defined(_WIN32)
+#define _CRT_RAND_S
+#endif
+
 #include "hmac.h"
 
 #include <stdio.h>
