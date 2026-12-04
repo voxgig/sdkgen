@@ -839,6 +839,15 @@ def _follow_redirects(ctx, fetch, fullurl, fetchdef):
             _cancel_body(res)
             return None, refused
 
+        # As the platform loop: a same-origin hop is signed afresh.
+        signer = getattr(getattr(ctx, "client", None), "_signer", None)
+        if not cross and signer is not None:
+            signed, refused = signer(ctx, nxt, nextdef)
+            if refused is not None:
+                _cancel_body(res)
+                return None, refused
+            nextdef = signed
+
         _cancel_body(res)
         url = nxt
         fdef = nextdef

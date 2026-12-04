@@ -1670,7 +1670,7 @@ tm/py/pkg/utility/done.py b2cc9923882d
 tm/py/pkg/utility/feature_add.py f85e86961cec
 tm/py/pkg/utility/feature_hook.py a77281b3d944
 tm/py/pkg/utility/feature_init.py 56df64ac9bd6
-tm/py/pkg/utility/fetcher.py 29adb49c1cca
+tm/py/pkg/utility/fetcher.py c06c623f93c9
 tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py 87b1760443e7
