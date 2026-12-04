@@ -15,7 +15,9 @@ require_once __DIR__ . '/../projectname_sdk.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ProjectNameBaseFeature;
 use ProjectNameConfig;
+use ProjectNameContext;
 use ProjectNameError;
 use ProjectNameSDK;
 
@@ -161,6 +163,26 @@ class CodecTest extends TestCase
     }
 
     // The data a form or multipart point is sent, and the parts it must arrive as.
+    // The caller's explain array is copied in, so the record is read back
+    // from the operation's own context.
+    private static function watcher(): ProjectNameBaseFeature
+    {
+        return new class () extends ProjectNameBaseFeature {
+            public ?ProjectNameContext $last = null;
+
+            public function __construct()
+            {
+                parent::__construct();
+                $this->name = 'watcher';
+            }
+
+            public function PrePoint(ProjectNameContext $ctx): void
+            {
+                $this->last = $ctx;
+            }
+        };
+    }
+
     private static function plan(ProjectNameSDK $client, array $body): array
     {
         $data = [];
@@ -335,10 +357,16 @@ class CodecTest extends TestCase
             }
             $this->assertSame('binary_sink_required', $refused?->sdk_code);
         } else {
+            $watcher = self::watcher();
+            $ent = (new ProjectNameSDK(['base' => self::$base, 'extend' => [$watcher]]))->$accessor();
+            $ent->data_set(self::params($point));
+            $ent->match_set(self::params($point));
             self::answer(['type' => $rs['media'], 'body' => "café {$label}"]);
-            $this->assertSame($ent, $ent->load(array_merge(self::params($point), self::select($point))));
+            $this->assertSame($ent, $ent->load(array_merge(self::params($point), self::select($point)),
+                ['explain' => ['on' => true]]));
             $this->arrived();
             $this->assertSame("café {$label}", $ent->data_get()['$body'] ?? null);
+            $this->assertSame("café {$label}", $watcher->last?->ctrl->explain['result']['text'] ?? null);
         }
     }
 }

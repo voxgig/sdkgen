@@ -204,21 +204,25 @@ class ProjectNameCacheFeature extends ProjectNameBaseFeature
             }
         }
         $headers = is_array($res['headers'] ?? null) ? $res['headers'] : [];
+        $body = $res['body'] ?? null;
         return [
             'status' => $res['status'] ?? null,
             'statusText' => $res['statusText'] ?? '',
             'data' => $data,
             'headers' => $headers,
+            'text' => is_string($body) ? $body : null,
         ];
     }
 
+    // The text the transport read, or chunks when it read none: a replay
+    // offers no text the original did not.
     private function _replay(array $snapshot): array
     {
         $data = $snapshot['data'];
         return [
             'status' => $snapshot['status'],
             'statusText' => $snapshot['statusText'],
-            'body' => 'not-used',
+            'body' => $snapshot['text'] ?? ['not-used'],
             // Fresh closure per replay: the body is re-readable on every hit.
             'json' => function () use ($data) { return $data; },
             'headers' => $snapshot['headers'],

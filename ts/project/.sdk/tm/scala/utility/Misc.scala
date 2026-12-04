@@ -311,6 +311,7 @@ object Clean {
         out.put("statusText", r.statusText)
         out.put("headers", r.headers)
         out.put("body", r.body)
+        out.put("text", r.text)
         out.put("resdata", r.resdata)
         out.put("resmatch", r.resmatch)
         out.put("err", r.err)

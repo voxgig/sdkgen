@@ -101,7 +101,7 @@ branch on via \`result.entries["ok"]\`:
 | \`text\` | \`String\` | Response body as received, before parsing. |
 
 \`text\` is empty when the response has no body, and absent when the body is
-bytes rather than text.
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`false\` and \`err\` contains the error value.
 
 `)

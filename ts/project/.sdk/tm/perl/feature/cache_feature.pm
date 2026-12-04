@@ -227,21 +227,25 @@ sub _snapshot {
     $data = eval { $jf->() };
   }
   my $headers = Voxgig::Struct::ismap($res->{headers}) ? { %{ $res->{headers} } } : {};
+  my $body = $res->{body};
   return {
     'status' => $res->{status},
     'statusText' => $res->{statusText},
     'data' => $data,
     'headers' => $headers,
+    'text' => defined $body && !ref $body ? $body : undef,
   };
 }
 
+# The text the transport read, or a stream when it read none: a replay offers
+# no text the original did not.
 sub _replay {
   my ($self, $snapshot) = @_;
   my $data = $snapshot->{data};
   return {
     'status' => $snapshot->{status},
     'statusText' => $snapshot->{statusText},
-    'body' => 'not-used',
+    'body' => $snapshot->{text} // do { open(my $fh, '<', \'not-used'); $fh },
     'json' => sub { $data },
     'headers' => Voxgig::Struct::ismap($snapshot->{headers}) ? { %{ $snapshot->{headers} } } : {},
   };

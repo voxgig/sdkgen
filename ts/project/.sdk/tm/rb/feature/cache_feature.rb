@@ -170,15 +170,18 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
       "statusText" => res["statusText"],
       "data" => data,
       "headers" => headers,
+      "text" => res["body"].is_a?(String) ? res["body"] : nil,
     }
   end
 
+  # The text the transport read, or chunks when it read none: a replay offers
+  # no text the original did not.
   def _replay(snapshot)
     data = snapshot["data"]
     {
       "status" => snapshot["status"],
       "statusText" => snapshot["statusText"],
-      "body" => "not-used",
+      "body" => snapshot["text"].nil? ? ["not-used"] : snapshot["text"],
       "json" => -> { data },
       "headers" => snapshot["headers"].is_a?(Hash) ? snapshot["headers"].dup : {},
     }

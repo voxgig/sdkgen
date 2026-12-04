@@ -32,6 +32,7 @@ public final class CacheFeature: BaseFeature {
     var statusText: String = ""
     var data: Value = .noval
     var headers: VMap = VMap()
+    var text: String? = nil
   }
 
   public override init() {
@@ -249,6 +250,7 @@ public final class CacheFeature: BaseFeature {
       if let f = rm.entries["json"]?.asNative as? NativeCall0 {
         snap.data = f()
       }
+      snap.text = rm.entries["body"]?.asString
       if let headers = rm.entries["headers"]?.asMap {
         for (k, v) in headers.entries {
           snap.headers.entries[k.lowercased()] = v
@@ -260,7 +262,8 @@ public final class CacheFeature: BaseFeature {
   }
 
   // Replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer.
+  // re-readable for every consumer. Its body is the text the transport read,
+  // or bytes when it read none, so a replay offers no text the original did not.
   private static func replay(_ snap: CacheSnapshot) -> Value {
     let data = snap.data
     let headers = VMap()
@@ -270,7 +273,8 @@ public final class CacheFeature: BaseFeature {
     let r = VMap()
     r.entries["status"] = .int(Int64(snap.status))
     r.entries["statusText"] = .string(snap.statusText)
-    r.entries["body"] = .string("not-used")
+    let body: Value = snap.text.map { Value.string($0) } ?? Value.nat(Data("not-used".utf8))
+    r.entries["body"] = body
     r.entries["json"] = .nat({ () -> Value in data } as NativeCall0)
     r.entries["headers"] = .map(headers)
     return .map(r)

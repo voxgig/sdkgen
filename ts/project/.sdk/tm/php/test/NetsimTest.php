@@ -33,6 +33,14 @@ class NetsimTest extends TestCase
         $this->assertSame(503, $res['status'], 'simulated failure status is surfaced');
     }
 
+    public function test_the_mock_offers_no_text(): void
+    {
+        foreach ([null, ['net' => ['failTimes' => 1, 'failStatus' => 503]]] as $opts) {
+            $res = ProjectNameSDK::test($opts)->direct(['path' => '/ping']);
+            $this->assertArrayNotHasKey('text', $res, 'a test-mode result has no text');
+        }
+    }
+
     public function test_latency_simulation_delays_the_request(): void
     {
         $delay = 60;

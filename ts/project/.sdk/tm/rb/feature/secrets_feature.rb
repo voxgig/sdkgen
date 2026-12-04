@@ -175,6 +175,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       @exchange = {
         "grant" => GRANT_CLIENT == xopts["grant"] ? GRANT_CLIENT : "refresh_token",
         "path" => _str(xopts["path"], "auth/token"),
+        "url" => _str(xopts["url"], ""),
         "method" => _str(xopts["method"], "POST"),
         "request" => _str(xopts["request"], "refresh_token"),
         "response" => _str(xopts["response"], "access_token"),
@@ -539,10 +540,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     options = @client.options_map
 
-    # The token endpoint is RELATIVE to the base, which already carries
-    # whatever account or tenant segment the server URL declares.
+    # Without exchange.url the token endpoint is RELATIVE to the base, which
+    # already carries whatever account or tenant segment the server URL declares.
     base = options["base"].is_a?(String) ? options["base"] : ""
-    url = base.sub(%r{/+\z}, "") + "/" + x["path"].sub(%r{\A/+}, "")
+    url = x["url"].empty? ? base.sub(%r{/+\z}, "") + "/" + x["path"].sub(%r{\A/+}, "") : x["url"]
 
     # The SDK's own transport, beneath every feature's wrapper: it holds the
     # test feature's block and the GET-only guard, and the wrapped one would
@@ -610,10 +611,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _register(token)
 
-    if client
-      renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
-      @statelock.synchronize { @renewat = renewat }
-    end
+    renewat = ProjectNameSecretsFeature.expiry(body["expires_in"])
+    @statelock.synchronize { @renewat = renewat }
 
     token
   end

@@ -112,7 +112,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     out["status"] = status
     out["statusText"] = "OK"
     out["json"] = Supplier<Any?> { payload }
-    out["body"] = "not-used"
+    // Bytes, not text: the mock offers no text.
+    out["body"] = "not-used".toByteArray()
     if (extra != null) {
       out.putAll(extra)
     }
@@ -244,7 +245,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val out = linkedMapOf<String, Any?>()
         out["status"] = status
         out["statusText"] = "Simulated Failure"
-        out["body"] = "not-used"
+        out["body"] = "not-used".toByteArray()
         out["json"] = Supplier<Any?> { null }
         out["headers"] = linkedMapOf<String, Any?>()
         out

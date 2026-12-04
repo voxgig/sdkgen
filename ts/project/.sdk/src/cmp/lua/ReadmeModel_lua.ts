@@ -121,7 +121,7 @@ ${null == exEnt.name ? '' : `Check \`err\` first (it is non-\`nil\` on failure),
 `}Only \`direct()\` returns a response envelope — a \`table\` with \`ok\`,
 \`status\`, \`headers\`, \`data\`, and \`text\` keys. \`text\` is the response
 body as received, before parsing: empty when the response has no body, and
-absent when the body is bytes rather than text.
+absent when the body is bytes rather than text or the client is in test mode.
 
 `)
 

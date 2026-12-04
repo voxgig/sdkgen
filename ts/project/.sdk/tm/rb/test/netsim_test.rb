@@ -24,6 +24,13 @@ class NetsimTest < Minitest::Test
     assert_equal 503, res["status"], "simulated failure status is surfaced"
   end
 
+  def test_the_mock_offers_no_text
+    [nil, { "net" => { "failTimes" => 1, "failStatus" => 503 } }].each do |opts|
+      res = ProjectNameSDK.test(opts, nil).direct({ "path" => "/ping" })
+      refute res.key?("text"), "a test-mode result has no text"
+    end
+  end
+
   def test_error_times_simulation_yields_a_connection_error
     sdk = ProjectNameSDK.test({ "net" => { "errorTimes" => 1 } }, nil)
     res = sdk.direct({ "path" => "/ping" })

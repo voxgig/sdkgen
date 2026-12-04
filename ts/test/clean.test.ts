@@ -134,7 +134,7 @@ describe('clean: the shipped ts utility', () => {
         'content-type': 'application/json',
       },
       query: { api_key: 'q1', page: '2' },
-      body: { password: 'p', passwd: 'p', client_secret: 's', signature: 'sig', name: 'n' },
+      body: { password: 'p', passwd: 'p', client_secret: 's', signature: 'sig', refresh: 'r', name: 'n' },
       nested: [{ refresh_token: 'r' }, { token: 't', ok: true }],
     })
     deepStrictEqual(out, {
@@ -143,7 +143,7 @@ describe('clean: the shipped ts utility', () => {
         'content-type': 'application/json',
       },
       query: { api_key: MASK, page: '2' },
-      body: { password: MASK, passwd: MASK, client_secret: MASK, signature: MASK, name: 'n' },
+      body: { password: MASK, passwd: MASK, client_secret: MASK, signature: MASK, refresh: MASK, name: 'n' },
       nested: [{ refresh_token: MASK }, { token: MASK, ok: true }],
     })
   })
@@ -425,6 +425,17 @@ describe('clean: the registry makeOptions builds', () => {
       strictEqual(explain.spec.headers.authorization, active ? MASK : 'Bearer LIVE-TOKEN-1')
       strictEqual(spec.headers.authorization, 'Bearer LIVE-TOKEN-1')
     }
+  })
+
+
+  test('an exchange refresh token is registered before validation, so a rejection cannot quote it', () => {
+    const { cleanmod, makeOptions } = loadOptions({ feature: { '`$OPEN`': true } })
+    const ctx: any = { utility: { struct }, config: { feature: { secrets: {} } },
+      options: { feature: { secrets: {
+        active: true, exchange: { active: true, refresh: 'RT-REFRESH-12345' } } } } }
+    ctx.options = makeOptions(ctx)
+    strictEqual(cleanmod.clean(ctx, 'found map: {refresh:RT-REFRESH-12345}'),
+      'found map: {refresh:' + MASK + '}')
   })
 
 

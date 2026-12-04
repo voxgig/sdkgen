@@ -20,6 +20,7 @@ pub const CacheSnapshot = struct {
     status_text: []const u8,
     data: Value,
     headers: Value,
+    text: ?[]const u8 = null,
 };
 
 pub const CacheEntry = struct {
@@ -326,16 +327,19 @@ fn snapshot(res: Value) CacheSnapshot {
         }
     }
 
+    const body = h.getp(res, "body");
     return .{
         .status = sup.fres_status(res) orelse 0,
         .status_text = h.get_str(res, "statusText") orelse "",
         .data = h.call_json(h.getp(res, "json")),
         .headers = headers,
+        .text = if (body == .string) body.string else null,
     };
 }
 
 // replay builds a fresh transport-shaped response so the body stays
-// re-readable for every consumer.
+// re-readable for every consumer. Its body is the text the transport read, or
+// chunks when it read none, so a replay offers no text the original did not.
 fn replay(snap: *CacheSnapshot) Value {
     const headers = h.omap();
     if (snap.headers == .object) {
@@ -347,7 +351,7 @@ fn replay(snap: *CacheSnapshot) Value {
     return h.jo(&.{
         .{ "status", h.vnum(snap.status) },
         .{ "statusText", h.vstr(snap.status_text) },
-        .{ "body", h.vstr("not-used") },
+        .{ "body", if (snap.text) |text| h.vstr(text) else h.ja(&.{h.vstr("not-used")}) },
         .{ "json", h.json_thunk(snap.data) },
         .{ "headers", headers },
     });

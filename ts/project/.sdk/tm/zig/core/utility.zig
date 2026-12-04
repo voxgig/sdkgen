@@ -199,7 +199,7 @@ const CLEAN_CIRCULAR = "[circular]";
 const CLEAN_BINARY_KEY = "binary$";
 // The schema's own default, for a context that reaches clean before any
 // options exist.
-const CLEAN_DEFAULT_KEYS = "key,secret,token,password,passwd,authorization,cookie,credential,signature";
+const CLEAN_DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature";
 
 const CleanCfg = struct {
     active: bool,
