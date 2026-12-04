@@ -219,3 +219,39 @@ Recorded on 2026-12-04, when the three porting groups were integrated.
 - The hmac corpus cases belong in create-sdkgen's corpus, outside this
   repository, and the language pack's targets gain the feature when the
   pack is updated.
+
+## 7. The review's findings
+
+Recorded on 2026-12-04, from the automated review of the pull request,
+before the ports that answer them.
+
+- **A redirect hop is signed afresh.** The base transport follows a
+  redirect itself in every target that can read a Location, and each hop
+  went out with the headers of the request before it, the signature among
+  them: a hop to another path carried the signature of the first path and
+  a nonce already spent, which a verifying server refuses. The transport
+  now asks the client's signer, where the hmac feature installed one, to
+  sign each same-origin hop before it is sent, with a fresh nonce and
+  timestamp over the hop's own method, path and body. A cross-origin hop
+  goes without credentials, as it already did, and so unsigned. The signer
+  is a slot on the client that the feature fills at init, `client._signer`
+  in ts, so the transport never names the feature; a target whose request
+  definition is a closed value union carries it the same way, on the
+  client, which is the SDK's own type. Where a platform follows redirects
+  for the SDK and shows it no hop, as a browser's fetch does, nothing can
+  re-sign and the behaviour is unchanged.
+- **The body's own type is signed.** Where a scheme names `{contenttype}`
+  and the request sets no Content-Type header, the signer sets the header
+  the transport would add for the body before it signs: a Blob's type in
+  ts and js, `text/plain;charset=UTF-8` for a string,
+  `application/x-www-form-urlencoded;charset=UTF-8` for URLSearchParams.
+  What is signed is then what is sent. A target whose HTTP client adds no
+  type of its own changes nothing, and says so in its port. A multipart
+  body is refused before this, as before.
+- **A decoded key is allocated, not copied from nothing.** c's `copied`
+  helper, asked for room with NULL for a hex or base64 secret, passed the
+  NULL to memcpy and crashed before any request was sent; it now copies
+  only from data it was given. Every target's suite gains a twelfth test:
+  a secret given as hex under `key: 'hex'` signs as the same bytes given
+  as text, with RFC 4231's case 2 key `Jefe` as `4a656665`, so a decoder
+  that crashes or misreads fails before a wrong template does.

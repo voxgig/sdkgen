@@ -86,9 +86,11 @@ static PNError* refuse(HmacTrack* track, Context* ctx, const char* code, const c
 }
 
 // Bytes in a buffer of their own, so the parts below free alike.
+// Allocated, and filled from data where there is some: a decoder asks for
+// room with NULL and writes the bytes itself.
 static Bytes copied(const void* data, size_t len) {
   Bytes out = { (unsigned char*)malloc(len + 1), len };
-  if (0 < len) memcpy(out.data, data, len);
+  if (0 < len && NULL != data) memcpy(out.data, data, len);
   return out;
 }
 
