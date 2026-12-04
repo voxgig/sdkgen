@@ -1,6 +1,6 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
@@ -9,6 +9,10 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 
 type Item = { name: string, code: string, value: any }
+
+
+// The names the file examples declare or call, which the entity's variable must not take.
+const LOCALS = ['client', 'content', 'err', 'getattr', 'handle', 'head', 'info', 'token']
 
 
 // A field's example value, as the operation examples write it, and as data.
@@ -50,7 +54,7 @@ const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = exampleVarName(ent.name, 'py')
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString('py', slot)) + ')'
   const opened = feature ?

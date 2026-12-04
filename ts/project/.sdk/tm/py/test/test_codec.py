@@ -371,6 +371,28 @@ def _store_cases(acc, entities):
                 _mock_table(ename, accessor, slot, rpoint, wpoint)
             out.append((ename + ': slot "' + slot + '" answers each range and condition at the mock transport', run))
 
+        # A raw binary body that is no slot is the operation's own: in test
+        # mode the operation answers its record, and no bytes are kept.
+        for opname in ("create", "update", "patch"):
+            for point in _points(ops, opname):
+                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or _session(accessor):
+                    continue
+
+                def run(client, net, ename=ename, accessor=accessor, opname=opname, point=point):
+                    tclient = ProjectNameSDK.test({"entity": {ename: {"p1": _params(point)}}})
+                    ent = getattr(tclient, accessor)()
+                    if "create" != opname:
+                        ent.data_set(_params(point))
+                        ent.match_set(_params(point))
+                    got = _op(ent, opname, {**_params(point), **_select(point), "$body": tclient.binary.bytes(
+                        _content("plain " + opname), {"type": (point.get("body") or {}).get("media")})})
+                    assert got is ent
+                    record = ent.data_get()
+                    assert isinstance(record, dict) and record.get("id") is not None, record
+                    assert "plain " not in json.dumps(record, default=str)
+                    assert {} == (_store(tclient).slots().get(ename) or {})
+                out.append((ename + "." + opname + ": a plain raw binary body answers a record offline", run))
+
         for point in (ops.get("create") or {}).get("points") or []:
             rb = point.get("body") or {}
             if "multipart" != rb.get("kind"):
@@ -680,6 +702,15 @@ def _write():
 # origin on one machine, the API redirecting to the other by path), then
 # through each slot's handle.
 def test_binary_origins():
+    slots = _origin_slots()
+    # Without a slot the fetcher's half still runs, uncounted.
+    if not slots:
+        print("binary: origins skipped, this SDK declares no binary slot")
+        print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
+    lack = [why for way, why in (("read", "no read slot to follow"), ("write", "no write slot to refuse"))
+            if not any(way == s[3] for s in slots)]
+    if slots and lack:
+        print("binary: origins has " + " and ".join(lack))
     counts = {"refused": 0, "followed": 0, "leaked": 0}
     origins = _Origins()
     other, other_base = _serve(_origin_handler(origins, "other"))
@@ -687,14 +718,15 @@ def test_binary_origins():
     origins.far = other_base.replace("127.0.0.1", "localhost")
     try:
         _fetcher_origins(origins, api_base, counts)
-        _handle_origins(origins, api_base, counts)
+        _handle_origins(origins, api_base, counts, slots)
     finally:
         api.shutdown()
         other.shutdown()
         api.server_close()
         other.server_close()
-        print("binary: origins refused " + str(counts["refused"]) + " redirect(s), followed " +
-              str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
+        if slots:
+            print("binary: origins refused " + str(counts["refused"]) + " redirect(s), followed " +
+                  str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
 
 
 # The credential where a listener may see it: where this API's own auth puts
@@ -819,7 +851,7 @@ def _fetcher_origins(origins, api, counts):
         assert refused == (why is not None), (transfer, src, dst, why)
 
 
-def _handle_origins(origins, api, counts):
+def _origin_slots():
     probe = ProjectNameSDK({"base": "http://127.0.0.1:1"})
     acc = _accessors(probe)
     slots = []
@@ -834,12 +866,10 @@ def _handle_origins(origins, api, counts):
                     slots.append((acc[ename], _action(point) or "", point, "read"))
                 elif "load" != opname and _is_slot(writes, point):
                     slots.append((acc[ename], _action(point) or "", point, "write"))
-    if not slots:
-        print("binary: origins skipped for slots, this SDK declares no binary slot")
-    elif not any("read" == s[3] for s in slots):
-        print("binary: origins left out slot reads, this SDK declares no binary slot it reads")
-    elif not any("write" == s[3] for s in slots):
-        print("binary: origins left out slot writes, this SDK declares no binary slot it writes")
+    return slots
+
+
+def _handle_origins(origins, api, counts, slots):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"

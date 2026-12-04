@@ -1116,6 +1116,8 @@ class TestClean:
     def test_no_capability_url_leaves_the_sdk_in_any_form(self):
         slots = _binary_slots()
         if 0 == len(slots):
+            print("clean: capability skipped, this SDK declares no binary slot")
+            print("clean: capability swept 0 surface(s), 0 leak(s)")
             pytest.skip(NO_SLOT)
 
         sinks = []

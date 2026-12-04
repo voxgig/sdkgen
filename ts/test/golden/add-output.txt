@@ -1555,11 +1555,11 @@ src/cmp/py/ReadmeTopHowto_py.ts 1831901eb938
 src/cmp/py/ReadmeTopQuick_py.ts 1569cbc6c543
 src/cmp/py/ReadmeTopTest_py.ts 73ae87d5cf30
 src/cmp/py/Schema_py.ts ec7b0acb681d
-src/cmp/py/TestClean_py.ts 79e0ddff48dd
+src/cmp/py/TestClean_py.ts 2bfb3d9920d9
 src/cmp/py/TestDirect_py.ts e718acab70fc
 src/cmp/py/TestEntity_py.ts e32d19a07da9
 src/cmp/py/Test_py.ts 637c586815a4
-src/cmp/py/fileexample_py.ts 2b606ff3e558
+src/cmp/py/fileexample_py.ts 55e2db0a1bc1
 src/cmp/py/fragment/Entity.fragment.py d56e92ba1696
 src/cmp/py/fragment/EntityCreateOp.fragment.py 52fe24fc2490
 src/cmp/py/fragment/EntityListOp.fragment.py f181126674f2
@@ -1638,7 +1638,7 @@ tm/py/test/feature_harness.py f8ce0300bddb
 tm/py/test/omni.py a0c2cbc9c182
 tm/py/test/runner.py b96107933588
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py ba9fcbedcffd
+tm/py/test/test_codec.py 59b734633c4b
 tm/py/test/test_concurrency.py 884ffdf859a2
 tm/py/test/test_feature.py 7bf49f283da2
 tm/py/test/test_feature_corpus.py c2685df1b053

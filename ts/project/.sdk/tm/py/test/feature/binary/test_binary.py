@@ -708,8 +708,17 @@ FOUND = _slots()
 # lane requires the `ran` line, so a skip there still fails it.
 NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
 slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
-if NOSLOT:
-    print("binary: skipped, this SDK declares no binary slot")
+READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
+
+
+# A block that needs what this SDK lacks is left out, and says so once, with
+# its counted line at zero.
+def _lacking(block, why):
+    if why:
+        at = "binary: " + ("" if "" == block else block + " ")
+        print(at + "skipped, " + why)
+        print(at + "ran 0 case(s), 0 failed")
+    return why
 
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
     [c for s in FOUND["write"] for c in _write_cases(s)] + \
@@ -988,46 +997,11 @@ def _store_cases():
                 h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
                 assert content == h.bytes()
 
-    for plain in PLAINS:
-        @add(plain, plain["op"] + " with a plain raw body answers its record in test mode")
-        def _(plain=plain):
-            content = b"plain\x00\xff" + plain["op"].encode()
-            sdk = ProjectNameSDK.test({"entity": {plain["entity"]: {"p1": _params(plain["point"])}}},
-                                      {"feature": {"binary": {"active": True}}})
-            ent = getattr(sdk, plain["accessor"])()
-            _arm(ent, plain["point"])
-            getattr(ent, plain["op"])(_call(plain["point"], {"$body": sdk.binary.bytes(
-                content, {"type": (plain["point"].get("body") or {}).get("media")})}))
-            data = ent.data_get()
-            assert data.get("id") is not None and "plain" not in repr(data), data
     return out
 
 
-# The raw binary bodies that are no slot's, sent through their operation; an
-# upload session's append is its driver's.
-def _plains():
-    acc = _accessors(PROBE)
-    taken = [w["point"] for w in FOUND["write"]]
-    out = []
-    for ename in sorted(CONFIG.get("entity") or {}):
-        accessor = acc.get(ename)
-        if accessor is None or _session_of(accessor) is not None:
-            continue
-        ops = CONFIG["entity"][ename].get("op") or {}
-        for opname in ("create", "update", "patch"):
-            for point in _points(ops, opname):
-                if _raw_binary(point.get("body")) and not any(point is w for w in taken):
-                    out.append({"entity": ename, "accessor": accessor, "slot": _action(point) or "",
-                                "op": opname, "point": point})
-    return out
-
-
-PLAINS = _plains()
 STORE_CASES = _store_cases()
-stored = pytest.mark.skipif(NOSLOT and not PLAINS, reason="this SDK declares no binary slot")
-if not FOUND["read"] and (PLAINS or not NOSLOT):
-    print("binary: store left out its slot cases, this SDK declares no binary slot it reads")
-if not STORE_CASES and not NOSLOT:
+if not NOSLOT and not _lacking("store", READ) and not STORE_CASES:
     print("binary: store ran 0 case(s), 0 failed")
 
 
@@ -1037,12 +1011,12 @@ def store():
     print("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
 
 
-@stored
+@slotted
 def test_this_sdk_has_a_slot_to_store():
     assert 0 < len(STORE_CASES) or not FOUND["read"], "no binary slot was found"
 
 
-@stored
+@slotted
 @pytest.mark.parametrize("name,run", STORE_CASES, ids=[c[0] for c in STORE_CASES])
 def test_binary_store(store, name, run):
     store["ran"] += 1
@@ -1337,9 +1311,7 @@ def _resume_cases():
 
 
 RESUME_CASES = _resume_cases()
-if not NOSLOT and not FOUND["read"]:
-    print("binary: resume skipped, this SDK declares no binary slot it reads")
-if not NOSLOT and not RESUME_CASES:
+if not NOSLOT and not _lacking("resume", READ) and not RESUME_CASES:
     print("binary: resume ran 0 case(s), 0 failed")
 
 
@@ -2624,9 +2596,19 @@ def _sessions():
 
 
 SESSIONS = _sessions()
-if not SESSIONS:
-    print("binary: session skipped, this SDK declares no upload session")
-    print("binary: session ran 0 case(s), 0 failed")
+# An SDK that declares no binary slot and no upload session has nothing to
+# drive: every block skips, and one line says why.
+if NOSLOT and not SESSIONS:
+    print("binary: skipped, this SDK declares no binary slot")
+    for _block in ("", "store ", "resume ", "session ", "hardening ", "transport "):
+        print("binary: " + _block + "ran 0 case(s), 0 failed")
+elif NOSLOT:
+    for _block in ("", "hardening", "transport"):
+        _lacking(_block, "this SDK declares no binary slot, only upload sessions")
+    for _block in ("store", "resume"):
+        _lacking(_block, READ)
+elif not SESSIONS:
+    _lacking("session", "this SDK declares no upload session")
 
 
 def _session_content(seed):
