@@ -2559,7 +2559,7 @@ defmodule ProjectName.Utility do
   # attempt, so a retry sends the same bytes; past maxBuffer the read stops
   # there and the call fails before any request.
   defp read_within(ctx, stream) do
-    max = ProjectName.Codec.Raw.max_buffer(ctx)
+    max = ProjectName.Transfer.max_buffer(ctx)
 
     stream
     |> Enum.reduce_while({[], 0}, fn chunk, {acc, n} ->

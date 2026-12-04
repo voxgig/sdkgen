@@ -9,7 +9,7 @@
 defmodule ProjectName.Feature.Binary do
   alias Voxgig.Struct, as: S
   alias ProjectName.Feature, as: F
-  alias ProjectName.{BinaryFeature, BinaryHandle, BinarySource, Context}
+  alias ProjectName.{BinaryFeature, BinarySource, Context}
 
   @progress_interval 100
 
@@ -247,7 +247,7 @@ defmodule ProjectName.Feature.Binary do
       BinaryFeature.receive_body(f, ctx, response, t, sink, mode, call)
     end)
 
-    BinaryHandle.run(c, c.select, ctrl, t)
+    ProjectName.Transfer.run_op(c, c.select, ctrl, t)
     if mode != "defer", do: finish(f, c, t)
     t
   end
@@ -403,7 +403,7 @@ defmodule ProjectName.Feature.Binary do
 
     reqdata = S.clone(c.select)
     S.setprop(reqdata, "$body", source)
-    BinaryHandle.run(c, reqdata, ctrl, t)
+    ProjectName.Transfer.run_op(c, reqdata, ctrl, t)
     sent(t)
     finish(f, c, t)
     c.entity

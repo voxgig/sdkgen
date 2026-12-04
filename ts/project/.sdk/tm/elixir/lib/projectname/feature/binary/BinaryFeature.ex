@@ -231,7 +231,7 @@ defmodule ProjectName.BinaryFeature do
 
     S.setprop(transfer, "total", length)
     memory = mode == "memory"
-    max = ProjectName.Codec.Raw.max_buffer(ctx)
+    max = ProjectName.Transfer.max_buffer(ctx)
 
     if memory and length != nil and length > max do
       fail(ctx, "binary_too_large", "response: body of #{length} bytes exceeds maxBuffer (#{trunc(max)} bytes)")

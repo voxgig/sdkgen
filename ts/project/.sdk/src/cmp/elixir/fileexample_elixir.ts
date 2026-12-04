@@ -1,11 +1,15 @@
 import {
-  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, exampleVarName,
+  entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, fileExampleVarName,
   elixirAccessor, entityCollection, fileMethods, entitySession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { elixirLit, elixirString } from './utility_elixir'
+
+
+// The names the file examples bind beside the entity's own variable.
+const LOCALS = ['content', 'err', 'handle', 'head', 'info', 'sdk', 'source', 'token']
 
 
 type Item = { name: string, code: string }
@@ -37,7 +41,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const Name = model.const.Name
   const slots = entitySlots(ent)
-  const eVar = exampleVarName(ent.name, 'elixir')
+  const eVar = fileExampleVarName(ent.name, 'elixir', LOCALS)
   const mod = Name + '.Entity.' + ent.Name
   const accessor = Name + '.' + elixirAccessor(ent, entityCollection(model)) + '(sdk)'
   const handle = (slot: string) =>

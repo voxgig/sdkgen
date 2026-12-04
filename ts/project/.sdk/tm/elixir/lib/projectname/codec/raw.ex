@@ -4,12 +4,7 @@ defmodule ProjectName.Codec.Raw do
   alias Voxgig.Struct, as: S
   alias ProjectName.Context
 
-  @default_max 16_777_216
-
-  def max_buffer(ctx) do
-    dflt = ProjectName.Transfer.numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)
-    ProjectName.Transfer.numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)
-  end
+  defdelegate max_buffer(ctx), to: ProjectName.Transfer
 
   defp too_large(ctx, code, max, declared) do
     Context.make_error(ctx, code, "response: body " <>

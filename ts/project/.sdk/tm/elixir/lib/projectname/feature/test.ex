@@ -150,7 +150,7 @@ defmodule ProjectName.Feature.Test do
         made
       end
 
-    case slot_kind(S.getprop(fctx, "point"), opname) do
+    case slot_kind(S.getprop(fctx, "point"), opname, S.getprop(fctx, "config"), S.getprop(op, "entity")) do
       way when way in ["read", "write"] ->
         slot_answer(f, fctx, op, entmap, fetchdef, way)
 
@@ -270,20 +270,34 @@ defmodule ProjectName.Feature.Test do
   @slot_chunk 65536
 
   # What a point moves: bytes out of a slot, bytes into one, or a multipart
-  # body whose binary fields each fill a slot.
-  defp slot_kind(point, opname) do
+  # body whose binary fields each fill a slot. A raw body of bytes is a
+  # slot's only when named, or beside the entity's own unnamed read; else it
+  # is the operation's body, and the operation answers as for any record.
+  defp slot_kind(point, opname, config, entname) do
     writes = opname in ["create", "update", "patch"]
     res = S.getprop(point, "response")
     body = S.getprop(point, "body")
     fields = S.getprop(body, "fields")
+    raw? = fn side -> S.getprop(side, "kind") == "raw" and S.getprop(side, "binary") == true end
 
     cond do
-      opname == "load" and S.getprop(res, "kind") == "raw" and S.getprop(res, "binary") == true -> "read"
-      writes and S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true -> "write"
+      opname == "load" and raw?.(res) -> "read"
+      writes and raw?.(body) and (S.getprop(S.getprop(point, "select"), "$action") != nil or unnamed_read?(config, entname)) -> "write"
       writes and S.getprop(body, "kind") == "multipart" and S.islist(fields) and
           Enum.any?(H.entries(fields), fn {_, fd} -> S.getprop(fd, "binary") == true end) -> "parts"
       true -> nil
     end
+  end
+
+  defp unnamed_read?(config, entname) do
+    points = if is_binary(entname), do: S.getpath(config, S.jt(["entity", entname, "op", "load", "points"]))
+
+    S.islist(points) and
+      Enum.any?(H.entries(points), fn {_, p} ->
+        rs = S.getprop(p, "response")
+        S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
+          S.getprop(S.getprop(p, "select"), "$action") == nil
+      end)
   end
 
   defp seed_bytes(v) do

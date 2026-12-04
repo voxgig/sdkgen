@@ -5,7 +5,7 @@
 
 defmodule ProjectName.BinarySession do
   alias Voxgig.Struct, as: S
-  alias ProjectName.{BinaryHandle, BinarySource, Context, EntityBase, Transfer}
+  alias ProjectName.{BinarySource, Context, EntityBase, Transfer}
   alias ProjectName.Feature.Binary, as: Feature
 
   @plugins %{"tus" => "session-tus", "ietf" => "session-rufh"}
@@ -265,7 +265,7 @@ defmodule ProjectName.BinarySession do
     {:ok, cursor} = Agent.start(fn -> %{src: src, reader: nil, pending: "", at: 0, failed: false, prefix: nil} end)
 
     try do
-      run(f, ent, def, dialect, cursor, BinaryHandle.options(opts), ctrl)
+      run(f, ent, def, dialect, cursor, Transfer.call_options(opts), ctrl)
     after
       release(cursor)
     end
@@ -507,7 +507,7 @@ defmodule ProjectName.BinarySession do
   # One run of the entity's operation; an error the caller asked to be given
   # rather than raised is raised here.
   defp call(s, op, arg, t) do
-    out = BinaryHandle.run(%{entity: s.ent, op: op}, arg, s.ctrl, t)
+    out = Transfer.run_op(%{entity: s.ent, op: op}, arg, s.ctrl, t)
     if is_struct(out, ProjectName.Error), do: raise(out)
     out
   end

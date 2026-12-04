@@ -94,42 +94,10 @@ defmodule ProjectName.BinaryHandle do
     end
   end
 
-  # Options as a map with string keys.
-  def options(nil), do: %{}
-  def options(opts) when is_list(opts), do: Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)
-
-  def options(opts) do
-    cond do
-      S.ismap(opts) -> Map.new(ProjectName.Helpers.entries(opts), fn {k, v} -> {to_string(k), norm(v)} end)
-      is_map(opts) and not is_struct(opts) -> Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)
-      true -> %{}
-    end
-  end
-
-  defp norm(v) when is_list(v) and v != [] do
-    if Keyword.keyword?(v), do: options(v), else: v
-  end
-
-  defp norm(v) do
-    if (is_map(v) and not is_struct(v)) or S.ismap(v), do: options(v), else: v
-  end
-
-  # One run of the entity's operation: the caller's control, with the
-  # transfer beside its own keys.
-  def run(c, arg, ctrl, transfer) do
-    out = S.jm([])
-
-    cond do
-      S.ismap(ctrl) -> Enum.each(ProjectName.Helpers.entries(ctrl), fn {k, v} -> S.setprop(out, k, v) end)
-      is_list(ctrl) or (is_map(ctrl) and not is_struct(ctrl)) ->
-        Enum.each(ctrl, fn {k, v} -> S.setprop(out, to_string(k), v) end)
-      true -> :ok
-    end
-
-    S.setprop(out, "transfer", transfer)
-    mod = S.getprop(c.entity, "_module")
-    apply(mod, String.to_existing_atom(c.op), [c.entity, arg, out])
-  end
+  # The feature's session driver uses these without a slot, so they live
+  # on Transfer, which an SDK carries whether or not it has a slot.
+  defdelegate options(opts), to: ProjectName.Transfer, as: :call_options
+  defdelegate run(c, arg, ctrl, transfer), to: ProjectName.Transfer, as: :run_op
 
   defp feature(h) do
     f = S.getprop(S.getprop(h.entity, "_client"), "_binary")

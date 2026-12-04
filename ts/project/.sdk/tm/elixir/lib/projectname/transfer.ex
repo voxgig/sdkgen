@@ -19,7 +19,7 @@ defmodule ProjectName.Transfer do
     |> Enum.find(&S.ismap/1)
   end
 
-  defp options(ctx) do
+  defp feature_options(ctx) do
     opts = S.getprop(ctx, "options")
     opts = if S.ismap(opts), do: opts, else: S.getprop(S.getprop(ctx, "client"), "options")
     S.getpath(opts, "feature.binary")
@@ -42,7 +42,7 @@ defmodule ProjectName.Transfer do
 
   # Zero switches a limit off.
   def limits(ctx) do
-    o = options(ctx)
+    o = feature_options(ctx)
     %{connect: numeric_option(S.getprop(o, "connect"), @connect), idle: numeric_option(S.getprop(o, "idle"), @idle)}
   end
 
@@ -242,7 +242,7 @@ defmodule ProjectName.Transfer do
   end
 
   def hosts(ctx) do
-    list = S.getprop(options(ctx), "hosts")
+    list = S.getprop(feature_options(ctx), "hosts")
 
     if S.islist(list) do
       for {_, h} <- H.entries(list), is_binary(h) and h != "", do: String.downcase(String.trim(h))
@@ -472,5 +472,51 @@ defmodule ProjectName.Transfer do
         " of " <> Integer.to_string(trunc(ms)) <> "ms")
 
     %{err | timeout: %{"kind" => kind, "ms" => trunc(ms)}}
+  end
+
+  # Options as a map with string keys.
+  def call_options(nil), do: %{}
+  def call_options(opts) when is_list(opts), do: Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)
+
+  def call_options(opts) do
+    cond do
+      S.ismap(opts) -> Map.new(ProjectName.Helpers.entries(opts), fn {k, v} -> {to_string(k), norm(v)} end)
+      is_map(opts) and not is_struct(opts) -> Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)
+      true -> %{}
+    end
+  end
+
+  defp norm(v) when is_list(v) and v != [] do
+    if Keyword.keyword?(v), do: call_options(v), else: v
+  end
+
+  defp norm(v) do
+    if (is_map(v) and not is_struct(v)) or S.ismap(v), do: call_options(v), else: v
+  end
+
+  # One run of the entity's operation: the caller's control, with the
+  # transfer beside its own keys.
+  def run_op(c, arg, ctrl, transfer) do
+    out = S.jm([])
+
+    cond do
+      S.ismap(ctrl) -> Enum.each(ProjectName.Helpers.entries(ctrl), fn {k, v} -> S.setprop(out, k, v) end)
+      is_list(ctrl) or (is_map(ctrl) and not is_struct(ctrl)) ->
+        Enum.each(ctrl, fn {k, v} -> S.setprop(out, to_string(k), v) end)
+      true -> :ok
+    end
+
+    S.setprop(out, "transfer", transfer)
+    mod = S.getprop(c.entity, "_module")
+    apply(mod, String.to_existing_atom(c.op), [c.entity, arg, out])
+  end
+
+  @default_max 16_777_216
+
+  # A request body read into memory is bounded too, so this lives here and
+  # not on the raw codec, which an SDK with no raw response does not carry.
+  def max_buffer(ctx) do
+    dflt = numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)
+    numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)
   end
 end

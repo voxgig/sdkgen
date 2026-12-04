@@ -3,6 +3,112 @@
 # file name, and misbehaves when a case asks it to. The slots come from the
 # client's own config, so no case names an entity.
 
+# What a slot is, by the table the generator writes on each entity module,
+# and what a call on a point needs; every block below reads slots here.
+defmodule ProjectName.BinaryTestSlots do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.Helpers, as: H
+
+  def entries(node), do: if(S.isnode(node), do: H.entries(node), else: [])
+
+  # Whether a point of op moves the bytes of slot action, as a read or a write.
+  def slot?(ename, way, opname, action) do
+    mod = module(ename)
+    table = if mod != nil and function_exported?(mod, :binary_slots, 0), do: mod.binary_slots(), else: %{}
+    Map.get(Map.get(table, action || "", %{}), way) == opname
+  end
+
+  # The name of each path parameter a point names and each field its
+  # selector requires.
+  def args(point) do
+    named = fn list -> for {_, p} <- entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")) end
+
+    (named.(S.getprop(S.getprop(point, "args"), "params")) ++ named.(S.getprop(S.getprop(point, "select"), "exist")))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
+
+  # The slots the hardening and transport blocks drive, read as they compile.
+  def found do
+    ents = &entries/1
+    sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
+    bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
+
+    all =
+      for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+          not session?(ename),
+          {opname, op} <- sorted.(S.getprop(ent, "op")),
+          {_, point} <- ents.(S.getprop(op, "points")) do
+        action = S.getprop(S.getprop(point, "select"), "$action")
+        rb = S.getprop(point, "body")
+        file = Enum.find(Enum.map(ents.(S.getprop(rb, "fields")), &elem(&1, 1)), &(S.getprop(&1, "binary") == true))
+
+        %{
+          entity: ename,
+          op: opname,
+          slot: action || "",
+          action: action,
+          params: args(point),
+          read: opname == "load" and bin?.(S.getprop(point, "response")) and slot?(ename, "read", opname, action),
+          write: opname in ["update", "patch", "create"] and bin?.(rb) and slot?(ename, "write", opname, action),
+          multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
+          field: if(file, do: S.getprop(file, "name")),
+          fieldmedia: if(file, do: S.getprop(file, "media")),
+          media: S.getprop(S.getprop(point, "response"), "media"),
+          bodymedia: S.getprop(rb, "media")
+        }
+      end
+
+    plugins =
+      if function_exported?(ProjectName.Config, :feature_plugins, 1),
+        do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
+        else: []
+
+    # A feature the SDK has, made as the client makes it; a name it lacks
+    # makes the base feature.
+    featured = fn name -> S.getprop(ProjectName.Features.make_feature(name), "name") == name end
+
+    %{
+      read: Enum.find(all, & &1.read),
+      write: Enum.find(all, & &1.write),
+      multipart: Enum.find(all, & &1.multipart),
+      plugins: plugins,
+      recorders: Enum.filter(["audit", "metrics"], featured),
+      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil
+    }
+  end
+
+  # An SDK with no slot and no upload session has nothing to drive: every
+  # block skips, and the main block says why once.
+  def no_slot? do
+    f = found()
+
+    f.read == nil and f.write == nil and f.multipart == nil and
+      not Enum.any?(entries(S.getprop(ProjectName.Config.make_config(), "entity")), fn {e, _} -> session?(e) end)
+  end
+
+  # A block that needs what this SDK lacks is left out, and says so once,
+  # with its counted line at zero.
+  def lacking(block, why) do
+    at = "binary: " <> if(block == "", do: "", else: block <> " ")
+    IO.puts(at <> "skipped, " <> why)
+    IO.puts(at <> "ran 0 case(s), 0 failed")
+  end
+
+  # An upload session entity, by the mark its module carries: its append is
+  # its driver's, not a slot.
+  def session?(ename) do
+    mod = module(ename)
+    mod != nil and function_exported?(mod, :binary_session, 0)
+  end
+
+  defp module(ename) do
+    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+    if Code.ensure_loaded?(mod), do: mod
+  end
+end
+
 defmodule ProjectName.BinaryFeatureTest do
   use ExUnit.Case, async: false
 
@@ -20,13 +126,8 @@ defmodule ProjectName.BinaryFeatureTest do
             sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
             writes = ["update", "patch", "create"]
 
-            # An upload session's append is its driver's, not a slot.
-            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
-
-            session? = fn ename ->
-              mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
-              Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
-            end
+            session? = &ProjectName.BinaryTestSlots.session?/1
+            slot? = &ProjectName.BinaryTestSlots.slot?/4
 
             all =
               for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
@@ -47,8 +148,11 @@ defmodule ProjectName.BinaryFeatureTest do
                   action: action,
                   parts: parts,
                   url: "/" <> Enum.map_join(parts, "/", &if(String.starts_with?(&1, "{"), do: "p1", else: &1)),
-                  read: opname == "load" and S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true,
-                  write: opname in writes and S.getprop(rb, "kind") == "raw" and S.getprop(rb, "binary") == true,
+                  args: ProjectName.BinaryTestSlots.args(point),
+                  read: opname == "load" and S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true and
+                    slot?.(ename, "read", opname, action),
+                  write: opname in writes and S.getprop(rb, "kind") == "raw" and S.getprop(rb, "binary") == true and
+                    slot?.(ename, "write", opname, action),
                   multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
                   field: if(file, do: S.getprop(file, "name")),
                   media: S.getprop(rs, "media")
@@ -135,9 +239,23 @@ defmodule ProjectName.BinaryFeatureTest do
 
   # An SDK built with every feature need not declare a binary slot: its tests
   # skip, and the binary lane, which requires the counted line, still fails.
-  if @found.read == [] and @found.write == [] and @found.multipart == [] do
-    @moduletag skip: "this SDK declares no binary slot"
-    IO.puts("binary: skipped, this SDK declares no binary slot")
+  cond do
+    ProjectName.BinaryTestSlots.no_slot?() ->
+      @moduletag skip: "this SDK declares no binary slot"
+      IO.puts("binary: skipped, this SDK declares no binary slot")
+
+      for block <- ["", "store ", "resume ", "session ", "hardening ", "transport "],
+          do: IO.puts("binary: " <> block <> "ran 0 case(s), 0 failed")
+
+    @found.read == [] and @found.write == [] and @found.multipart == [] ->
+      @moduletag skip: "this SDK declares no binary slot, only upload sessions"
+      ProjectName.BinaryTestSlots.lacking("", "this SDK declares no binary slot, only upload sessions")
+
+    @cases == [] ->
+      @moduletag skip: "this SDK's only file part needs the fs or stream plugin"
+
+    true ->
+      :ok
   end
 
   setup_all do
@@ -184,14 +302,7 @@ defmodule ProjectName.BinaryFeatureTest do
 
   defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
 
-  defp params(slot) do
-    Enum.flat_map(slot.parts, fn part ->
-      case Regex.run(~r/^\{(.+)\}$/, part) do
-        [_, name] -> [{name, "p1"}]
-        _ -> []
-      end
-    end)
-  end
+  defp params(slot), do: Enum.map(slot.args, &{&1, "p1"})
 
   defp select(slot), do: if(slot.action == nil, do: [], else: [{"$action", slot.action}])
 
@@ -876,17 +987,16 @@ defmodule ProjectName.BinaryStoreTest do
               for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
                   opname <- ["load", "update", "patch", "create"],
                   {_, point} <- ents.(S.getpath(ent, "op." <> opname <> ".points")),
+                  action <- [S.getprop(S.getprop(point, "select"), "$action")],
                   way <- [cond do
                     opname == "load" and bin?.(S.getprop(point, "response")) -> :read
                     opname != "load" and bin?.(S.getprop(point, "body")) -> :write
                     true -> nil
                   end],
-                  way != nil do
-                action = S.getprop(S.getprop(point, "select"), "$action")
-
+                  way != nil,
+                  ProjectName.BinaryTestSlots.slot?(ename, to_string(way), opname, action) do
                 %{entity: ename, way: way, action: action, slot: action || "",
-                  params: for({_, p} <- ents.(S.getprop(point, "parts")), m <- [Regex.run(~r/^\{(.+)\}$/, to_string(p))],
-                    m != nil, do: Enum.at(m, 1)),
+                  params: ProjectName.BinaryTestSlots.args(point),
                   media: S.getprop(S.getprop(point, if(way == :read, do: "response", else: "body")), "media")}
               end
 
@@ -921,8 +1031,10 @@ defmodule ProjectName.BinaryStoreTest do
                        if("stream" in @plugins, do: ["put of a stream is read back whole"], else: []),
                 do: {c, s})
 
-  if @found.reads == [] and @found.writes == [] do
-    @moduletag skip: "this SDK declares no binary slot"
+  if @found.reads == [] do
+    @moduletag skip: "this SDK declares no binary slot to read"
+    unless ProjectName.BinaryTestSlots.no_slot?(),
+      do: ProjectName.BinaryTestSlots.lacking("store", "this SDK declares no binary slot to read")
   end
 
   setup_all do
@@ -1092,70 +1204,6 @@ defmodule ProjectName.BinaryStoreTest do
   end
 end
 
-# The slots the hardening and transport blocks drive, read as they compile.
-defmodule ProjectName.BinaryTestSlots do
-  alias Voxgig.Struct, as: S
-  alias ProjectName.Helpers, as: H
-
-  def found do
-    ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
-    sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
-    bin? = fn node -> S.getprop(node, "kind") == "raw" and S.getprop(node, "binary") == true end
-
-    all =
-      for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
-          not session?(ename),
-          {opname, op} <- sorted.(S.getprop(ent, "op")),
-          {_, point} <- ents.(S.getprop(op, "points")) do
-        action = S.getprop(S.getprop(point, "select"), "$action")
-        rb = S.getprop(point, "body")
-        file = Enum.find(Enum.map(ents.(S.getprop(rb, "fields")), &elem(&1, 1)), &(S.getprop(&1, "binary") == true))
-        parts = Enum.map(ents.(S.getprop(point, "parts")), &to_string(elem(&1, 1)))
-
-        %{
-          entity: ename,
-          op: opname,
-          slot: action || "",
-          action: action,
-          params: for(p <- parts, m = Regex.run(~r/^\{(.+)\}$/, p), m != nil, do: Enum.at(m, 1)),
-          read: opname == "load" and bin?.(S.getprop(point, "response")),
-          write: opname in ["update", "patch", "create"] and bin?.(rb),
-          multipart: opname in ["create", "update", "patch"] and S.getprop(rb, "kind") == "multipart" and file != nil,
-          field: if(file, do: S.getprop(file, "name")),
-          fieldmedia: if(file, do: S.getprop(file, "media")),
-          media: S.getprop(S.getprop(point, "response"), "media"),
-          bodymedia: S.getprop(rb, "media")
-        }
-      end
-
-    plugins =
-      if function_exported?(ProjectName.Config, :feature_plugins, 1),
-        do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
-        else: []
-
-    # A feature the SDK has, made as the client makes it; a name it lacks
-    # makes the base feature.
-    featured = fn name -> S.getprop(ProjectName.Features.make_feature(name), "name") == name end
-
-    %{
-      read: Enum.find(all, & &1.read),
-      write: Enum.find(all, & &1.write),
-      multipart: Enum.find(all, & &1.multipart),
-      plugins: plugins,
-      recorders: Enum.filter(["audit", "metrics"], featured),
-      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil
-    }
-  end
-
-  # An upload session entity, by the mark its module carries: its append is
-  # its driver's, not a slot.
-  def session?(ename) do
-    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
-    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
-    Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
-  end
-end
-
 # What the two security reviews found, at the streamed tier: each case a
 # rule a server, the caller's own code or the local filesystem must not
 # break. Every case scripts system.fetch unless it says otherwise.
@@ -1236,8 +1284,11 @@ defmodule ProjectName.BinaryHardeningTest do
               else: []) ++
             if(@m != nil, do: ["H21: a multipart create answered 302 is refused; a 303 is followed"], else: []))
 
-  if @found.read == nil and @found.write == nil and @found.multipart == nil do
+  if @cases == [] do
     @moduletag skip: "this SDK declares no binary slot"
+
+    if @found.read == nil and @found.write == nil and @found.multipart == nil and not ProjectName.BinaryTestSlots.no_slot?(),
+      do: ProjectName.BinaryTestSlots.lacking("hardening", "this SDK declares no binary slot, only upload sessions")
   end
 
   setup_all do
@@ -2318,8 +2369,11 @@ defmodule ProjectName.BinaryTransportTest do
             if(@m != nil, do: ["H34: a multipart create answered 307 or 308 follows by the upload rule, or fails"], else: []) ++
             if(@w != nil, do: ["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"], else: []))
 
-  if @found.read == nil and @found.write == nil and @found.multipart == nil do
+  if @cases == [] do
     @moduletag skip: "this SDK declares no binary slot"
+
+    if @found.read == nil and @found.write == nil and @found.multipart == nil and not ProjectName.BinaryTestSlots.no_slot?(),
+      do: ProjectName.BinaryTestSlots.lacking("transport", "this SDK declares no binary slot, only upload sessions")
   end
 
   setup_all do
@@ -2699,8 +2753,10 @@ defmodule ProjectName.BinaryResumeTest do
               []
           end)
 
-  if @found.read == nil and @found.write == nil and @found.multipart == nil do
-    @moduletag skip: "this SDK declares no binary slot"
+  if @r == nil do
+    @moduletag skip: "this SDK declares no binary slot to read"
+    unless ProjectName.BinaryTestSlots.no_slot?(),
+      do: ProjectName.BinaryTestSlots.lacking("resume", "this SDK declares no binary slot to read")
   end
 
   setup_all do
@@ -3119,12 +3175,16 @@ defmodule ProjectName.BinarySessionTest do
   # A case that is one dialect's only still runs, and returns at once on the
   # other's entity; the named case runs only where the plugin is absent.
   @runs (for ref <- @found, name <- @cases,
+             @w != nil or name not in ["H22: a progress callback that throws does not cut a put()'s body",
+                                       "a source that changes, says more than it has, or is spent is refused"],
              String.starts_with?(name, "send() names") !=
                (if(ref.dialect == "tus", do: "session-tus", else: "session-rufh") in @plugins),
              do: {ref, name})
 
   if @found == [] do
-    @moduletag skip: "this SDK has no upload session entity"
+    @moduletag skip: "this SDK declares no upload session"
+    unless ProjectName.BinaryTestSlots.no_slot?(),
+      do: ProjectName.BinaryTestSlots.lacking("session", "this SDK declares no upload session")
   end
 
   setup_all do

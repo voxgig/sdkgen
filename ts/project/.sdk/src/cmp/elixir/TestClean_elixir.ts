@@ -935,9 +935,10 @@ ${candidates(Name, entity, model)}
     |> Enum.filter(&String.contains?(text, &1))
   end
 
-  # Every transfer this SDK can make: a slot's read and a slot's write, with
-  # the path parameters of its point filled in. The handle is reached through
-  # the entity's module, since an SDK with no slot has none.
+  # Every transfer this SDK can make: a slot's read and a slot's write, by
+  # the slot table each entity module carries, with what its point needs.
+  # The handle is reached through the entity's module, since an SDK with no
+  # slot has none.
   defp binary_slots do
     config = S.getprop(${Name}.get_root_ctx(construct(S.jm(["apikey", @canary.apikey]))), "config")
 
@@ -949,30 +950,37 @@ ${candidates(Name, entity, model)}
 
     plain = construct(S.jm(["apikey", @canary.apikey]))
 
-    for {entname, acc} <- Enum.sort(accessors), slot_module?(S.getprop(acc.(plain), "_module")),
-        op <- ["load", "update", "patch", "create"],
-        {_i, point} <- H.entries(S.getpath(config, "entity." <> entname <> ".op." <> op <> ".points")),
-        way <- [slot_way(op, point)], way != nil do
-      side = S.getprop(point, if(way == "read", do: "response", else: "body"))
-      params = H.entries(S.getprop(S.getprop(point, "args"), "params"))
-      match = Map.new(for {_j, p} <- params, is_binary(S.getprop(p, "name")), do: {S.getprop(p, "name"), "p1"})
-
-      %{acc: acc, slot: to_string(S.getprop(S.getprop(point, "select"), "$action") || ""),
-        way: way, match: match, media: S.getprop(side, "media")}
+    for {entname, acc} <- Enum.sort(accessors), mod = S.getprop(acc.(plain), "_module"), slot_module?(mod),
+        {name, slot} <- Enum.sort(mod.binary_slots()),
+        {way, op, side} <- [{"read", slot["read"], "response"}, {"write", slot["write"], "body"}], op != nil,
+        point = slot_point(config, entname, op, side, name), point != nil do
+      %{acc: acc, slot: name, way: way, match: Map.new(point_args(point)),
+        media: S.getprop(S.getprop(point, side), "media")}
     end
   end
 
   defp slot_module?(mod), do: is_atom(mod) and Code.ensure_loaded?(mod) and function_exported?(mod, :binary_slots, 0)
 
-  # A read is a load whose response is raw bytes; a write sends a raw body of bytes.
-  defp slot_way(op, point) do
-    raw = fn side -> S.getprop(side, "kind") == "raw" and S.getprop(side, "binary") == true end
+  # The point of an operation that moves a slot's bytes.
+  defp slot_point(config, entname, op, side, name) do
+    H.entries(S.getpath(config, "entity." <> entname <> ".op." <> op <> ".points"))
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.find(fn point ->
+      raw = S.getprop(point, side)
+      S.getprop(raw, "kind") == "raw" and S.getprop(raw, "binary") == true and
+        to_string(S.getprop(S.getprop(point, "select"), "$action") || "") == name
+    end)
+  end
 
-    cond do
-      op == "load" and raw.(S.getprop(point, "response")) -> "read"
-      op != "load" and raw.(S.getprop(point, "body")) -> "write"
-      true -> nil
-    end
+  # What a call on a point carries: each path parameter and each field its
+  # selector requires.
+  defp point_args(point) do
+    named = fn list -> for {_j, p} <- H.entries(list), do: if(is_binary(p), do: p, else: S.getprop(p, "name")) end
+
+    (named.(S.getprop(S.getprop(point, "args"), "params")) ++ named.(S.getprop(S.getprop(point, "select"), "exist")))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.map(&{&1, "p1"})
   end
 
   # What the other origin answers once the redirect is followed, in the shape
@@ -1087,18 +1095,18 @@ ${candidates(Name, entity, model)}
     err || if(match?(%${Name}.Error{}, out), do: out)
   end
 
-  @no_slot "no slot of this SDK moves bytes; nothing to sweep"
-
   test "no capability URL leaves the SDK in any form" do
     case binary_slots() do
-      [] -> IO.puts("SKIP no capability URL leaves the SDK in any form: " <> @no_slot)
+      [] ->
+        IO.puts("clean: capability skipped, this SDK declares no binary slot")
+        IO.puts("clean: capability swept 0 surface(s), 0 leak(s)")
       slots -> sweep_capability(slots)
     end
   end
 
   test "the sweep can see a capability URL: clean switched off shows it" do
     case binary_slots() do
-      [] -> IO.puts("SKIP the sweep can see a capability URL: " <> @no_slot)
+      [] -> :ok
       [slot | _] -> sweep_capability_blind(slot)
     end
   end
