@@ -236,18 +236,18 @@ tm/clojure/src/feature/test/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/validate/.gitkeep e3b0c44298fc
 tm/clojure/src/sdk/binary.clj a9dfb09ea0b8
-tm/clojure/src/sdk/client.clj f83fb64a5136
+tm/clojure/src/sdk/client.clj 3cb630c66006
 tm/clojure/src/sdk/codec/form.clj 174beede2b52
 tm/clojure/src/sdk/codec/handle.clj 7255831c6257
 tm/clojure/src/sdk/codec/multipart.clj ab08d5bdac04
 tm/clojure/src/sdk/codec/raw.clj 691c1e6b664b
-tm/clojure/src/sdk/core.clj 3a835ab617bc
-tm/clojure/src/sdk/features.clj 68a8d1a0922d
+tm/clojure/src/sdk/core.clj 8beed3b40ad6
+tm/clojure/src/sdk/features.clj 2822b4c0d606
 tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/codec_test.clj 8da0bbf8b30a
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
 tm/clojure/test/sdk/test/feature.clj 1867c6a8c38a
-tm/clojure/test/sdk/test/feature/hmac.clj 789148daf3b2
+tm/clojure/test/sdk/test/feature/hmac.clj 885a6b185181
 tm/clojure/test/sdk/test/feature/secrets.clj 6a8672698fb8
 tm/clojure/test/sdk/test/netsim.clj feb86bb1d1ad
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
@@ -452,7 +452,7 @@ src/cmp/csharp/fragment/EntityLoadOp.fragment.cs 3d8bdbd27972
 src/cmp/csharp/fragment/EntityPatchOp.fragment.cs 4aee84e49afa
 src/cmp/csharp/fragment/EntityRemoveOp.fragment.cs 31ef15229ea0
 src/cmp/csharp/fragment/EntityUpdateOp.fragment.cs bced8d6613a6
-src/cmp/csharp/fragment/Main.fragment.cs e1fcc9f9e71e
+src/cmp/csharp/fragment/Main.fragment.cs d3c5ebedaf28
 src/cmp/csharp/fragment/SdkError.fragment.cs 7d5a0a86a5ea
 src/cmp/csharp/tsconfig.json 720a3f229019
 src/cmp/csharp/utility_csharp.ts 3eddc480b97e
@@ -496,7 +496,7 @@ tm/csharp/utility/Done.cs a9fbd48d04d0
 tm/csharp/utility/FeatureAdd.cs 5a5f0fd34beb
 tm/csharp/utility/FeatureHook.cs 923e6654ee06
 tm/csharp/utility/FeatureInit.cs 8e81f5a41870
-tm/csharp/utility/Fetcher.cs 19a6e063a940
+tm/csharp/utility/Fetcher.cs 7936b36e3237
 tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs 8c858faf96f3
@@ -649,7 +649,7 @@ src/cmp/go/fragment/EntityLoadOp.fragment.go abc0af44b045
 src/cmp/go/fragment/EntityPatchOp.fragment.go 0016526b29f6
 src/cmp/go/fragment/EntityRemoveOp.fragment.go bb0ed7bae141
 src/cmp/go/fragment/EntityUpdateOp.fragment.go 5a4d3ece6e71
-src/cmp/go/fragment/Main.fragment.go a7ae37191653
+src/cmp/go/fragment/Main.fragment.go 9f45f335a67a
 src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts 7373c070ad75
@@ -699,7 +699,7 @@ tm/go/utility/done.go f3472740a2c4
 tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go e2d9a7381261
-tm/go/utility/fetcher.go 7912438505a0
+tm/go/utility/fetcher.go 1d519c32522d
 tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 6fcd1ad19597
@@ -814,7 +814,7 @@ tm/java/core/Operation.java 92ea00341c90
 tm/java/core/Point.java 120539991374
 tm/java/core/Response.java af7830e0415d
 tm/java/core/Result.java f318cf8d3fea
-tm/java/core/SdkClient.java 4bb14606817c
+tm/java/core/SdkClient.java edbc2b6ef93d
 tm/java/core/SdkEntity.java d4b4e352fdc4
 tm/java/core/Spec.java 047caf212074
 tm/java/core/Utility.java de7f7bbc8f1d
@@ -848,7 +848,7 @@ tm/java/utility/Done.java 539e95bb155a
 tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHookUtil.java c0a61e00148f
 tm/java/utility/FeatureInit.java b7ee152fc808
-tm/java/utility/Fetcher.java 7458a13905be
+tm/java/utility/Fetcher.java 59ed6865132d
 tm/java/utility/Graphql.java 375386544b43
 tm/java/utility/Json.java 319781c3f5ca
 tm/java/utility/MakeContext.java c7789b287936
@@ -1071,7 +1071,7 @@ tm/kotlin/core/Operation.kt 9537ef6d0c07
 tm/kotlin/core/Point.kt 142d57eee119
 tm/kotlin/core/Response.kt a8593cfc90d0
 tm/kotlin/core/Result.kt a79dd839d86d
-tm/kotlin/core/SdkClient.kt e351665fe4fe
+tm/kotlin/core/SdkClient.kt c3f405966384
 tm/kotlin/core/Spec.kt ccff6a998f67
 tm/kotlin/core/Utility.kt d8f301a4b607
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
@@ -1100,7 +1100,7 @@ tm/kotlin/test/vendor/omni/Runner.kt 56c97e2d023c
 tm/kotlin/test/vendor/omni/Util.kt 638637ba55cd
 tm/kotlin/utility/CoreUtil.kt 49bb3003d2da
 tm/kotlin/utility/FeatureUtil.kt 0afe6596ecdb
-tm/kotlin/utility/Fetcher.kt 786e405ace9f
+tm/kotlin/utility/Fetcher.kt a392ddd82e27
 tm/kotlin/utility/Graphql.kt a11645f053e2
 tm/kotlin/utility/Json.kt 300cfa023e24
 tm/kotlin/utility/MakeOptions.kt 4830fef46704
@@ -1968,7 +1968,7 @@ tm/scala/core/Operation.scala 0010d42accb3
 tm/scala/core/Point.scala 08d1a8d0f5cb
 tm/scala/core/Response.scala c48795bac378
 tm/scala/core/Result.scala d31f63fa9f0d
-tm/scala/core/SdkClient.scala 06f7adb28476
+tm/scala/core/SdkClient.scala 40f193e03f15
 tm/scala/core/SdkError.scala 428cfdf49186
 tm/scala/core/Spec.scala 82b6987995f5
 tm/scala/core/Types.scala 6e388472916e
@@ -1980,7 +1980,7 @@ tm/scala/feature/ClienttrackFeature.scala a25ea3610993
 tm/scala/feature/CostFeature.scala 07edb21c43ac
 tm/scala/feature/DebugFeature.scala e8397bd6f07c
 tm/scala/feature/FeatureOptions.scala 4a4e2944996f
-tm/scala/feature/HmacFeature.scala f96ed6560dcf
+tm/scala/feature/HmacFeature.scala 5e04e24bd925
 tm/scala/feature/IdempotencyFeature.scala 02a3f77337cd
 tm/scala/feature/LogFeature.scala 1e62678fa436
 tm/scala/feature/MetricsFeature.scala 9a062411b0fd
@@ -2039,7 +2039,7 @@ tm/scala/sdktest/SdkTestMain.scala 5aadfb670cc1
 tm/scala/sdktest/SdkTestSupport.scala 9a0a70dcb153
 tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
-tm/scala/sdktest/feature/hmac/HmacTestMain.scala 39dc896b1730
+tm/scala/sdktest/feature/hmac/HmacTestMain.scala 19c25c825e6f
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala b0649249a053
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 1e07f63b8bbe
@@ -2070,7 +2070,7 @@ tm/scala/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/scala/src/feature/validate/.gitkeep e3b0c44298fc
 tm/scala/utility/Binary.scala 1f002451daa5
 tm/scala/utility/FeatureUtils.scala 5dc80bb21e7b
-tm/scala/utility/Fetcher.scala e75cedd2f6d0
+tm/scala/utility/Fetcher.scala 356c3829e933
 tm/scala/utility/Graphql.scala 42b7689276a6
 tm/scala/utility/Json.java d39717264d80
 tm/scala/utility/Make.scala 1fb0013282b5
