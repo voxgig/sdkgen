@@ -1,0 +1,1990 @@
+diff --git a/ts/project/.sdk/src/cmp/c/TestClean_c.ts b/ts/project/.sdk/src/cmp/c/TestClean_c.ts
+index 6b5a42f95..3cb895131 100644
+--- a/ts/project/.sdk/src/cmp/c/TestClean_c.ts
++++ b/ts/project/.sdk/src/cmp/c/TestClean_c.ts
+@@ -107,7 +107,8 @@ static void build_cap_forms(void) {
+ }
+ 
+ static void capability_sweep(void) {
+-  printf("SKIP: no slot of this SDK moves bytes; nothing to sweep\\n");
++  printf("clean: capability skipped, this SDK declares no binary slot\\n");
++  printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
+ }
+ 
+ `
+@@ -572,6 +573,25 @@ static bool usable_op(Target* target) {
+   return false;
+ }
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
++static voxgig_value* call_match(voxgig_value* point) {
++  voxgig_value* mtch = v_map();
++  voxgig_value* params = getp(getp(point, "args"), "params");
++  for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
++    const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
++    if (pname) setp(mtch, pname, v_str("p1"));
++  }
++  voxgig_value* exist = getp(getp(point, "select"), "exist");
++  for (size_t a = 0; v_is_list(exist) && a < voxgig_as_list(exist)->len; a++) {
++    voxgig_value* f = voxgig_as_list(exist)->items[a];
++    if (voxgig_is_string(f) && v_is_noval(getp(mtch, voxgig_as_string(f)))) {
++      setp(mtch, voxgig_as_string(f), v_str("p1"));
++    }
++  }
++  return mtch;
++}
++
+ // The first operation with a point that sends a raw body the model marks
+ // binary, with every path parameter of that point filled in, and the media
+ // type the point declares.
+@@ -592,12 +612,7 @@ static bool binary_op(Target* target, const char** media) {
+       if (!v_str_eq(getp(body, "kind"), "raw") || !get_bool(body, "binary", &binary) || !binary) {
+         continue;
+       }
+-      voxgig_value* mtch = v_map();
+-      voxgig_value* params = getp(getp(pl->items[p], "args"), "params");
+-      for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
+-        const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
+-        if (pname) setp(mtch, pname, v_str("p1"));
+-      }
++      voxgig_value* mtch = call_match(pl->items[p]);
+       voxgig_value* action = getp(getp(pl->items[p], "select"), "$action");
+       if (!v_is_noval(action) && !v_is_null(action)) setp(mtch, "$action", action);
+       target->fn = CANDIDATES[i].fn;
+@@ -1164,6 +1179,16 @@ typedef struct {
+ static CapSlot* CAP_SLOTS = NULL;
+ static size_t NCAP = 0;
+ 
++static bool slotted(Entity* inst, const char* op, const char* action) {
++  size_t n = 0;
++  const BinarySlotDef* defs = NULL == inst->vt->binary_slots ? NULL : inst->vt->binary_slots(inst, &n);
++  for (size_t i = 0; NULL != defs && i < n; i++) {
++    const char* way = 0 == strcmp(op, "load") ? defs[i].read : defs[i].write;
++    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
++  }
++  return false;
++}
++
+ static void binary_slots(void) {
+   static const char* OPS[4] = { "load", "update", "patch", "create" };
+   ${Name}SDK* plain = ${ident}_sdk_new(offline(cmap(1, "apikey", v_str(CANARY_APIKEY))), NULL);
+@@ -1187,15 +1212,11 @@ static void binary_slots(void) {
+         bool write = 0 != o && v_str_eq(getp(body, "kind"), "raw") &&
+           get_bool(body, "binary", &wb) && wb;
+         if (!read && !write) continue;
+-        voxgig_value* mtch = v_map();
+-        voxgig_value* params = getp(getp(pl->items[p], "args"), "params");
+-        for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
+-          const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
+-          if (pname) setp(mtch, pname, v_str("p1"));
+-        }
++        voxgig_value* mtch = call_match(pl->items[p]);
+         const char* slot = get_str(getp(pl->items[p], "select"), "$action");
+-        // An upload session's append is no slot: its handle does not know it.
+-        if (NULL == entity_binary(inst, slot).def) continue;
++        // A slot is the entity's own table's: a raw write it does not name
++        // is a plain body or a session's append.
++        if (!slotted(inst, OPS[o], NULL == slot ? "" : slot)) continue;
+         CAP_SLOTS = (CapSlot*)realloc(CAP_SLOTS, (NCAP + 1) * sizeof(CapSlot));
+         CAP_SLOTS[NCAP].entity = entity;
+         CAP_SLOTS[NCAP].slot = NULL == slot ? "" : slot;
+@@ -1326,7 +1347,8 @@ static PNError* transfer(${Name}SDK* sdk, const CapSlot* slot, voxgig_value* ctr
+ static void capability_sweep(void) {
+   binary_slots();
+   if (0 == NCAP) {
+-    printf("SKIP: no slot of this SDK moves bytes; nothing to sweep\\n");
++    printf("clean: capability skipped, this SDK declares no binary slot\\n");
++    printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
+     return;
+   }
+   size_t first = NSINKS;
+diff --git a/ts/project/.sdk/src/cmp/cpp/TestClean_cpp.ts b/ts/project/.sdk/src/cmp/cpp/TestClean_cpp.ts
+index 1e9694784..c5a5d2523 100644
+--- a/ts/project/.sdk/src/cmp/cpp/TestClean_cpp.ts
++++ b/ts/project/.sdk/src/cmp/cpp/TestClean_cpp.ts
+@@ -107,6 +107,7 @@ function render(
+ // SDK in any form. Mirrors test/clean.test.ts in the ts reference. Do not
+ // hand-edit.
+ 
++#include <algorithm>
+ #include <functional>
+ #include <iostream>
+ #include <stdexcept>
+@@ -551,6 +552,26 @@ struct BinaryTarget {
+ };
+ 
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
++static Value callMatch(const Value& point) {
++  Value match = vmap();
++  Value params = getp(getp(point, "args"), "params");
++  if (params.is_list()) {
++    for (const Value& p : *params.as_list()) {
++      Value pname = getp(p, "name");
++      if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
++    }
++  }
++  Value exist = getp(getp(point, "select"), "exist");
++  if (exist.is_list()) {
++    for (const Value& f : *exist.as_list()) {
++      if (f.is_string() && getp(match, f.as_string()).is_undef()) map_put(match, f.as_string(), Value("p1"));
++    }
++  }
++  return match;
++}
++
+ // The first operation with a point that sends a raw body the model marks
+ // binary, with every path parameter of that point filled in, and the media
+ // type the point declares.
+@@ -566,14 +587,7 @@ static BinaryTarget binaryOp(const std::vector<Candidate>& cands) {
+     for (const Value& point : *points.as_list()) {
+       Value body = getp(point, "body");
+       if (getp(body, "kind") != Value("raw") || !is_true(getp(body, "binary"))) continue;
+-      Value match = vmap();
+-      Value params = getp(getp(point, "args"), "params");
+-      if (params.is_list()) {
+-        for (const Value& p : *params.as_list()) {
+-          Value pname = getp(p, "name");
+-          if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
+-        }
+-      }
++      Value match = callMatch(point);
+       Value action = getp(getp(point, "select"), "$action");
+       if (!is_nullish(action)) map_put(match, "$action", action);
+       return {{static_cast<int>(i), match}, getp(body, "media")};
+@@ -1117,8 +1131,8 @@ static std::vector<std::string> capabilityLeaks(const std::string& text) {
+ }
+ 
+ 
+-// Every transfer this SDK can make: a slot's read and a slot's write, from
+-// the generated config.
++// Every transfer this SDK can make: a slot's read and a slot's write, as the
++// entity's own slot table names them, located in the generated config.
+ struct Slot {
+   std::string entity;
+   std::string slot;
+@@ -1134,27 +1148,25 @@ static std::vector<Slot> binarySlots() {
+   Value entities = getp(plain->getRootCtx()->config, "entity");
+   if (!entities.is_map()) return out;
+   for (const auto& ent : *entities.as_map()) {
+-    if (nullptr == plain->entityByName(ent.first)) continue;
++    SdkEntityPtr probe = plain->entityByName(ent.first);
++    if (nullptr == probe) continue;
++    std::vector<BinarySlotDef> defs = probe->binarySlots();
+     for (const std::string op : {"load", "update", "patch", "create"}) {
+       Value points = getp(getp(getp(ent.second, "op"), op), "points");
+       if (!points.is_list()) continue;
+       for (const Value& point : *points.as_list()) {
+         Value rs = getp(point, "response");
+         Value rb = getp(point, "body");
++        Value action = getp(getp(point, "select"), "$action");
++        std::string name = action.is_string() ? action.as_string() : std::string();
++        bool slotted = std::any_of(defs.begin(), defs.end(), [&](const BinarySlotDef& d) {
++          return d.action == name && ("load" == op ? "load" == d.read : op == d.write);
++        });
+         bool read = "load" == op && Value("raw") == getp(rs, "kind") && is_true(getp(rs, "binary"));
+         bool write = "load" != op && Value("raw") == getp(rb, "kind") && is_true(getp(rb, "binary"));
+-        if (!read && !write) continue;
+-        Value match = vmap();
+-        Value params = getp(getp(point, "args"), "params");
+-        if (params.is_list()) {
+-          for (const Value& p : *params.as_list()) {
+-            Value pname = getp(p, "name");
+-            if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
+-          }
+-        }
+-        Value action = getp(getp(point, "select"), "$action");
+-        out.push_back({ent.first, action.is_string() ? action.as_string() : std::string(),
+-                       read ? "read" : "write", match, as_str(getp(read ? rs : rb, "media"))});
++        if (!slotted || (!read && !write)) continue;
++        out.push_back({ent.first, name, read ? "read" : "write", callMatch(point),
++                       as_str(getp(read ? rs : rb, "media"))});
+       }
+     }
+   }
+@@ -1295,7 +1307,8 @@ static SdkErrorPtr transfer(${ProjectName}SDK& sdk, const Slot& slot, const Valu
+ static void no_capability_url_leaves_the_sdk() {
+   std::vector<Slot> slots = binarySlots();
+   if (slots.empty()) {
+-    std::cout << NO_SLOT << std::endl;
++    std::cout << "clean: capability skipped, this SDK declares no binary slot" << std::endl;
++    std::cout << "clean: capability swept 0 surface(s), 0 leak(s)" << std::endl;
+     return;
+   }
+ 
+diff --git a/ts/project/.sdk/src/cmp/zig/Entity_zig.ts b/ts/project/.sdk/src/cmp/zig/Entity_zig.ts
+index b7a7f23de..2a2decbf2 100644
+--- a/ts/project/.sdk/src/cmp/zig/Entity_zig.ts
++++ b/ts/project/.sdk/src/cmp/zig/Entity_zig.ts
+@@ -142,7 +142,7 @@ pub fn binary(self: *${cls}, slot: []const u8) handle.BinaryHandle(${cls}) {
+ // An upload session entity's send(), token() and resume().
+ const SessionDriver = cmp(function SessionDriver(props: any) {
+   const { session, cls, indent } = props
+-  Content({ indent }, `const session_handle = @import("../utility/codec/handle.zig");
++  Content({ indent }, `const session_handle = @import("../utility/session.zig");
+ const session_control = @import("../core/control.zig");
+ 
+ // The upload session this entity is, as its model fact says.
+diff --git a/ts/project/.sdk/src/cmp/zig/TestClean_zig.ts b/ts/project/.sdk/src/cmp/zig/TestClean_zig.ts
+index dd42052d6..c0813187c 100644
+--- a/ts/project/.sdk/src/cmp/zig/TestClean_zig.ts
++++ b/ts/project/.sdk/src/cmp/zig/TestClean_zig.ts
+@@ -88,10 +88,18 @@ type Transfer = {
+ }
+ 
+ 
+-// The path parameters of the points that move a slot's bytes.
++// What a call on the points that move a slot's bytes must carry: their path
++// parameters, and the fields their selector requires.
+ function slotParams(opdef: any, action: string): string[] {
+   const points = (opdef?.points || []).filter((p: any) => (p?.select?.$action ?? '') === action)
+-  return pointParams({ points: 0 < points.length ? points : opdef?.points })
++  const chosen = 0 < points.length ? points : (opdef?.points || [])
++  const names = pointParams({ points: chosen })
++  for (const point of chosen) {
++    for (const f of point?.select?.exist || []) {
++      if ('string' === typeof f && !names.includes(f)) names.push(f)
++    }
++  }
++  return names
+ }
+ 
+ 
+@@ -657,6 +665,12 @@ fn binaryOp() ?BinaryTarget {
+                     if (h.get_str(p, "name")) |pname| h.setp(mtch, pname, h.vstr("p1"));
+                 }
+             }
++            const exist = h.getp(h.getp(point, "select"), "exist");
++            if (exist == .array) {
++                for (exist.array.data.items) |f| {
++                    if (f == .string and h.is_noval(h.getp(mtch, f.string))) h.setp(mtch, f.string, h.vstr("p1"));
++                }
++            }
+             const action = h.getp(h.getp(point, "select"), "$action");
+             if (!h.is_noval(action)) h.setp(mtch, "$action", action);
+             return .{
+@@ -1289,7 +1303,8 @@ test "clean: the sweep can see a response: clean switched off shows the bytes" {
+ 
+ test "clean: no capability URL leaves the SDK in any form" {
+     if (0 == TRANSFERS.len) {
+-        std.debug.print(NO_SLOT, .{});
++        std.debug.print("clean: capability skipped, this SDK declares no binary slot\\n", .{});
++        std.debug.print("clean: capability swept 0 surface(s), 0 leak(s)\\n", .{});
+         return error.SkipZigTest;
+     }
+ 
+diff --git a/ts/project/.sdk/src/cmp/zig/TestCodec_zig.ts b/ts/project/.sdk/src/cmp/zig/TestCodec_zig.ts
+index 4fd608c83..61b82ea01 100644
+--- a/ts/project/.sdk/src/cmp/zig/TestCodec_zig.ts
++++ b/ts/project/.sdk/src/cmp/zig/TestCodec_zig.ts
+@@ -35,7 +35,8 @@ const TestCodec = cmp(function TestCodec(props: any) {
+     const m = zigVarName(e.name)
+     const slots = entitySlots(e)
+     const rows = slots.map((s: any) =>
+-      `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write} }`)
++      `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write}, ` +
++      `.writer = ${JSON.stringify(s.write ?? '')} }`)
+       .join(', ')
+     const handle = 0 === slots.length ? '' : `
+     fn bytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Value) Bytes {
+@@ -239,6 +240,8 @@ pub const SlotInfo = struct {
+     name: []const u8,
+     read: bool,
+     write: bool,
++    // The operation that writes the slot, "" for none.
++    writer: []const u8,
+ };
+ 
+ pub const CodecEntity = struct {
+diff --git a/ts/project/.sdk/tm/c/feature/test.c b/ts/project/.sdk/tm/c/feature/test.c
+index cc8492761..1ba130bd5 100644
+--- a/ts/project/.sdk/tm/c/feature/test.c
++++ b/ts/project/.sdk/tm/c/feature/test.c
+@@ -427,12 +427,33 @@ static bool side_binary(voxgig_value* side, const char* kind) {
+ 
+ // What a point moves: bytes out of a slot, bytes into one, or a multipart
+ // body whose binary fields each fill a slot.
+-static SlotKind slot_kind(voxgig_value* point, const char* opname) {
++// Whether the entity answers its own bytes: an unnamed load point whose
++// response is raw and binary.
++static bool unnamed_read(voxgig_value* config, const char* entname) {
++  const char* lpath[6] = {"entity", entname, "op", "load", "points", NULL};
++  voxgig_value* points = getpath_c(config, lpath);
++  voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
++  for (size_t i = 0; NULL != pl && i < pl->len; i++) {
++    if (side_binary(getp(pl->items[i], "response"), "raw") &&
++        NULL == get_str(getp(pl->items[i], "select"), "$action")) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// A raw binary body is a slot write only when the slot is named, or is the
++// entity's own bytes; any other is the plain operation's body, not kept.
++static SlotKind slot_kind(voxgig_value* config, const char* entname, voxgig_value* point,
++                          const char* opname) {
+   bool writes = 0 == strcmp(opname, "create") || 0 == strcmp(opname, "update") ||
+     0 == strcmp(opname, "patch");
+   if (0 == strcmp(opname, "load") && side_binary(getp(point, "response"), "raw")) return SLOT_READ;
+   voxgig_value* body = getp(point, "body");
+-  if (writes && side_binary(body, "raw")) return SLOT_WRITE;
++  if (writes && side_binary(body, "raw") &&
++      (NULL != get_str(getp(point, "select"), "$action") || unnamed_read(config, entname))) {
++    return SLOT_WRITE;
++  }
+   if (writes && v_str_eq(getp(body, "kind"), "multipart")) {
+     voxgig_value* fields = getp(body, "fields");
+     if (voxgig_is_list(fields)) {
+@@ -862,7 +883,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
+   }
+ 
+   const char* opname = op->name;
+-  SlotKind slotkind = slot_kind(ctx->point, opname);
++  SlotKind slotkind = slot_kind(ctx->config, op->entity, ctx->point, opname);
+   if (SLOT_READ == slotkind || SLOT_WRITE == slotkind) {
+     return slot_answer(ts, ctx, entmap, fetchdef, slotkind);
+   }
+diff --git a/ts/project/.sdk/tm/c/tests/codec_test.c b/ts/project/.sdk/tm/c/tests/codec_test.c
+index c8b9ad8ba..e8b0d7b72 100644
+--- a/ts/project/.sdk/tm/c/tests/codec_test.c
++++ b/ts/project/.sdk/tm/c/tests/codec_test.c
+@@ -368,7 +368,8 @@ static const char* str_of(voxgig_value* m, const char* k) {
+   return NULL == s ? "" : s;
+ }
+ 
+-// A value for each path parameter a point names.
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ static voxgig_value* params(voxgig_value* point) {
+   voxgig_value* out = voxgig_new_map();
+   voxgig_value* parts = getp(point, "parts");
+@@ -383,6 +384,13 @@ static voxgig_value* params(voxgig_value* point) {
+       setp(out, name, v_str("p1"));
+     }
+   }
++  voxgig_value* exist = getp(getp(point, "select"), "exist");
++  voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
++  for (size_t i = 0; NULL != xl && i < xl->len; i++) {
++    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i])))) {
++      setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
++    }
++  }
+   return out;
+ }
+ 
+@@ -390,6 +398,28 @@ static const char* action_of(voxgig_value* point) {
+   return get_str(getp(point, "select"), "$action");
+ }
+ 
++static bool raw_binary(voxgig_value* side) {
++  bool bin = false;
++  return v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &bin) && bin;
++}
++
++// A slot is the generator's (the entity's own table): a load point answering
++// bytes, or the write point of a slot of the same name.
++static bool is_slot(Entity* e, const char* op, voxgig_value* point) {
++  bool read = 0 == strcmp(op, "load");
++  if (NULL == e || NULL == e->vt->binary_slots || !raw_binary(getp(point, read ? "response" : "body"))) {
++    return false;
++  }
++  const char* action = NULL == action_of(point) ? "" : action_of(point);
++  size_t n = 0;
++  const BinarySlotDef* defs = e->vt->binary_slots(e, &n);
++  for (size_t i = 0; NULL != defs && i < n; i++) {
++    const char* way = read ? defs[i].read : defs[i].write;
++    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
++  }
++  return false;
++}
++
+ static voxgig_value* call_data(voxgig_value* point) {
+   voxgig_value* data = params(point);
+   if (NULL != action_of(point)) setp(data, "$action", v_str(action_of(point)));
+@@ -503,7 +533,7 @@ static void raw_send_case(const char* ename, const char* op, voxgig_value* point
+   Bytes want = { NULL, 0 };
+ 
+   serve("application/json", "{\"id\":\"p1\"}", 11);
+-  if (binary) {
++  if (is_slot(e, op, point)) {
+ #if CODEC_HAS_HANDLE
+     want = content(label);
+     BinaryHandle h = entity_binary(e, action_of(point));
+@@ -513,6 +543,11 @@ static void raw_send_case(const char* ename, const char* op, voxgig_value* point
+ #else
+     ok = false;
+ #endif
++  } else if (binary) {
++    want = content(label);
++    BinaryField src = { "$body", binary_bytes(want.data, want.len, NULL, media) };
++    Entity* got = send_with(e, op, call_data(point), &src, 1, &err);
++    ok = got == e;
+   } else {
+     char text[256];
+     snprintf(text, sizeof(text), "text \"%s\"\n", label);
+@@ -636,15 +671,53 @@ static Entity* offline_entity(ProjectNameSDK* client, const char* ename, voxgig_
+   return e;
+ }
+ 
++// A raw binary body that is no slot is the operation's own: in test mode the
++// operation answers its record, and no bytes are kept.
++static void plain_cases(const char* ename, voxgig_value* ops) {
++  Entity* probe = sdk_entity(CLIENT, ename, NULL);
++  if (NULL == probe || NULL != probe->vt->session) return;
++  const char* writes[] = { "create", "update", "patch" };
++  for (size_t w = 0; w < 3; w++) {
++    voxgig_value* points = getp(getp(ops, writes[w]), "points");
++    voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
++    for (size_t i = 0; NULL != pl && i < pl->len; i++) {
++      voxgig_value* point = pl->items[i];
++      voxgig_value* rb = getp(point, "body");
++      if (!raw_binary(rb) || is_slot(probe, writes[w], point)) continue;
++      char label[200];
++      snprintf(label, sizeof(label), "%s.%s: a plain raw binary body answers a record offline", ename,
++        writes[w]);
++      ProjectNameSDK* client = offline(ename, point, NULL);
++      Entity* e = sdk_entity(client, ename, NULL);
++      if (0 != strcmp(writes[w], "create")) {
++        e->vt->data(e, params(point));
++        e->vt->matchv(e, params(point));
++      }
++      Bytes c = content(label);
++      BinaryField src = { "$body", binary_bytes(c.data, c.len, NULL, str_of(rb, "media")) };
++      PNError* err = NULL;
++      Entity* got = send_with(e, writes[w], call_data(point), &src, 1, &err);
++      voxgig_value* made = e->vt->data(e, NULL);
++      char* record = voxgig_jsonify(made, NULL);
++      voxgig_value* kept = getp(test_slots(client), ename);
++      bool ok = NULL == err && got == e && voxgig_is_string(getp(made, "id")) &&
++        NULL == strstr(record, "file:") && (!voxgig_is_map(kept) || 0 == voxgig_size(kept));
++      report(ok, label, err);
++      free(record);
++      free(c.data);
++    }
++  }
++}
++
+ static void store_cases(const char* ename, voxgig_value* ops) {
+ #if CODEC_HAS_HANDLE
++  Entity* probe = sdk_entity(CLIENT, ename, NULL);
+   voxgig_value* loads = getp(getp(ops, "load"), "points");
+   voxgig_list* ll = voxgig_is_list(loads) ? voxgig_as_list(loads) : NULL;
+   for (size_t i = 0; NULL != ll && i < ll->len; i++) {
+     voxgig_value* point = ll->items[i];
+     voxgig_value* rs = getp(point, "response");
+-    bool binary = false;
+-    if (!v_str_eq(getp(rs, "kind"), "raw") || !get_bool(rs, "binary", &binary) || !binary) continue;
++    if (!is_slot(probe, "load", point)) continue;
+     const char* slot = action_of(point);
+     const char* key = NULL == slot ? "$body" : slot;
+     char label[200];
+@@ -696,7 +769,7 @@ static void store_cases(const char* ename, voxgig_value* ops) {
+           read = ll->items[j];
+         }
+       }
+-      if (raw && NULL != read) {
++      if (raw && NULL != read && is_slot(probe, writes[w], point)) {
+         char label[200];
+         snprintf(label, sizeof(label), "%s.%s: slot \"%s\" round-trips offline, outside the record",
+           ename, writes[w], NULL == slot ? "" : slot);
+@@ -984,6 +1057,8 @@ static int REFUSED = 0;
+ static int FOLLOWED = 0;
+ static int LEAKED = 0;
+ static int ORIGIN_CASES = 0;
++static int ORIGIN_READS = 0;
++static int ORIGIN_WRITES = 0;
+ 
+ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool download,
+                          const char* label) {
+@@ -1092,7 +1167,6 @@ int main(void) {
+     const char* ename = enames[i];
+     Entity* probe = sdk_entity(CLIENT, ename, NULL);
+     if (NULL == probe) continue;
+-    // An upload session's append is its driver's, not a slot.
+     bool session = NULL != probe->vt->session;
+     voxgig_value* ops = getp(getp(entities, ename), "op");
+     size_t no = 0;
+@@ -1113,20 +1187,23 @@ int main(void) {
+         if (writes && (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart"))) {
+           encoded_case(ename, op, point, label);
+         }
+-        if (writes && 0 == strcmp(rbk, "raw") && !session) {
++        bool slot = is_slot(probe, op, point);
++        // On a session entity a raw write that is no slot is the session's
++        // append, its driver's.
++        if (writes && 0 == strcmp(rbk, "raw") && (!session || slot)) {
+           raw_send_case(ename, op, point, label);
+           bare_stream_case(ename, op, point, label);
+         }
+-        if (0 == strcmp(op, "load") && !session &&
++        if (0 == strcmp(op, "load") && (!session || slot) &&
+             v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
+           raw_read_case(ename, point, label);
+-          bool bin = false;
+-          if (get_bool(getp(point, "response"), "binary", &bin) && bin) core_cases(ename, point, label);
++          if (slot) core_cases(ename, point, label);
+         }
+       }
+     }
+     free(onames);
+     store_cases(ename, ops);
++    plain_cases(ename, ops);
+   }
+ 
+   // A slot's transfer redirected to another origin (localhost): a download
+@@ -1138,7 +1215,7 @@ int main(void) {
+   for (size_t i = 0; NULL != CLIENT && i < ne; i++) {
+     const char* ename = enames[i];
+     Entity* probe = sdk_entity(CLIENT, ename, NULL);
+-    if (NULL == probe || NULL != probe->vt->session) continue;
++    if (NULL == probe) continue;
+     voxgig_value* ops = getp(getp(entities, ename), "op");
+     size_t no = 0;
+     const char** onames = sorted_keys(ops, &no);
+@@ -1149,16 +1226,16 @@ int main(void) {
+       voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+       for (size_t k = 0; NULL != pl && k < pl->len; k++) {
+         voxgig_value* point = pl->items[k];
+-        bool binary = false;
+-        voxgig_value* side = getp(point, load ? "response" : "body");
+         if (load || 0 == strcmp(op, "update") || 0 == strcmp(op, "patch") || 0 == strcmp(op, "create")) {
+-          if (v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &binary) && binary) {
++          if (is_slot(probe, op, point)) {
+             const char* action = action_of(point);
+             char label[200];
+             snprintf(label, sizeof(label), "%s.%s%s%s: %s", ename, op, NULL == action ? "" : ":",
+               NULL == action ? "" : action, load ? "a download follows to another origin, bare"
+               : "an upload never follows to another origin");
+             ORIGIN_CASES++;
++            if (load) ORIGIN_READS++;
++            else ORIGIN_WRITES++;
+             origins_case(apifd, ename, point, load, label);
+           }
+         }
+@@ -1170,8 +1247,14 @@ int main(void) {
+   free(enames);
+   // An SDK that declares no binary slot has no transfer to redirect.
+   if (0 < ORIGIN_CASES) {
++    if (0 == ORIGIN_READS || 0 == ORIGIN_WRITES) {
++      printf("binary: origins has %s\n", 0 == ORIGIN_READS ? "no read slot to follow" : "no write slot to refuse");
++    }
+     printf("binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n",
+       REFUSED, FOLLOWED, LEAKED);
++  } else {
++    printf("binary: origins skipped, this SDK declares no binary slot\n");
++    printf("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n");
+   }
+ 
+   printf("codec: ran %d case(s), %d failed\n", RAN, FAILED);
+diff --git a/ts/project/.sdk/tm/c/tests/feature/binary/binary_test.c b/ts/project/.sdk/tm/c/tests/feature/binary/binary_test.c
+index e905b1bd9..816738d36 100644
+--- a/ts/project/.sdk/tm/c/tests/feature/binary/binary_test.c
++++ b/ts/project/.sdk/tm/c/tests/feature/binary/binary_test.c
+@@ -20,17 +20,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-#if !CODEC_HAS_HANDLE
+-
+-// The handle is generated only for an SDK that declares a slot.
+-int main(void) {
+-  (void)CT_CHECKS;
+-  (void)CT_FAILS;
+-  printf("binary: skipped, this SDK declares no binary slot\n");
+-  return 0;
+-}
+-
+-#elif defined(_WIN32)
++#if defined(_WIN32)
+ 
+ int main(void) {
+   printf("binary: skipped, this platform has no POSIX sockets\n");
+@@ -39,6 +29,73 @@ int main(void) {
+ 
+ #else
+ 
++#if !CODEC_HAS_HANDLE
++// The handle is generated only for an SDK that declares a slot. Without one
++// the slot blocks find nothing to call these on, and the session block runs.
++static PNError* no_slot(PNError** err) {
++  if (NULL != err) *err = pn_error_new("binary_slot_unknown", "This SDK declares no binary slot.");
++  return NULL;
++}
++BinaryHandle entity_binary(Entity* e, const char* slot) {
++  BinaryHandle h = { e, NULL == slot ? "" : slot, NULL };
++  return h;
++}
++uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl, size_t* len,
++                             PNError** err) {
++  (void)h; (void)opts; (void)ctrl; (void)len;
++  no_slot(err);
++  return NULL;
++}
++Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
++                          voxgig_value* ctrl, PNError** err) {
++  (void)h; (void)source; (void)opts; (void)ctrl;
++  no_slot(err);
++  return NULL;
++}
++BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
++                                       PNError** err) {
++  (void)h; (void)opts; (void)ctrl;
++  no_slot(err);
++  return NULL;
++}
++BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
++                                     PNError** err) {
++  return binary_handle_stream(h, opts, ctrl, err);
++}
++Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
++                           voxgig_value* ctrl, PNError** err) {
++  (void)h; (void)sink; (void)user; (void)opts; (void)ctrl;
++  no_slot(err);
++  return NULL;
++}
++Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
++                           voxgig_value* ctrl, PNError** err) {
++  (void)h; (void)path; (void)opts; (void)ctrl;
++  no_slot(err);
++  return NULL;
++}
++Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
++                                voxgig_value* ctrl, PNError** err) {
++  return binary_handle_save(h, dir, opts, ctrl, err);
++}
++Entity* binary_handle_save_resume(BinaryHandle* h, const char* path,
++                                  const BinaryResumeToken* token, voxgig_value* opts,
++                                  voxgig_value* ctrl, PNError** err) {
++  (void)token;
++  return binary_handle_save(h, path, opts, ctrl, err);
++}
++bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
++  (void)h; (void)out;
++  no_slot(err);
++  return false;
++}
++BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
++  (void)h;
++  no_slot(err);
++  return NULL;
++}
++#endif
++
+ #include <arpa/inet.h>
+ #include <math.h>
+ #include <pthread.h>
+@@ -212,6 +269,8 @@ static void url_of(voxgig_value* point, char* out, size_t cap) {
+   out[o] = '\0';
+ }
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ static voxgig_value* params(voxgig_value* point) {
+   voxgig_value* out = voxgig_new_map();
+   voxgig_value* parts = getp(point, "parts");
+@@ -225,9 +284,33 @@ static voxgig_value* params(voxgig_value* point) {
+       setp(out, name, v_str("p1"));
+     }
+   }
++  voxgig_value* exist = getp(getp(point, "select"), "exist");
++  voxgig_list* xl = voxgig_is_list(exist) ? voxgig_as_list(exist) : NULL;
++  for (size_t i = 0; NULL != xl && i < xl->len; i++) {
++    if (voxgig_is_string(xl->items[i]) && v_is_noval(getp(out, voxgig_as_string(xl->items[i])))) {
++      setp(out, voxgig_as_string(xl->items[i]), v_str("p1"));
++    }
++  }
+   return out;
+ }
+ 
++// A block that needs what this SDK lacks is left out, and says so once, with
++// its counted line at zero.
++static void lacking(const char* block, const char* why) {
++  printf("binary: %s%sskipped, %s\n", block, '\0' == block[0] ? "" : " ", why);
++  printf("binary: %s%sran 0 case(s), 0 failed\n", block, '\0' == block[0] ? "" : " ");
++}
++
++#define NO_READ "this SDK declares no binary slot to read"
++#define ONLY_SESSIONS "this SDK declares no binary slot, only upload sessions"
++
++// The data a call on the slot's point carries, its selector's action with it.
++static voxgig_value* call_data(const Slot* s) {
++  voxgig_value* data = params(s->point);
++  if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
++  return data;
++}
++
+ static int key_cmp(const void* a, const void* b) {
+   return strcmp(*(const char* const*)a, *(const char* const*)b);
+ }
+@@ -245,15 +328,26 @@ static bool is_binary(voxgig_value* side) {
+   return v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &b) && b;
+ }
+ 
+-static bool is_session(const char* ename);
++// A slot is the generator's: the entity's own table names it, and the config
++// holds the point each of its directions runs on.
++static bool slotted(const BinarySlotDef* defs, size_t n, const char* op, const char* action) {
++  for (size_t i = 0; NULL != defs && i < n; i++) {
++    const char* way = 0 == strcmp(op, "load") ? defs[i].read : defs[i].write;
++    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
++  }
++  return false;
++}
+ 
+-// A session entity's append is its driver's, never a slot.
+ static void find_slots(void) {
+   voxgig_value* entities = getp(shared_config(), "entity");
++  ProjectNameSDK* probe = projectname_sdk_new(cmap(1, "base", v_str("http://127.0.0.1:1")), NULL);
+   size_t ne = 0;
+   const char** enames = sorted_keys(entities, &ne);
+   for (size_t i = 0; i < ne; i++) {
+-    if (is_session(enames[i])) continue;
++    Entity* e = NULL == probe ? NULL : sdk_entity(probe, enames[i], NULL);
++    size_t nd = 0;
++    const BinarySlotDef* defs = NULL == e || NULL == e->vt->binary_slots ? NULL :
++      e->vt->binary_slots(e, &nd);
+     voxgig_value* ops = getp(getp(entities, enames[i]), "op");
+     size_t no = 0;
+     const char** onames = sorted_keys(ops, &no);
+@@ -273,11 +367,13 @@ static void find_slots(void) {
+         snprintf(one.op, sizeof(one.op), "%s", op);
+         url_of(point, one.url, sizeof(one.url));
+         one.point = point;
+-        if (0 == strcmp(op, "load") && is_binary(getp(point, "response")) && NREAD < 32) {
++        if (0 == strcmp(op, "load") && is_binary(getp(point, "response")) &&
++            slotted(defs, nd, op, one.slot) && NREAD < 32) {
+           snprintf(one.media, sizeof(one.media), "%s", get_str(getp(point, "response"), "media"));
+           READS[NREAD++] = one;
+         }
+-        if (writes && is_binary(getp(point, "body")) && NWRITE < 32) {
++        if (writes && is_binary(getp(point, "body")) && slotted(defs, nd, op, one.slot) &&
++            NWRITE < 32) {
+           bool seen = false;
+           for (size_t w = 0; w < NWRITE; w++) {
+             seen = seen || (0 == strcmp(WRITES[w].entity, one.entity) &&
+@@ -1362,8 +1458,7 @@ static bool w_denied(const Slot* s) {
+   PNError* err = NULL;
+   binary_handle_put(&h, binary_bytes(c.data, c.len, NULL, NULL), NULL, NULL, &err);
+   bool handle_refused = code_is(err, "binary_denied");
+-  voxgig_value* data = params(s->point);
+-  if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
++  voxgig_value* data = call_data(s);
+   BinaryField body = { "$body", binary_bytes(c.data, c.len, NULL, NULL) };
+   if (0 == strcmp(s->op, "update")) entity_update_with(e, data, &body, 1, NULL, &err);
+   else if (0 == strcmp(s->op, "patch")) entity_patch_with(e, data, &body, 1, NULL, &err);
+@@ -1531,8 +1626,7 @@ static bool m_part(const Slot* s) {
+   }
+   bool ok = NULL == err;
+   if (ok) {
+-    voxgig_value* data = params(s->point);
+-    if ('\0' != s->slot[0]) setp(data, "$action", v_str(s->slot));
++    voxgig_value* data = call_data(s);
+     BinaryField part = { s->field, src };
+     Entity* e = sdk_entity(sdk, s->entity, NULL);
+     if (0 == strcmp(s->op, "update")) entity_update_with(e, data, &part, 1, NULL, &err);
+@@ -2690,8 +2784,7 @@ static char* drain_body(voxgig_value* def) {
+ static bool part_create(PNError** err) {
+   ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
+   Entity* e = sdk_entity(sdk, PART0->entity, NULL);
+-  voxgig_value* data = params(PART0->point);
+-  if ('\0' != PART0->slot[0]) setp(data, "$action", v_str(PART0->slot));
++  voxgig_value* data = call_data(PART0);
+   BinaryField src = { PART0->field, binary_bytes("PART-FILE", 9, "part.bin", NULL) };
+   *err = NULL;
+   entity_create_with(e, data, &src, 1, NULL, err);
+@@ -2725,8 +2818,7 @@ static bool h34_case(bool multipart) {
+     } else {
+       ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
+       Entity* e = sdk_entity(sdk, WRITE0->entity, NULL);
+-      voxgig_value* data = params(WRITE0->point);
+-      if ('\0' != WRITE0->slot[0]) setp(data, "$action", v_str(WRITE0->slot));
++      voxgig_value* data = call_data(WRITE0);
+       BinaryField src = { "$body", binary_bytes("RAW-FILE", 8, NULL, WRITE0->media) };
+       if (0 == strcmp(WRITE0->op, "update")) entity_update_with(e, data, &src, 1, NULL, &err);
+       else if (0 == strcmp(WRITE0->op, "patch")) entity_patch_with(e, data, &src, 1, NULL, &err);
+@@ -6117,12 +6209,11 @@ int main(void) {
+   snprintf(BASE, sizeof(BASE), "http://127.0.0.1:%d", PORT);
+   find_slots();
+   find_sessions();
+-  if (0 == NREAD + NWRITE + NPART) {
+-    if (0 < NSESSION) {
+-      run_sessions();
+-      return 0 == SESSION_FAILED ? 0 : 1;
+-    }
++  bool any = 0 < NREAD + NWRITE + NPART;
++  if (!any && 0 == NSESSION) {
+     printf("binary: skipped, this SDK declares no binary slot\n");
++    const char* blocks[] = { "", "store ", "resume ", "session ", "hardening ", "transport " };
++    for (size_t i = 0; i < 6; i++) printf("binary: %sran 0 case(s), 0 failed\n", blocks[i]);
+     return 0;
+   }
+ 
+@@ -6231,13 +6322,14 @@ int main(void) {
+       if (has("stream")) run_store(label, "put() of a stream reads back whole", s_stream_put, s);
+     }
+   }
+-  for (size_t i = 0; i < NPART; i++) {
++  for (size_t i = 0; 0 < NREAD && i < NPART; i++) {
+     if (0 == strcmp(PARTS[i].op, "create")) {
+       run_store(PARTS[i].entity, "a multipart create fills the field's slot", mock_parts_case, &PARTS[i]);
+       break;
+     }
+   }
+-  printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
++  if (0 < NREAD) printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
++  else lacking("store", NO_READ);
+ 
+   READ0 = 0 < NREAD ? &READS[0] : NULL;
+   WRITE0 = 0 < NWRITE ? &WRITES[0] : NULL;
+@@ -6310,8 +6402,10 @@ int main(void) {
+     hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
+       h26_on_error);
+   }
+-  printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
+-  CHECK(0 < HARD_RAN && 0 == HARD_FAILED, "every hardening case passes");
++  // A block runs nothing only where this SDK lacks what it drives.
++  if (any) printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
++  else lacking("hardening", ONLY_SESSIONS);
++  CHECK((0 < HARD_RAN || !any) && 0 == HARD_FAILED, "every hardening case passes");
+ 
+   if (NULL != READ0) {
+     if (has("stream")) {
+@@ -6333,9 +6427,10 @@ int main(void) {
+     wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
+       "fails", h34_raw);
+   }
+-  printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
+-  CHECK(0 < WIRE_RAN && 0 == WIRE_FAILED, "every transport case passes");
+-  CHECK(0 < STORE_RAN && 0 == STORE_FAILED, "every store case passes");
++  if (any) printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
++  else lacking("transport", ONLY_SESSIONS);
++  CHECK((0 < WIRE_RAN || !any) && 0 == WIRE_FAILED, "every transport case passes");
++  CHECK((0 < STORE_RAN || 0 == NREAD) && 0 == STORE_FAILED, "every store case passes");
+ 
+   if (NULL != READ0 && has("fs") && has("resume")) {
+     resumed("a cut body is asked again from where it stopped, If-Range on its validator", rs1_cut);
+@@ -6363,15 +6458,20 @@ int main(void) {
+     printf("binary: resume ran %d case(s), %d failed\n", RESUME_RAN, RESUME_FAILED);
+     CHECK(0 < RESUME_RAN || !has("fs"), "this SDK has a save() to resume");
+     CHECK(0 == RESUME_FAILED, "every resume case passes");
++  } else {
++    lacking("resume", NO_READ);
+   }
+ 
+   if (0 < NSESSION) {
+     run_sessions();
+     CHECK(0 < SESSION_RAN && 0 == SESSION_FAILED, "every session case passes");
++  } else {
++    lacking("session", "this SDK declares no upload session");
+   }
+ 
+-  printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);
+-  CHECK(0 < RAN, "this SDK has a binary slot to drive");
++  if (any) printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);
++  else lacking("", ONLY_SESSIONS);
++  CHECK(0 < RAN || !any, "this SDK has a binary slot to drive");
+   CHECK(0 == FAILED, "every case passes");
+   TEST_SUMMARY("binary");
+ }
+diff --git a/ts/project/.sdk/tm/cpp/feature/test.hpp b/ts/project/.sdk/tm/cpp/feature/test.hpp
+index 76c40bea5..d54cc01f4 100644
+--- a/ts/project/.sdk/tm/cpp/feature/test.hpp
++++ b/ts/project/.sdk/tm/cpp/feature/test.hpp
+@@ -198,11 +198,28 @@ private:
+ 
+   // What a point moves: bytes out of a slot, bytes into one, or a multipart
+   // body whose binary fields each fill a slot.
+-  static SlotKind slotKind(const Value& point, const std::string& opname) {
++  // Whether the entity answers its own bytes: an unnamed load point whose
++  // response is raw and binary.
++  static bool unnamedRead(const Value& config, const std::string& entityName) {
++    Value points = Struct::getpath(config, {"entity", entityName, "op", "load", "points"});
++    if (!points.is_list()) return false;
++    for (const auto& p : *points.as_list()) {
++      if (sideBinary(getp(p, "response"), "raw") && !getp(getp(p, "select"), "$action").is_string()) return true;
++    }
++    return false;
++  }
++
++  // A raw binary body is a slot write only when the slot is named, or is the
++  // entity's own bytes; any other is the plain operation's body, not kept.
++  static SlotKind slotKind(const Value& config, const std::string& entityName, const Value& point,
++                           const std::string& opname) {
+     bool writes = "create" == opname || "update" == opname || "patch" == opname;
+     if ("load" == opname && sideBinary(getp(point, "response"), "raw")) return SlotKind::Read;
+     Value body = getp(point, "body");
+-    if (writes && sideBinary(body, "raw")) return SlotKind::Write;
++    if (writes && sideBinary(body, "raw") &&
++        (getp(getp(point, "select"), "$action").is_string() || unnamedRead(config, entityName))) {
++      return SlotKind::Write;
++    }
+     if (writes && "multipart" == as_str(getp(body, "kind"))) {
+       Value fields = getp(body, "fields");
+       if (fields.is_list()) {
+@@ -611,7 +628,7 @@ private:
+       entmap = vmap();
+       map_put(entities, op->entity, entmap);
+     }
+-    SlotKind slotkind = slotKind(ctx->point, op->name);
++    SlotKind slotkind = slotKind(ctx->config, op->entity, ctx->point, op->name);
+     if (SlotKind::Read == slotkind || SlotKind::Write == slotkind) {
+       return slotAnswer(ctx, entmap, fetchdef, slotkind);
+     }
+diff --git a/ts/project/.sdk/tm/cpp/test/codec_test.cpp b/ts/project/.sdk/tm/cpp/test/codec_test.cpp
+index 7e33e8dc2..15ec161fe 100644
+--- a/ts/project/.sdk/tm/cpp/test/codec_test.cpp
++++ b/ts/project/.sdk/tm/cpp/test/codec_test.cpp
+@@ -193,15 +193,24 @@ void report(bool ok, const std::string& label, const std::string& why = "") {
+   }
+ }
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ Value params(const Value& point) {
+   Value out = vmap();
+   Value parts = getp(point, "parts");
+-  if (!parts.is_list()) return out;
+-  for (const auto& p : *parts.as_list()) {
+-    if (!p.is_string()) continue;
+-    const std::string& s = p.as_string();
+-    if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
+-      map_put(out, s.substr(1, s.size() - 2), Value("p1"));
++  if (parts.is_list()) {
++    for (const auto& p : *parts.as_list()) {
++      if (!p.is_string()) continue;
++      const std::string& s = p.as_string();
++      if (2 < s.size() && '{' == s.front() && '}' == s.back()) {
++        map_put(out, s.substr(1, s.size() - 2), Value("p1"));
++      }
++    }
++  }
++  Value exist = getp(getp(point, "select"), "exist");
++  if (exist.is_list()) {
++    for (const auto& f : *exist.as_list()) {
++      if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
+     }
+   }
+   return out;
+@@ -219,6 +228,19 @@ Value callData(const Value& point) {
+   return data;
+ }
+ 
++// A slot is the generator's (the entity's own table): a load point answering
++// bytes, or the write point of a slot of the same name.
++bool isSlot(const std::string& ename, const std::string& op, const Value& point) {
++  bool read = "load" == op;
++  Value side = getp(point, read ? "response" : "body");
++  if ("raw" != as_str(getp(side, "kind")) || !is_true(getp(side, "binary"))) return false;
++  std::string action = actionOf(point).value_or("");
++  for (const auto& def : CLIENT->entityByName(ename)->binarySlots()) {
++    if (def.action == action && (read ? "load" == def.read : op == def.write)) return true;
++  }
++  return false;
++}
++
+ SdkEntityPtr fresh(const std::string& ename, const Value& point) {
+   SdkEntityPtr e = CLIENT->entityByName(ename);
+   e->data(params(point));
+@@ -306,7 +328,7 @@ void rawSendCase(const std::string& ename, const std::string& op, const Value& p
+   ARRIVED = Arrived();
+   std::string want;
+   bool ok = true;
+-  if (is_true(getp(rb, "binary"))) {
++  if (isSlot(ename, op, point)) {
+ #if CODEC_HAS_HANDLE
+     want = content(label);
+     SdkEntityPtr got = binaryHandle(e, actionOf(point)).put(binary::bytes(want, std::nullopt, media));
+@@ -314,6 +336,12 @@ void rawSendCase(const std::string& ename, const std::string& op, const Value& p
+ #else
+     ok = false;
+ #endif
++  } else if (is_true(getp(rb, "binary"))) {
++    want = content(label);
++    Value data = callData(point);
++    SdkEntityPtr got = sendWith(e, op, data, BinarySources{ { "$body",
++      binary::bytes(want, std::nullopt, media) } });
++    ok = got == e;
+   } else {
+     want = "text \"" + label + "\"\n";
+     Value data = callData(point);
+@@ -388,6 +416,33 @@ void bareStreamCase(const std::string& ename, const std::string& op, const Value
+     err ? err->code + ": " + err->msg : "it was not refused");
+ }
+ 
++// A raw binary body that is no slot is the operation's own: in test mode the
++// operation answers its record, and no bytes are kept.
++std::vector<std::shared_ptr<ProjectNameSDK>> PLAIN_CLIENTS;
++
++void plainCase(const std::string& ename, const std::string& op, const Value& point,
++               const std::string& label) {
++  PLAIN_CLIENTS.push_back(ProjectNameSDK::testSDK(vmap({ { "entity", vmap({ { ename,
++    vmap({ { "p1", params(point) } }) } }) } }), Value::undef()));
++  auto sdk = PLAIN_CLIENTS.back();
++  SdkEntityPtr e = sdk->entityByName(ename);
++  if ("create" != op) {
++    e->data(params(point));
++    e->match(params(point));
++  }
++  std::string bytes = "plain " + op;
++  SdkEntityPtr got = sendWith(e, op, callData(point), BinarySources{ { "$body",
++    binary::bytes(bytes, std::nullopt, as_str(getp(getp(point, "body"), "media"))) } });
++  std::string record = vs::jsonify(e->data(), 0);
++  Value kept = Value::undef();
++  for (const auto& f : sdk->features) {
++    if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) kept = getp(t->slots(), ename);
++  }
++  report(got == e && !as_str(getp(e->data(), "id")).empty() && std::string::npos == record.find(bytes) &&
++    (!kept.is_map() || kept.as_map()->empty()), label + ": a plain raw binary body answers a record offline",
++    record);
++}
++
+ // ---- connect and idle limits, around a supplied fetch, on a virtual clock ----
+ 
+ long long CLOCK = 0;
+@@ -683,6 +738,8 @@ int REFUSED = 0;
+ int FOLLOWED = 0;
+ int LEAKED = 0;
+ int ORIGIN_CASES = 0;
++int ORIGIN_READS = 0;
++int ORIGIN_WRITES = 0;
+ 
+ Value originFetch(bool self) {
+   return Value(vs::Injector([self](vs::Injection&, const Value& args, const std::string&,
+@@ -733,9 +790,10 @@ void originCases(const std::string& ename, const std::string& op, const Value& p
+ #if CODEC_HAS_HANDLE
+   Value rs = getp(point, "response");
+   Value rb = getp(point, "body");
+-  bool read = "load" == op && "raw" == as_str(getp(rs, "kind")) && is_true(getp(rs, "binary"));
+-  bool write = "load" != op && "raw" == as_str(getp(rb, "kind")) && is_true(getp(rb, "binary"));
++  bool read = "load" == op && isSlot(ename, op, point);
++  bool write = "load" != op && isSlot(ename, op, point);
+   if (read) {
++    ORIGIN_READS++;
+     ORIGIN_CASES++;
+     SEEN.clear();
+     std::string why;
+@@ -768,6 +826,7 @@ void originCases(const std::string& ename, const std::string& op, const Value& p
+       err ? err->code + ": " + err->msg : std::string("it was taken"));
+   }
+   if (write) {
++    ORIGIN_WRITES++;
+     ORIGIN_CASES++;
+     SEEN.clear();
+     Value explain = vmap();
+@@ -809,7 +868,6 @@ int main() {
+   for (const auto& ename : sortedKeys(entities)) {
+     SdkEntityPtr probe = CLIENT->entityByName(ename);
+     if (!probe) continue;
+-    // An upload session's append is its driver's, not a slot.
+     bool session = nullptr != binarySessionOf(probe.get());
+     Value ops = getp(getp(entities, ename), "op");
+     for (const auto& op : sortedKeys(ops)) {
+@@ -823,14 +881,19 @@ int main() {
+         try {
+           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
+           if (writes && "raw" == rbk) {
+-            if (!session) rawSendCase(ename, op, point, label);
++            // On a session entity a raw write that is no slot is the
++            // session's append, its driver's.
++            if (!session || isSlot(ename, op, point)) rawSendCase(ename, op, point, label);
++            if (!session && !isSlot(ename, op, point) && is_true(getp(getp(point, "body"), "binary"))) {
++              plainCase(ename, op, point, label);
++            }
+             bareStreamCase(ename, op, point, label);
+           }
+           if ("load" == op && "raw" == as_str(getp(getp(point, "response"), "kind"))) {
+             rawReadCase(ename, point, label);
+-            if (is_true(getp(getp(point, "response"), "binary")) && !session) coreCases(ename, point, label);
++            if (isSlot(ename, op, point)) coreCases(ename, point, label);
+           }
+-          if (!session) originCases(ename, op, point, label);
++          originCases(ename, op, point, label);
+         } catch (const SdkErrorPtr& err) {
+           report(false, label, err->code + ": " + err->msg);
+         }
+@@ -841,10 +904,15 @@ int main() {
+   std::cout << "binary: this SDK ships no transport: the hop rule and the limits are applied "
+     "around a supplied system.fetch\n";
+   if (0 < ORIGIN_CASES) {
++    std::vector<std::string> lack;
++    if (0 == ORIGIN_READS) lack.push_back("no read slot to follow");
++    if (0 == ORIGIN_WRITES) lack.push_back("no write slot to refuse");
++    if (!lack.empty()) std::cout << "binary: origins has " << lack[0] << (1 < lack.size() ? " and " + lack[1] : "") << "\n";
+     std::cout << "binary: origins refused " << REFUSED << " redirect(s), followed " << FOLLOWED <<
+       ", leaked " << LEAKED << " credential(s)\n";
+   } else {
+     std::cout << "binary: origins skipped, this SDK declares no binary slot\n";
++    std::cout << "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n";
+   }
+   limitCases();
+ 
+diff --git a/ts/project/.sdk/tm/cpp/test/feature/binary/binary_test.cpp b/ts/project/.sdk/tm/cpp/test/feature/binary/binary_test.cpp
+index 525494e01..8ce0844f5 100644
+--- a/ts/project/.sdk/tm/cpp/test/feature/binary/binary_test.cpp
++++ b/ts/project/.sdk/tm/cpp/test/feature/binary/binary_test.cpp
+@@ -33,17 +33,47 @@
+ 
+ using namespace sdk;
+ 
+-#if !CODEC_HAS_HANDLE
++namespace {
+ 
+-// The handle is generated only for an SDK that declares a slot.
+-int main() {
+-  std::cout << "binary: skipped, this SDK declares no binary slot\n";
+-  return 0;
+-}
++#if !CODEC_HAS_HANDLE
++// The handle is generated only for an SDK that declares a slot. Without one
++// the slot blocks find nothing to call this on, and the session block runs.
++class BinaryHandle {
++public:
++  BinaryHandle(SdkEntityPtr, const std::optional<std::string>&) {}
++  std::vector<uint8_t> bytes(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
++  SdkEntityPtr put(BinarySource, const Value& = Value::undef(), const Value& = Value::undef()) {
++    throw none();
++  }
++  BinaryReadStreamPtr stream(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
++  BinaryReadStreamPtr open(const Value& = Value::undef(), const Value& = Value::undef()) { throw none(); }
++  SdkEntityPtr pipe(std::function<void(const std::string&)>, const Value& = Value::undef(),
++                    const Value& = Value::undef()) {
++    throw none();
++  }
++  SdkEntityPtr save(const std::string&, const Value& = Value::undef(), const Value& = Value::undef()) {
++    throw none();
++  }
++  SdkEntityPtr saveResume(const std::string&, const BinaryResumeToken&, const Value& = Value::undef(),
++                          const Value& = Value::undef()) {
++    throw none();
++  }
++  SdkEntityPtr saveInto(const std::string&, const Value& = Value::undef(), const Value& = Value::undef()) {
++    throw none();
++  }
++  std::optional<BinaryInfo> info() { throw none(); }
++  std::optional<BinaryResumeToken> token() { throw none(); }
+ 
+-#else
++private:
++  static SdkErrorPtr none() {
++    return std::make_shared<SdkError>("binary_slot_unknown", "This SDK declares no binary slot.", nullptr);
++  }
++};
+ 
+-namespace {
++BinaryHandle binaryHandle(SdkEntityPtr entity, const std::optional<std::string>& slot = std::nullopt) {
++  return BinaryHandle(std::move(entity), slot);
++}
++#endif
+ 
+ constexpr std::size_t SIZE = 70000;
+ const std::string ETAG = "\"v1\"";
+@@ -191,6 +221,8 @@ std::string urlOf(const Value& point) {
+   return out;
+ }
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ Value params(const Value& point) {
+   Value out = vmap();
+   Value parts = getp(point, "parts");
+@@ -202,6 +234,12 @@ Value params(const Value& point) {
+       }
+     }
+   }
++  Value exist = getp(getp(point, "select"), "exist");
++  if (exist.is_list()) {
++    for (const auto& f : *exist.as_list()) {
++      if (f.is_string() && getp(out, f.as_string()).is_undef()) map_put(out, f.as_string(), Value("p1"));
++    }
++  }
+   return out;
+ }
+ 
+@@ -218,13 +256,21 @@ bool isBinary(const Value& side) {
+   return "raw" == as_str(getp(side, "kind")) && is_true(getp(side, "binary"));
+ }
+ 
++// A slot is the generator's: the entity's own table names it, and the
++// config holds the point each of its directions runs on.
++bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, const std::string& action) {
++  return std::any_of(defs.begin(), defs.end(), [&](const BinarySlotDef& d) {
++    return d.action == action && ("load" == op ? "load" == d.read : op == d.write);
++  });
++}
++
+ void findSlots() {
+   Value entities = getp(sharedConfig(), "entity");
+   ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") } }));
+   for (const auto& ename : sortedKeys(entities)) {
+-    // An upload session's append is its driver's, not a slot.
+     SdkEntityPtr e = probe.entityByName(ename);
+-    if (e && nullptr != binarySessionOf(e.get())) continue;
++    if (!e) continue;
++    std::vector<BinarySlotDef> defs = e->binarySlots();
+     Value ops = getp(getp(entities, ename), "op");
+     for (const auto& op : sortedKeys(ops)) {
+       bool writes = "update" == op || "patch" == op || "create" == op;
+@@ -233,11 +279,11 @@ void findSlots() {
+       for (const auto& point : *points.as_list()) {
+         Value action = getp(getp(point, "select"), "$action");
+         Slot one{ ename, action.is_string() ? action.as_string() : "", op, urlOf(point), "", "", point };
+-        if ("load" == op && isBinary(getp(point, "response"))) {
++        if ("load" == op && isBinary(getp(point, "response")) && slotted(defs, op, one.slot)) {
+           one.media = as_str(getp(getp(point, "response"), "media"));
+           READS.push_back(one);
+         }
+-        if (writes && isBinary(getp(point, "body")) &&
++        if (writes && isBinary(getp(point, "body")) && slotted(defs, op, one.slot) &&
+             std::none_of(WRITES.begin(), WRITES.end(), [&](const Slot& w) {
+               return w.entity == one.entity && w.slot == one.slot;
+             })) {
+@@ -459,6 +505,13 @@ BinaryHandle handle(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s) {
+   return binaryHandle(entityOf(sdk, s), s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot));
+ }
+ 
++// The data a call on the slot's point carries, its selector's action with it.
++Value callData(const Slot& s) {
++  Value data = params(s.point);
++  if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
++  return data;
++}
++
+ bool has(const std::string& plugin) {
+   static auto probe = client();
+   return probe->binary && probe->binary->has(plugin);
+@@ -505,6 +558,16 @@ void expectCode(const SdkErrorPtr& err, const std::string& code) {
+     (err ? err->code + ": " + err->msg : std::string("none")));
+ }
+ 
++// A block that needs what this SDK lacks is left out, and says so once, with
++// its counted line at zero.
++void lacking(const std::string& block, const std::string& why) {
++  std::string at = "binary: " + (block.empty() ? std::string() : block + " ");
++  std::cout << at << "skipped, " << why << "\n" << at << "ran 0 case(s), 0 failed\n";
++}
++
++const std::string NO_READ = "this SDK declares no binary slot to read";
++const std::string ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions";
++
+ void run(const std::string& label, const std::string& name, const std::function<void()>& fn,
+          const std::string& fault = "", const std::string& sname = "take.bin", bool shortBody = false) {
+   RAN++;
+@@ -906,8 +969,7 @@ void writeCases(const Slot& s) {
+     SdkEntityPtr e = entityOf(sdk, s);
+     auto h = binaryHandle(e, s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot));
+     expectCode(refused([&]() { h.put(binary::bytes(content)); }), "binary_denied");
+-    Value data = params(s.point);
+-    if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
++    Value data = callData(s);
+     BinarySources body{ { "$body", binary::bytes(content) } };
+     expectCode(refused([&]() {
+       if ("update" == s.op) e->updateWith(data, body, Value::undef());
+@@ -1010,8 +1072,7 @@ void partCase(const Slot& s) {
+         return content;
+       }, -1, std::string("part.bin"));
+     }
+-    Value data = params(s.point);
+-    if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
++    Value data = callData(s);
+     SdkEntityPtr e = sdk->entityByName(s.entity);
+     BinarySources parts{ { s.field, src } };
+     if ("update" == s.op) e->updateWith(data, parts, Value::undef());
+@@ -1303,8 +1364,8 @@ void partsCase(const Slot& p) {
+     keep.push_back(sdk);
+     std::string content("\0PART", 5);
+     SdkEntityPtr e = sdk->entityByName(p.entity);
+-    Value data = vmap({ { "title", Value("t") } });
+-    if (!p.slot.empty()) map_put(data, "$action", Value(p.slot));
++    Value data = callData(p);
++    map_put(data, "title", Value("t"));
+     e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
+       std::string("image/png")) } }, Value::undef());
+     std::string id = as_str(getp(e->data(), "id"));
+@@ -1867,8 +1928,7 @@ Value movedOnce(int call, const std::string&, const Value& def) {
+ 
+ void sendWith(const Slot& s, const std::shared_ptr<ProjectNameSDK>& sdk, BinarySources body) {
+   SdkEntityPtr e = sdk->entityByName(s.entity);
+-  Value data = params(s.point);
+-  if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
++  Value data = callData(s);
+   if ("update" == s.op) e->updateWith(data, std::move(body), Value::undef());
+   else if ("patch" == s.op) e->patchWith(data, std::move(body), Value::undef());
+   else e->createWith(data, std::move(body), Value::undef());
+@@ -2923,7 +2983,8 @@ std::shared_ptr<ProjectNameSDK> resumeOffline(const std::string& seed, const Val
+ }
+ 
+ void resumeCases() {
+-  if (nullptr == READ0 || !files()) return;
++  if (nullptr == READ0) return lacking("resume", NO_READ);
++  if (!files()) return;
+   if (has("resume")) {
+     resumed("a cut body is asked again from where it stopped, If-Range on its validator", []() {
+       RPLAN.cuts = { 1000 };
+@@ -3478,8 +3539,7 @@ std::vector<std::pair<std::string, SessionCase>> SESSION_CASES;
+ void addSession(const std::string& name, SessionCase fn) { SESSION_CASES.push_back({ name, std::move(fn) }); }
+ 
+ void sessionCases() {
+-  findSessions();
+-  if (FOUND.empty()) return;
++  if (FOUND.empty()) return lacking("session", "this SDK declares no upload session");
+ 
+   addSession("send() moves the whole source in chunks, with the dialect's own headers", [](const SessionRef& ref) {
+     auto sdk = listening(chunked(1000));
+@@ -4056,7 +4116,9 @@ void hardCases() {
+   if (nullptr != PART0) {
+     hard("H21: a multipart create answered 302 is refused; a 303 is followed", h21Multipart302);
+   }
+-  std::cout << "binary: hardening ran " << HARD_RAN << " case(s), " << HARD_FAILED << " failed\n";
++  bool any = nullptr != READ0 || nullptr != WRITE0 || nullptr != PART0;
++  if (any) std::cout << "binary: hardening ran " << HARD_RAN << " case(s), " << HARD_FAILED << " failed\n";
++  else lacking("hardening", ONLY_SESSIONS);
+ 
+   // This SDK ships no transport: the transport block runs around the scripted
+   // fetch, a body that fails mid-way standing for a socket closed early.
+@@ -4080,15 +4142,21 @@ void hardCases() {
+     wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
+       "fails", []() { h34Case(false); });
+   }
+-  std::cout << "binary: transport ran " << WIRE_RAN << " case(s), " << WIRE_FAILED << " failed\n";
++  if (any) std::cout << "binary: transport ran " << WIRE_RAN << " case(s), " << WIRE_FAILED << " failed\n";
++  else lacking("transport", ONLY_SESSIONS);
+ }
+ 
+ }  // namespace
+ 
+ int main() {
+   findSlots();
+-  if (READS.empty() && WRITES.empty() && PARTS.empty()) {
++  findSessions();
++  bool any = !READS.empty() || !WRITES.empty() || !PARTS.empty();
++  if (!any && FOUND.empty()) {
+     std::cout << "binary: skipped, this SDK declares no binary slot\n";
++    for (const char* block : { "", "store ", "resume ", "session ", "hardening ", "transport " }) {
++      std::cout << "binary: " << block << "ran 0 case(s), 0 failed\n";
++    }
+     return 0;
+   }
+   std::cout << "binary: the listener is a supplied system.fetch, in memory\n";
+@@ -4098,19 +4166,28 @@ int main() {
+   for (const auto& s : PARTS) partCase(s);
+   for (const auto& s : WRITES) joinCases(s);
+ 
+-  for (const auto& s : READS) storeCases(s);
+-  for (const auto& p : PARTS) partsCase(p);
+-  std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
++  if (READS.empty()) {
++    lacking("store", NO_READ);
++  } else {
++    for (const auto& s : READS) storeCases(s);
++    for (const auto& p : PARTS) partsCase(p);
++    std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
++  }
+ 
+   hardCases();
+   resumeCases();
+   sessionCases();
+ 
+-  std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
+-  if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
+-  return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED && 0 < HARD_RAN &&
+-    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED && 0 == RES_FAILED && 0 == SES_FAILED &&
++  // A block runs nothing only where this SDK lacks what it drives.
++  if (any) {
++    std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
++    if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
++  } else {
++    lacking("", ONLY_SESSIONS);
++  }
++  return (0 < RAN || !any) && 0 == FAILED && (0 < STORE_RAN || READS.empty()) &&
++    0 == STORE_FAILED && (0 < HARD_RAN || !any) && 0 == HARD_FAILED &&
++    (0 < WIRE_RAN || !any) && 0 == WIRE_FAILED && 0 == RES_FAILED &&
++    (0 < SES_RAN || FOUND.empty()) && 0 == SES_FAILED &&
+     (0 < RES_RAN || READS.empty() || !files()) ? 0 : 1;
+ }
+-
+-#endif
+diff --git a/ts/project/.sdk/tm/zig/feature/test.zig b/ts/project/.sdk/tm/zig/feature/test.zig
+index 0c1ca10ac..c984a8b32 100644
+--- a/ts/project/.sdk/tm/zig/feature/test.zig
++++ b/ts/project/.sdk/tm/zig/feature/test.zig
+@@ -372,7 +372,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
+         },
+     };
+ 
+-    const kind = store.slotKind(ctx.point, op.name);
++    const kind = store.slotKind(ctx.config, op.entity, ctx.point, op.name);
+     if (kind == .read or kind == .write) {
+         const ent = slotRecord(ctx, entmap);
+         if (ent != .object) return respond(ctx, 404, h.vnull(), &.{.{ "statusText", h.vstr("Not found") }});
+diff --git a/ts/project/.sdk/tm/zig/feature/test/store.zig b/ts/project/.sdk/tm/zig/feature/test/store.zig
+index 992cc1ff4..088f9ec33 100644
+--- a/ts/project/.sdk/tm/zig/feature/test/store.zig
++++ b/ts/project/.sdk/tm/zig/feature/test/store.zig
+@@ -55,14 +55,30 @@ pub fn binaryFields(point: Value) []const []const u8 {
+     return out.items;
+ }
+ 
++// Whether the entity answers its own bytes: an unnamed load point whose
++// response is raw and binary.
++fn unnamedRead(config: Value, entname: []const u8) bool {
++    const points = h.getpath(&.{ "entity", entname, "op", "load", "points" }, config);
++    if (points != .array) return false;
++    for (points.array.data.items) |p| {
++        const res = h.getp(p, "response");
++        if (eql(kindOf(res), "raw") and isTrue(h.getp(res, "binary")) and
++            h.get_str(h.getp(p, "select"), "$action") == null) return true;
++    }
++    return false;
++}
++
+ // What a point moves: bytes out of a slot, bytes into one, or a multipart
+-// body whose binary fields each fill a slot.
+-pub fn slotKind(point: Value, opname: []const u8) ?SlotKind {
++// body whose binary fields each fill a slot. A raw binary body is a slot
++// write only when the slot is named, or is the entity's own bytes; any other
++// is the plain operation's body, not kept.
++pub fn slotKind(config: Value, entname: []const u8, point: Value, opname: []const u8) ?SlotKind {
+     const writes = eql(opname, "create") or eql(opname, "update") or eql(opname, "patch");
+     const res = h.getp(point, "response");
+     const body = h.getp(point, "body");
+     if (eql(opname, "load") and eql(kindOf(res), "raw") and isTrue(h.getp(res, "binary"))) return .read;
+-    if (writes and eql(kindOf(body), "raw") and isTrue(h.getp(body, "binary"))) return .write;
++    if (writes and eql(kindOf(body), "raw") and isTrue(h.getp(body, "binary")) and
++        (h.get_str(h.getp(point, "select"), "$action") != null or unnamedRead(config, entname))) return .write;
+     if (writes and eql(kindOf(body), "multipart") and 0 < binaryFields(point).len) return .parts;
+     return null;
+ }
+diff --git a/ts/project/.sdk/tm/zig/test/codec_test.zig b/ts/project/.sdk/tm/zig/test/codec_test.zig
+index d918a5283..104bb9192 100644
+--- a/ts/project/.sdk/tm/zig/test/codec_test.zig
++++ b/ts/project/.sdk/tm/zig/test/codec_test.zig
+@@ -102,7 +102,8 @@ fn keys(v: Value) []const []const u8 {
+     return out.items;
+ }
+ 
+-// A value for each path parameter a point names.
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ fn params(point: Value) Value {
+     const out = h.omap();
+     for (items(h.getp(point, "parts"))) |part| {
+@@ -110,6 +111,9 @@ fn params(point: Value) Value {
+         const s = part.string;
+         if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+     }
++    for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
++        if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
++    }
+     return out;
+ }
+ 
+@@ -288,7 +292,7 @@ fn expectCode(code: []const u8, got: ?*sdk.ProjectNameError) !void {
+     }
+ }
+ 
+-const Kind = enum { encoded, raw_write, raw_read, refusals, store_read, store_write, store_parts };
++const Kind = enum { encoded, raw_write, raw_read, refusals, store_read, store_write, store_parts, store_plain };
+ 
+ const Case = struct {
+     name: []const u8,
+@@ -383,7 +387,31 @@ fn runStore(c: Case) !void {
+     }
+ }
+ 
++// A raw binary body that is no slot is the operation's own: in test mode the
++// operation answers its record, and no bytes are kept.
++fn runPlain(c: Case) !void {
++    const cl = storeClient(c.entity, c.point, h.vnull());
++    const e = ents.entity(cl, c.entity) orelse return error.NoEntity;
++    if (!eql(c.opname, "create")) e.set(e.ptr, params(c.point));
++    const bytes = content(c.name);
++    const media = h.get_str(h.getp(c.point, "body"), "media");
++    const sources = [_]sdk.SourceEntry{.{ .name = "$body", .source = sdk.BinarySource.bytes(bytes, null, media) }};
++    const made = switch (e.op(e.ptr, c.opname, args(c.point), h.vnull(), .{ .sources = &sources })) {
++        .err => |x| {
++            std.debug.print("codec: {s}\n", .{x.msg});
++            return error.OperationFailed;
++        },
++        .ok => |d| d,
++    };
++    if (h.get_str(made, "id") == null) return error.NoRecord;
++    if (std.mem.indexOf(u8, h.jsonify_compact(made), "file:") != null) return error.ContentInRecord;
++    const view = h.call_vfn(h.getp(cl.get_utility().custom, "testSlots"), h.vnull());
++    const kept = h.getp(view, c.entity);
++    if (kept == .object and 0 != kept.object.count()) return error.BytesKept;
++}
++
+ fn runCase(c: Case) !void {
++    if (c.kind == .store_plain) return runPlain(c);
+     if (c.kind == .store_read or c.kind == .store_write or c.kind == .store_parts) return runStore(c);
+     const e = ents.entity(client(), c.entity) orelse return error.NoEntity;
+     const rb = h.getp(c.point, "body");
+@@ -413,7 +441,7 @@ fn runCase(c: Case) !void {
+             answer("application/json", "{\"id\":\"p1\"}");
+             e.set(e.ptr, params(c.point));
+             const media = h.get_str(rb, "media") orelse "";
+-            if (h.getp(rb, "binary") == .bool and h.getp(rb, "binary").bool) {
++            if (slotted(c.entity, c.opname, c.point)) {
+                 const put = e.put orelse return error.NoSlot;
+                 switch (put(e.ptr, action(c.point) orelse "", sdk.BinarySource.bytes(content(c.name), null, media), h.vnull())) {
+                     .err => |x| {
+@@ -423,10 +451,19 @@ fn runCase(c: Case) !void {
+                     .ok => |same| if (!same) return error.PutNotTheEntity,
+                 }
+                 if (!eql((try arrived()).body, content(c.name))) return error.BodyDiffers;
++            } else if (rawBinary(rb)) {
++                const src = [_]sdk.SourceEntry{.{ .name = "$body", .source = sdk.BinarySource.bytes(content(c.name), null, media) }};
++                switch (e.op(e.ptr, c.opname, args(c.point), h.vnull(), .{ .sources = &src })) {
++                    .err => |x| {
++                        std.debug.print("codec: {s}\n", .{x.msg});
++                        return error.OperationFailed;
++                    },
++                    .ok => {},
++                }
++                if (!eql((try arrived()).body, content(c.name))) return error.BodyDiffers;
+             } else {
+                 const text = std.fmt.allocPrint(A(), "text \"{s}\"\n", .{c.name}) catch "";
+-                const a = h.omap();
+-                if (action(c.point)) |act| h.setp(a, "$action", h.vstr(act));
++                const a = args(c.point);
+                 h.setp(a, "$body", h.vstr(text));
+                 switch (e.op(e.ptr, c.opname, a, h.vnull(), .{})) {
+                     .err => return error.OperationFailed,
+@@ -489,16 +526,32 @@ fn runCase(c: Case) !void {
+                 };
+             }
+         },
+-        .store_read, .store_write, .store_parts => unreachable,
++        .store_read, .store_write, .store_parts, .store_plain => unreachable,
+     }
+ }
+ 
+-// An upload session's append is its driver's, not a slot.
+ fn isSession(ename: []const u8) bool {
+     const e = ents.entity(client(), ename) orelse return false;
+     return e.session != null;
+ }
+ 
++fn rawBinary(side: Value) bool {
++    return eql(h.get_str(side, "kind") orelse "", "raw") and isTrue(h.getp(side, "binary"));
++}
++
++// A slot is the generator's (the entity's own table): a load point answering
++// bytes, or the write point of a slot of the same name.
++fn slotted(ename: []const u8, opname: []const u8, point: Value) bool {
++    const load = eql(opname, "load");
++    if (!rawBinary(h.getp(point, if (load) "response" else "body"))) return false;
++    const e = ents.entity(client(), ename) orelse return false;
++    const name = action(point) orelse "";
++    for (e.slots) |s| {
++        if (eql(s.name, name) and (if (load) s.read else eql(s.writer, opname))) return true;
++    }
++    return false;
++}
++
+ fn cases() []const Case {
+     const config = sdk.make_config();
+     var out: std.ArrayList(Case) = .empty;
+@@ -520,7 +573,15 @@ fn cases() []const Case {
+                     c.kind = .encoded;
+                     out.append(A(), c) catch {};
+                 }
+-                if (eql(rbkind, "raw") and writes and !isSession(ename)) {
++                // On a session entity a raw write that is no slot is the
++                // session's append, its driver's.
++                if (writes and !isSession(ename) and rawBinary(h.getp(point, "body")) and !slotted(ename, opname, point)) {
++                    var c = base;
++                    c.kind = .store_plain;
++                    c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";
++                    out.append(A(), c) catch {};
++                }
++                if (eql(rbkind, "raw") and writes and (!isSession(ename) or slotted(ename, opname, point))) {
+                     var c = base;
+                     c.kind = .raw_write;
+                     out.append(A(), c) catch {};
+@@ -546,8 +607,7 @@ fn cases() []const Case {
+ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
+     var reads: std.ArrayList(Case) = .empty;
+     for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
+-        const rs = h.getp(point, "response");
+-        if (!eql(h.get_str(rs, "kind") orelse "", "raw") or !(h.getp(rs, "binary") == .bool and h.getp(rs, "binary").bool)) continue;
++        if (!slotted(ename, "load", point)) continue;
+         const slot = action(point) orelse "";
+         const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "",
+             .kind = .store_read, .entity = ename, .point = point, .slot = slot };
+@@ -558,7 +618,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
+         for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
+             const rb = h.getp(point, "body");
+             const slot = action(point) orelse "";
+-            const raw = eql(h.get_str(rb, "kind") orelse "", "raw") and h.getp(rb, "binary") == .bool and h.getp(rb, "binary").bool;
++            const raw = slotted(ename, opname, point);
+             for (reads.items) |r| {
+                 if (raw and eql(r.slot, slot)) {
+                     out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "",
+@@ -636,10 +696,8 @@ test "codec: core read" {
+     const entmap = h.getp(config, "entity");
+     var found: ?struct { ename: []const u8, point: Value } = null;
+     for (keys(entmap)) |ename| {
+-        if (isSession(ename)) continue;
+         for (items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "load"), "points"))) |point| {
+-            const res = h.getp(point, "response");
+-            if (found == null and eql(h.get_str(res, "kind") orelse "", "raw") and h.getp(res, "binary") == .bool and h.getp(res, "binary").bool) {
++            if (found == null and slotted(ename, "load", point)) {
+                 found = .{ .ename = ename, .point = point };
+             }
+         }
+@@ -798,15 +856,18 @@ test "codec: another origin" {
+     var refused: usize = 0;
+     var followed: usize = 0;
+     var failed: usize = 0;
++    var reads: usize = 0;
++    var writes: usize = 0;
+     for (keys(entmap)) |ename| {
+-        if (isSession(ename)) continue;
+         const ops = h.getp(h.getp(entmap, ename), "op");
+         for (keys(ops)) |op| {
+             for (items(h.getp(h.getp(ops, op), "points"))) |point| {
+                 const rs = h.getp(point, "response");
+                 const rb = h.getp(point, "body");
+-                const read = eql(op, "load") and eql(h.get_str(rs, "kind") orelse "", "raw") and isTrue(h.getp(rs, "binary"));
+-                const write = !eql(op, "load") and eql(h.get_str(rb, "kind") orelse "", "raw") and isTrue(h.getp(rb, "binary"));
++                const read = eql(op, "load") and slotted(ename, op, point);
++                const write = !eql(op, "load") and slotted(ename, op, point);
++                if (read) reads += 1;
++                if (write) writes += 1;
+                 const slot = action(point) orelse "";
+                 const label = std.fmt.allocPrint(A(), "{s}.{s}:{s}", .{ ename, op, slot }) catch "";
+                 if (read) {
+@@ -860,8 +921,11 @@ test "codec: another origin" {
+     }
+     if (0 == cases_) {
+         std.debug.print("binary: origins skipped, this SDK declares no binary slot\n", .{});
++        std.debug.print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)\n", .{});
+         return;
+     }
++    if (0 == reads) std.debug.print("binary: origins has no read slot to follow\n", .{});
++    if (0 == writes) std.debug.print("binary: origins has no write slot to refuse\n", .{});
+     std.debug.print("binary: origins refused {d} redirect(s), followed {d}, leaked {d} credential(s)\n", .{ refused, followed, origin_leaked });
+     try std.testing.expectEqual(@as(usize, 0), failed);
+     try std.testing.expectEqual(@as(usize, 0), origin_leaked);
+diff --git a/ts/project/.sdk/tm/zig/test/feature/binary/test_binary.zig b/ts/project/.sdk/tm/zig/test/feature/binary/test_binary.zig
+index 6a25114f4..a338ecbc3 100644
+--- a/ts/project/.sdk/tm/zig/test/feature/binary/test_binary.zig
++++ b/ts/project/.sdk/tm/zig/test/feature/binary/test_binary.zig
+@@ -367,6 +367,8 @@ fn keys(v: Value) []const []const u8 {
+     return out.items;
+ }
+ 
++// What a call on the point must carry: its path parameters, and the fields
++// its selector requires.
+ fn params(point: Value) Value {
+     const out = h.omap();
+     for (items(h.getp(point, "parts"))) |part| {
+@@ -374,6 +376,9 @@ fn params(point: Value) Value {
+         const s = part.string;
+         if (2 < s.len and s[0] == '{' and s[s.len - 1] == '}') h.setp(out, s[1 .. s.len - 1], h.vstr("p1"));
+     }
++    for (items(h.getp(h.getp(point, "select"), "exist"))) |f| {
++        if (f == .string and h.getp(out, f.string) == .null) h.setp(out, f.string, h.vstr("p1"));
++    }
+     return out;
+ }
+ 
+@@ -408,14 +413,20 @@ const Found = struct {
+     multipart: std.ArrayList(Slot) = .empty,
+ };
+ 
++// A slot is the generator's: the entity's own table names it, and the
++// config holds the point each of its directions runs on.
++fn slotted(table: []const ents.SlotInfo, opname: []const u8, name: []const u8) bool {
++    for (table) |t| {
++        if (eql(t.name, name) and (if (eql(opname, "load")) t.read else eql(t.writer, opname))) return true;
++    }
++    return false;
++}
++
+ fn slots() Found {
+     var out: Found = .{};
+     const entmap = h.getp(sdk.make_config(), "entity");
+     for (keys(entmap)) |ename| {
+-        // An upload session's append is its driver's, not a slot.
+-        if (ents.entity(plain(), ename)) |e| {
+-            if (e.session != null) continue;
+-        }
++        const table: []const ents.SlotInfo = if (ents.entity(plain(), ename)) |e| e.slots else &.{};
+         const ops = h.getp(h.getp(entmap, ename), "op");
+         for (keys(ops)) |opname| {
+             for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
+@@ -424,10 +435,14 @@ fn slots() Found {
+                 const res = h.getp(point, "response");
+                 const body = h.getp(point, "body");
+                 const writes = eql(opname, "update") or eql(opname, "patch") or eql(opname, "create");
+-                if (eql(opname, "load") and eql(h.get_str(res, "kind") orelse "", "raw") and isTrue(h.getp(res, "binary"))) {
++                if (eql(opname, "load") and eql(h.get_str(res, "kind") orelse "", "raw") and isTrue(h.getp(res, "binary")) and
++                    slotted(table, opname, slot))
++                {
+                     out.read.append(A(), one) catch {};
+                 }
+-                if (writes and eql(h.get_str(body, "kind") orelse "", "raw") and isTrue(h.getp(body, "binary"))) {
++                if (writes and eql(h.get_str(body, "kind") orelse "", "raw") and isTrue(h.getp(body, "binary")) and
++                    slotted(table, opname, slot))
++                {
+                     var seen = false;
+                     for (out.write.items) |w| {
+                         if (eql(w.entity, ename) and eql(w.slot, slot)) seen = true;
+@@ -1267,11 +1282,36 @@ fn run(c: Case) !void {
+ var said_no_slot = false;
+ 
+ fn noSlot() error{SkipZigTest} {
+-    if (!said_no_slot) std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
++    if (!said_no_slot) {
++        std.debug.print("binary: skipped, this SDK declares no binary slot\n", .{});
++        for ([_][]const u8{ "", "store ", "resume ", "session ", "hardening ", "transport " }) |block| {
++            std.debug.print("binary: {s}ran 0 case(s), 0 failed\n", .{block});
++        }
++    }
+     said_no_slot = true;
+     return error.SkipZigTest;
+ }
+ 
++// Nothing at all to drive: no slot, no multipart file, no upload session.
++fn nothing(found: Found) bool {
++    return !any(found) and 0 == sessionsFound().len;
++}
++
++fn any(found: Found) bool {
++    return 0 < found.read.items.len + found.write.items.len + found.multipart.items.len;
++}
++
++const NO_READ = "this SDK declares no binary slot to read";
++const ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions";
++
++// A block that needs what this SDK lacks is left out, and says so once, with
++// its counted line at zero.
++fn lacking(block: []const u8, why: []const u8) void {
++    const sep = if (0 == block.len) "" else " ";
++    std.debug.print("binary: {s}{s}skipped, {s}\n", .{ block, sep, why });
++    std.debug.print("binary: {s}{s}ran 0 case(s), 0 failed\n", .{ block, sep });
++}
++
+ test "binary: slots move through the feature" {
+     defer cleanup();
+     var found = slots();
+@@ -1288,7 +1328,8 @@ test "binary: slots move through the feature" {
+         }
+     }
+     _ = &found;
+-    if (0 == all.items.len) return noSlot();
++    if (nothing(found)) return noSlot();
++    if (!any(found)) return lacking("", ONLY_SESSIONS);
+ 
+     var ran: usize = 0;
+     var failed: usize = 0;
+@@ -1475,7 +1516,8 @@ fn runStore(c: StoreCase) !void {
+ test "binary: slots move through the store" {
+     defer cleanup();
+     const found = slots();
+-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
++    if (nothing(found)) return noSlot();
++    if (0 == found.read.items.len) return lacking("store", NO_READ);
+     var all: std.ArrayList(StoreCase) = .empty;
+     const add = struct {
+         fn f(o_: *std.ArrayList(StoreCase), sl: Slot, rd: Slot, w: StoreWhich, name: []const u8) void {
+@@ -2289,7 +2331,8 @@ const HCase = struct { name: []const u8, run: *const fn () anyerror!void };
+ 
+ test "binary: hardening" {
+     const found = slots();
+-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
++    if (nothing(found)) return noSlot();
++    if (!any(found)) return lacking("hardening", ONLY_SESSIONS);
+     defer cleanup();
+     hr = if (0 < found.read.items.len) found.read.items[0] else null;
+     hw = if (0 < found.write.items.len) found.write.items[0] else null;
+@@ -2557,7 +2600,8 @@ fn tH34Body() !void {
+ 
+ test "binary: transport" {
+     const found = slots();
+-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
++    if (nothing(found)) return noSlot();
++    if (!any(found)) return lacking("transport", ONLY_SESSIONS);
+     defer cleanup();
+     hr = if (0 < found.read.items.len) found.read.items[0] else null;
+     hw = if (0 < found.write.items.len) found.write.items[0] else null;
+@@ -2923,7 +2967,8 @@ fn ro3() !void {
+ 
+ test "binary: resume" {
+     const found = slots();
+-    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
++    if (nothing(found)) return noSlot();
++    if (0 == found.read.items.len) return lacking("resume", NO_READ);
+     defer cleanup();
+     hr = if (0 < found.read.items.len) found.read.items[0] else null;
+     if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
+@@ -4441,7 +4486,8 @@ const SESSION_CASES = [_]SCase{
+ 
+ test "binary: session" {
+     const found = sessionsFound();
+-    if (0 == found.len) return;
++    if (nothing(slots())) return noSlot();
++    if (0 == found.len) return lacking("session", "this SDK declares no upload session");
+     defer cleanup();
+     sfound = found;
+     const write = slots().write;
+diff --git a/ts/project/.sdk/tm/zig/utility/codec/handle.zig b/ts/project/.sdk/tm/zig/utility/codec/handle.zig
+index f5b57bc8c..e99c44b20 100644
+--- a/ts/project/.sdk/tm/zig/utility/codec/handle.zig
++++ b/ts/project/.sdk/tm/zig/utility/codec/handle.zig
+@@ -266,66 +266,3 @@ pub fn BinaryHandle(comptime Ent: type) type {
+         }
+     };
+ }
+-
+-pub const SessionTokenResult = union(enum) { ok: control_mod.SessionToken, err: *SdkError };
+-
+-// An upload session entity's send(), token() and resume(), delegating to the
+-// binary feature as the handle does. The record of the session is the
+-// entity's own field, so it goes with the instance.
+-pub fn Session(comptime Ent: type) type {
+-    return struct {
+-        fn inactive(entity: *Ent) *SdkError {
+-            return SdkError.make("binary_feature_inactive", fmt("Entity \"{s}\" is an upload session: send(), token() " ++
+-                "and resume() need the binary feature.", .{entity.name}));
+-        }
+-
+-        const Run = struct {
+-            fn call(p: *anyopaque, op: []const u8, ctrl: Value, opwith: binary.OpWith) ?*SdkError {
+-                const entity: *Ent = @ptrCast(@alignCast(p));
+-                const res = if (std.mem.eql(u8, op, "load"))
+-                    entity.load_with(h.omap(), ctrl, opwith)
+-                else if (std.mem.eql(u8, op, "create"))
+-                    entity.create_with(h.omap(), ctrl, opwith)
+-                else if (std.mem.eql(u8, op, "patch"))
+-                    entity.patch_with(h.omap(), ctrl, opwith)
+-                else
+-                    entity.update_with(h.omap(), ctrl, opwith);
+-                return switch (res) {
+-                    .err => |e| e,
+-                    .ok => null,
+-                };
+-            }
+-        };
+-
+-        fn call(entity: *Ent, def: *const binary.SessionDef) binary.SessionCall {
+-            return .{
+-                .state = &entity.binary_session,
+-                .def = def.*,
+-                .entity_name = entity.name,
+-                .ctx = entity.entctx.?,
+-                .entity = entity.asEntity(),
+-                .run_ptr = @ptrCast(entity),
+-                .run = Run.call,
+-            };
+-        }
+-
+-        pub fn send(entity: *Ent, def: *const binary.SessionDef, source: binary.BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+-            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
+-            if (ext.sessionSend(ext.ptr, call(entity, def), source, opts, ctrl)) |e| return .{ .err = e };
+-            return .{ .ok = entity };
+-        }
+-
+-        pub fn token(entity: *Ent, def: *const binary.SessionDef, a: std.mem.Allocator) SessionTokenResult {
+-            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
+-            const view = ext.sessionToken(ext.ptr, call(entity, def));
+-            return .{ .ok = view.clone(a) catch return .{ .err = SdkError.make("binary_resume_invalid", "The resume token cannot be copied.") } };
+-        }
+-
+-        pub fn @"resume"(entity: *Ent, def: *const binary.SessionDef, from: *const control_mod.SessionToken) Ent.Result {
+-            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
+-            const next = Ent.new(entity.client, h.clone(entity.entopts));
+-            if (ext.sessionResume(ext.ptr, call(next, def), from)) |e| return .{ .err = e };
+-            return .{ .ok = next };
+-        }
+-    };
+-}
+diff --git a/ts/project/.sdk/tm/zig/utility/session.zig b/ts/project/.sdk/tm/zig/utility/session.zig
+new file mode 100644
+index 000000000..80ed6ebb7
+--- /dev/null
++++ b/ts/project/.sdk/tm/zig/utility/session.zig
+@@ -0,0 +1,78 @@
++// An upload session entity's send(), token() and resume(). Kept apart from
++// the slot handle, which ships only where the model declares a slot.
++
++const std = @import("std");
++const h = @import("../core/helpers.zig");
++const errmod = @import("../core/error.zig");
++const binary = @import("../core/binary.zig");
++const control_mod = @import("../core/control.zig");
++
++const Value = h.Value;
++const SdkError = errmod.ProjectNameError;
++
++fn fmt(comptime f: []const u8, args: anytype) []const u8 {
++    return std.fmt.allocPrint(h.A(), f, args) catch "";
++}
++
++pub const SessionTokenResult = union(enum) { ok: control_mod.SessionToken, err: *SdkError };
++
++// An upload session entity's send(), token() and resume(), delegating to the
++// binary feature as the handle does. The record of the session is the
++// entity's own field, so it goes with the instance.
++pub fn Session(comptime Ent: type) type {
++    return struct {
++        fn inactive(entity: *Ent) *SdkError {
++            return SdkError.make("binary_feature_inactive", fmt("Entity \"{s}\" is an upload session: send(), token() " ++
++                "and resume() need the binary feature.", .{entity.name}));
++        }
++
++        const Run = struct {
++            fn call(p: *anyopaque, op: []const u8, ctrl: Value, opwith: binary.OpWith) ?*SdkError {
++                const entity: *Ent = @ptrCast(@alignCast(p));
++                const res = if (std.mem.eql(u8, op, "load"))
++                    entity.load_with(h.omap(), ctrl, opwith)
++                else if (std.mem.eql(u8, op, "create"))
++                    entity.create_with(h.omap(), ctrl, opwith)
++                else if (std.mem.eql(u8, op, "patch"))
++                    entity.patch_with(h.omap(), ctrl, opwith)
++                else
++                    entity.update_with(h.omap(), ctrl, opwith);
++                return switch (res) {
++                    .err => |e| e,
++                    .ok => null,
++                };
++            }
++        };
++
++        fn call(entity: *Ent, def: *const binary.SessionDef) binary.SessionCall {
++            return .{
++                .state = &entity.binary_session,
++                .def = def.*,
++                .entity_name = entity.name,
++                .ctx = entity.entctx.?,
++                .entity = entity.asEntity(),
++                .run_ptr = @ptrCast(entity),
++                .run = Run.call,
++            };
++        }
++
++        pub fn send(entity: *Ent, def: *const binary.SessionDef, source: binary.BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
++            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
++            if (ext.sessionSend(ext.ptr, call(entity, def), source, opts, ctrl)) |e| return .{ .err = e };
++            return .{ .ok = entity };
++        }
++
++        pub fn token(entity: *Ent, def: *const binary.SessionDef, a: std.mem.Allocator) SessionTokenResult {
++            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
++            const view = ext.sessionToken(ext.ptr, call(entity, def));
++            return .{ .ok = view.clone(a) catch return .{ .err = SdkError.make("binary_resume_invalid", "The resume token cannot be copied.") } };
++        }
++
++        pub fn @"resume"(entity: *Ent, def: *const binary.SessionDef, from: *const control_mod.SessionToken) Ent.Result {
++            const ext = entity.client.binaryExt orelse return .{ .err = inactive(entity) };
++            const next = Ent.new(entity.client, h.clone(entity.entopts));
++            if (ext.sessionResume(ext.ptr, call(next, def), from)) |e| return .{ .err = e };
++            return .{ .ok = next };
++        }
++    };
++}

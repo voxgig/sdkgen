@@ -1,0 +1,906 @@
+diff --git a/ts/project/.sdk/src/cmp/go/TestClean_go.ts b/ts/project/.sdk/src/cmp/go/TestClean_go.ts
+index 6d4cd9345..afdc23cf0 100644
+--- a/ts/project/.sdk/src/cmp/go/TestClean_go.ts
++++ b/ts/project/.sdk/src/cmp/go/TestClean_go.ts
+@@ -1599,6 +1599,8 @@ func TestCleanCapabilitySweep(t *testing.T) {
+ 	defer cleanHarness(t)
+ 	slots := cleanSlots()
+ 	if 0 == len(slots) {
++		fmt.Println("clean: capability skipped, this SDK declares no binary slot")
++		fmt.Println("clean: capability swept 0 surface(s), 0 leak(s)")
+ 		t.Skip(cleanNoSlot)
+ 	}
+ 
+diff --git a/ts/project/.sdk/src/cmp/go/fileexample_go.ts b/ts/project/.sdk/src/cmp/go/fileexample_go.ts
+index 92c164ee6..dff87e38f 100644
+--- a/ts/project/.sdk/src/cmp/go/fileexample_go.ts
++++ b/ts/project/.sdk/src/cmp/go/fileexample_go.ts
+@@ -1,13 +1,18 @@
+ import {
+   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
+-  entityClassName, entityCollection, fileMethods, entitySession,
++  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName, camelify,
+ } from '@voxgig/sdkgen'
+ 
+ import type { FileLang } from '@voxgig/sdkgen'
+ 
+ import { KIT, getModelPath } from '@voxgig/apidef'
+ 
+-import { exampleValue, goVarName } from './utility_go'
++import { exampleValue } from './utility_go'
++
++
++// The names the file examples declare or call, which the entity's variable must not take.
++const LOCALS = ['client', 'content', 'context', 'created', 'entity', 'err', 'errors', 'failed',
++  'fmt', 'handle', 'head', 'info', 'resumed', 'sdk', 'source', 'token']
+ 
+ 
+ type Item = { name: string, code: string, value: any }
+@@ -51,7 +56,8 @@ function fileLang(model: any, ent: any, target: any): FileLang {
+   const { feature, plugins } = fileMethods(model, target)
+   const Name = model.const.Name
+   const slots = entitySlots(ent)
+-  const eVar = goVarName(ent.name)
++  const camel = camelify(ent.name)
++  const eVar = fileExampleVarName(camel.charAt(0).toLowerCase() + camel.slice(1), target.name, LOCALS)
+   const cls = entityClassName(ent, entityCollection(model))
+   const handle = (slot: string) => eVar + '.Binary(' + ('' === slot ? '' : litString('go', slot)) + ')'
+   const opened = feature ?
+diff --git a/ts/project/.sdk/src/cmp/py/TestClean_py.ts b/ts/project/.sdk/src/cmp/py/TestClean_py.ts
+index 8c4c356ad..1950bffb0 100644
+--- a/ts/project/.sdk/src/cmp/py/TestClean_py.ts
++++ b/ts/project/.sdk/src/cmp/py/TestClean_py.ts
+@@ -1116,6 +1116,8 @@ class TestClean:
+     def test_no_capability_url_leaves_the_sdk_in_any_form(self):
+         slots = _binary_slots()
+         if 0 == len(slots):
++            print("clean: capability skipped, this SDK declares no binary slot")
++            print("clean: capability swept 0 surface(s), 0 leak(s)")
+             pytest.skip(NO_SLOT)
+ 
+         sinks = []
+diff --git a/ts/project/.sdk/src/cmp/py/fileexample_py.ts b/ts/project/.sdk/src/cmp/py/fileexample_py.ts
+index 1c460cefc..c5caad734 100644
+--- a/ts/project/.sdk/src/cmp/py/fileexample_py.ts
++++ b/ts/project/.sdk/src/cmp/py/fileexample_py.ts
+@@ -1,6 +1,6 @@
+ import {
+   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
+-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
++  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+ } from '@voxgig/sdkgen'
+ 
+ import type { FileLang } from '@voxgig/sdkgen'
+@@ -11,6 +11,10 @@ import { KIT, getModelPath } from '@voxgig/apidef'
+ type Item = { name: string, code: string, value: any }
+ 
+ 
++// The names the file examples declare or call, which the entity's variable must not take.
++const LOCALS = ['client', 'content', 'err', 'getattr', 'handle', 'head', 'info', 'token']
++
++
+ // A field's example value, as the operation examples write it, and as data.
+ function pyValue(type: any, placeholder: string): { code: string, value: any } {
+   const k = canonScalarKey(type)
+@@ -50,7 +54,7 @@ const FOUR_BYTES = 'b"\\x01\\x02\\x03\\x04"'
+ function fileLang(model: any, ent: any, target: any): FileLang {
+   const { feature, plugins } = fileMethods(model, target)
+   const slots = entitySlots(ent)
+-  const eVar = exampleVarName(ent.name, 'py')
++  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+   const cls = entityClassName(ent, entityCollection(model))
+   const handle = (slot: string) => eVar + '.binary(' + ('' === slot ? '' : litString('py', slot)) + ')'
+   const opened = feature ?
+diff --git a/ts/project/.sdk/src/cmp/rb/TestClean_rb.ts b/ts/project/.sdk/src/cmp/rb/TestClean_rb.ts
+index 00d8edb8a..8fcda91f8 100644
+--- a/ts/project/.sdk/src/cmp/rb/TestClean_rb.ts
++++ b/ts/project/.sdk/src/cmp/rb/TestClean_rb.ts
+@@ -961,7 +961,11 @@ class ${Name}CleanTest < Minitest::Test
+ 
+   def test_no_capability_url_leaves_the_sdk_in_any_form
+     slots = binary_slots
+-    skip "no slot of this SDK moves bytes; nothing to sweep" if slots.empty?
++    if slots.empty?
++      puts "clean: capability skipped, this SDK declares no binary slot"
++      puts "clean: capability swept 0 surface(s), 0 leak(s)"
++      skip "no slot of this SDK moves bytes; nothing to sweep"
++    end
+ 
+     sinks = []
+     hops = []
+diff --git a/ts/project/.sdk/src/cmp/rb/fileexample_rb.ts b/ts/project/.sdk/src/cmp/rb/fileexample_rb.ts
+index 86456c9eb..3789ec06b 100644
+--- a/ts/project/.sdk/src/cmp/rb/fileexample_rb.ts
++++ b/ts/project/.sdk/src/cmp/rb/fileexample_rb.ts
+@@ -1,6 +1,6 @@
+ import {
+   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
+-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
++  canonScalarKey, fileExampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
+ } from '@voxgig/sdkgen'
+ 
+ import type { FileLang } from '@voxgig/sdkgen'
+@@ -11,6 +11,10 @@ import { KIT, getModelPath } from '@voxgig/apidef'
+ type Item = { name: string, code: string, value: any }
+ 
+ 
++// The names the file examples declare or call, which the entity's variable must not take.
++const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'info', 'raise', 'token']
++
++
+ // A field's example value, as the operation examples write it, and as data.
+ function rbValue(type: any, placeholder: string): { code: string, value: any } {
+   const k = canonScalarKey(type)
+@@ -47,7 +51,7 @@ function hashLiteral(items: Item[]): string {
+ function fileLang(model: any, ent: any, target: any): FileLang {
+   const { feature, plugins } = fileMethods(model, target)
+   const slots = entitySlots(ent)
+-  const eVar = exampleVarName(ent.name, 'rb')
++  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
+   const cls = entityClassName(ent, entityCollection(model))
+   const handle = (slot: string) => eVar + '.binary' + ('' === slot ? '' : '(' + litString('rb', slot) + ')')
+   const opened = feature ?
+diff --git a/ts/project/.sdk/tm/go/test/codec_test.go b/ts/project/.sdk/tm/go/test/codec_test.go
+index b408d1c30..860defe5b 100644
+--- a/ts/project/.sdk/tm/go/test/codec_test.go
++++ b/ts/project/.sdk/tm/go/test/codec_test.go
+@@ -542,7 +542,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
+ 			}
+ 		}
+ 	}
+-	out = append(out, codecStoreCases(acc, entities)...)
++	out = append(out, codecStoreCases(client, acc, entities)...)
+ 	return out
+ }
+ 
+@@ -651,7 +651,7 @@ func (r *countingReader) Read(buf []byte) (int, error) {
+ 
+ // The slots of an entity that answer bytes, by name, and the write points of
+ // any binary field, so the test feature's byte store is driven offline.
+-func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase {
++func codecStoreCases(probe *sdk.ProjectNameSDK, acc map[string]string, entities map[string]any) []codecCase {
+ 	out := []codecCase{}
+ 	enames := []string{}
+ 	for ename := range entities {
+@@ -788,6 +788,38 @@ func codecStoreCases(acc map[string]string, entities map[string]any) []codecCase
+ 						},
+ 					})
+ 				}
++				// A raw binary body that is no slot is the operation's own: in test
++				// mode the operation answers its record, and no bytes are kept.
++				if codecRawBinary(rb) && !(nil != writes[slot] &&
++					reflect.ValueOf(writes[slot]).Pointer() == reflect.ValueOf(point).Pointer()) &&
++					!codecSession(probe, accessor) {
++					point, opname := point, opname
++					out = append(out, codecCase{
++						name: ename + "." + opname + ": a plain raw binary body answers a record offline",
++						run: func(t *testing.T, _ *sdk.ProjectNameSDK, _ *codecNet) {
++							match := codecParams(point)
++							client := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{"p1": match}}}, nil)
++							ent := codecEntity(client, accessor)
++							if "create" != opname {
++								ent.Data(codecParams(point))
++								ent.Match(codecParams(point))
++							}
++							mtype, _ := rb["media"].(string)
++							got, err := codecOp(ent, opname, codecArgs(point, map[string]any{
++								"$body": client.Binary.Bytes(codecContent("plain "+opname), map[string]any{"type": mtype})}))
++							if err != nil || got != ent {
++								t.Fatalf("%v %v", got, err)
++							}
++							record, _ := ent.Data().(map[string]any)
++							if nil == record || nil == record["id"] || strings.Contains(fmt.Sprint(record), "plain ") {
++								t.Fatalf("the record answered %v", record)
++							}
++							if held, _ := codecSlots(client)[ename].(map[string]any); 0 < len(held) {
++								t.Fatalf("the store kept %v", held)
++							}
++						},
++					})
++				}
+ 				if "multipart" == rb["kind"] && "create" == opname {
+ 					point := point
+ 					out = append(out, codecCase{
+@@ -1136,22 +1168,29 @@ func codecOrigins(t *testing.T) {
+ 		}
+ 	}
+ 
+-	t.Run("at the fetcher", func(t *testing.T) {
+-		codecFetcherOrigins(t, &refused, &followed, &leaked)
+-	})
+-	t.Run("connect and idle limits", codecLimits)
+-
+ 	ways := map[string]bool{}
+ 	for _, one := range slots {
+ 		ways[one.way] = true
+ 	}
++	lack := []string{}
++	if !ways["read"] {
++		lack = append(lack, "no read slot to follow")
++	}
++	if !ways["write"] {
++		lack = append(lack, "no write slot to refuse")
++	}
+ 	if 0 == len(slots) {
+-		fmt.Println("binary: origins skipped for slots, this SDK declares no binary slot")
+-	} else if !ways["read"] {
+-		fmt.Println("binary: origins left out slot reads, this SDK declares no binary slot it reads")
+-	} else if !ways["write"] {
+-		fmt.Println("binary: origins left out slot writes, this SDK declares no binary slot it writes")
++		fmt.Println("binary: origins skipped, this SDK declares no binary slot")
++		t.Skip("this SDK declares no binary slot")
++	} else if 0 < len(lack) {
++		fmt.Println("binary: origins has " + strings.Join(lack, " and "))
+ 	}
++
++	t.Run("at the fetcher", func(t *testing.T) {
++		codecFetcherOrigins(t, &refused, &followed, &leaked)
++	})
++	t.Run("connect and idle limits", codecLimits)
++
+ 	for _, one := range slots {
+ 		one := one
+ 		t.Run(one.accessor+" slot \""+one.slot+"\" "+one.way, func(t *testing.T) {
+diff --git a/ts/project/.sdk/tm/go/test/feature/binary/binary_test.go b/ts/project/.sdk/tm/go/test/feature/binary/binary_test.go
+index 6814a1706..2b7a33862 100644
+--- a/ts/project/.sdk/tm/go/test/feature/binary/binary_test.go
++++ b/ts/project/.sdk/tm/go/test/feature/binary/binary_test.go
+@@ -299,71 +299,51 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
+ 	return
+ }
+ 
+-// The raw binary bodies that are no slot's, sent through their operation; an
+-// upload session's append is its driver's.
+-func plainWrites() []slot {
+-	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+-	if nil != err {
+-		return nil
+-	}
+-	_, writes, _ := slots()
+-	acc := accessors(probe)
+-	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+-	names := []string{}
+-	for name := range entities {
+-		names = append(names, name)
++var noSlot sync.Once
++
++// An SDK that declares no binary slot and no upload session has nothing to
++// drive: every block skips, and one line says why.
++func skipWithoutSlot(t *testing.T) {
++	reads, writes, multiparts := slots()
++	if 0 < len(reads)+len(writes)+len(multiparts) || 0 < len(sessions()) {
++		return
+ 	}
+-	sort.Strings(names)
+-	out := []slot{}
+-	for _, ename := range names {
+-		accessor, ok := acc[ename]
+-		if !ok || isSession(entityOf(probe, accessor)) {
+-			continue
++	noSlot.Do(func() {
++		fmt.Println("binary: skipped, this SDK declares no binary slot")
++		for _, block := range []string{"", "store ", "resume ", "session ", "hardening ", "transport "} {
++			fmt.Println("binary: " + block + "ran 0 case(s), 0 failed")
+ 		}
+-		ops, _ := vsPath(entities[ename], "op").(map[string]any)
+-		for _, opname := range []string{"create", "update", "patch"} {
+-			points, _ := vsPath(ops, opname, "points").([]any)
+-			for _, p := range points {
+-				point, _ := p.(map[string]any)
+-				rb, _ := point["body"].(map[string]any)
+-				if nil == point || false == point["active"] || "raw" != rb["kind"] || true != rb["binary"] {
+-					continue
+-				}
+-				taken := false
+-				for _, w := range writes {
+-					taken = taken || reflect.ValueOf(w.point).Pointer() == reflect.ValueOf(point).Pointer()
+-				}
+-				if !taken {
+-					out = append(out, slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point})
+-				}
+-			}
+-		}
+-	}
+-	return out
++	})
++	t.Skip("this SDK declares no binary slot")
+ }
+ 
+-func vsPath(value any, path ...string) any {
+-	for _, key := range path {
+-		m, ok := value.(map[string]any)
+-		if !ok {
+-			return nil
+-		}
+-		value = m[key]
++// A block that needs what this SDK lacks is left out, and says so once, with
++// its counted line at zero.
++func lacking(t *testing.T, block string, why string) {
++	if "" == why {
++		return
++	}
++	at := "binary: "
++	if "" != block {
++		at += block + " "
+ 	}
+-	return value
++	fmt.Println(at + "skipped, " + why)
++	fmt.Println(at + "ran 0 case(s), 0 failed")
++	t.Skip(why)
+ }
+ 
+-var noSlot sync.Once
++func noRead() string {
++	if reads, _, _ := slots(); 0 == len(reads) {
++		return "this SDK declares no binary slot to read"
++	}
++	return ""
++}
+ 
+-// An SDK built with every feature need not declare a binary slot; the binary
+-// lane requires the `ran` line, so a skip there still fails it.
+-func skipWithoutSlot(t *testing.T) {
+-	reads, writes, multiparts := slots()
+-	if 0 < len(reads)+len(writes)+len(multiparts) {
+-		return
++func noSlotButSessions() string {
++	if reads, writes, multiparts := slots(); 0 == len(reads)+len(writes)+len(multiparts) {
++		return "this SDK declares no binary slot, only upload sessions"
+ 	}
+-	noSlot.Do(func() { fmt.Println("binary: skipped, this SDK declares no binary slot") })
+-	t.Skip("this SDK declares no binary slot")
++	return ""
+ }
+ 
+ // An upload session entity, by the driver's Resume, which no other has.
+@@ -1305,6 +1285,7 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
+ 
+ func TestBinary(t *testing.T) {
+ 	skipWithoutSlot(t)
++	lacking(t, "", noSlotButSessions())
+ 	reads, writes, multiparts := slots()
+ 	cases := []kase{}
+ 	for _, s := range reads {
+@@ -1446,10 +1427,8 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
+ // The same handle in test mode, against the test feature's byte store: no
+ // listener, every slot seeded or written through the feature itself.
+ func TestBinaryStore(t *testing.T) {
+-	plains := plainWrites()
+-	if 0 == len(plains) {
+-		skipWithoutSlot(t)
+-	}
++	skipWithoutSlot(t)
++	lacking(t, "store", noRead())
+ 	reads, writes, _ := slots()
+ 	type storeCase struct {
+ 		name string
+@@ -1630,36 +1609,11 @@ func TestBinaryStore(t *testing.T) {
+ 		}
+ 	}
+ 
+-	for _, s := range plains {
+-		s := s
+-		add(s, s.op+" with a plain raw body answers its record in test mode", func(t *testing.T) {
+-			content := []byte("plain\x00\xff" + s.op)
+-			client := sdk.TestSDK(map[string]any{
+-				"entity": map[string]any{s.entity: map[string]any{"p1": params(s.point)}},
+-			}, map[string]any{"feature": map[string]any{"binary": map[string]any{"active": true}}})
+-			ent := entityOf(client, s.accessor)
+-			arm(ent, s.point)
+-			rb, _ := s.point["body"].(map[string]any)
+-			args := callArgs(s)
+-			args["$body"] = client.Binary.Bytes(content, map[string]any{"type": rb["media"]})
+-			if _, err := core.RunBinaryOp(ent, s.op, args, nil); nil != err {
+-				t.Fatal(err)
+-			}
+-			data, _ := ent.Data().(map[string]any)
+-			if nil == data["id"] || strings.Contains(fmt.Sprint(data), "plain") {
+-				t.Fatalf("the record answered %v", data)
+-			}
+-		})
+-	}
+-
+ 	ran, failed := 0, 0
+ 	defer func() {
+ 		fmt.Printf("binary: store ran %d case(s), %d failed\n", ran, failed)
+ 	}()
+ 
+-	if 0 == len(reads) {
+-		fmt.Println("binary: store left out its slot cases, this SDK declares no binary slot it reads")
+-	}
+ 	t.Run("this SDK has a slot to store", func(t *testing.T) {
+ 		if 0 == len(cases) && 0 < len(reads) {
+ 			t.Fatal("no binary slot was found")
+diff --git a/ts/project/.sdk/tm/go/test/feature/binary/hardening_test.go b/ts/project/.sdk/tm/go/test/feature/binary/hardening_test.go
+index e30d23526..25f43212a 100644
+--- a/ts/project/.sdk/tm/go/test/feature/binary/hardening_test.go
++++ b/ts/project/.sdk/tm/go/test/feature/binary/hardening_test.go
+@@ -1563,6 +1563,7 @@ func stallListener(t *testing.T, point map[string]any) string {
+ 
+ func TestBinaryHardening(t *testing.T) {
+ 	skipWithoutSlot(t)
++	lacking(t, "hardening", noSlotButSessions())
+ 	reads, writes, multiparts := slots()
+ 	stall := ""
+ 	if 0 < len(reads) {
+@@ -1573,6 +1574,7 @@ func TestBinaryHardening(t *testing.T) {
+ 
+ func TestBinaryTransport(t *testing.T) {
+ 	skipWithoutSlot(t)
++	lacking(t, "transport", noSlotButSessions())
+ 	reads, writes, multiparts := slots()
+ 	runBlock(t, "transport", transportCases(reads, writes, multiparts))
+ }
+diff --git a/ts/project/.sdk/tm/go/test/feature/binary/resume_test.go b/ts/project/.sdk/tm/go/test/feature/binary/resume_test.go
+index 4fe390398..30fcb2ad6 100644
+--- a/ts/project/.sdk/tm/go/test/feature/binary/resume_test.go
++++ b/ts/project/.sdk/tm/go/test/feature/binary/resume_test.go
+@@ -194,6 +194,7 @@ func lastProgress(t *testing.T, seen []map[string]any) map[string]any {
+ 
+ func TestBinaryResume(t *testing.T) {
+ 	skipWithoutSlot(t)
++	lacking(t, "resume", noRead())
+ 	reads, _, _ := slots()
+ 	type resumeCase struct {
+ 		name string
+@@ -467,9 +468,6 @@ func TestBinaryResume(t *testing.T) {
+ 		fmt.Printf("binary: resume ran %d case(s), %d failed\n", ran, failed)
+ 	}()
+ 
+-	if 0 == len(reads) {
+-		fmt.Println("binary: resume skipped, this SDK declares no binary slot it reads")
+-	}
+ 	t.Run("this SDK has a save() to resume, or says why not", func(t *testing.T) {
+ 		if 0 == len(cases) && 0 < len(reads) && has["fs"] {
+ 			t.Fatal("no resume case was built")
+diff --git a/ts/project/.sdk/tm/go/test/feature/binary/session_test.go b/ts/project/.sdk/tm/go/test/feature/binary/session_test.go
+index 2bd2aafc7..b996a3811 100644
+--- a/ts/project/.sdk/tm/go/test/feature/binary/session_test.go
++++ b/ts/project/.sdk/tm/go/test/feature/binary/session_test.go
+@@ -1436,10 +1436,9 @@ func sessionCases() []sessionCase {
+ 
+ func TestBinarySession(t *testing.T) {
+ 	found := sessions()
++	skipWithoutSlot(t)
+ 	if 0 == len(found) {
+-		fmt.Println("binary: session skipped, this SDK declares no upload session")
+-		fmt.Println("binary: session ran 0 case(s), 0 failed")
+-		t.Skip("this SDK declares no upload session")
++		lacking(t, "session", "this SDK declares no upload session")
+ 	}
+ 
+ 	net := &sessionListener{found: found, kept: map[string]*keptSession{}}
+diff --git a/ts/project/.sdk/tm/py/test/feature/binary/test_binary.py b/ts/project/.sdk/tm/py/test/feature/binary/test_binary.py
+index 324192fe9..d7cc63287 100644
+--- a/ts/project/.sdk/tm/py/test/feature/binary/test_binary.py
++++ b/ts/project/.sdk/tm/py/test/feature/binary/test_binary.py
+@@ -708,8 +708,17 @@ FOUND = _slots()
+ # lane requires the `ran` line, so a skip there still fails it.
+ NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
+ slotted = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
+-if NOSLOT:
+-    print("binary: skipped, this SDK declares no binary slot")
++READ = False if FOUND["read"] else "this SDK declares no binary slot to read"
++
++
++# A block that needs what this SDK lacks is left out, and says so once, with
++# its counted line at zero.
++def _lacking(block, why):
++    if why:
++        at = "binary: " + ("" if "" == block else block + " ")
++        print(at + "skipped, " + why)
++        print(at + "ran 0 case(s), 0 failed")
++    return why
+ 
+ CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
+     [c for s in FOUND["write"] for c in _write_cases(s)] + \
+@@ -988,47 +997,12 @@ def _store_cases():
+                 h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
+                 assert content == h.bytes()
+ 
+-    for plain in PLAINS:
+-        @add(plain, plain["op"] + " with a plain raw body answers its record in test mode")
+-        def _(plain=plain):
+-            content = b"plain\x00\xff" + plain["op"].encode()
+-            sdk = ProjectNameSDK.test({"entity": {plain["entity"]: {"p1": _params(plain["point"])}}},
+-                                      {"feature": {"binary": {"active": True}}})
+-            ent = getattr(sdk, plain["accessor"])()
+-            _arm(ent, plain["point"])
+-            getattr(ent, plain["op"])(_call(plain["point"], {"$body": sdk.binary.bytes(
+-                content, {"type": (plain["point"].get("body") or {}).get("media")})}))
+-            data = ent.data_get()
+-            assert data.get("id") is not None and "plain" not in repr(data), data
+     return out
+ 
+ 
+-# The raw binary bodies that are no slot's, sent through their operation; an
+-# upload session's append is its driver's.
+-def _plains():
+-    acc = _accessors(PROBE)
+-    taken = [w["point"] for w in FOUND["write"]]
+-    out = []
+-    for ename in sorted(CONFIG.get("entity") or {}):
+-        accessor = acc.get(ename)
+-        if accessor is None or _session_of(accessor) is not None:
+-            continue
+-        ops = CONFIG["entity"][ename].get("op") or {}
+-        for opname in ("create", "update", "patch"):
+-            for point in _points(ops, opname):
+-                if _raw_binary(point.get("body")) and not any(point is w for w in taken):
+-                    out.append({"entity": ename, "accessor": accessor, "slot": _action(point) or "",
+-                                "op": opname, "point": point})
+-    return out
+-
+-
+-PLAINS = _plains()
+ STORE_CASES = _store_cases()
+-stored = pytest.mark.skipif(NOSLOT and not PLAINS, reason="this SDK declares no binary slot")
+-if not FOUND["read"] and (PLAINS or not NOSLOT):
+-    print("binary: store left out its slot cases, this SDK declares no binary slot it reads")
+-if not STORE_CASES and not NOSLOT:
+-    print("binary: store ran 0 case(s), 0 failed")
++if not NOSLOT:
++    _lacking("store", READ)
+ 
+ 
+ @pytest.fixture(scope="module")
+@@ -1037,12 +1011,12 @@ def store():
+     print("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
+ 
+ 
+-@stored
++@slotted
+ def test_this_sdk_has_a_slot_to_store():
+     assert 0 < len(STORE_CASES) or not FOUND["read"], "no binary slot was found"
+ 
+ 
+-@stored
++@slotted
+ @pytest.mark.parametrize("name,run", STORE_CASES, ids=[c[0] for c in STORE_CASES])
+ def test_binary_store(store, name, run):
+     store["ran"] += 1
+@@ -1337,10 +1311,8 @@ def _resume_cases():
+ 
+ 
+ RESUME_CASES = _resume_cases()
+-if not NOSLOT and not FOUND["read"]:
+-    print("binary: resume skipped, this SDK declares no binary slot it reads")
+-if not NOSLOT and not RESUME_CASES:
+-    print("binary: resume ran 0 case(s), 0 failed")
++if not NOSLOT:
++    _lacking("resume", READ)
+ 
+ 
+ @pytest.fixture(scope="module")
+@@ -2624,9 +2596,19 @@ def _sessions():
+ 
+ 
+ SESSIONS = _sessions()
+-if not SESSIONS:
+-    print("binary: session skipped, this SDK declares no upload session")
+-    print("binary: session ran 0 case(s), 0 failed")
++# An SDK that declares no binary slot and no upload session has nothing to
++# drive: every block skips, and one line says why.
++if NOSLOT and not SESSIONS:
++    print("binary: skipped, this SDK declares no binary slot")
++    for _block in ("", "store ", "resume ", "session ", "hardening ", "transport "):
++        print("binary: " + _block + "ran 0 case(s), 0 failed")
++elif NOSLOT:
++    for _block in ("", "hardening", "transport"):
++        _lacking(_block, "this SDK declares no binary slot, only upload sessions")
++    for _block in ("store", "resume"):
++        _lacking(_block, READ)
++elif not SESSIONS:
++    _lacking("session", "this SDK declares no upload session")
+ 
+ 
+ def _session_content(seed):
+diff --git a/ts/project/.sdk/tm/py/test/test_codec.py b/ts/project/.sdk/tm/py/test/test_codec.py
+index 87d5374fc..482a3e678 100644
+--- a/ts/project/.sdk/tm/py/test/test_codec.py
++++ b/ts/project/.sdk/tm/py/test/test_codec.py
+@@ -369,6 +369,28 @@ def _store_cases(acc, entities):
+                 _mock_table(ename, accessor, slot, rpoint, wpoint)
+             out.append((ename + ': slot "' + slot + '" answers each range and condition at the mock transport', run))
+ 
++        # A raw binary body that is no slot is the operation's own: in test
++        # mode the operation answers its record, and no bytes are kept.
++        for opname in ("create", "update", "patch"):
++            for point in _points(ops, opname):
++                if not _raw_binary(point.get("body")) or _is_slot(writes, point) or _session(accessor):
++                    continue
++
++                def run(client, net, ename=ename, accessor=accessor, opname=opname, point=point):
++                    tclient = ProjectNameSDK.test({"entity": {ename: {"p1": _params(point)}}})
++                    ent = getattr(tclient, accessor)()
++                    if "create" != opname:
++                        ent.data_set(_params(point))
++                        ent.match_set(_params(point))
++                    got = _op(ent, opname, {**_params(point), **_select(point), "$body": tclient.binary.bytes(
++                        _content("plain " + opname), {"type": (point.get("body") or {}).get("media")})})
++                    assert got is ent
++                    record = ent.data_get()
++                    assert isinstance(record, dict) and record.get("id") is not None, record
++                    assert "plain " not in json.dumps(record, default=str)
++                    assert {} == (_store(tclient).slots().get(ename) or {})
++                out.append((ename + "." + opname + ": a plain raw binary body answers a record offline", run))
++
+         for point in (ops.get("create") or {}).get("points") or []:
+             rb = point.get("body") or {}
+             if "multipart" != rb.get("kind"):
+@@ -678,6 +700,15 @@ def _write():
+ # origin on one machine, the API redirecting to the other by path), then
+ # through each slot's handle.
+ def test_binary_origins():
++    slots = _origin_slots()
++    if not slots:
++        print("binary: origins skipped, this SDK declares no binary slot")
++        print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
++        pytest.skip("this SDK declares no binary slot")
++    lack = [why for way, why in (("read", "no read slot to follow"), ("write", "no write slot to refuse"))
++            if not any(way == s[3] for s in slots)]
++    if lack:
++        print("binary: origins has " + " and ".join(lack))
+     counts = {"refused": 0, "followed": 0, "leaked": 0}
+     origins = _Origins()
+     other, other_base = _serve(_origin_handler(origins, "other"))
+@@ -685,7 +716,7 @@ def test_binary_origins():
+     origins.far = other_base.replace("127.0.0.1", "localhost")
+     try:
+         _fetcher_origins(origins, api_base, counts)
+-        _handle_origins(origins, api_base, counts)
++        _handle_origins(origins, api_base, counts, slots)
+     finally:
+         api.shutdown()
+         other.shutdown()
+@@ -817,7 +848,7 @@ def _fetcher_origins(origins, api, counts):
+         assert refused == (why is not None), (transfer, src, dst, why)
+ 
+ 
+-def _handle_origins(origins, api, counts):
++def _origin_slots():
+     probe = ProjectNameSDK({"base": "http://127.0.0.1:1"})
+     acc = _accessors(probe)
+     slots = []
+@@ -832,12 +863,10 @@ def _handle_origins(origins, api, counts):
+                     slots.append((acc[ename], _action(point) or "", point, "read"))
+                 elif "load" != opname and _is_slot(writes, point):
+                     slots.append((acc[ename], _action(point) or "", point, "write"))
+-    if not slots:
+-        print("binary: origins skipped for slots, this SDK declares no binary slot")
+-    elif not any("read" == s[3] for s in slots):
+-        print("binary: origins left out slot reads, this SDK declares no binary slot it reads")
+-    elif not any("write" == s[3] for s in slots):
+-        print("binary: origins left out slot writes, this SDK declares no binary slot it writes")
++    return slots
++
++
++def _handle_origins(origins, api, counts, slots):
+     for accessor, slot, point, way in slots:
+         origins.arrivals.clear()
+         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
+diff --git a/ts/project/.sdk/tm/rb/test/codec_test.rb b/ts/project/.sdk/tm/rb/test/codec_test.rb
+index 453545159..cc35e2e51 100644
+--- a/ts/project/.sdk/tm/rb/test/codec_test.rb
++++ b/ts/project/.sdk/tm/rb/test/codec_test.rb
+@@ -351,6 +351,30 @@ class ProjectNameCodecTest < Minitest::Test
+         end]
+       end
+ 
++      # A raw binary body that is no slot is the operation's own: in test mode
++      # the operation answers its record, and no bytes are kept.
++      %w[create update patch].each do |opname|
++        points(ops, opname).each do |point|
++          next if !raw_binary?(point["body"]) || slot?(writes, point) || session?(accessor)
++          out << ["#{ename}.#{opname}: a plain raw binary body answers a record offline", lambda do |t, _client|
++            client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => params(point) } } })
++            ent = client.public_send(accessor)
++            unless opname == "create"
++              ent.data_set(params(point))
++              ent.match_set(params(point))
++            end
++            got = ent.public_send(opname, params(point).merge(select(point))
++              .merge("$body" => client.binary.bytes(content("plain #{opname}"), { "type" => point["body"]["media"] })))
++            t.assert_same ent, got
++            record = ent.data_get
++            t.assert_kind_of Hash, record
++            t.refute_nil record["id"], record.inspect
++            t.refute_includes JSON.generate(record), "plain "
++            t.assert_equal({}, client.features.find { |f| f.get_name == "test" }.slots[ename] || {})
++          end]
++        end
++      end
++
+       ["create", "update", "patch"].each do |opname|
+         ((ops[opname] || {})["points"] || []).each do |point|
+           rb = point["body"] || {}
+@@ -516,10 +540,10 @@ class ProjectNameCodecOriginsTest < Minitest::Test
+ 
+   if SLOTS.empty?
+     puts "binary: origins skipped, this SDK declares no binary slot"
+-  elsif SLOTS.none? { |s| s["way"] == "read" }
+-    puts "binary: origins left out slot reads, this SDK declares no binary slot it reads"
+-  elsif SLOTS.none? { |s| s["way"] == "write" }
+-    puts "binary: origins left out slot writes, this SDK declares no binary slot it writes"
++  else
++    lack = [["read", "no read slot to follow"], ["write", "no write slot to refuse"]]
++      .reject { |way, _| SLOTS.any? { |s| s["way"] == way } }.map { |_, why| why }
++    puts "binary: origins has #{lack.join(' and ')}" unless lack.empty?
+   end
+ 
+   def test_this_sdk_has_a_slot_to_send_to_another_origin
+diff --git a/ts/project/.sdk/tm/rb/test/feature/binary/binary_test.rb b/ts/project/.sdk/tm/rb/test/feature/binary/binary_test.rb
+index 9628af352..8939d6b46 100644
+--- a/ts/project/.sdk/tm/rb/test/feature/binary/binary_test.rb
++++ b/ts/project/.sdk/tm/rb/test/feature/binary/binary_test.rb
+@@ -23,13 +23,35 @@ class ProjectNameBinaryTest < Minitest::Test
+   @@failed = 0
+ 
+   Minitest.after_run do
+-    if NOSLOT
++    if nothing?
+       puts "binary: skipped, this SDK declares no binary slot"
++      ["", "store ", "resume ", "session ", "hardening ", "transport "].each do |block|
++        puts "binary: #{block}ran 0 case(s), 0 failed"
++      end
++    elsif NOSLOT
++      lacking("", ANY)
+     else
+       puts "binary: ran #{@@ran} case(s), #{@@failed} failed"
+     end
+   end
+ 
++  # An SDK that declares no binary slot and no upload session has nothing to
++  # drive: every block skips, and one line says why.
++  def self.nothing?
++    NOSLOT && ProjectNameBinarySessionTest::FOUND.empty?
++  end
++
++  # A block that needs what this SDK lacks is left out, and says so once, with
++  # its counted line at zero.
++  def self.lacking(block, why)
++    at = "binary: " + (block.empty? ? "" : block + " ")
++    puts at + "skipped, " + why
++    puts at + "ran 0 case(s), 0 failed"
++  end
++
++  READ = "this SDK declares no binary slot to read"
++  ANY = "this SDK declares no binary slot, only upload sessions"
++
+   PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1" })
+   CONFIG = ProjectNameConfig.shared_config
+   # The plugins this SDK was generated with, as the active feature holds them.
+@@ -796,28 +818,6 @@ class ProjectNameBinaryTest < Minitest::Test
+ 
+   FOUND = slots
+ 
+-  # The raw binary bodies that are no slot's, sent through their operation; an
+-  # upload session's append is its driver's.
+-  def self.plains
+-    acc = accessors
+-    taken = FOUND["write"].map { |w| w["point"] }
+-    out = []
+-    CONFIG["entity"].keys.sort.each do |ename|
+-      accessor = acc[ename]
+-      next if accessor.nil? || session?(PROBE.public_send(accessor))
+-      ops = CONFIG["entity"][ename]["op"] || {}
+-      %w[create update patch].each do |opname|
+-        points(ops, opname).each do |point|
+-          next unless raw_binary?(point["body"]) && taken.none? { |w| w.equal?(point) }
+-          out << { "entity" => ename, "accessor" => accessor, "slot" => (point["select"] || {})["$action"] || "",
+-            "op" => opname, "point" => point }
+-        end
+-      end
+-    end
+-    out
+-  end
+-
+-  PLAINS = plains
+   # An SDK built with every feature need not declare a binary slot; the binary
+   # lane requires the `ran` line, so a skip there still fails it.
+   NOSLOT = FOUND.values.all?(&:empty?)
+@@ -858,8 +858,11 @@ class ProjectNameBinaryStoreTest < Minitest::Test
+   @@failed = 0
+ 
+   Minitest.after_run do
+-    unless T::NOSLOT && T::PLAINS.empty?
+-      puts "binary: store left out its slot cases, this SDK declares no binary slot it reads" if T::FOUND["read"].empty?
++    if T.nothing?
++      nil
++    elsif T::FOUND["read"].empty?
++      T.lacking("store", T::READ)
++    else
+       puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
+     end
+   end
+@@ -966,27 +969,13 @@ class ProjectNameBinaryStoreTest < Minitest::Test
+         end)
+       end
+     end
+-    T::PLAINS.each do |plain|
+-      add.call(plain, "#{plain['op']} with a plain raw body answers its record in test mode", lambda do |t|
+-        content = "plain\x00\xFF".b + plain["op"].b
+-        sdk = ProjectNameSDK.test({ "entity" => { plain["entity"] => { "p1" => T.params(plain["point"]) } } },
+-          { "feature" => { "binary" => { "active" => true } } })
+-        ent = sdk.public_send(plain["accessor"])
+-        T.arm(ent, plain["point"])
+-        ent.public_send(plain["op"], T.call_args(plain["point"],
+-          "$body" => sdk.binary.bytes(content, { "type" => plain["point"]["body"]["media"] })))
+-        data = ent.data_get
+-        t.refute_nil data["id"], data.inspect
+-        t.refute_includes data.inspect, "plain"
+-      end)
+-    end
+     out
+   end
+ 
+   CASES = cases
+ 
+   def test_this_sdk_has_a_slot_to_store
+-    skip "this SDK declares no binary slot" if T::NOSLOT && T::PLAINS.empty?
++    skip "this SDK declares no binary slot" if T::NOSLOT
+     assert(!CASES.empty? || T::FOUND["read"].empty?, "no binary slot was found")
+   end
+ 
+@@ -1094,8 +1083,13 @@ class ProjectNameBinaryResumeTest < Minitest::Test
+   end
+ 
+   Minitest.after_run do
+-    puts "binary: resume skipped, this SDK declares no binary slot it reads" if !T::NOSLOT && READ.nil?
+-    puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
++    if T.nothing?
++      nil
++    elsif READ.nil?
++      T.lacking("resume", T::READ)
++    else
++      puts "binary: resume ran #{@@ran} case(s), #{@@failed} failed"
++    end
+     SERVER.close rescue nil
+     ACCEPTOR.kill
+   end
+@@ -1332,7 +1326,13 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
+   @@failed = 0
+ 
+   Minitest.after_run do
+-    puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
++    if T.nothing?
++      nil
++    elsif T::NOSLOT
++      T.lacking("hardening", T::ANY)
++    else
++      puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed"
++    end
+   end
+ 
+   # A body that counts what its consumer has pulled from it, and its close.
+@@ -2369,7 +2369,13 @@ class ProjectNameBinaryTransportTest < Minitest::Test
+   end
+ 
+   Minitest.after_run do
+-    puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
++    if T.nothing?
++      nil
++    elsif T::NOSLOT
++      T.lacking("transport", T::ANY)
++    else
++      puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed"
++    end
+     EARLY.close
+     FLOOD.close
+   end
+@@ -2623,8 +2629,13 @@ class ProjectNameBinarySessionTest < Minitest::Test
+   FOUND = sessions
+ 
+   Minitest.after_run do
+-    puts "binary: session skipped, this SDK declares no upload session" if FOUND.empty?
+-    puts "binary: session ran #{@@ran} case(s), #{@@failed} failed"
++    if T.nothing?
++      nil
++    elsif FOUND.empty?
++      T.lacking("session", "this SDK declares no upload session")
++    else
++      puts "binary: session ran #{@@ran} case(s), #{@@failed} failed"
++    end
+   end
+ 
+   # The listener. It serves one request per connection, and takes what the

@@ -1,0 +1,682 @@
+diff --git a/ts/project/.sdk/src/cmp/csharp/TestClean_csharp.ts b/ts/project/.sdk/src/cmp/csharp/TestClean_csharp.ts
+index 69188b8b0..ee99d71b8 100644
+--- a/ts/project/.sdk/src/cmp/csharp/TestClean_csharp.ts
++++ b/ts/project/.sdk/src/cmp/csharp/TestClean_csharp.ts
+@@ -1279,6 +1279,9 @@ ${candidateLines}
+             {
+                 continue;
+             }
++            // An unnamed write is a slot only beside an unnamed read.
++            var unnamedRead = false;
++            var written = new HashSet<string>();
+             foreach (var op in new[] { "load", "update", "patch", "create" })
+             {
+                 var points = StructUtils.GetPath(plain.GetRootCtx().Config,
+@@ -1291,21 +1294,13 @@ ${candidateLines}
+                         StructUtils.GetProp(res, "binary") is true;
+                     var write = "load" != op && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
+                         StructUtils.GetProp(body, "binary") is true;
+-                    if (!read && !write)
++                    var action = StructUtils.GetProp(StructUtils.GetProp(point, "select"), "$action") as string ?? "";
++                    unnamedRead = unnamedRead || (read && "" == action);
++                    if ((!read && !write) || (write && (("" == action && !unnamedRead) || !written.Add(action))))
+                     {
+                         continue;
+                     }
+-                    var match = new Dictionary<string, object?>();
+-                    var ps = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
+-                    foreach (var p in ps ?? new List<object?>())
+-                    {
+-                        if (StructUtils.GetProp(p, "name") is string pname)
+-                        {
+-                            match[pname] = "p1";
+-                        }
+-                    }
+-                    var action = StructUtils.GetProp(StructUtils.GetProp(point, "select"), "$action") as string;
+-                    slots.Add(new Slot(candidate, action ?? "", read ? "read" : "write", match,
++                    slots.Add(new Slot(candidate, action, read ? "read" : "write", Needs(point),
+                         StructUtils.GetProp(read ? res : body, "media") as string));
+                 }
+             }
+@@ -1313,6 +1308,27 @@ ${candidateLines}
+         return slots;
+     }
+ 
++    // What a call on the point must carry: its path parameters, and the
++    // fields its selector requires to exist.
++    private static Dictionary<string, object?> Needs(object? point)
++    {
++        var match = new Dictionary<string, object?>();
++        var ps = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
++        foreach (var p in ps ?? new List<object?>())
++        {
++            if (StructUtils.GetProp(p, "name") is string pname)
++            {
++                match[pname] = "p1";
++            }
++        }
++        var exist = StructUtils.GetPath(point, StructUtils.Jt("select", "exist")) as List<object?>;
++        foreach (var name in (exist ?? new List<object?>()).OfType<string>())
++        {
++            match.TryAdd(name, "p1");
++        }
++        return match;
++    }
++
+     // What the other origin answers once the redirect is followed; 0 is a
+     // transport failure.
+     private sealed record Far(string Name, int Status);
+diff --git a/ts/project/.sdk/src/cmp/csharp/TestEntity_csharp.ts b/ts/project/.sdk/src/cmp/csharp/TestEntity_csharp.ts
+index 89b49f911..9bfd6b132 100644
+--- a/ts/project/.sdk/src/cmp/csharp/TestEntity_csharp.ts
++++ b/ts/project/.sdk/src/cmp/csharp/TestEntity_csharp.ts
+@@ -605,7 +605,7 @@ function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
+     {
+         var setup = ${entity.Name}BasicSetup(null);
+         var _fmode = setup.Live ? "live" : "unit";
+-        foreach (var _op in new[] { ${ops.map(lit).join(', ')} })
++        foreach (var _op in new string[] { ${ops.map(lit).join(', ')} })
+         {
+             var (_shouldSkip, _) = TestRunner.IsControlSkipped("entityOp", "${entity.name}." + _op, _fmode);
+             if (_shouldSkip)
+diff --git a/ts/project/.sdk/tm/csharp/feature/TestFeature.cs b/ts/project/.sdk/tm/csharp/feature/TestFeature.cs
+index 16c8efbfe..74cfeaae2 100644
+--- a/ts/project/.sdk/tm/csharp/feature/TestFeature.cs
++++ b/ts/project/.sdk/tm/csharp/feature/TestFeature.cs
+@@ -141,7 +141,7 @@ public class TestFeature : BaseFeature
+                 entity[op.Entity] = entmap;
+             }
+ 
+-            var slotkind = SlotKind(ctx2.Point, op.Name);
++            var slotkind = SlotKind(ctx2.Config, op.Entity, ctx2.Point, op.Name);
+             if ("read" == slotkind || "write" == slotkind)
+             {
+                 return SlotAnswer(ctx2, op, entmap, _fetchdef, slotkind, Respond);
+@@ -337,8 +337,11 @@ public class TestFeature : BaseFeature
+     }
+ 
+     // What a point moves: bytes out of a slot, bytes into one, or a multipart
+-    // body whose binary fields each fill a slot.
+-    private static string? SlotKind(Dictionary<string, object?>? point, string opname)
++    // body whose binary fields each fill a slot. An unnamed raw write is a
++    // slot only where the entity reads an unnamed one; elsewhere its bytes
++    // are a plain body, not kept.
++    private static string? SlotKind(Dictionary<string, object?>? config, string? entityName,
++        Dictionary<string, object?>? point, string opname)
+     {
+         var writes = "create" == opname || "update" == opname || "patch" == opname;
+         var response = StructUtils.GetProp(point, "response");
+@@ -349,7 +352,9 @@ public class TestFeature : BaseFeature
+             return "read";
+         }
+         if (writes && "raw".Equals(StructUtils.GetProp(body, "kind")) &&
+-            true.Equals(StructUtils.GetProp(body, "binary")))
++            true.Equals(StructUtils.GetProp(body, "binary")) &&
++            (StructUtils.GetPath(point, StructUtils.Jt("select", "$action")) is string ||
++                UnnamedRead(config, entityName)))
+         {
+             return "write";
+         }
+@@ -362,6 +367,15 @@ public class TestFeature : BaseFeature
+         return null;
+     }
+ 
++    private static bool UnnamedRead(Dictionary<string, object?>? config, string? entityName)
++    {
++        var points = StructUtils.GetPath(config, StructUtils.Jt("entity", entityName ?? "", "op", "load", "points"));
++        return points is List<object?> list && list.Any(p =>
++            StructUtils.GetPath(p, StructUtils.Jt("select", "$action")) is not string &&
++            "raw".Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "kind"))) &&
++            true.Equals(StructUtils.GetPath(p, StructUtils.Jt("response", "binary"))));
++    }
++
+     private static List<string> PathParams(Dictionary<string, object?>? point)
+     {
+         var names = new List<string>();
+diff --git a/ts/project/.sdk/tm/csharp/test/CodecTest.cs b/ts/project/.sdk/tm/csharp/test/CodecTest.cs
+index 117353b3a..9c838bbb2 100644
+--- a/ts/project/.sdk/tm/csharp/test/CodecTest.cs
++++ b/ts/project/.sdk/tm/csharp/test/CodecTest.cs
+@@ -166,6 +166,8 @@ public class CodecTest
+         return out_;
+     }
+ 
++    // What a call on the point must carry: its path parameters, and the
++    // fields its selector requires to exist.
+     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
+     {
+         var out_ = new Dictionary<string, object?>();
+@@ -177,12 +179,63 @@ public class CodecTest
+                 out_[m.Groups[1].Value] = "p1";
+             }
+         }
++        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
++            ?.GetValueOrDefault("params") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
++        {
++            if (arg.GetValueOrDefault("name") is string name)
++            {
++                out_[name] = "p1";
++            }
++        }
++        foreach (var name in ((point.GetValueOrDefault("select") as Dictionary<string, object?>)
++            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
++        {
++            out_.TryAdd(name, "p1");
++        }
+         return out_;
+     }
+ 
+     private static string? ActionOf(Dictionary<string, object?> point) =>
+         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
+ 
++    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
++        point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
++        "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
++
++    private static List<Dictionary<string, object?>> PointsOf(Dictionary<string, object?> ops, string opname) =>
++        ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
++            as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
++
++    // A binary slot as the generator defines it: a raw binary load reads it,
++    // a raw binary update, patch or create writes it, and an unnamed write is
++    // a slot only beside an unnamed read.
++    private sealed record SlotDef(string Name, Dictionary<string, object?>? Read, string? WriteOp,
++        Dictionary<string, object?>? Write);
++
++    private static List<SlotDef> EntitySlots(Dictionary<string, object?> ops)
++    {
++        var slots = new SortedDictionary<string, SlotDef>(StringComparer.Ordinal);
++        foreach (var point in PointsOf(ops, "load").Where(p => RawBinary(p, "response")))
++        {
++            var name = ActionOf(point) ?? "";
++            slots.TryAdd(name, new SlotDef(name, point, null, null));
++        }
++        foreach (var opname in new[] { "update", "patch", "create" })
++        {
++            foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body")))
++            {
++                var name = ActionOf(point) ?? "";
++                if ("" == name && !slots.ContainsKey(""))
++                {
++                    continue;
++                }
++                var slot = slots.GetValueOrDefault(name) ?? new SlotDef(name, null, null, null);
++                slots[name] = slot.Write == null ? slot with { WriteOp = opname, Write = point } : slot;
++            }
++        }
++        return slots.Values.ToList();
++    }
++
+     private static Dictionary<string, object?> Select(Dictionary<string, object?> point)
+     {
+         var action = ActionOf(point);
+@@ -366,6 +419,7 @@ public class CodecTest
+             var session = accessor.Invoke(probe, new object?[] { null }) is IBinarySession;
+             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
++            var written = EntitySlots(ops).Where(s => s.Write != null).Select(s => s.Name).ToHashSet();
+ 
+             foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
+             {
+@@ -399,23 +453,36 @@ public class CodecTest
+                         }));
+                     }
+ 
++                    var rawBinary = "raw" == rbkind && rb!.GetValueOrDefault("binary") is true;
++                    var slotted = rawBinary && written.Contains(action ?? "");
++
+                     // An upload session's append is its driver's, not a slot.
+-                    if ("raw" == rbkind && writes && !session)
++                    if ("raw" == rbkind && writes && !(session && rawBinary && !slotted))
+                     {
+-                        var binary = rb!.GetValueOrDefault("binary") is true;
+-                        cases.Add(new CodecCase(label + " sends a raw " + (binary ? "binary" : "text") + " body", net =>
++                        var way = slotted ? "binary" : rawBinary ? "plain binary" : "text";
++                        cases.Add(new CodecCase(label + " sends a raw " + way + " body", net =>
+                         {
+                             net.Answer("application/json", Encoding.UTF8.GetBytes("{\"id\":\"p1\"}"));
+                             var ent = Entity(Client(net));
+                             ent.Data(Params(point));
+                             ent.Match(Params(point));
+-                            if (binary)
++                            if (slotted)
+                             {
+                                 var got = Call(Handle(ent, action), "Put",
+                                     BinarySource.Bytes(Content(label), type: rb["media"] as string), null, null);
+                                 Assert.Same(ent, got);
+                                 Assert.Equal(Content(label), net.Last().Body);
+                             }
++                            else if (rawBinary)
++                            {
++                                var got = Op(ent, opname, Merge(Params(point), Select(point),
++                                    new Dictionary<string, object?>
++                                    {
++                                        ["$body"] = BinarySource.Bytes(Content(label), type: rb["media"] as string),
++                                    }));
++                                Assert.Same(ent, got);
++                                Assert.Equal(Content(label), net.Last().Body);
++                            }
+                             else
+                             {
+                                 Op(ent, opname, Merge(Select(point),
+@@ -548,15 +615,12 @@ public class CodecTest
+             }
+             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+-            List<object?> PointsOf(string opname) =>
+-                (ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
+-                    as List<object?> ?? new List<object?>();
+             ProjectNameEntityBase Entity(ProjectNameSDK client) =>
+                 (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
+ 
+-            var plainCreate = PointsOf("create").OfType<Dictionary<string, object?>>()
++            var plainCreate = PointsOf(ops, "create").OfType<Dictionary<string, object?>>()
+                 .FirstOrDefault(p => ActionOf(p) == null && p.GetValueOrDefault("body") == null);
+-            if (plainCreate != null && 0 < PointsOf("load").Count)
++            if (plainCreate != null && 0 < PointsOf(ops, "load").Count)
+             {
+                 cases.Add(new CodecCase(ename + ": a record created where nothing was seeded is kept", net =>
+                 {
+@@ -570,13 +634,46 @@ public class CodecTest
+                 }));
+             }
+ 
+-            var reads = new Dictionary<string, Dictionary<string, object?>>();
+-            foreach (var point in PointsOf("load").OfType<Dictionary<string, object?>>())
++            var slots = EntitySlots(ops);
++            var reads = slots.Where(s => s.Read != null).ToDictionary(s => s.Name, s => s.Read!);
++
++            // A plain raw binary body, in test mode: the operation it is, its bytes not kept.
++            var plainSession = Entity(ProjectNameSDK.TestSDK(null, null)) is IBinarySession;
++            foreach (var opname in new[] { "create", "update", "patch" })
+             {
+-                var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
+-                if ("raw".Equals(rs?.GetValueOrDefault("kind")) && rs!.GetValueOrDefault("binary") is true)
++                foreach (var point in PointsOf(ops, opname).Where(p => RawBinary(p, "body") &&
++                    !slots.Any(s => s.Write == p) && !plainSession))
+                 {
+-                    reads[ActionOf(point) ?? ""] = point;
++                    cases.Add(new CodecCase(ename + "." + opname + ": a plain raw binary body is answered as the " +
++                        "operation offline", net =>
++                    {
++                        var id = Params(point);
++                        var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
++                        {
++                            ["entity"] = new Dictionary<string, object?>
++                            {
++                                [ename] = "create" == opname ? new Dictionary<string, object?>()
++                                    : new Dictionary<string, object?> { ["p1"] = new Dictionary<string, object?>(id) },
++                            },
++                        }, null);
++                        var ent = Entity(client);
++                        var got = (ProjectNameEntityBase)Op(ent, opname, Merge(id, Select(point),
++                            new Dictionary<string, object?>
++                            {
++                                ["$body"] = BinarySource.Bytes(Content("plain"),
++                                    type: (point["body"] as Dictionary<string, object?>)!["media"] as string),
++                            }))!;
++                        var data = (Dictionary<string, object?>)got.Data()!;
++                        if ("create" == opname)
++                        {
++                            Assert.NotNull(data.GetValueOrDefault("id"));
++                        }
++                        else
++                        {
++                            Assert.All(id, kv => Assert.Equal(kv.Value, data.GetValueOrDefault(kv.Key)));
++                        }
++                        Assert.DoesNotContain("file:plain", System.Text.Json.JsonSerializer.Serialize(data));
++                    }));
+                 }
+             }
+ 
+@@ -650,12 +747,7 @@ public class CodecTest
+ 
+             foreach (var (slot, point) in reads)
+             {
+-                var writePoint = new[] { "update", "patch", "create" }
+-                    .SelectMany(o => PointsOf(o).OfType<Dictionary<string, object?>>()
+-                        .Select(p => (Op: o, Point: p)))
+-                    .FirstOrDefault(w => (ActionOf(w.Point) ?? "") == slot &&
+-                        "raw".Equals((w.Point.GetValueOrDefault("body") as Dictionary<string, object?>)
+-                            ?.GetValueOrDefault("kind")));
++                var writePoint = slots.Single(s => s.Name == slot).Write;
+                 cases.Add(new CodecCase(ename + ": slot \"" + slot + "\" answers the store's table of conditions and ranges", net =>
+                 {
+                     var seed = Encoding.UTF8.GetBytes("0123456789");
+@@ -749,7 +841,7 @@ public class CodecTest
+                     Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
+                     Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
+ 
+-                    if (writePoint.Point == null)
++                    if (writePoint == null)
+                     {
+                         return;
+                     }
+@@ -766,7 +858,7 @@ public class CodecTest
+ 
+             foreach (var opname in new[] { "create", "update", "patch" })
+             {
+-                foreach (var point in PointsOf(opname).OfType<Dictionary<string, object?>>())
++                foreach (var point in PointsOf(ops, opname))
+                 {
+                     var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
+                     var slot = ActionOf(point) ?? "";
+@@ -1013,41 +1105,33 @@ public class CodecTest
+     // Each binary slot, by the way it moves.
+     private static List<(MethodInfo Accessor, string Slot, Dictionary<string, object?> Point, string Way)> Slots()
+     {
+-        var slots = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
++        var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
++        var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
+         var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+         var accessors = Accessors(probe);
+         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
+             new Dictionary<string, object?>();
+         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
+         {
+-            // An upload session's append is its driver's, not a slot.
+-            if (!accessors.TryGetValue(ename, out var accessor) ||
+-                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
++            if (!accessors.TryGetValue(ename, out var accessor))
+             {
+                 continue;
+             }
+             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+-            foreach (var opname in new[] { "load", "update", "patch", "create" })
++            foreach (var slot in EntitySlots(ops))
+             {
+-                foreach (var point in ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)
+-                    ?.GetValueOrDefault("points") as List<object?> ?? new List<object?>())
+-                    .OfType<Dictionary<string, object?>>())
++                if (slot.Read != null)
+                 {
+-                    var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
+-                    var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
+-                    var read = "load" == opname && "raw".Equals(rs?.GetValueOrDefault("kind")) &&
+-                        rs!.GetValueOrDefault("binary") is true;
+-                    var write = "load" != opname && "raw".Equals(rb?.GetValueOrDefault("kind")) &&
+-                        rb!.GetValueOrDefault("binary") is true;
+-                    if (read || write)
+-                    {
+-                        slots.Add((accessor, ActionOf(point) ?? "", point, read ? "read" : "write"));
+-                    }
++                    reads.Add((accessor, slot.Name, slot.Read, "read"));
++                }
++                if (slot.Write != null)
++                {
++                    writes.Add((accessor, slot.Name, slot.Write, "write"));
+                 }
+             }
+         }
+-        return slots;
++        return reads.Concat(writes).ToList();
+     }
+ 
+     private static bool Mentions(object? value, string text, int depth = 0)
+@@ -1071,7 +1155,16 @@ public class CodecTest
+     public void OriginsAreTheTransfersToDecide()
+     {
+         var slots = Slots();
+-        Assert.True(0 < slots.Count, "no binary slot was found");
++        if (0 == slots.Count)
++        {
++            foreach (var said in new[] { "binary: origins skipped, this SDK declares no binary slot",
++                "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)" })
++            {
++                Console.WriteLine(said);
++                _out.WriteLine(said);
++            }
++            return;
++        }
+         var refused = 0;
+         var followed = 0;
+         var leaked = 0;
+diff --git a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryHardening.cs b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryHardening.cs
+index 9ee519462..66de5714e 100644
+--- a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryHardening.cs
++++ b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryHardening.cs
+@@ -1838,6 +1838,10 @@ public partial class BinaryTest
+ 
+     private void RunBlock(string block, List<Case> cases)
+     {
++        if (0 == cases.Count)
++        {
++            Line("binary: " + block + " skipped, this SDK declares no slot this block drives");
++        }
+         var failures = new List<string>();
+         var uncaught = new List<string>();
+         UnhandledExceptionEventHandler watch = (_, e) =>
+@@ -1881,14 +1885,13 @@ public partial class BinaryTest
+             Console.WriteLine("FAILED " + failure);
+             _out.WriteLine("FAILED " + failure);
+         }
+-        Assert.True(0 < cases.Count, "no binary slot was found to " + block);
+         Assert.Empty(failures);
+     }
+ 
+     [Fact]
+     public void TheHardeningRulesHold()
+     {
+-        if (NoSlot())
++        if (NoSlot("hardening"))
+         {
+             return;
+         }
+@@ -1899,7 +1902,7 @@ public partial class BinaryTest
+     [Fact]
+     public void TheTransportRulesHold()
+     {
+-        if (NoSlot())
++        if (NoSlot("transport"))
+         {
+             return;
+         }
+diff --git a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryResume.cs b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryResume.cs
+index f98fa9f5a..be0d42152 100644
+--- a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryResume.cs
++++ b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryResume.cs
+@@ -427,11 +427,15 @@ public partial class BinaryTest
+     [Fact]
+     public void TheResumeRulesHold()
+     {
+-        if (NoSlot())
++        if (NoSlot("resume"))
+         {
+             return;
+         }
+         var (reads, _, _) = Slots();
++        if (0 == reads.Count)
++        {
++            Line("binary: resume skipped, this SDK declares no binary read slot");
++        }
+         var cases = 0 < reads.Count ? ResumeCases(reads[0]) : new List<(string, Action<Resumable>)>();
+         var failures = new List<string>();
+         using var net = new Resumable(0 < reads.Count ? MediaOf(reads[0]) : "application/octet-stream");
+diff --git a/ts/project/.sdk/tm/csharp/test/feature/binary/BinarySession.cs b/ts/project/.sdk/tm/csharp/test/feature/binary/BinarySession.cs
+index b7fdc6a2a..94868e2d6 100644
+--- a/ts/project/.sdk/tm/csharp/test/feature/binary/BinarySession.cs
++++ b/ts/project/.sdk/tm/csharp/test/feature/binary/BinarySession.cs
+@@ -1315,6 +1315,8 @@ public partial class BinaryTest
+         var found = Sessions();
+         if (0 == found.Count)
+         {
++            Line("binary: session skipped, this SDK declares no upload session");
++            Line("binary: session ran 0 case(s), 0 failed");
+             return;
+         }
+         using var net = new SessionServer(found);
+diff --git a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryTest.cs b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryTest.cs
+index 4a7f8de39..454a744f6 100644
+--- a/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryTest.cs
++++ b/ts/project/.sdk/tm/csharp/test/feature/binary/BinaryTest.cs
+@@ -354,6 +354,8 @@ public partial class BinaryTest
+         return out_;
+     }
+ 
++    // What a call on the point must carry: its path parameters, and the
++    // fields its selector requires to exist.
+     private static Dictionary<string, object?> Params(Dictionary<string, object?> point)
+     {
+         var out_ = new Dictionary<string, object?>();
+@@ -365,6 +367,19 @@ public partial class BinaryTest
+                 out_[m.Groups[1].Value] = "p1";
+             }
+         }
++        foreach (var arg in ((point.GetValueOrDefault("args") as Dictionary<string, object?>)
++            ?.GetValueOrDefault("params") as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>())
++        {
++            if (arg.GetValueOrDefault("name") is string name)
++            {
++                out_[name] = "p1";
++            }
++        }
++        foreach (var name in ((point.GetValueOrDefault("select") as Dictionary<string, object?>)
++            ?.GetValueOrDefault("exist") as List<object?> ?? new List<object?>()).OfType<string>())
++        {
++            out_.TryAdd(name, "p1");
++        }
+         return out_;
+     }
+ 
+@@ -377,8 +392,14 @@ public partial class BinaryTest
+     private static string? ActionOf(Dictionary<string, object?> point) =>
+         (point.GetValueOrDefault("select") as Dictionary<string, object?>)?.GetValueOrDefault("$action") as string;
+ 
+-    // The slots: an action's (or the entity's own) raw binary load, and its raw
+-    // binary upload by update, patch or create.
++    private static bool RawBinary(Dictionary<string, object?> point, string side) =>
++        point.GetValueOrDefault(side) is Dictionary<string, object?> part &&
++        "raw".Equals(part.GetValueOrDefault("kind")) && part.GetValueOrDefault("binary") is true;
++
++    // The slots, as the generator defines them: a raw binary load reads one, a
++    // raw binary update, patch or create writes one, and an unnamed write is a
++    // slot only beside an unnamed read; elsewhere it is a session's append or
++    // a plain operation's body.
+     private static (List<Slot> Read, List<Slot> Write, List<Slot> Multipart) Slots()
+     {
+         var read = new List<Slot>();
+@@ -390,39 +411,41 @@ public partial class BinaryTest
+             new Dictionary<string, object?>();
+         foreach (var ename in entities.Keys.OrderBy(k => k, StringComparer.Ordinal))
+         {
+-            // An upload session's append is its driver's, not a slot.
+-            if (!accessors.TryGetValue(ename, out var accessor) ||
+-                accessor.Invoke(probe, new object?[] { null }) is IBinarySession)
++            if (!accessors.TryGetValue(ename, out var accessor))
+             {
+                 continue;
+             }
+             var ops = (entities[ename] as Dictionary<string, object?>)?.GetValueOrDefault("op")
+                 as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+-            foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal))
+-            {
+-                var points = (ops[opname] as Dictionary<string, object?>)?.GetValueOrDefault("points")
+-                    as List<object?> ?? new List<object?>();
+-                foreach (var point in points.OfType<Dictionary<string, object?>>())
++            List<Dictionary<string, object?>> PointsOf(string opname) =>
++                ((ops.GetValueOrDefault(opname) as Dictionary<string, object?>)?.GetValueOrDefault("points")
++                    as List<object?> ?? new List<object?>()).OfType<Dictionary<string, object?>>().ToList();
++            var reads = PointsOf("load").Where(p => RawBinary(p, "response"))
++                .Select(p => new Slot(ename, accessor, ActionOf(p) ?? "", "load", p)).ToList();
++            read.AddRange(reads);
++            foreach (var opname in new[] { "update", "patch", "create" })
++            {
++                foreach (var point in PointsOf(opname))
+                 {
+-                    var slot = new Slot(ename, accessor, ActionOf(point) ?? "", opname, point);
+-                    var rs = point.GetValueOrDefault("response") as Dictionary<string, object?>;
+-                    var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
+-                    var writes = new[] { "update", "patch", "create" }.Contains(opname);
+-                    if ("load" == opname && "raw".Equals(rs?.GetValueOrDefault("kind")) &&
+-                        rs?.GetValueOrDefault("binary") is true)
++                    var name = ActionOf(point) ?? "";
++                    if (RawBinary(point, "body") && ("" != name || reads.Exists(r => "" == r.Name)) &&
++                        !write.Exists(w => w.Entity == ename && w.Name == name))
+                     {
+-                        read.Add(slot);
++                        write.Add(new Slot(ename, accessor, name, opname, point));
+                     }
+-                    if (writes && "raw".Equals(rb?.GetValueOrDefault("kind")) && rb?.GetValueOrDefault("binary") is true &&
+-                        !write.Exists(w => w.Entity == ename && w.Name == slot.Name))
+-                    {
+-                        write.Add(slot);
+-                    }
+-                    if (writes && "multipart".Equals(rb?.GetValueOrDefault("kind")) &&
++                }
++            }
++            foreach (var opname in ops.Keys.OrderBy(k => k, StringComparer.Ordinal)
++                .Where(o => new[] { "update", "patch", "create" }.Contains(o)))
++            {
++                foreach (var point in PointsOf(opname))
++                {
++                    var rb = point.GetValueOrDefault("body") as Dictionary<string, object?>;
++                    if ("multipart".Equals(rb?.GetValueOrDefault("kind")) &&
+                         (rb?.GetValueOrDefault("fields") as List<object?> ?? new List<object?>())
+                             .Any(f => (f as Dictionary<string, object?>)?.GetValueOrDefault("binary") is true))
+                     {
+-                        multipart.Add(slot);
++                        multipart.Add(new Slot(ename, accessor, ActionOf(point) ?? "", opname, point));
+                     }
+                 }
+             }
+@@ -435,7 +458,7 @@ public partial class BinaryTest
+     // An SDK need not declare a binary slot. xunit 2 has no runtime skip, so a
+     // test without one returns early; the binary lanes require the counted
+     // lines, so a skip there still fails them.
+-    private bool NoSlot()
++    private bool NoSlot(string block)
+     {
+         var (read, write, multipart) = Slots();
+         if (0 < read.Count + write.Count + multipart.Count)
+@@ -448,9 +471,16 @@ public partial class BinaryTest
+             Console.WriteLine(line);
+         }
+         _out.WriteLine(line);
++        Line("binary: " + ("" == block ? "" : block + " ") + "ran 0 case(s), 0 failed");
+         return true;
+     }
+ 
++    private void Line(string line)
++    {
++        Console.WriteLine(line);
++        _out.WriteLine(line);
++    }
++
+     private static ProjectNameSDK Client(Listener net, Dictionary<string, object?>? opts = null,
+         Dictionary<string, object?>? sdkopts = null)
+     {
+@@ -1185,7 +1215,7 @@ public partial class BinaryTest
+     [Fact]
+     public void EverySlotMovesThroughTheFeature()
+     {
+-        if (NoSlot())
++        if (NoSlot(""))
+         {
+             return;
+         }
+@@ -1422,11 +1452,15 @@ public partial class BinaryTest
+     [Fact]
+     public void TheStoreAnswersEverySlotOffline()
+     {
+-        if (NoSlot())
++        if (NoSlot("store"))
+         {
+             return;
+         }
+         var cases = StoreCases();
++        if (0 == cases.Count)
++        {
++            Line("binary: store skipped, this SDK declares no binary read slot");
++        }
+         var failures = new List<string>();
+         try
+         {
+@@ -1456,7 +1490,6 @@ public partial class BinaryTest
+             _out.WriteLine("FAILED " + failure);
+         }
+ 
+-        Assert.True(0 < cases.Count, "no binary slot was found");
+         Assert.Empty(failures);
+     }
+ }
