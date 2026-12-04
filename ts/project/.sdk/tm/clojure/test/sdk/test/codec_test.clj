@@ -415,13 +415,25 @@
     (.start server)
     server))
 
+(def ^:private SIGNS
+  (delay
+    (let [sdk (client/make-sdk (vs/jm "apikey" SECRET "secret" SECRET "feature" (vs/jm "test" (vs/jm "active" true))))
+          sname (vs/getpath (core/client-options-map sdk) "auth.scheme")
+          schemes (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "schemes")]
+      (boolean (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind")))
+                     (if (vs/islist schemes) (filter vs/ismap (vec schemes)) []))))))
+
+;; Under a signing scheme the credential these cases follow is the header
+;; they set, so the scheme is off: a live client of it is refused unsigned,
+;; and a signer would refuse the stream these cases send again.
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
   ([api want hosts]
-   (client/make-sdk (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
-                           "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
-                                       want (doto (.put "x-want" want)))
-                           "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm))))))
+   (client/make-sdk (cond-> (vs/jm "base" api "apikey" SECRET "secret" SECRET "clean" (vs/jm "values" SECRET)
+                                   "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
+                                               want (doto (.put "x-want" want)))
+                                   "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm)))
+                      @SIGNS (doto (.put "auth" nil))))))
 
 ;; The credential where a listener may see it: where this API's own auth puts
 ;; it (a header, a Basic pair, a cookie, the query), or in the header these
