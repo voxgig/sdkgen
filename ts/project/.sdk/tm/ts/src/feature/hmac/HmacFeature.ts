@@ -83,6 +83,10 @@ class HmacFeature extends BaseFeature {
         body + ' body cannot be hashed without buffering it')
     }
 
+    if (format.sign.includes('contenttype') || format.value.includes('contenttype')) {
+      fetchdef = withBodyType(fetchdef)
+    }
+
     const seam = testmode ? options.system || {} : {}
     // Without a base, as in a test, the URL is a path alone.
     const at = new URL(url, 'file:///')
@@ -219,6 +223,20 @@ async function hmac(name: string, key: Uint8Array, data: Uint8Array): Promise<Ui
   const k = await subtle.importKey('raw', key as any,
     { name: 'HMAC', hash: algorithm(name) }, false, ['sign'])
   return new Uint8Array(await subtle.sign('HMAC', k, data as any))
+}
+
+
+// The type the platform's fetch gives a body sent without one.
+function withBodyType(fetchdef: any): any {
+  const body = fetchdef.body
+  if (null == body || '' !== headerValue(fetchdef.headers, 'content-type')) {
+    return fetchdef
+  }
+  const type = 'string' === typeof body ? 'text/plain;charset=UTF-8' :
+    body instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8' :
+      'undefined' !== typeof Blob && body instanceof Blob ? body.type : ''
+  return '' === type ? fetchdef :
+    { ...fetchdef, headers: withHeader(fetchdef.headers, 'content-type', type) }
 }
 
 

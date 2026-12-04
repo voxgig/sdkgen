@@ -161,6 +161,25 @@ describe('feature:hmac', () => {
   })
 
 
+  test('an untyped body is signed with the type it is sent with', { skip: NO_SCHEME }, async () => {
+    const { sdk, sent } = client()
+    signingAs(sdk, { ...VENDOR_FORMAT,
+      sign: ['', 'method', ' ', 'path', '\n', 'contenttype', '\n', 'nonce', '\n', 'timestamp', ''] })
+    // The request reaches the signer untyped, whatever this SDK's default headers say.
+    const signing = sdk._utility.fetcher
+    sdk._utility.fetcher = (ctx, url, def) => signing(ctx, url, { ...def,
+      headers: Object.fromEntries(Object.entries(def.headers).filter(([k]) => !/^content-type$/i.test(k))) })
+    const body = new Blob(['{"a":1}'], { type: 'application/vnd.test+json' })
+    const res = await sdk.direct({ method: 'POST', path: VENDOR.path, body })
+    assert.ok(res.ok, String(res.err))
+    const type = sent[0].headers['content-type']
+    assert.equal(type, body.type)
+    const signed = 'POST ' + VENDOR.path + '\n' + type + '\n' + VENDOR.nonce + '\n' + VENDOR.now
+    assert.equal(sent[0].headers.authorization.match(/response="([^"]*)"/)[1],
+      createHmac('sha256', VENDOR.secret).update(signed).digest('hex'))
+  })
+
+
   test('the signing primitive meets RFC 4231 test case 2', async () => {
     const utf8 = (text) => new TextEncoder().encode(text)
     for (const digest of ['sha256', 'sha512']) {

@@ -1942,6 +1942,14 @@ it, after the SDK has serialised it. A stream or a multipart body is
 refused with `hmac_body`, naming its kind, because hashing it would mean
 buffering it; the request is not sent.
 
+**The body's type.** Where a template names `{contenttype}` and the
+request sets no `Content-Type`, the signer sets the type the platform's
+fetch would send with the body, then signs it: a `Blob`'s own type,
+`text/plain;charset=UTF-8` for a string, and
+`application/x-www-form-urlencoded;charset=UTF-8` for `URLSearchParams`.
+Bytes are sent without a type, as fetch sends them. The request then
+carries the type its signature covers.
+
 **Pinning a signature in a test.** In test mode the client options
 `system.now`, in seconds since the epoch, and `system.nonce`, a string,
 replace the clock and the nonce, so a test can assert an exact header. Outside test
