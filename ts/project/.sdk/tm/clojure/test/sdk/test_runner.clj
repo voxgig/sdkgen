@@ -95,14 +95,11 @@
     ((resolve 'sdk.test.codec-test/run) rec)))
 
 ;; The binary feature's suite ships only with the feature, so it is required
-;; by the file that shipped. The handle codec it drives ships only with a
-;; model that declares a slot: without one the suite says so and runs nothing.
+;; by the file that shipped; each of its blocks says what this SDK lacks.
 (defn- run-binary-suite [rec]
   (when (io/resource "sdk/test/feature/binary/binary_test.clj")
-    (if (io/resource "sdk/codec/handle.clj")
-      (do (require 'sdk.test.feature.binary.binary-test)
-          ((resolve 'sdk.test.feature.binary.binary-test/run) rec))
-      (println "binary: skipped, this SDK declares no binary slot"))))
+    (require 'sdk.test.feature.binary.binary-test)
+    ((resolve 'sdk.test.feature.binary.binary-test/run) rec)))
 
 (defn- find-corpus-file []
   (first (filter (fn [p] (.exists (java.io.File. ^String p)))

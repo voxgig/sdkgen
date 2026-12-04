@@ -385,33 +385,39 @@ ${candidates(entity)}
 
 (defn- capability-leaks [^String text] (filterv (fn [^String f] (.contains text f)) CAP-FORMS))
 
-;; Every transfer this SDK can make: a slot's read and a slot's write, with the
-;; path parameters of its point filled in. The handle is reached by name, as an
-;; SDK with no slot has none.
+;; Every transfer this SDK can make: a slot's read and a slot's write, by the
+;; table the generator writes on each entity namespace, with each path
+;; parameter and each field its point's selector requires. The handle is
+;; reached by name, as an SDK with no slot has none.
 (defn- binary-slots []
   (let [plain (construct (vs/jm "apikey" (:apikey CANARY)))
         entities (vs/getprop (core/oget (core/client-root-ctx plain) :config) "entity")
-        raw? (fn [side] (and (vs/ismap side) (= "raw" (vs/getprop side "kind")) (true? (vs/getprop side "binary"))))]
+        raw? (fn [side] (and (vs/ismap side) (= "raw" (vs/getprop side "kind")) (true? (vs/getprop side "binary"))))
+        named (fn [l] (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist l) (vec l) []))))]
     (vec
      (for [ename (sort (map str (or (vs/keysof entities) [])))
-           :let [binary (some-> (find-ns (symbol (str "sdk.entity." ename))) (ns-resolve 'binary))
+           :let [entns (find-ns (symbol (str "sdk.entity." ename)))
+                 binary (some-> entns (ns-resolve 'binary))
+                 table (some-> entns (ns-resolve 'BINARY-SLOTS) deref)
                  accessor (ns-resolve 'sdk.api (symbol ename))]
            :when (and binary accessor)
-           op ["load" "update" "patch" "create"]
-           :let [points (vs/getpath entities (str ename ".op." op ".points"))]
-           point (if (vs/islist points) (vec points) [])
-           :let [way (cond (and (= "load" op) (raw? (vs/getprop point "response"))) "read"
-                           (and (not= "load" op) (raw? (vs/getprop point "body"))) "write")]
-           :when way
-           :let [params (vs/getprop (vs/getprop point "args") "params")
-                 action (vs/getprop (vs/getprop point "select") "$action")]]
+           [slot ops] (sort-by key table)
+           [way op side] [["read" (get ops "read") "response"] ["write" (get ops "write") "body"]]
+           :when op
+           :let [points (vs/getpath entities (str ename ".op." op ".points"))
+                 point (some #(when (and (raw? (vs/getprop % side))
+                                         (= slot (let [a (vs/getprop (vs/getprop % "select") "$action")] (if (string? a) a ""))))
+                                %)
+                             (if (vs/islist points) (vec points) []))]
+           :when point]
        {:accessor (fn [sdk] (@accessor sdk nil))
         :binary @binary
-        :slot (if (string? action) action "")
+        :slot slot
         :way way
-        :media (vs/getprop (vs/getprop point (if (= "read" way) "response" "body")) "media")
-        :match (into {} (keep (fn [p] (let [n (vs/getprop p "name")] (when (string? n) [n "p1"])))
-                              (when (vs/islist params) (vec params))))}))))
+        :media (vs/getprop (vs/getprop point side) "media")
+        :match (into {} (map (fn [n] [n "p1"])
+                             (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
+                                               (named (vs/getprop (vs/getprop point "select") "exist"))))))}))))
 
 ;; What the other origin answers once the redirect is followed, in the shape
 ;; the transport hands it on: a 2xx file read as a stream, anything else read
@@ -790,7 +796,9 @@ ${candidates(entity)}
     (fn []
       (let [slots (binary-slots)]
         (if (empty? slots)
-          (println (str "SKIP clean-no-capability-url-leaves-the-sdk: " NO-SLOT))
+          (do (println "clean: capability skipped, this SDK declares no binary slot")
+              (println "clean: capability swept 0 surface(s), 0 leak(s)")
+              (println (str "SKIP clean-no-capability-url-leaves-the-sdk: " NO-SLOT)))
           (let [sinks (atom []) hops (atom []) errors (atom {})]
             (doseq [slot slots
                     ;; A write follows to another origin only where its host is listed.

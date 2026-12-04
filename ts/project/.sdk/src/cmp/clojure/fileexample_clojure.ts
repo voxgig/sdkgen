@@ -1,11 +1,15 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  fileMethods, entitySession,
+  fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { cljString } from './utility_clojure'
+
+
+// The names the file examples bind or call beside the entity's own variable.
+const LOCALS = ['byte-array', 'client', 'content', 'e', 'file', 'head', 'info', 'require', 'token']
 
 
 type Item = { name: string, code: string }
@@ -54,7 +58,7 @@ function requires(ent: any, more: string[] = []): string {
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = ent.name
+  const eVar = fileExampleVarName(ent.name, 'clojure', LOCALS)
   const ns = 'e-' + ent.name
   const handle = (slot: string) =>
     '(' + ns + '/binary ' + eVar + ('' === slot ? '' : ' ' + cljString(slot)) + ')'

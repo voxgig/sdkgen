@@ -3,7 +3,7 @@ import type {
   ModelEntity
 } from '@voxgig/apidef'
 
-import { cmp, each, File, Content, Folder, entityCollection } from '@voxgig/sdkgen'
+import { cmp, each, File, Content, Folder, entityCollection, entitySlots } from '@voxgig/sdkgen'
 
 import { TestEntity, fileFlowOf } from './TestEntity_clojure'
 import { TestDirect } from './TestDirect_clojure'
@@ -27,10 +27,12 @@ const Test = cmp(function Test(props: any) {
           requires += `\n            [sdk.entity.${e.name} :as e-${e.name}]`
         })
         // What an entity's file flow check calls.
+        // The handle codec ships only where an entity has a slot.
         if (entity.some((e: any) => null != fileFlowOf(model, e))) {
           requires += `\n            [sdk.core :as core]
-            [sdk.binary :as binary]
-            [sdk.codec.handle :as handle]
+            [sdk.binary :as binary]` +
+            (entity.some((e: any) => 0 < entitySlots(e).length) ? `
+            [sdk.codec.handle :as handle]` : '') + `
             [sdk.filecontent :as fc]`
         }
 

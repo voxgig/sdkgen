@@ -157,16 +157,27 @@
 
 (def ^:private SLOT-CHUNK 65536)
 
+;; Whether an entity's own bytes are read by an unnamed load point.
+(defn- unnamed-read? [config entname]
+  (let [points (when (string? entname) (vs/getpath config (str "entity." entname ".op.load.points")))]
+    (boolean (some #(let [rs (vs/getprop % "response")]
+                      (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))
+                           (nil? (vs/getprop (vs/getprop % "select") "$action"))))
+                   (if (vs/islist points) (vec points) [])))))
+
 ;; What a point moves: bytes out of a slot, bytes into one, or a multipart
-;; body whose binary fields each fill a slot.
-(defn- slot-kind [point opname]
+;; body whose binary fields each fill a slot. A raw body of bytes is a
+;; slot's only when named, or beside the entity's own unnamed read; else it
+;; is the operation's body, and the operation answers as for any record.
+(defn- slot-kind [point opname config entname]
   (let [writes (contains? #{"create" "update" "patch"} opname)
         res (vs/getprop point "response")
         body (vs/getprop point "body")
         fields (vs/getprop body "fields")]
     (cond
       (and (= "load" opname) (= "raw" (vs/getprop res "kind")) (true? (vs/getprop res "binary"))) "read"
-      (and writes (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary"))) "write"
+      (and writes (= "raw" (vs/getprop body "kind")) (true? (vs/getprop body "binary"))
+           (or (some? (vs/getprop (vs/getprop point "select") "$action")) (unnamed-read? config entname))) "write"
       (and writes (= "multipart" (vs/getprop body "kind")) (vs/islist fields)
            (some #(true? (vs/getprop % "binary")) (vec fields))) "parts"
       :else nil)))
@@ -444,7 +455,7 @@
                                             (when (string? (core/op-entity op)) (.put ^java.util.Map entity (core/op-entity op) made))
                                             made)))
                              opn (core/op-name op)
-                             way (slot-kind (core/oget fctx :point) opn)]
+                             way (slot-kind (core/oget fctx :point) opn (core/oget fctx :config) (core/op-entity op))]
                          (doto-answer
                           fctx way
                           (fn [rec] (store-parts! fa fctx op (record-id rec) fetchdef))

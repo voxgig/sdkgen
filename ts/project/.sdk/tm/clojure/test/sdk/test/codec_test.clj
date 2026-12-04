@@ -27,9 +27,10 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
-(declare session?)
+(declare session? slot?)
 
-;; Each case: {:label :kind :entity :op :point}.
+;; Each case: {:label :kind :entity :op :point}. A raw body of bytes that is
+;; no slot's write is the operation's own, :rawbody.
 (defn- cases []
   (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
              [opname op] (entries (vs/getprop ent "op"))
@@ -42,8 +43,11 @@
                      ;; An upload session's append is its driver's, not a slot.
                      (:rawsend :bare) (and (= "raw" code) (WRITES opname) (not (session? ename)))
                      :rawread (and (= "raw" code) (= "load" opname)))]
-         {:label (str ename "." opname (when action (str ":" action)) " " (name kind))
-          :kind kind :entity ename :op opname :action action :point point})))
+         (let [kind (if (and (= :rawsend kind) (true? (vs/getprop (vs/getprop point "body") "binary"))
+                             (not (slot? ename "write" opname action)))
+                      :rawbody kind)]
+           {:label (str ename "." opname (when action (str ":" action)) " " (name kind))
+            :kind kind :entity ename :op opname :action action :point point}))))
 
 ;; The test feature's byte store, offline: each slot that answers bytes, each
 ;; write to such a slot, and each multipart field that fills one.
@@ -60,9 +64,18 @@
                      :action (when (not= "" sl) sl)
                      :point (some #(when (and (bin? (vs/getprop % "response")) (= sl (slot %))) %) (pts ent "load"))})
                   (for [opname ["create" "update" "patch"] p (pts ent opname)
-                        :when (and (bin? (vs/getprop p "body")) (some #{(slot p)} reads))]
+                        :when (and (bin? (vs/getprop p "body")) (some #{(slot p)} reads)
+                                   (slot? ename "write" opname (vs/getprop (vs/getprop p "select") "$action")))]
                     {:label (str ename "." opname ": slot \"" (slot p) "\" round-trips offline") :kind :store-write
                      :entity ename :op opname :action (vs/getprop (vs/getprop p "select") "$action") :point p})
+                  ;; A raw binary body that is no slot is the operation's own: in
+                  ;; test mode the operation answers its record, and no bytes are kept.
+                  (for [opname ["create" "update" "patch"] :when (not (session? ename))
+                        p (pts ent opname)
+                        :let [action (vs/getprop (vs/getprop p "select") "$action")]
+                        :when (and (bin? (vs/getprop p "body")) (not (slot? ename "write" opname action)))]
+                    {:label (str ename "." opname ": a plain raw binary body answers a record offline")
+                     :kind :store-plain :entity ename :op opname :action action :point p})
                   (for [p (pts ent "create") :when (= "multipart" (vs/getprop (vs/getprop p "body") "kind"))
                         field (let [f (vs/getprop (vs/getprop p "body") "fields")] (if (vs/islist f) (vec f) []))
                         :when (and (true? (vs/getprop field "binary")) (some #{(vs/getprop field "name")} reads))]
@@ -77,11 +90,21 @@
 ;; An upload session entity, by the definition its namespace carries.
 (defn- session? [ename] (some? (some-> (ens ename "SESSION") deref)))
 
+(defn- named [list]
+  (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist list) (vec list) []))))
+
+;; A value for each path parameter a point names and each field its selector
+;; requires; every call on a point is given these.
 (defn- params [point]
-  (vec (for [part (let [p (vs/getprop point "parts")] (if (vs/islist p) (vec p) []))
-             :let [m (re-matches #"^\{(.+)\}$" (str part))]
-             :when m]
-         [(second m) "p1"])))
+  (mapv (fn [n] [n "p1"])
+        (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
+                          (named (vs/getprop (vs/getprop point "select") "exist"))))))
+
+;; Whether a point of op moves the bytes of slot action, by the table the
+;; generator writes on the entity's namespace; every block reads slots here.
+(defn- slot? [ename way opname action]
+  (let [table (some-> (try (ens ename "BINARY-SLOTS") (catch Exception _ nil)) deref)]
+    (= opname (get (get table (or action "")) way))))
 
 (defn- jmap [pairs] (let [m (vs/jm)] (doseq [[k v] pairs] (.put ^java.util.Map m k v)) m))
 
@@ -184,6 +207,16 @@
             (t/is-eq (String. ^bytes (:body (arrived)) "UTF-8") text "the text that arrived")))
         (t/is-eq (get-in (arrived) [:headers "content-type"]) (vs/getprop rb "media") "content type"))
 
+      :rawbody
+      (let [rb (vs/getprop point "body")
+            bytes (content op)]
+        (answer "application/json" (bytes-of "{\"id\":\"p1\"}"))
+        (t/is-true (identical? ent (opfn ent (jmap (concat (params point) (select action)
+                                                          [["$body" (binary/bytes bytes {:type (vs/getprop rb "media")})]])) nil))
+                   "the operation resolves to the entity")
+        (t/is-eq (vec (:body (arrived))) (vec bytes) "the bytes that arrived")
+        (t/is-eq (get-in (arrived) [:headers "content-type"]) (vs/getprop rb "media") "content type"))
+
       :bare
       (let [small (client/make-sdk (vs/jm "base" base "maxBuffer" 1024))
             ent ((ens entity "make") small nil)
@@ -235,6 +268,24 @@
         (let [store (-> ((get @(test-feature sdk) "slots")) (vs/getprop entity) (vs/getprop "p1") (vs/getprop (if (= "" sl) "$body" sl)))]
           (t/is-eq (sort (vs/keysof store)) ["etag" "size" "type"] "slots")
           (t/is-eq (vs/getprop store "size") (alength bytes) "size")))
+
+      :store-plain
+      (let [match (params point)
+            sdk (client/test-sdk (vs/jm "entity" (vs/jm entity (vs/jm "p1" (jmap match)))) nil)
+            ent ((ens entity "make") sdk nil)
+            bytes (content (str "plain " op))]
+        (when (not= "create" op)
+          ((:data-set ent) (jmap match))
+          ((:match-set ent) (jmap match)))
+        (t/is-true (identical? ent (opfn ent (jmap (concat match (select action)
+                                                          [["$body" (binary/bytes bytes {:type (vs/getprop (vs/getprop point "body") "media")})]])) nil))
+                   "the operation resolves to the entity")
+        (let [made ((:data-get ent))
+              kept (vs/getprop ((get @(test-feature sdk) "slots")) entity)]
+          (t/is-true (vs/ismap made) "no record was answered")
+          (t/is-some (vs/getprop made "id") (str "the record has no id: " (vs/jsonify made)))
+          (t/is-false (str/includes? (vs/jsonify made) "plain ") "the bytes reached the record")
+          (t/is-true (or (nil? kept) (zero? (vs/size kept))) "the bytes were kept")))
 
       :store-parts
       (let [sdk (client/test-sdk (vs/jm "entity" (vs/jm entity (vs/jm))) nil)
@@ -328,7 +379,8 @@
                    way (cond
                          (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))) :read
                          (and (not= "load" opname) (= "raw" (vs/getprop rb "kind")) (true? (vs/getprop rb "binary"))) :write)]
-             :when (and way (not (session? ename)))]
+             :let [action (vs/getprop (vs/getprop point "select") "$action")]
+             :when (and way (not (session? ename)) (slot? ename (name way) opname action))]
          {:entity ename :way way :point point :action (vs/getprop (vs/getprop point "select") "$action")
           :media (vs/getprop (if (= :read way) rs rb) "media")})))
 
@@ -400,8 +452,14 @@
 
 ;; Without a binary slot there is nothing to send to another origin.
 (defn- run-origins [rec]
-  (when (seq (origin-slots))
-    (origins-cases rec)))
+  (let [slots (origin-slots)
+        lack (remove nil? [(when-not (some #(= :read (:way %)) slots) "no read slot to follow")
+                           (when-not (some #(= :write (:way %)) slots) "no write slot to refuse")])]
+    (if (seq slots)
+      (do (when (seq lack) (println (str "binary: origins has " (str/join " and " lack))))
+          (origins-cases rec))
+      (do (println "binary: origins skipped, this SDK declares no binary slot")
+          (println "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")))))
 
 (defn- origins-cases [rec]
   (let [net {:arrivals (atom []) :other (atom nil)}
@@ -632,9 +690,11 @@
   (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/make-config) "entity")))
                p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
                :let [rs (vs/getprop p "response")]
-               :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")) (not (session? ename)))]
-           {:entity ename :action (vs/getprop (vs/getprop p "select") "$action") :media (vs/getprop rs "media")
-            :params (vec (keep #(second (re-matches #"^\{(.+)\}$" (str %))) (let [x (vs/getprop p "parts")] (if (vs/islist x) x []))))})))
+               :let [action (vs/getprop (vs/getprop p "select") "$action")]
+               :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")) (not (session? ename))
+                          (slot? ename "read" "load" action))]
+           {:entity ename :action action :media (vs/getprop rs "media")
+            :params (mapv first (params p))})))
 
 (defn- core-read [slot headers body]
   (let [sent (atom nil)
