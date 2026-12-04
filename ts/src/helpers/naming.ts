@@ -90,7 +90,7 @@ const RB_SDK_CONSTANTS = new Set<string>([
   'VoxgigSekreto', 'VoxgigPlugin',
   'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
   'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
-  'SecretsFeatureTest',
+  'HmacFeatureTest', 'SecretsFeatureTest',
   'TestHookFeature', 'TestInitFeature',
 ])
 
@@ -117,7 +117,8 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'BinaryHandle', 'BinarySource',
   'AuditFeature', 'BaseFeature', 'CacheFeature', 'ClienttrackFeature',
   'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',
-  'CostTotal', 'DebugFeature', 'IdempotencyFeature', 'LogFeature',
+  'CostTotal', 'DebugFeature', 'HmacFeature', 'HmacUnhashable',
+  'IdempotencyFeature', 'LogFeature',
   'MetricsBucket', 'MetricsFeature', 'NetsimFeature', 'PagingFeature',
   'ProxyFeature', 'RatelimitFeature', 'RbacFeature', 'RetryFeature',
   'SecretsFeature', 'StreamingFeature', 'TelemetryFeature', 'TestFeature',

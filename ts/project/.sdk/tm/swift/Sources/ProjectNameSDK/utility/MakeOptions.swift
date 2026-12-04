@@ -57,7 +57,7 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   }
 
   let config = ctx.config ?? VMap()
-  let cfgopts = gp(config, "options").asMap ?? VMap()
+  var cfgopts = gp(config, "options").asMap ?? VMap()
 
   // The secret registry exists BEFORE validation, fed from the raw input, so
   // the constructor's own rejection of a mistyped credential is clean too.
@@ -117,6 +117,23 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   // writes into the options, never into the spec.
   let optspec = SdkSchema.optspec
 
+  var sdkname = gpath(config, "main", "name").asString ?? ""
+  if sdkname.isEmpty { sdkname = "SDK" }
+
+  // The chosen scheme's auth options sit beneath the caller's, as the
+  // primary's do. The initializer cannot throw, so a refusal traps.
+  var scheme: VMap? = nil
+  do {
+    scheme = try authScheme(config, options, authSuppressed, sdkname, ctx)
+  } catch {
+    fatalError(cleanUtil(cleanctx, .string(errMessage(error))).asString ?? errMessage(error))
+  }
+  if let auth = scheme.flatMap({ gp($0, "auth").asMap }) {
+    let schemed = clone(.map(cfgopts)).asMap ?? VMap()
+    schemed.entries["auth"] = clone(.map(auth))
+    cfgopts = schemed
+  }
+
   // Preserve system.fetch across merge/validate (closures survive Clone, but
   // validation reshapes the system block).
   let sysFetch = gpath(opts, "system", "fetch")
@@ -156,8 +173,6 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
 
   let testmode = gpath(result, "test", "active") == .bool(true)
     || gpath(result, "feature", "test", "active") == .bool(true)
-  var sdkname = gpath(config, "main", "name").asString ?? ""
-  if sdkname.isEmpty { sdkname = "SDK" }
 
   // A server named by the caller gives the base URL, unless the caller gave
   // one, and its own variables' defaults. The initializer cannot throw, so a
@@ -192,7 +207,11 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   do {
     let exempt = authSuppressed || testmode
       || gpath(result, "feature", "secrets", "active") == .bool(true)
-    try requireCredential(result, config, sdkname, exempt, ctx)
+    try requireCredential(result, config, sdkname, exempt, ctx,
+                          scheme.flatMap { gp($0, "credential").asList })
+    if let chosen = scheme {
+      try requireSigner(result, config, chosen, sdkname, testmode, ctx)
+    }
   } catch {
     fatalError(cleanUtil(cleanctx, .string(errMessage(error))).asString ?? errMessage(error))
   }
@@ -228,6 +247,10 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
 
   let derived = VMap()
   derived.entries["featureorder"] = .list(VList(featureorder))
+  derived.entries["testmode"] = .bool(testmode)
+  if let chosen = scheme {
+    derived.entries["scheme"] = clone(.map(chosen))
+  }
   result.entries["__derived__"] = .map(derived)
 
   // Beside the options, not in them: optionsMap hands them to callers.
@@ -352,10 +375,10 @@ func requireKnownFeatures(_ opts: VMap, _ config: VMap, _ sdkname: String,
 // Refused without the credential the API's scheme needs, unless exempt: auth
 // is off, the client is in test mode, or the secrets feature supplies it later.
 func requireCredential(_ opts: VMap, _ config: VMap, _ sdkname: String, _ exempt: Bool,
-                       _ ctx: Context?) throws {
+                       _ ctx: Context?, _ credential: VList? = nil) throws {
   if exempt { return }
   var missing: [String] = []
-  for item in gp(config, "credential").asList?.items ?? [] {
+  for item in (credential ?? gp(config, "credential").asList)?.items ?? [] {
     guard let name = item.asString else { continue }
     if (gp(opts, name).asString ?? "").isEmpty { missing.append(name) }
   }
@@ -364,6 +387,83 @@ func requireCredential(_ opts: VMap, _ config: VMap, _ sdkname: String, _ exempt
     + missing.joined(separator: " and ") + " option" + (missing.count > 1 ? "s" : "")
     + ", or, for a client that calls only endpoints needing no credential, pass"
     + " options.entries[\"auth\"] = .null", ctx)
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+func authScheme(_ config: VMap, _ given: VMap, _ suppressed: Bool, _ sdkname: String,
+                _ ctx: Context?) throws -> VMap? {
+  let schemes = (gp(config, "schemes").asList?.items ?? []).compactMap { $0.asMap }
+  if suppressed || schemes.isEmpty { return nil }
+
+  let servers = (gp(config, "servers").asList?.items ?? []).compactMap { $0.asMap }
+  var server: VMap? = nil
+  if let named = given.entries["server"]?.asString {
+    server = servers.first { gp($0, "name").asString == named }
+  } else if (given.entries["base"]?.asString ?? "").isEmpty {
+    server = servers.first
+  }
+  var name = gpath(given, "auth", "scheme").asString ?? ""
+  if name.isEmpty, let s = server { name = gp(s, "scheme").asString ?? "" }
+  if name.isEmpty { return schemes[0] }
+
+  // A declared name, else a kind exactly one scheme has.
+  let kinded = schemes.filter { gp($0, "kind").asString == name }
+  guard let found = schemes.first(where: { gp($0, "name").asString == name })
+    ?? (1 == kinded.count ? kinded[0] : nil) else {
+    let names = (1 < kinded.count ? kinded : schemes).compactMap { gp($0, "name").asString }
+      .filter { !$0.isEmpty }.joined(separator: ", ")
+    if 1 < kinded.count {
+      throw ProjectNameError("scheme_ambiguous", "\(sdkname): the API declares \(kinded.count)"
+        + " '\(name)' schemes: name one of \(names)", ctx)
+    }
+    throw ProjectNameError("scheme_unknown", "\(sdkname): no auth scheme is named '\(name)':"
+      + " the API declares " + (names.isEmpty ? "none" : names), ctx)
+  }
+
+  // prepareAuth places a credential where the primary scheme does, and nowhere else.
+  let own = gpath(found, "auth", "in").asString ?? "header"
+  let primary = gpath(config, "options", "auth", "in").asString ?? "header"
+  if "hmac" != gp(found, "kind").asString && own != primary {
+    throw ProjectNameError("scheme_placement", "\(sdkname): the auth scheme '\(name)' sends its"
+      + " credential in the \(own), and this client places one in the \(primary)", ctx)
+  }
+  return found
+}
+
+// A signing scheme is refused outside test mode without the feature that signs,
+// and where it needs a digest the signer does not carry.
+func requireSigner(_ opts: VMap, _ config: VMap, _ scheme: VMap, _ sdkname: String,
+                   _ testmode: Bool, _ ctx: Context?) throws {
+  let name = gp(scheme, "name").asString ?? ""
+  if let auth = gp(opts, "auth").asMap { auth.entries["scheme"] = .string(name) }
+  if "hmac" != gp(scheme, "kind").asString || testmode { return }
+  if gpath(opts, "feature", "hmac", "active") != .bool(true) {
+    let inside = gpath(config, "feature", "hmac").asMap != nil
+    throw ProjectNameError("hmac_inactive", "\(sdkname): the auth scheme '\(name)' signs every"
+      + " request, and the hmac feature that signs " + (inside
+        ? "is not active: set feature.hmac.active, or" : "is not in this SDK:")
+      + " choose another scheme with auth.scheme", ctx)
+  }
+  if let digest = uncarriedDigest(scheme) {
+    throw ProjectNameError("hmac_digest", digestRefusal(sdkname, name, digest), ctx)
+  }
+}
+
+// The digests the signer carries: the vendored crypto has SHA-256 alone.
+let SIGN_DIGESTS: Set<String> = ["sha256"]
+
+// The first digest a signing scheme needs that this SDK cannot compute.
+func uncarriedDigest(_ scheme: VMap) -> String? {
+  for d in [gpath(scheme, "hmac", "digest"), gpath(scheme, "hmac", "body", "digest")] {
+    if let name = d.asString, !SIGN_DIGESTS.contains(name) { return name }
+  }
+  return nil
+}
+
+func digestRefusal(_ sdkname: String, _ scheme: String, _ digest: String) -> String {
+  "\(sdkname): the auth scheme '\(scheme)' signs with \(digest), which this SDK's language"
+    + " does not carry yet: choose another scheme with auth.scheme"
 }
 
 // A templated base URL takes each {name} from the server variables: the named

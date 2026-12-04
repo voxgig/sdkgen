@@ -24,12 +24,15 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const resolvedName = authFact.name
   const name = 'header' === where ? resolvedName.toLowerCase() : resolvedName
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuthUtility.' + target.ext }, () => {
-      Content(render({ active, where, name, prefix, basic, secrets }))
+      Content(render({ active, where, name, prefix, basic, signed, secrets }))
     })
   })
 })
@@ -37,7 +40,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: {
   active: boolean, where: string, name: string, prefix: string, basic: boolean,
-  secrets: boolean,
+  signed: boolean, secrets: boolean,
 }): string {
 
   if (!spec.active) {
@@ -106,7 +109,7 @@ ${ownHeader(spec.where)}
     ${clear(spec.where, 'CRED_name')}
     return spec
   }
-
+${signedBlock(spec.signed, spec.where)}
   const name = credName(options.auth.name)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -160,6 +163,18 @@ ${place(spec.where, 'name')}
 module.exports = {
   prepareAuth
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(signed: boolean, where: string): string {
+  return !signed ? '' : `
+  if ('hmac' === options.__derived__?.scheme?.kind) {
+    ${clear(where, 'CRED_name')}
+    return spec
+  }
 `
 }
 

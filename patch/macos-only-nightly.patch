@@ -1,0 +1,127 @@
+From eb2f19f2cf36d3ea2e16feb39b9713108721fdb3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 19:28:10 +0000
+Subject: [PATCH] ci: macOS runs only nightly
+
+Every voxgig repository shares a small pool of macOS runners, so push and
+pull-request runs queued for hours behind each other. build.yml drops macOS
+and its OpenSSL step; nightly.yml runs macOS on its schedule, or on a
+dispatch that sets the new macos input. The docs say where macOS runs now.
+
+Delivery `issues-2026-12-followups`, task `fu5-macos-nightly`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01U3n7wX81R76MSZS5owB2sc
+---
+ .github/workflows/build.yml    | 17 +++--------------
+ .github/workflows/nightly.yml  |  9 +++++++++
+ AGENTS.md                      |  8 +++++---
+ docs/how-to/release-and-tag.md |  3 +++
+ 4 files changed, 20 insertions(+), 17 deletions(-)
+
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index d84399c64..5752a4c1c 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -15,12 +15,10 @@ jobs:
+     strategy:
+       fail-fast: false
+       matrix:
+-        os: [ubuntu-latest, macos-latest, windows-latest]
++        # Every voxgig repository shares a small pool of macOS runners, so
++        # macOS runs only in nightly.yml.
++        os: [ubuntu-latest, windows-latest]
+         node-version: [24.x]
+-        # Every voxgig repository shares one pool of macOS runners, so a pull
+-        # request skips macOS; a push to main still builds there.
+-        exclude:
+-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
+ 
+     runs-on: ${{ matrix.os }}
+ 
+@@ -36,15 +34,6 @@ jobs:
+       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+       with:
+         node-version: ${{ matrix.node-version }}
+-
+-    # Homebrew keeps OpenSSL off the compiler's default paths, and the c,
+-    # cpp, lua and ocaml secrets helpers include its headers.
+-    - name: OpenSSL on the compiler path (macOS)
+-      if: runner.os == 'macOS'
+-      shell: bash
+-      run: |
+-        echo "CPATH=$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
+-        echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+     - run: npm ci
+     - run: npm run build --if-present
+     - run: npm test
+diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml
+index a9025cbde..3591c0387 100644
+--- a/.github/workflows/nightly.yml
++++ b/.github/workflows/nightly.yml
+@@ -10,6 +10,11 @@ on:
+   schedule:
+     - cron: '23 3 * * *'
+   workflow_dispatch:
++    inputs:
++      macos:
++        description: Run the macOS jobs too
++        type: boolean
++        default: false
+ 
+ permissions:
+   contents: read
+@@ -28,6 +33,10 @@ jobs:
+         # MSVC's on PATH, and the rust lanes then fail to link.
+         os: [ubuntu-latest, macos-latest]
+         node-version: [24.x]
++        # Every voxgig repository shares a small pool of macOS runners, so
++        # macOS runs only on the schedule, or on a dispatch that sets macos.
++        exclude:
++          - os: ${{ (github.event_name == 'schedule' || inputs.macos) && 'none' || 'macos-latest' }}
+ 
+     runs-on: ${{ matrix.os }}
+ 
+diff --git a/AGENTS.md b/AGENTS.md
+index 995e1b5d6..41de80b00 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -32,8 +32,9 @@ Two rules, and they pull in opposite directions on purpose:
+ So state what the CODE requires and cite what enforces it, rather than what
+ some past run found. `ts/package.json` declares `engines.node: >=24`; the
+ operating systems and Node versions the suite is run on live in
+-`.github/workflows/build.yml`, and the toolchains whose lanes run only
+-nightly in `.github/workflows/nightly.yml`; and the Vale release the prose gate measures
++`.github/workflows/build.yml`, except macOS, which runs only in
++`.github/workflows/nightly.yml` beside the toolchains whose lanes run only
++nightly; and the Vale release the prose gate measures
+ against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
+ `Makefile` reads out of that file rather than restating, so `make
+ vale-install` fetches exactly what CI ran. Read those rather than copying
+@@ -1385,7 +1386,8 @@ workflow's own `npm run build` and `npm test`, on the toolchains the
+ `ubuntu-latest` runner has; a lane whose toolchain is missing there skips
+ visibly. The FULL run, every target's toolchain installed, is
+ `.github/workflows/nightly.yml`: once a day, and on demand with
+-`gh workflow run nightly.yml --ref main`. Dispatch it beside a release that
++`gh workflow run nightly.yml --ref main`, which runs macOS only with
++`-f macos=true`. Dispatch it beside a release that
+ touches targets the publish runner cannot build, and read it before the next
+ one. The local `make all` takes over an hour where every toolchain is
+ present, and a release does not wait for it.
+diff --git a/docs/how-to/release-and-tag.md b/docs/how-to/release-and-tag.md
+index d10087c19..004ebafd9 100644
+--- a/docs/how-to/release-and-tag.md
++++ b/docs/how-to/release-and-tag.md
+@@ -17,6 +17,9 @@ day, or on demand:
+ gh workflow run nightly.yml --ref main
+ ```
+ 
++The schedule also runs the suite on macOS, which a dispatch skips unless you
++add `-f macos=true`.
++
+ Every guard runs **before** anything is written, because a release cannot be
+ taken back: npm never allows republishing a version. It refuses unless `V` is
+ a semver, `gh` is present, you are on `main` with a clean tree, not behind
+-- 
+2.43.0
+

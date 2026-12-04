@@ -182,8 +182,24 @@ function ProjectNameSDK.new(options)
   -- self._rootctx.options, so the root context loses the key too.
   self.options["extend"] = nil
 
-  -- Initialize features.
+  -- A signer wraps the base transport wherever it sits in the order: it
+  -- inits after the last base feature and before every wrapping one.
+  local function role(f)
+    return vs.getpath(config, "feature." .. f.name .. ".transport")
+  end
+  local rest, signers, at = {}, {}, 0
   for _, f in ipairs(self.features) do
+    if role(f) == "sign" then
+      table.insert(signers, f)
+    else
+      table.insert(rest, f)
+      if role(f) == "base" then at = #rest end
+    end
+  end
+  for i, f in ipairs(signers) do
+    table.insert(rest, at + i, f)
+  end
+  for _, f in ipairs(rest) do
     utility.feature_init(self._rootctx, f)
   end
 

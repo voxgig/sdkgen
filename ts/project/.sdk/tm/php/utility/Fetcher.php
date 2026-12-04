@@ -76,11 +76,21 @@ class ProjectNameFetcher
         }
         $method_str = strtoupper($fetchdef['method'] ?? 'GET');
         $follow = in_array($method_str, ['GET', 'HEAD'], true) && ($fetchdef['redirect'] ?? null) !== 'manual';
+        $signer = $ctx?->client?->_signer ?? null;
+        $resign = false;
         $url = $fullurl;
         for ($hops = 0; ; $hops++) {
             $refused = self::getOnlyRefusal($url, $method_str);
             if (null !== $refused) {
                 return [null, $refused];
+            }
+            // A signature covers one request, so a same-origin hop is signed
+            // afresh; a cross-origin hop has already lost it with the credentials.
+            if ($resign) {
+                [$fetchdef, $refused] = $signer($ctx, $url, $fetchdef);
+                if (null !== $refused) {
+                    return [null, $refused];
+                }
             }
             [$res, $err] = self::sendOnce($url, $method_str, $fetchdef, $trust);
             $location = is_array($res) ? ($res['headers']['location'] ?? null) : null;
@@ -90,13 +100,15 @@ class ProjectNameFetcher
             if (null === $next) {
                 return [$res, $err];
             }
-            if (self::origin($next) !== self::origin($url)) {
+            $crosses = self::origin($next) !== self::origin($url);
+            if ($crosses) {
                 if (null !== ($fetchdef['body'] ?? null)) {
                     return [$res, $err];
                 }
                 $fetchdef['headers'] = array_filter($fetchdef['headers'] ?? [],
                     fn($v, $k) => !self::isCredential($ctx, (string)$k, $v), ARRAY_FILTER_USE_BOTH);
             }
+            $resign = !$crosses && is_callable($signer);
             $url = $next;
         }
     }

@@ -75,11 +75,30 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
     }
   }
 
-  // Initialize features.
+  // A signer wraps the base transport wherever it sits in the order: it
+  // inits after the last base feature and before every wrapping one.
   size_t n = sdk->features_len;
+  Feature** ordered = (Feature**)malloc(sizeof(Feature*) * (n + 1));
+  size_t at = 0;
+  size_t rest = 0;
   for (size_t i = 0; i < n; i++) {
-    feature_init_util(rootctx, sdk->features[i]);
+    const char* role = get_str(getpath2(rootctx->config, "feature",
+      sdk->features[i]->vt->name(sdk->features[i])), "transport");
+    if (NULL != role && 0 == strcmp("sign", role)) continue;
+    ordered[rest++] = sdk->features[i];
+    if (NULL != role && 0 == strcmp("base", role)) at = rest;
   }
+  size_t signers = n - rest;
+  memmove(ordered + at + signers, ordered + at, sizeof(Feature*) * (rest - at));
+  for (size_t i = 0, s = at; i < n; i++) {
+    const char* role = get_str(getpath2(rootctx->config, "feature",
+      sdk->features[i]->vt->name(sdk->features[i])), "transport");
+    if (NULL != role && 0 == strcmp("sign", role)) ordered[s++] = sdk->features[i];
+  }
+  for (size_t i = 0; i < n; i++) {
+    feature_init_util(rootctx, ordered[i]);
+  }
+  free(ordered);
 
   feature_hook_util(rootctx, "PostConstruct");
 

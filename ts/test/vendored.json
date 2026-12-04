@@ -2500,6 +2500,24 @@
     }
    }
   },
+  "sekreto/c-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/c/feature/hmac/sha256.c": {
+     "sha256": "ff517d252a6f84d5d4181b4931b27eda30b5329bda4c2e1e688aac859f7cce9d",
+     "upstream": "c/plugins/sha256.c",
+     "adapt": [
+      {
+       "from": "#include \"support.h\"",
+       "to": "#include \"hmac.h\""
+      }
+     ]
+    }
+   }
+  },
   "sekreto/clojure": {
    "repo": "https://github.com/voxgig/sekreto",
    "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
@@ -2949,6 +2967,42 @@
     "tm/cpp/feature/secrets/sekreto/Sekreto.hpp": {
      "sha256": "429aa8ed103190078290aa0018f24675073396c46dfb1262cc3acd1133f8b875",
      "upstream": "cpp/src/Sekreto.hpp"
+    }
+   }
+  },
+  "sekreto/cpp-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/cpp/feature/hmac/HmacCrypto.cpp": {
+     "sha256": "4d310e5893ab271524c04f16422b6707d39c13ebde9abbe661ffaf1fb57c432b",
+     "upstream": "cpp/plugins/Crypto.cpp",
+     "adapt": [
+      {
+       "from": "namespace sekreto {",
+       "to": "namespace hmaccrypto {"
+      },
+      {
+       "from": "#include \"Crypto.hpp\"",
+       "to": "#include \"HmacCrypto.hpp\""
+      }
+     ]
+    },
+    "tm/cpp/feature/hmac/HmacCrypto.hpp": {
+     "sha256": "8977b899ce6d51609a5025235c55e71f840600bba6271d84bbc5229970e4b57e",
+     "upstream": "cpp/plugins/Crypto.hpp",
+     "adapt": [
+      {
+       "from": "namespace sekreto {",
+       "to": "namespace hmaccrypto {"
+      },
+      {
+       "from": "SEKRETO_PLUGINS_CRYPTO_HPP",
+       "to": "SDK_FEATURE_HMAC_CRYPTO_HPP"
+      }
+     ]
     }
    }
   },
@@ -4162,6 +4216,18 @@
     }
    }
   },
+  "sekreto/lua-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/lua/feature/hmac/crypto.lua": {
+     "sha256": "7407d5e6c9dab11bea0cdd5ca000b82e70c46862b9c12df6e2326a48844bf662",
+     "upstream": "lua/src/sekreto/plugins/crypto.lua"
+    }
+   }
+  },
   "sekreto/ocaml": {
    "repo": "https://github.com/voxgig/sekreto",
    "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
@@ -4255,6 +4321,18 @@
     "tm/ocaml/feature/secrets/sekreto/sekreto.ml": {
      "sha256": "d531f65a6adfcb75515e2913bc9a0e4bfff30a508a714812ef6e58ea0f9db069",
      "upstream": "ocaml/src/sekreto.ml"
+    }
+   }
+  },
+  "sekreto/ocaml-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/ocaml/feature/hmac/hmac_crypto.ml": {
+     "sha256": "242a92bcfacdb894e4281d7e15cc809111abf694e132c96c5bf70122efac087a",
+     "upstream": "ocaml/plugins/crypto.ml"
     }
    }
   },
@@ -4872,6 +4950,18 @@
     }
    }
   },
+  "sekreto/rust-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "0.1.0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/rust/feature/hmac/crypto.rs": {
+     "sha256": "6d30e9786cec6f5012926ce779fbcfc642757b61f35725f32db64c4377cadc1e",
+     "upstream": "rust/plugins/aws/src/crypto.rs"
+    }
+   }
+  },
   "sekreto/scala": {
    "repo": "https://github.com/voxgig/sekreto",
    "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
@@ -5029,6 +5119,32 @@
     "tm/swift/Sources/ProjectNameSDK/feature/secrets/sekreto/Sekreto.swift": {
      "sha256": "44f45f976302a7fc47f3111b4cf6751db566a77120a7a5c14cf87f476c9aca1c",
      "upstream": "swift/src/Sekreto.swift"
+    }
+   }
+  },
+  "sekreto/swift-hmac": {
+   "repo": "https://github.com/voxgig/sekreto",
+   "commit": "82e890eeebd9c3f6f8bbe9926cf350d7be310f6f",
+   "version": "sdk-20261130-1801-0",
+   "tag": "sdk-20261130-1801-0",
+   "file": {
+    "tm/swift/Sources/ProjectNameSDK/feature/hmac/HmacCrypto.swift": {
+     "sha256": "f36783324cbfab9bfb4c3988dbdb1d1d2ce1f83738b9751516e6a991c4b94bd8",
+     "upstream": "swift/plugins/Crypto.swift",
+     "adapt": [
+      {
+       "from": "hmacsha256(",
+       "to": "hmacSHA256("
+      },
+      {
+       "from": "sha256(",
+       "to": "digestSHA256("
+      },
+      {
+       "from": "public func hex(",
+       "to": "public func hexDigest("
+      }
+     ]
     }
    }
   },

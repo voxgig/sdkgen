@@ -2031,6 +2031,121 @@
    }
   },
   {
+   "lib": "sekreto",
+   "port": "rust-hmac",
+   "lang": "rust",
+   "version": "0.1.0",
+   "note": "The hmac feature's digest: the same upstream file the aws plugin carries, placed beside the signer so an SDK without the secrets feature has it.",
+   "dir": [
+    "tm/rust/feature/hmac"
+   ],
+   "file": {
+    "rust/plugins/aws/src/crypto.rs": "tm/rust/feature/hmac/crypto.rs"
+   }
+  },
+  {
+   "lib": "sekreto",
+   "port": "c-hmac",
+   "lang": "c",
+   "note": "The hmac feature's digest. Its plugin header is replaced by the feature's own, which renames the file's names apart from the secrets feature's copy.",
+   "dir": [
+    "tm/c/feature/hmac"
+   ],
+   "file": {
+    "c/plugins/sha256.c": "tm/c/feature/hmac/sha256.c"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/sha256\\.c$",
+     "from": "#include \"support.h\"",
+     "to": "#include \"hmac.h\""
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "cpp-hmac",
+   "lang": "cpp",
+   "note": "The hmac feature's digest, in a namespace and a file of its own so it never meets the secrets feature's copy at link time or in the archive, which keys a member by its file name.",
+   "dir": [
+    "tm/cpp/feature/hmac"
+   ],
+   "file": {
+    "cpp/plugins/Crypto.hpp": "tm/cpp/feature/hmac/HmacCrypto.hpp",
+    "cpp/plugins/Crypto.cpp": "tm/cpp/feature/hmac/HmacCrypto.cpp"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/HmacCrypto\\.(hpp|cpp)$",
+     "from": "namespace sekreto {",
+     "to": "namespace hmaccrypto {"
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.cpp$",
+     "from": "#include \"Crypto.hpp\"",
+     "to": "#include \"HmacCrypto.hpp\""
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.hpp$",
+     "from": "SEKRETO_PLUGINS_CRYPTO_HPP",
+     "to": "SDK_FEATURE_HMAC_CRYPTO_HPP"
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "swift-hmac",
+   "lang": "swift",
+   "note": "The hmac feature's digest. One module holds both this copy and the secrets feature's, so the file and its public functions are renamed apart.",
+   "dir": [
+    "tm/swift/Sources/ProjectNameSDK/feature/hmac"
+   ],
+   "file": {
+    "swift/plugins/Crypto.swift": "tm/swift/Sources/ProjectNameSDK/feature/hmac/HmacCrypto.swift"
+   },
+   "adapt": [
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "hmacsha256(",
+     "to": "hmacSHA256("
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "sha256(",
+     "to": "digestSHA256("
+    },
+    {
+     "match": "feature/hmac/HmacCrypto\\.swift$",
+     "from": "public func hex(",
+     "to": "public func hexDigest("
+    }
+   ]
+  },
+  {
+   "lib": "sekreto",
+   "port": "ocaml-hmac",
+   "lang": "ocaml",
+   "note": "The hmac feature's digest, as a module of its own name so it never meets the secrets feature's Crypto.",
+   "dir": [
+    "tm/ocaml/feature/hmac"
+   ],
+   "file": {
+    "ocaml/plugins/crypto.ml": "tm/ocaml/feature/hmac/hmac_crypto.ml"
+   }
+  },
+  {
+   "lib": "sekreto",
+   "port": "lua-hmac",
+   "lang": "lua",
+   "note": "The hmac feature's digest, beside the signer.",
+   "dir": [
+    "tm/lua/feature/hmac"
+   ],
+   "file": {
+    "lua/src/sekreto/plugins/crypto.lua": "tm/lua/feature/hmac/crypto.lua"
+   }
+  },
+  {
    "lib": "struct",
    "port": "c",
    "lang": "c",

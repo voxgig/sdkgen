@@ -162,21 +162,32 @@ our $DefaultHttpFetch = sub {
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
   my $follow = ($method eq 'GET' || $method eq 'HEAD')
     && !(defined $fetchdef->{redirect} && !ref $fetchdef->{redirect} && 'manual' eq $fetchdef->{redirect});
+  my $client = ref $ctx ? $ctx->{client} : undef;
+  my $signer = ref $client && ref $client->{_signer} eq 'CODE' ? $client->{_signer} : undef;
+  my $resign = 0;
   my $url = $fullurl;
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
+    # A signature covers one request, so a same-origin hop is signed afresh;
+    # a cross-origin hop has already lost it with the credentials.
+    if ($resign) {
+      ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
+      return (undef, $refused) if defined $refused;
+    }
     my ($res, $err) = _send_once($url, $fetchdef, $method, $trust);
     my $location = $res ? $res->{headers}{location} : undef;
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
-    if (_origin($next) ne _origin($url)) {
+    my $crosses = _origin($next) ne _origin($url);
+    if ($crosses) {
       return ($res, $err) if defined $fetchdef->{body};
       my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
     }
+    $resign = !$crosses && defined $signer;
     $url = $next;
   }
 };

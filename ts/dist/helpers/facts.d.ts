@@ -1,4 +1,11 @@
 declare function applyFacts(model: any): any;
 declare function fact(node: any, name: string): any;
 declare function refuseRootPlan(model: any, external?: string[]): void;
-export { applyFacts, fact, refuseRootPlan, };
+type UnsignedDigest = {
+    target: string;
+    scheme: string;
+    digest: string;
+};
+declare function unsignedDigests(model: any): UnsignedDigest[];
+declare function warnUnsignedDigests(model: any, log: any): UnsignedDigest[];
+export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnUnsignedDigests, };

@@ -2,15 +2,10 @@
 import {
   Content,
   cmp,
-  fact,
-  isAuthActive,
 } from '@voxgig/sdkgen'
-
-import { KIT } from '@voxgig/apidef'
 
 
 const TestDirect = cmp(function TestDirect(props: any) {
-  const { model } = props.ctx$
   const entity = props.entity
 
   const opnames = Object.keys(entity.op || {})
@@ -21,16 +16,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   }
 
   const ename = entity.name
-  // A live-mode client must satisfy prepare-auth when auth is active, so pass a
-  // dummy apikey, and a secret where the scheme needs one; otherwise
-  // construction, or prepare() (and thus direct()), would throw.
-  const apikeyOpt = isAuthActive(model)
-    ? ` "apikey" "test-key"` + (fact(model.main[KIT], 'auth').secret ? ` "secret" "test-secret"` : '')
-    : ''
 
   // prepare(): pure request-definition build, no transport.
   Content(`  (t/run-check rec "gen-prepare-${ename}"
-    (fn [] (let [client (api/make-sdk (vs/jm "base" "http://example.test"${apikeyOpt}))
+    (fn [] (let [client (api/make-sdk (vs/jm "auth" nil "base" "http://example.test"))
                  fetchdef (api/prepare client (vs/jm "path" "/api/${ename}" "method" "GET"))]
              (t/is-true (vs/ismap fetchdef) "prepare returns a fetchdef map")
              (t/is-some (vs/getprop fetchdef "url") "fetchdef carries a url")
@@ -44,7 +33,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
                  fetch (fn [_url _fetchdef]
                          [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
                                  "json" (fn [] (vs/jm "id" "d1")) "body" body) nil])
-                 client (api/make-sdk (vs/jm "base" "http://example.test"${apikeyOpt}
+                 client (api/make-sdk (vs/jm "auth" nil "base" "http://example.test"
                                              "system" (vs/jm "fetch" fetch)))
                  result (api/direct client (vs/jm "path" "/api/${ename}" "method" "GET"))]
              (t/is-true (vs/ismap result) "direct returns a result map")

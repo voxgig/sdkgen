@@ -36,7 +36,7 @@ import { CodecIndex } from './CodecIndex_ocaml'
 import { entityModule, ocamlString } from './utility_ocaml'
 
 
-const CONTAINED = ['secrets']
+const CONTAINED = ['hmac', 'secrets']
 
 
 const Main = cmp(async function Main(props: any) {
@@ -75,6 +75,26 @@ const Main = cmp(async function Main(props: any) {
     }
   })
 
+  // Emitted, as secrets' is, because feature/hmac/ holds vendored files alone.
+  if (null != feature.hmac) {
+    Folder({ name: 'feature' }, () => {
+      Folder({ name: 'hmac' }, () => {
+        File({ name: 'feature.mk' }, () => {
+          Content(`# ${model.const.Name} SDK: the hmac feature build.
+#
+# GENERATED because the model activates \`hmac\` for this target. Appended,
+# as the secrets feature's build is, so the two compose.
+
+FEATURE_INC += -I +unix -I feature -I feature/hmac
+FEATURE_LIB := $(filter-out unix.cma,$(FEATURE_LIB)) unix.cma
+FEATURE_SRC += feature/hmac/hmac_crypto.ml feature/hmac_feature.ml
+FEATURE_TESTS += test/feature/hmac/t_hmac.ml
+`)
+        })
+      })
+    })
+  }
+
   const build = secretsBuild(model, target)
   if (null != build) {
     Folder({ name: 'feature' }, () => {
@@ -91,9 +111,9 @@ const Main = cmp(async function Main(props: any) {
 # MODULE ORDER IS THE DEPENDENCY ORDER: the voxgig/plugin host, the sekreto
 # core, the shared helpers the selected kinds open, the kinds, the feature.
 
-FEATURE_INC = -I +unix -I feature -I feature/secrets/plugin \\
+FEATURE_INC += -I +unix -I feature -I feature/secrets/plugin \\
   -I feature/secrets/sekreto -I feature/secrets/plugins
-FEATURE_LIB = unix.cma
+FEATURE_LIB := $(filter-out unix.cma,$(FEATURE_LIB)) unix.cma
 
 SECRETS_PLUGIN = ${build.plugin.join(' \\\n  ')}
 
@@ -103,10 +123,10 @@ SECRETS_HELPERS =${0 === build.helpers.length ? '' : ' ' + build.helpers.join(' 
 
 SECRETS_KINDS =${0 === build.kinds.length ? '' : ' ' + build.kinds.join(' \\\n  ')}
 
-FEATURE_SRC = $(SECRETS_PLUGIN) $(SECRETS_CORE) $(SECRETS_HELPERS) $(SECRETS_KINDS) \\
+FEATURE_SRC += $(SECRETS_PLUGIN) $(SECRETS_CORE) $(SECRETS_HELPERS) $(SECRETS_KINDS) \\
   feature/secrets_feature.ml
 
-FEATURE_TESTS = test/feature/secrets/t_secrets.ml
+FEATURE_TESTS += test/feature/secrets/t_secrets.ml
 `)
 
           const objs = [

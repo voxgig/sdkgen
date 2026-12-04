@@ -593,6 +593,9 @@ struct ProjectNameSDK {
   size_t features_len;
   size_t features_cap;
   Context* rootctx;
+  // A signing feature's signer, which the base transport asks to sign each
+  // redirect hop it follows itself; NULL where none is installed.
+  Fetcher* signer;
 };
 
 // Feature-list mutation (used by feature_add).
@@ -665,6 +668,9 @@ void feature_init_util(Context* ctx, Feature* f);
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err);
 Context* make_context_util(CtxSpec spec, Context* basectx);
 voxgig_value* make_options_util(Context* ctx, PNError** err);
+// The first digest a signing scheme needs that this SDK cannot compute, or NULL.
+const char* make_options_uncarried_digest(voxgig_value* scheme);
+char* make_options_digest_refusal(const char* sdkname, const char* scheme, const char* digest);
 Response* make_request_util(Context* ctx, PNError** err);
 Response* make_response_util(Context* ctx, PNError** err);
 SdkResult* make_result_util(Context* ctx, PNError** err);

@@ -99,6 +99,13 @@ its default unless you name it.
 `)
     }
 
+    if (f.signs) {
+      Content(`- Signs each attempt next to the base transport, inside every wrapping feature,
+  wherever it sits in the activation order: a retry is signed afresh, and a
+  response served without reaching the transport is never signed.
+`)
+    }
+
     if ('none' === f.transport) {
       Content(`- Attaches to pipeline hooks, not the transport, so activation order does
   not change what it observes.

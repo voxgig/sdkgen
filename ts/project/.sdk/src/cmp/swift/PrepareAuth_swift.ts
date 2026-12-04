@@ -28,7 +28,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const prefix = authFact.prefix
 
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'Sources' }, () => {
     Folder({ name: swiftTargetDir(model) }, () => {
@@ -36,7 +39,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         File({ name: 'PrepareAuth.' + target.ext }, () => {
           Content(render({
             Name: model.const.Name,
-            suppressed, where, name, prefix, basic,
+            suppressed, where, name, prefix, basic, signed,
           }))
         })
       })
@@ -52,6 +55,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -128,7 +132,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     headers.entries.removeValue(forKey: headerAuth)
     return spec
   }
-
+${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
   let name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -155,6 +159,18 @@ ${basicBlock(spec)}
 
   return spec
 }
+`
+}
+
+
+// A signing scheme's credential is the signature the hmac feature writes on
+// each attempt, so nothing is placed here.
+function signedBlock(spec: AuthSpec, clear: string): string {
+  return !spec.signed ? '' : `
+  if "hmac" == gpath(options, "__derived__", "scheme", "kind").asString {
+    ${clear}
+    return spec
+  }
 `
 }
 
@@ -221,7 +237,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     query.entries.removeValue(forKey: queryAuth)
     return spec
   }
-
+${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
   let name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.
@@ -301,7 +317,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     applyCookie(headers, cookieAuth, nil)
     return spec
   }
-
+${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
   let name = prepareAuthName(options)
 
   // A credential left under the declared name would travel beside the renamed one.

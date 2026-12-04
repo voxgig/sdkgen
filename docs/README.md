@@ -42,11 +42,11 @@ that matches what you are trying to do right now:
 - [Cut a checkpoint and revendor](./how-to/cut-a-checkpoint-and-revendor.md)
 
 ### Reference
-- [The feature catalogue](./reference/features.md) — all 18 shipped
+- [The feature catalogue](./reference/features.md) — all 21 shipped
   features (retry, timeout, ratelimit, cache, cost, idempotency, paging,
   streaming, proxy, telemetry, metrics, debug, audit, clienttrack, rbac,
-  log, test, netsim): what each does, every option and default, and how
-  they compose
+  log, test, netsim, secrets, hmac, validate): what each does, every option
+  and default, and how they compose
 - [CLI: `voxgig-sdkgen`](./reference/cli.md)
 - [Typed models (entity data typing)](./reference/typed-models.md)
 - [Programmatic API](./reference/api.md)
