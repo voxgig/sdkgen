@@ -30,11 +30,11 @@ from projectname_sdk import ProjectNameSDK
 ETAG = '"v1"'
 SIZE = 70000
 
-PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1"})
+PROBE = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
 CONFIG = PROBE.get_root_ctx().config
 # The plugins this SDK was generated with, as the active feature holds them.
 PLUGINS = sorted(p for p in ProjectNameSDK({
-    "base": "http://127.0.0.1:1", "feature": {"binary": {"active": True}},
+    "base": "http://127.0.0.1:1", "auth": None, "feature": {"binary": {"active": True}},
 })._binary._plugins if p is not None)
 
 RAN = {"ran": 0, "failed": 0}
@@ -147,7 +147,7 @@ def _slots():
 
 
 def _client(base, opts=None, sdkopts=None):
-    return ProjectNameSDK(dict(sdkopts or {}, base=base,
+    return ProjectNameSDK(dict({"auth": None, **(sdkopts or {})}, base=base,
                                feature={"binary": dict(opts or {}, active=True)}))
 
 

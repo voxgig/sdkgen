@@ -633,6 +633,7 @@ def _capability_sdk(sinks, listed, cleanopts=None):
     return ${Name}SDK({
         "base": "https://api.example.test",
         "apikey": CANARY["apikey"],
+        "secret": CANARY["secret"],
         "feature": feature,
         "extend": [_CaptureFeature(sinks)],
         "clean": clean,

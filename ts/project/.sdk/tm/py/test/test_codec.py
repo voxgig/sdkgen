@@ -237,7 +237,7 @@ def _cases():
 
                 if "raw" == rb.get("kind") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point):
-                        bounded = ProjectNameSDK({"base": client.options_map().get("base"),
+                        bounded = ProjectNameSDK({"base": client.options_map().get("base"), "auth": None,
                                                   "maxBuffer": 1024})
                         net.answer("application/json", b'{"id":"p1"}')
                         ent = getattr(bounded, accessor)()
@@ -654,7 +654,7 @@ def _serve(handler):
 
 # A live client, and a context to call its fetcher with directly.
 def _live(base, binary=None):
-    options = {"base": base, "clean": {"values": ORIGIN_SECRET}}
+    options = {"base": base, "auth": None, "clean": {"values": ORIGIN_SECRET}}
     if binary is not None:
         options["feature"] = {"binary": binary}
     client = ProjectNameSDK(options)
@@ -852,7 +852,7 @@ def _fetcher_origins(origins, api, counts):
 
 
 def _origin_slots():
-    probe = ProjectNameSDK({"base": "http://127.0.0.1:1"})
+    probe = ProjectNameSDK({"base": "http://127.0.0.1:1", "auth": None})
     acc = _accessors(probe)
     slots = []
     for ename in sorted(CONFIG.get("entity") or {}):
@@ -873,7 +873,7 @@ def _handle_origins(origins, api, counts, slots):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK({"base": api, "apikey": ORIGIN_SECRET,
+        client = ProjectNameSDK({"base": api, "apikey": ORIGIN_SECRET, "secret": ORIGIN_SECRET,
                                  "clean": {"values": ORIGIN_SECRET},
                                  "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
                                              "x-want": want}})
@@ -1009,7 +1009,7 @@ def test_core_read():
         def fetch(_url, fetchdef):
             sent.append(fetchdef.get("headers") or {})
             return {"status": status, "statusText": "OK", "headers": headers, "stream": body}, None
-        client = ProjectNameSDK({"base": "http://api.test", "system": {"fetch": fetch}})
+        client = ProjectNameSDK({"base": "http://api.test", "auth": None, "system": {"fetch": fetch}})
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))
         ent.match_set(_params(point))
