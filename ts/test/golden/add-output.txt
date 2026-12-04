@@ -1766,7 +1766,7 @@ tm/rb/utility/graphql.rb 8a405ca79083
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb 63aa22df6506
 tm/rb/utility/make_fetch_def.rb 42fe5d13b47a
-tm/rb/utility/make_options.rb 73f3ac9b7d09
+tm/rb/utility/make_options.rb a4255fb6d0d1
 tm/rb/utility/make_point.rb b77175b07e07
 tm/rb/utility/make_request.rb a5b4e37b4b75
 tm/rb/utility/make_response.rb 76b03558312e
