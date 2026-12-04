@@ -401,8 +401,7 @@ describe("hmac", function()
     assert.are.equal(1, signed)
   end)
 
-  -- A body is a string here, so the one this signer cannot hash without
-  -- buffering is a multipart one.
+  -- A body the transport reads while sending is refused as a multipart one is.
   it("refuses a multipart body it would have to hash", function()
     if skipped(no_scheme()) then return end
     local h = scheme().hmac
@@ -418,6 +417,18 @@ describe("hmac", function()
     assert.is_truthy(string.find(errtext(res), "a multipart body", 1, true))
     assert.are.equal(0, #w.sent)
     local signed, refused = counts(c)
+    assert.are.equal(0, signed)
+    assert.are.equal(1, refused)
+
+    local binary = require("utility.binary")
+    local plan = binary.plan({ binary.binary.bytes("\1\2\3") })
+    local sw = make_wire()
+    local sc = client({}, sw)
+    local streamed = direct(sc, "POST", plan)
+    assert.is_false(streamed.ok)
+    assert.is_truthy(string.find(errtext(streamed), "a stream body", 1, true))
+    assert.are.equal(0, #sw.sent)
+    signed, refused = counts(sc)
     assert.are.equal(0, signed)
     assert.are.equal(1, refused)
   end)
