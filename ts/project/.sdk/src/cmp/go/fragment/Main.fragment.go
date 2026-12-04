@@ -16,6 +16,8 @@ type ProjectNameSDK struct {
 	rootctx  *Context
 	// Builds the file sources a binary field or a raw body takes.
 	Binary BinaryMaker
+	// Signs a redirect hop the transport follows; set by a signing feature.
+	Signer func(ctx *Context, fullurl string, fetchdef map[string]any) (map[string]any, error) `json:"-"`
 }
 
 func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {

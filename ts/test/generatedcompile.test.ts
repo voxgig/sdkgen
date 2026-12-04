@@ -5679,6 +5679,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'go',
     needs: 'go',
+    tests: 14,
     command: () => {
       const go = toolchain('go')
       return null == go ? null
