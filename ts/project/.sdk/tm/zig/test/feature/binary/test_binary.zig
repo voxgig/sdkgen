@@ -2655,6 +2655,13 @@ const RPlan = struct {
     norange: bool = false,
     lie: bool = false,
     retag_after: ?usize = null,
+    // A 200 declares no length.
+    unsized: bool = false,
+    // A 206's range and body end this many bytes early.
+    short_range: usize = 0,
+    // Once: a 206 of total * whose body is this many bytes short.
+    star_short: ?usize = null,
+    nodigest: bool = false,
 };
 
 const RGot = struct { range: ?[]const u8, if_range: ?[]const u8 };
@@ -2693,21 +2700,29 @@ fn resumeReply(_: *Script, _: []const u8, def: Value) Value {
     }
     const body = version(rplan.version);
     const tag = rtag(rplan.version);
-    const out_headers = hdrs(withType(&.{ .{ "etag", tag }, .{ "accept-ranges", "bytes" }, .{ "repr-digest", sha("sha-256", body) } }));
+    const out_headers = hdrs(withType(&.{ .{ "etag", tag }, .{ "accept-ranges", "bytes" } }));
+    if (!rplan.nodigest) h.setp(out_headers, "repr-digest", h.vstr(sha("sha-256", body)));
     var status: i64 = 200;
     var part = body;
+    var star = false;
     if (range) |r| {
         if (rangeStart(r)) |ab| {
             const honour = !rplan.norange and (if_range == null or eql(if_range.?, tag));
             if (honour or rplan.lie) {
-                const end = ab.last orelse SIZE - 1;
+                const end = (ab.last orelse SIZE - 1) - rplan.short_range;
                 part = body[ab.first .. end + 1];
                 status = 206;
-                h.setp(out_headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{d}", .{ ab.first, end, SIZE })));
+                star = rplan.star_short != null;
+                const total = if (star) "*" else fmt("{d}", .{SIZE});
+                h.setp(out_headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{s}", .{ ab.first, end, total })));
+                if (rplan.star_short) |n| {
+                    part = part[0 .. part.len - n];
+                    rplan.star_short = null;
+                }
             }
         }
     }
-    h.setp(out_headers, "content-length", h.vstr(fmt("{d}", .{part.len})));
+    if (!star and !(rplan.unsized and 200 == status)) h.setp(out_headers, "content-length", h.vstr(fmt("{d}", .{part.len})));
     const cut: ?usize = if (rplan.used < rplan.cuts.len) blk: {
         rplan.used += 1;
         break :blk rplan.cuts[rplan.used - 1];
@@ -2806,6 +2821,44 @@ fn rs6() !void {
     const dir = tmpdir();
     try expectCode(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}), "binary_truncated", "another version");
     try emptyDir(dir);
+}
+
+fn rs6a() !void {
+    rplan.cuts = &.{1000};
+    rplan.unsized = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    var seen: Seen = .{};
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), seen.ctrl()));
+    try check(eql(readFile(join(dir, "r.bin")), version(1)), "the file is not version 1");
+    try eqStr(gets.items[1].range, "bytes=1000-", "range");
+    const last = seen.last() orelse return fail("no progress", .{});
+    try eqNum(last.total, @as(?u64, SIZE), "total");
+}
+
+fn rs6b() !void {
+    rplan.cuts = &.{1000};
+    rplan.unsized = true;
+    rplan.short_range = 100;
+    rplan.nodigest = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    try expectCode(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}), "binary_truncated", "a short range");
+    try emptyDir(dir);
+}
+
+fn rs6c() !void {
+    rplan.cuts = &.{1000};
+    rplan.unsized = true;
+    rplan.star_short = 2000;
+    rplan.nodigest = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r.bin")), version(1)), "the file is not version 1");
+    try eqNum(gets.items.len, 3, "requests");
+    try eqStr(gets.items[1].range, "bytes=1000-", "range");
+    try eqStr(gets.items[2].range, fmt("bytes={d}-{d}", .{ SIZE - 2000, SIZE - 1 }), "range");
 }
 
 fn rs7() !void {
@@ -2990,6 +3043,9 @@ test "binary: resume" {
         add(&all, "a file that changes between attempts is never joined: it restarts whole", rs4);
         add(&all, "with restart: false a changed file fails binary_changed, and leaves nothing", rs5);
         add(&all, "a server that answers a resume with another version is refused", rs6);
+        add(&all, "a cut body of no declared length takes its length from the resume", rs6a);
+        add(&all, "a resume of no declared length that stops short of the file is refused", rs6b);
+        add(&all, "a resume of unknown total is held to its own range, and asked again", rs6c);
         add(&all, "a weak validator means no resume: one request, and the failure is final", rs7);
         add(&all, "the attempts option bounds the loop", rs8);
         if (has("digest")) add(&all, "the digest is verified over the whole resumed file", rs9);

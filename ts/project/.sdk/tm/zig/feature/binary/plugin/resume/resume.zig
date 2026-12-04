@@ -59,13 +59,15 @@ fn etagOf(res: *const Response) []const u8 {
 }
 
 // A partial answer that continues a partial file: the same strong validator,
-// from the offset, to the end of the same total. The token's first answer
-// and a resume inside one save() are both held to it.
-fn continues(res: *const Response, offset: u64, total: ?u64, etag: []const u8) bool {
-    const range = transfer.contentRange(transfer.header(res.headers, "content-range")) orelse return false;
-    if (206 != res.status or !strong(etag) or !std.mem.eql(u8, etagOf(res), etag) or range.first != offset) return false;
-    const t = total orelse return true;
-    return range.total != null and range.total.? == t and range.last == t - 1;
+// from the offset, to the end of the file. The file's length, or null where
+// it does not continue; one not yet known is the answer's. The token's first
+// answer and a resume inside one save() are both held to it.
+fn continues(res: *const Response, offset: u64, total: ?u64, etag: []const u8) ?u64 {
+    const range = transfer.contentRange(transfer.header(res.headers, "content-range")) orelse return null;
+    if (206 != res.status or !strong(etag) or !std.mem.eql(u8, etagOf(res), etag) or range.first != offset) return null;
+    const end = total orelse range.total orelse range.last + 1;
+    if (total != null and range.total != total) return null;
+    return if (range.last == end - 1) end else null;
 }
 
 fn sha256Form(text: []const u8) bool {
@@ -324,7 +326,7 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
     // A token's partial takes only its continuation, or a whole file where a
     // restart is allowed; anything else leaves it as it was.
     if (from) |tok| {
-        if (continues(response, tok.offset, tok.size, tok.etag)) {
+        if (continues(response, tok.offset, tok.size, tok.etag) != null) {
             run.offset = tok.offset;
             run.total = tok.size;
             run.digest = if (0 < transfer.contentCoding(response.headers).len) null else feature.offered_digest(transfer.header(response.headers, "repr-digest"));
@@ -379,9 +381,11 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
             };
 
             if (206 == next.status) {
-                const fits = continues(next, run.offset, run.total, run.etag);
+                const end = continues(next, run.offset, run.total, run.etag);
                 run.res = next;
-                if (!fits) return run.fail(mk("binary_truncated", "The server answered a resume with a range other than the rest of the file."));
+                if (end == null) return run.fail(mk("binary_truncated", "The server answered a resume with a range other than the rest of the file."));
+                run.total = end;
+                t.total = end;
                 switch (transfer.answeredFile(ctx.point, next.headers, identity)) {
                     .err => |e| return run.fail(e),
                     .ok => {},
