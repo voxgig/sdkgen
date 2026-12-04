@@ -146,7 +146,7 @@ src/cmp/clojure/Gitignore_clojure.ts 02def6714f53
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts e4fab0b8ab9d
 src/cmp/clojure/Package_clojure.ts d675493d467e
-src/cmp/clojure/PrepareAuth_clojure.ts 860588b9a8ba
+src/cmp/clojure/PrepareAuth_clojure.ts ec577f7ddffe
 src/cmp/clojure/ReadmeEntity_clojure.ts b799be08d482
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
 src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
@@ -241,8 +241,8 @@ tm/clojure/src/sdk/codec/form.clj 174beede2b52
 tm/clojure/src/sdk/codec/handle.clj 7255831c6257
 tm/clojure/src/sdk/codec/multipart.clj ab08d5bdac04
 tm/clojure/src/sdk/codec/raw.clj e1d8703355f9
-tm/clojure/src/sdk/core.clj 3a835ab617bc
-tm/clojure/src/sdk/features.clj 919103650433
+tm/clojure/src/sdk/core.clj 83c66ebd81b2
+tm/clojure/src/sdk/features.clj 3a07a738acc4
 tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/codec_test.clj 9e2dfde53399
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
@@ -253,7 +253,7 @@ tm/clojure/test/sdk/test/netsim.clj 2e797c353a8b
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
 tm/clojure/test/sdk/test/pipeline.clj c670ccd66c53
-tm/clojure/test/sdk/test/primary.clj 692bbd7fb756
+tm/clojure/test/sdk/test/primary.clj c0f749def414
 tm/clojure/test/sdk/test/struct_corpus.clj e740f6a9de77
 tm/clojure/test/sdk/test_runner.clj 611f848c6271
 tm/clojure/test/sdk/testutil.clj 389d40fa6cbc

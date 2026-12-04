@@ -63,7 +63,18 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### clojure
 
-(pending)
+- (a) A documented map shape, `{:name :orig :type :kind :reqd :example}`
+  with keyword keys, built by `param-def` in `sdk.core`. No `defrecord`:
+  the namespace has none, and its records are maps and atoms.
+- (b) The point stays a `java.util.Map`. `param-defs` is the one
+  conversion from `args.params`; `u-prepare-params`, `param-value`'s
+  default and `model-names` read it.
+- (c) Docstrings naming each argument's shape on every pipeline utility,
+  and a `:pre` check that `u-param` is given a Clojure map. There is no
+  checker; the docstrings are documentation. No clojure toolchain was
+  present for this change, so it was read against ts by eye.
+- (d) `u-param` loses its `typify` test for a string; the test feature
+  calls `(core/param-value ctx (core/oget ctx :point) key)`.
 
 ### cpp
 
