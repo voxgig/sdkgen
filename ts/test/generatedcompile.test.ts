@@ -2112,18 +2112,8 @@ describe('auth null', () => {
       }
     }
 
-    // The native build: the generated Makefile compiles the helper
-    // because a plugin group is active. A machine with lua but no C
-    // compiler or OpenSSL headers skips rather than fails - that is an
-    // environment gap, not a generator defect - but a compiler that IS
-    // here and fails is a defect.
-    const built = run(make, ['build'], sdkroot)
-    if (!built.ok &&
-      /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
-      return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
-        tail(built.out, 10))
-    }
-    ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+    const unbuilt = luaNativeUnbuilt(sdkroot)
+    if (null != unbuilt) return t.skip(unbuilt)
     ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
@@ -13692,6 +13682,25 @@ function mediaLua(): string | null {
 }
 
 
+// The native build: the generated Makefile compiles the sekreto helper where
+// a plugin group is active, and a provider that reaches the network runs it.
+// A machine with no C compiler or OpenSSL headers is an environment gap and
+// skips; a compiler that is here and fails is a defect.
+function luaNativeUnbuilt(sdkroot: string): string | null {
+  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  const make = toolchain('make')
+  if (null == make) return 'lua: no make here to build the sekreto helper'
+  const built = run(make, ['build'], sdkroot)
+  if (!built.ok &&
+    /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+    return 'lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+      tail(built.out, 10)
+  }
+  ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+  return null
+}
+
+
 function mediaPython(): string | null {
   return toolchain('python3') || toolchain('python')
 }
@@ -13794,6 +13803,8 @@ const TLS_UNPINNED: Record<string, string> = {
 
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
+  lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
+    ? null : 'lua: luasocket and luasec are not both installed here',
   perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
     ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
   // The Makefile binds OpenSSL where the compiler finds its headers (macos
@@ -14510,6 +14521,10 @@ describe('probes driven through a generated SDK', () => {
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
           const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          // The vault login is sekreto's own request, which lua's runs through
+          // the compiled helper.
+          const unbuilt = 'lua' === lane.target ? luaNativeUnbuilt(sdkroot) : null
+          if (null != unbuilt) return t.skip(unbuilt)
           const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
