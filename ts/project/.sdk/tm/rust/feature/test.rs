@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, ja, jo, json_thunk, rand_int, setp, to_map};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::param::param_value;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -201,7 +202,7 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
             || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
 
         if is_id || is_reqd {
-            let v = ctx.util().param(ctx, &Value::str(key.clone()));
+            let v = param_value(ctx, &ctx.point.borrow().clone(), &key);
             let ka = getp(&op.alias, &key);
 
             let qor = Value::list(vec![jo(vec![(key.as_str(), v.clone())])]);
@@ -332,7 +333,7 @@ fn test_fetch(
 
         "create" => {
             let _ = build_args(ctx, &ctx.reqdata.borrow().clone());
-            let mut id = ctx.util().param(ctx, &Value::str("id"));
+            let mut id = param_value(ctx, &ctx.point.borrow().clone(), "id");
             if id.is_noval() || id.is_null() {
                 id = Value::str(format!(
                     "{:04x}{:04x}{:04x}{:04x}",

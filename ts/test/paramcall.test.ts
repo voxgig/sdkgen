@@ -38,7 +38,6 @@ const PENDING: Record<string, { files: string[], reason: string }> = {
   php: { files: ['feature/TestFeature.php'], reason: 'the test feature looks up the id by name' },
   py: { files: ['pkg/feature/test_feature.py'], reason: 'the test feature looks up the id by name' },
   rb: { files: ['feature/test_feature.rb'], reason: 'the test feature looks up the id by name' },
-  rust: { files: ['feature/test.rs'], reason: 'the test feature looks up the id by name' },
   scala: { files: ['feature/TestFeature.scala'], reason: 'the test feature looks up the id by name' },
   swift: { files: ['Sources/ProjectNameSDK/feature/TestFeature.swift'],
     reason: 'the test feature looks up the id by name' },

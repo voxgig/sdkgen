@@ -115,7 +115,15 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### rust
 
-(pending)
+- (a) A `ParamDef` struct in `core/types.rs`, beside the feature and entity
+  traits as ts keeps it in `types.ts`, re-exported from the crate root;
+  `type` is spelled `r#type`. `Point` keeps `args` as a `Value`, since the
+  context carries the point as a tree and `Point` is not retyped here.
+- (b) `ParamDef::from_value` is the one conversion, called where
+  `prepare_params_util` walks the point's `args.params`.
+- (c) `param_util` and `Utility::param` take `&ParamDef`; rustc checks it.
+- (d) The `typify` branch goes. The test feature calls
+  `param_value(ctx, &point, key)`, and the corpus runner wraps a name.
 
 ### scala
 
