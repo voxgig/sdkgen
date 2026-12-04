@@ -1387,7 +1387,7 @@ tm/perl/utility/done.pm a3f4f915c2fa
 tm/perl/utility/feature_add.pm 1904c2689cad
 tm/perl/utility/feature_hook.pm e28b546e5fd1
 tm/perl/utility/feature_init.pm 669f03c56f25
-tm/perl/utility/fetcher.pm 45dfe264e65c
+tm/perl/utility/fetcher.pm acb3fc453153
 tm/perl/utility/graphql.pm 030e663c0b38
 tm/perl/utility/make_context.pm faf9ecc733df
 tm/perl/utility/make_error.pm 9dcb717edb1a

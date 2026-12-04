@@ -5736,6 +5736,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
   {
     target: 'perl',
     needs: 'perl with Test::More',
+    tests: 14,
     command: () => {
       const perl = toolchain('perl')
       return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
