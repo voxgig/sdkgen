@@ -62,9 +62,10 @@ const Config = cmp(async function Config(props: any) {
     Object.keys(featurePlugins).sort().map((fname: string) =>
       `    case "${fname}" => List(${featurePlugins[fname].join(', ')})\n`).join('')
 
+  // configDefinition's def, not f.config: it carries each feature's transport role.
   const featureConfig: Record<string, any> = {}
   each(feature, (f: any) => {
-    featureConfig[f.name] = cleanModel(f.config || {})
+    featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
 
   const optionsEntity: Record<string, any> = {}
