@@ -377,10 +377,15 @@ public class CodecTest {
                   else {
                     answer(200, (String) rs.get("media"),
                         ("café " + label).getBytes(StandardCharsets.UTF_8));
-                    Object got = ent.load(req, null);
+                    Map<String, Object> explain = new LinkedHashMap<>();
+                    Map<String, Object> ctrl = new LinkedHashMap<>();
+                    ctrl.put("explain", explain);
+                    Object got = ent.load(req, ctrl);
                     assertSame(ent, got);
                     assertEquals("café " + label,
                         ((Map<String, Object>) ent.data()).get("$body"));
+                    assertEquals("café " + label,
+                        ((Map<String, Object>) explain.get("result")).get("text"));
                   }
                 }));
           }

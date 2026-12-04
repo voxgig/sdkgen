@@ -51,8 +51,8 @@ let read_bounded (response : response) (max : int) (code : string) : string =
    | v -> take v);
   Buffer.contents out
 
-(* A raw success body: text into the record under `$body`; bytes only into a
- * binary handle's read, never into the record. *)
+(* A raw success body: text into the record under `$body`, and as the result's
+ * text; bytes only into a binary handle's read, never into the record. *)
 let read (ctx : ctx) : unit =
   match ctx.c_response, ctx.c_result with
   | Some response, Some result ->
@@ -63,7 +63,9 @@ let read (ctx : ctx) : unit =
       if getp transfer "direction" = Str "read" then
         setp transfer "bytes" (Str (read_bounded response max "binary_too_large"))
     end
-    else
-      result.rt_body <- jo [(Sdk_binary.raw_body_key,
-                             Str (read_bounded response max "response_too_large"))]
+    else begin
+      let text = Str (read_bounded response max "response_too_large") in
+      result.rt_body <- jo [(Sdk_binary.raw_body_key, text)];
+      result.rt_text <- text
+    end
   | _ -> ()

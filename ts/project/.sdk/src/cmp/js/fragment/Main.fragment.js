@@ -3,7 +3,7 @@ const { inspect } = require('node:util')
 
 const { config } = require('./Config')
 const { Utility } = require('./utility/Utility')
-const { unreadableBody } = require('./utility/ResultBodyUtility')
+const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
 const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { allowed } = require('./utility/PrepareMethodUtility')
@@ -246,15 +246,12 @@ class ProjectNameSDK {
       // zero content-length must skip JSON parsing — fetched.json() would
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
-      const contentLength = headers && 'function' === typeof headers.get
-        ? headers.get('content-length')
-        : (headers || {})['content-length']
-      const noBody = 204 === status || 304 === status || '0' === String(contentLength)
+      const empty = noBody(status, headers)
 
       let json = undefined
-      let text = noBody ? '' : undefined
+      let text = empty ? '' : undefined
       let err = undefined
-      if (!noBody) {
+      if (!empty) {
         try {
           const raw = fetched
           if ('function' === typeof raw.text) {

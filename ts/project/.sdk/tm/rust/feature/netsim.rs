@@ -7,6 +7,7 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, jo, json_thunk, setp};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
+use crate::utility::media::bytes_value;
 use crate::utility::voxgigstruct::Value;
 
 #[derive(Default)]
@@ -127,7 +128,7 @@ fn respond(status: i64, data: Value, extra: Vec<(&str, Value)>) -> Value {
         ("status", Value::Num(status as f64)),
         ("statusText", Value::str("OK")),
         ("json", json_thunk(data)),
-        ("body", Value::str("not-used")),
+        ("body", bytes_value(b"not-used")),
         ("headers", Value::empty_map()),
     ]);
     for (k, v) in extra {

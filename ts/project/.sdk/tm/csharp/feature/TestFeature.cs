@@ -4,6 +4,8 @@
 // block layers deterministic network-behaviour simulation (latency,
 // first-N failures, connection errors, offline) over the mock.
 
+using System.Text;
+
 using Voxgig.Struct;
 
 using static ProjectNameSdk.Feature.FeatureOptions;
@@ -100,7 +102,8 @@ public class TestFeature : BaseFeature
                     ["status"] = status,
                     ["statusText"] = "OK",
                     ["json"] = (Func<object?>)(() => payload),
-                    ["body"] = "not-used",
+                    // Bytes, not text: the mock offers no text.
+                    ["body"] = Encoding.UTF8.GetBytes("not-used"),
                 };
                 if (extra != null)
                 {
@@ -289,7 +292,7 @@ public class TestFeature : BaseFeature
                 {
                     ["status"] = status,
                     ["statusText"] = "Simulated Failure",
-                    ["body"] = "not-used",
+                    ["body"] = Encoding.UTF8.GetBytes("not-used"),
                     ["json"] = (Func<object?>)(() => null),
                     ["headers"] = new Dictionary<string, object?>(),
                 };

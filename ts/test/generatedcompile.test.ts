@@ -2029,6 +2029,8 @@ describe('auth null', () => {
     exchangeRefused('js', probe.out)
     authOff('js', probe.out, 'option')
     clientGrant('js', probe.out)
+    refreshExpiry('js', probe.out)
+    exchangeUrl('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2127,6 +2129,8 @@ describe('auth null', () => {
 
     authOff('lua', out, 'option')
     clientGrant('lua', out)
+    refreshExpiry('lua', out)
+    exchangeUrl('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2184,6 +2188,8 @@ describe('auth null', () => {
     exchangeRefused('rb', probe.out)
     authOff('rb', probe.out, 'option')
     clientGrant('rb', probe.out)
+    refreshExpiry('rb', probe.out)
+    exchangeUrl('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2291,6 +2297,8 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     }
     authOff('c', out, 'option')
     clientGrant('c', out)
+    refreshExpiry('c', out)
+    exchangeUrl('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2695,6 +2703,8 @@ int main(void) {
     exchangeRefused('perl', probe.out)
     authOff('perl', probe.out, 'option')
     clientGrant('perl', probe.out)
+    refreshExpiry('perl', probe.out)
+    exchangeUrl('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -2761,6 +2771,8 @@ int main(void) {
     exchangeRefused('zig', out)
     authOff('zig', out, 'option')
     clientGrant('zig', out)
+    refreshExpiry('zig', out)
+    exchangeUrl('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -2828,6 +2840,8 @@ int main(void) {
     exchangeRefused('swift', probe.out)
     authOff('swift', probe.out, 'option')
     clientGrant('swift', probe.out)
+    refreshExpiry('swift', probe.out)
+    exchangeUrl('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -2980,6 +2994,8 @@ func TestTypesProbe(t *testing.T) {
     exchangeRefused('csharp', probe.out)
     authOff('csharp', probe.out, 'option')
     clientGrant('csharp', probe.out)
+    refreshExpiry('csharp', probe.out)
+    exchangeUrl('csharp', probe.out)
   })
 
 
@@ -3029,6 +3045,8 @@ func TestTypesProbe(t *testing.T) {
     exchangeRefused('cpp', out)
     authOff('cpp', out, 'option')
     clientGrant('cpp', out)
+    refreshExpiry('cpp', out)
+    exchangeUrl('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3376,6 +3394,8 @@ echo get_class($client->ContactsField(null)), ' ',
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
+    refreshExpiry('clojure', probe.out)
+    exchangeUrl('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3443,6 +3463,8 @@ echo get_class($client->ContactsField(null)), ' ',
     exchangeRefused('ocaml', out)
     authOff('ocaml', out, 'option')
     clientGrant('ocaml', out)
+    refreshExpiry('ocaml', out)
+    exchangeUrl('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3604,6 +3626,32 @@ function clientGrant(target: string, out: string) {
   ok(0 < Number(line![3]), target + ': a token past its expires_in was not renewed')
   ok(0 < Number(line![4]), target + ': the GET-only guard refused no purchase')
   strictEqual(Number(line![5]), 0, target + ': the grant carried a client credential out')
+}
+
+
+// Each secrets suite says how many tokens its refresh grant renewed once the
+// expires_in their purchase stated had passed.
+const REFRESH_EXPIRY_LINE = /secrets: refresh grant renewed (\d+) token\(s\) on expiry/
+
+function refreshExpiry(target: string, out: string) {
+  const line = REFRESH_EXPIRY_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what its refresh grant ' +
+    'renewed on expiry:\n' + tail(out))
+  ok(0 < Number(line![1]), target + ': a refresh-grant token past its expires_in was not renewed')
+}
+
+
+// Each secrets suite sends a purchase to exchange.url, and says how many urls
+// that are not absolute http(s) its client refused to be built with.
+const EXCHANGE_URL_LINE = new RegExp('secrets: exchange\\.url bought (\\d+) token\\(s\\) at its ' +
+  'endpoint, and construction refused (\\d+) url\\(s\\)')
+
+function exchangeUrl(target: string, out: string) {
+  const line = EXCHANGE_URL_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what exchange.url bought:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': nothing was bought at exchange.url')
+  strictEqual(Number(line![2]), 6, target + ': a url that is not absolute http(s) was accepted')
 }
 
 
@@ -4859,6 +4907,8 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     exchangeRefused('elixir', out)
     authOff('elixir', out, 'option')
     clientGrant('elixir', out)
+    refreshExpiry('elixir', out)
+    exchangeUrl('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -4904,6 +4954,8 @@ type SecretsSkipLane = {
   ran: RegExp,
   // A check on the run's own tally, where a regex cannot say it.
   tally?: (out: string) => string | null,
+  // What the run prints under HTTP Basic, where the suite checks more there.
+  basic?: RegExp,
 }
 
 
@@ -5058,6 +5110,21 @@ const SECRETS_SKIP_LANES: SecretsSkipLane[] = [
     ],
     ran: /^feature\.secrets: ran [1-9]/m,
   },
+  {
+    target: 'rust',
+    suite: 'tests/feature/secrets/main.rs',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'secrets_feature', '--', '--nocapture'] }
+    },
+    skipped: [new RegExp('SKIP secrets: ' + SECRETS_SKIP + '$', 'm')],
+    // libtest counts a test that returned early as passed, so only the lines a
+    // test asserting the placed credential prints can say one ran.
+    ran: /secrets: (refresh grant|exchange|client credentials|the token bought)/,
+    basic: /secrets: the token bought on a refusal was placed as a Basic pair, 0 leak\(s\)/,
+  },
 ]
 
 
@@ -5140,6 +5207,10 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
           lane.target + ': the secrets suite skipped under HTTP Basic:\n' + tail(out))
         authOff(lane.target, out, 'option')
         clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
+        exchangeUrl(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
       })
   }
 })
@@ -9654,6 +9725,14 @@ const HANKO_AUTH = `main: kit: info: security: { scheme: 'CookieAuth', type: 'ap
   name: 'Authorization', prefix: 'Bearer' }]] }
 main: kit: config: auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' }`
 
+// As apidef writes a definition's oauth2 client-credentials flow whose token
+// URL is on another host, and as a project's own model switches it on.
+const DECLARED_TOKEN_URL = 'https://auth.example.com/oauth/token'
+const DECLARED_EXCHANGE = `main: kit: info: security: { scheme: 'oauth', type: 'oauth2', in: 'header',
+  name: 'Authorization', prefix: 'Bearer', exchange: { grant: 'client_credentials',
+  method: 'POST', response: 'access_token', scope: 'read write', url: '${DECLARED_TOKEN_URL}' } }
+main: kit: feature: secrets: config: options: exchange: active: true`
+
 // The secrets suites whose redirect case runs in a lane of their own.
 const HANKO_LANES: SecretsLane[] = [
   {
@@ -9808,6 +9887,8 @@ describe('the secrets suite runs from a generated SDK', () => {
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
       clientGrant(lane.target, ran.out)
+      refreshExpiry(lane.target, ran.out)
+      exchangeUrl(lane.target, ran.out)
     })
   }
 
@@ -9856,6 +9937,59 @@ describe('the secrets suite runs from a generated SDK', () => {
         Fs.rmSync(sdkroot, { recursive: true, force: true })
       })
   }
+
+  // The route a definition's client-credentials flow takes: apidef writes it as
+  // `info.security.exchange`, the feature asks for it by `spec: authexchange`,
+  // and the generated config carries it with the activation the project's model
+  // gives, so a caller passes no exchange at all.
+  test('ts: a client-credentials flow the definition declares reaches the token request',
+    async (t) => {
+      if (!Fs.existsSync(TSC)) return t.skip('no local typescript (run `npm install`)')
+
+      const sdkroot = Path.join(tmp, 'ts-declared')
+      await generateTo('ts', sdkroot, SECRETS_MODEL + '\n' + DECLARED_EXCHANGE,
+        ['test', 'log', 'secrets'])
+      linkDeps(sdkroot)
+      const built = tsc(sdkroot, 'src')
+      ok(built.ok, 'ts: generated src does not compile:\n' + built.out)
+
+      Fs.writeFileSync(Path.join(sdkroot, 'declared.cjs'), [
+        'const { DemoSDK } = require(\'./dist/DemoSDK\')',
+        'const calls = []',
+        'const fetch = async (url, init) => {',
+        '  calls.push({ url, method: init.method, headers: init.headers || {}, body: init.body })',
+        '  const body = url.startsWith(\'https://auth.example.com/\') ? { access_token: \'ACCESS01\' } : {}',
+        '  return { status: 200, json: async () => body, headers: {} }',
+        '}',
+        'process.env.DECLARED_CLIENT_ID = \'CLIENT01\'',
+        'process.env.DECLARED_CLIENT_SECRET = \'SECRET01\'',
+        'new DemoSDK({',
+        '  base: \'http://api.example.com/api\',',
+        '  system: { fetch },',
+        '  feature: { secrets: { active: true, providers: [{ kind: \'env\', prefix: \'DECLARED_\' }] } },',
+        '}).direct({ path: \'/thing\' })',
+        '  .then(() => console.log(JSON.stringify(calls)))',
+        '  .catch((err) => { console.error(err); process.exit(1) })',
+        '',
+      ].join('\n'))
+      const ran = run(process.execPath, ['declared.cjs'], sdkroot)
+      ok(ran.ok, 'ts: the declared exchange probe failed:\n' + tail(ran.out))
+
+      const calls: any[] = JSON.parse(ran.out.trim().split('\n').pop()!)
+      const bought = calls.filter((c) => c.url === DECLARED_TOKEN_URL)
+      strictEqual(bought.length, 1, 'expected one purchase at the declared url:\n' + ran.out)
+      strictEqual(bought[0].method, 'POST')
+      strictEqual(bought[0].body, 'grant_type=client_credentials&scope=read+write')
+      strictEqual(bought[0].headers.authorization,
+        'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
+
+      const api = calls.filter((c) => c.url !== DECLARED_TOKEN_URL)
+      ok(1 === api.length && api[0].url.startsWith('http://api.example.com/api/'),
+        'expected the one API call, and no token request under the server url:\n' + ran.out)
+      ok(Object.values(api[0].headers).some((v: any) => String(v).includes('ACCESS01')),
+        'the API call does not carry the bought token:\n' + ran.out)
+      Fs.rmSync(sdkroot, { recursive: true, force: true })
+    })
 })
 
 

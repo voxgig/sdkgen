@@ -142,7 +142,8 @@ function resolveAuthExchange(model: any): Record<string, any> | null {
     return null
   }
 
-  return exchange
+  // Whether the exchange runs is the project's call, so a regeneration never starts one.
+  return Object.fromEntries(Object.entries(exchange).filter(([key]) => 'active' !== key))
 }
 
 

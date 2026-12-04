@@ -130,7 +130,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     'status' => $status,
                     'statusText' => 'OK',
                     'json' => function () use ($payload) { return $payload; },
-                    'body' => 'not-used',
+                    // Chunks, not text: the mock offers no text.
+                    'body' => ['not-used'],
                 ];
                 if ($extra) {
                     foreach ($extra as $k => $v) {
@@ -366,7 +367,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return [[
                     'status' => $status,
                     'statusText' => 'Simulated Failure',
-                    'body' => 'not-used',
+                    'body' => ['not-used'],
                     'json' => function () { return null; },
                     'headers' => [],
                 ], null];
