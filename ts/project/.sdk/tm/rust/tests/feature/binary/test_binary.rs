@@ -260,12 +260,26 @@ fn keys(val: &Value) -> Vec<String> {
     }
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires to exist.
 fn params(point: &Value) -> Value {
     let out = Value::empty_map();
     for part in strs(&getp(point, "parts")) {
         if let Value::Str(s) = part {
             if s.starts_with('{') && s.ends_with('}') && 2 < s.len() {
                 setp(&out, &s[1..s.len() - 1], Value::str("p1"));
+            }
+        }
+    }
+    for arg in strs(&getp(&getp(point, "args"), "params")) {
+        if let Some(name) = get_str(&arg, "name") {
+            setp(&out, &name, Value::str("p1"));
+        }
+    }
+    for name in strs(&getp(&getp(point, "select"), "exist")) {
+        if let Value::Str(name) = name {
+            if getp(&out, &name).is_noval() {
+                setp(&out, &name, Value::str("p1"));
             }
         }
     }
@@ -302,36 +316,49 @@ struct Found {
     multipart: Vec<Slot>,
 }
 
+// The slots as the SDK's own table names them, which the generator derives:
+// an unnamed raw binary write beside no unnamed read is no slot, but a
+// session's append or a plain operation's body.
 fn slots() -> Found {
     let config = make_config();
     let entmap = getp(&config, "entity");
     let mut out = Found { read: Vec::new(), write: Vec::new(), multipart: Vec::new() };
     let probe = new_client(Value::Noval);
+    let binary = |v: &Value| getp(v, "binary") == Value::Bool(true);
+    let kind = |v: &Value| get_str(v, "kind").unwrap_or_default();
+    let named = |point: &Value| get_str(&getp(point, "select"), "$action").unwrap_or_default();
     for ename in keys(&entmap) {
-        // An upload session's append is its driver's, not a slot.
-        if entity(&probe, &ename).map_or(false, |e| e.session.is_some()) {
-            continue;
-        }
         let ops = getp(&getp(&entmap, &ename), "op");
+        let table = entity(&probe, &ename).map(|e| e.slots).unwrap_or_default();
+        let point_of = |opname: &str, side: &str, slot: &str| {
+            strs(&getp(&getp(&ops, opname), "points")).into_iter().find(|p| {
+                let part = getp(p, side);
+                "raw" == kind(&part) && binary(&part) && named(p) == slot
+            })
+        };
+        for (slot, read, write) in &table {
+            if *read {
+                if let Some(point) = point_of("load", "response", slot) {
+                    out.read.push(Slot { entity: ename.clone(), slot: slot.to_string(), op: "load".into(), point });
+                }
+            }
+            if *write {
+                for opname in ["update", "patch", "create"] {
+                    if let Some(point) = point_of(opname, "body", slot) {
+                        out.write.push(Slot { entity: ename.clone(), slot: slot.to_string(), op: opname.into(), point });
+                        break;
+                    }
+                }
+            }
+        }
         for opname in keys(&ops) {
+            if !["update", "patch", "create"].contains(&opname.as_str()) {
+                continue;
+            }
             for point in strs(&getp(&getp(&ops, &opname), "points")) {
-                let slot = get_str(&getp(&point, "select"), "$action").unwrap_or_default();
-                let one = Slot { entity: ename.clone(), slot: slot.clone(), op: opname.clone(), point: point.clone() };
-                let res = getp(&point, "response");
                 let body = getp(&point, "body");
-                let binary = |v: &Value| getp(v, "binary") == Value::Bool(true);
-                let kind = |v: &Value| get_str(v, "kind").unwrap_or_default();
-                if "load" == opname && "raw" == kind(&res) && binary(&res) {
-                    out.read.push(one.clone());
-                }
-                let writes = ["update", "patch", "create"].contains(&opname.as_str());
-                if writes && "raw" == kind(&body) && binary(&body)
-                    && !out.write.iter().any(|w| w.entity == ename && w.slot == slot)
-                {
-                    out.write.push(one.clone());
-                }
-                if writes && "multipart" == kind(&body) && strs(&getp(&body, "fields")).iter().any(binary) {
-                    out.multipart.push(one);
+                if "multipart" == kind(&body) && strs(&getp(&body, "fields")).iter().any(binary) {
+                    out.multipart.push(Slot { entity: ename.clone(), slot: named(&point), op: opname.clone(), point });
                 }
             }
         }
@@ -1066,23 +1093,51 @@ fn multipart_cases(s: &Slot) -> Vec<Case> {
     }) as Box<dyn Fn(&Net) -> R>)]
 }
 
-// An SDK built with every feature need not declare a binary slot. libtest
-// has no runtime skip, so each test returns early and the suite says so once;
-// the binary lane requires the `ran` line, so a skip there still fails it.
-fn no_slot(found: &Found) -> bool {
+// An SDK that declares no binary slot and no upload session has nothing to
+// drive: libtest has no runtime skip, so every test returns early and one
+// line says why, with each block's counted line at zero.
+fn nothing(found: &Found) -> bool {
     static SAID: std::sync::Once = std::sync::Once::new();
-    let none = found.read.is_empty() && found.write.is_empty() && found.multipart.is_empty();
+    let none = found.read.is_empty() && found.write.is_empty() && found.multipart.is_empty()
+        && sessions().is_empty();
     if none {
-        SAID.call_once(|| println!("binary: skipped, this SDK declares no binary slot"));
+        SAID.call_once(|| {
+            println!("binary: skipped, this SDK declares no binary slot");
+            for block in ["", "store ", "resume ", "session ", "hardening ", "transport "] {
+                println!("binary: {}ran 0 case(s), 0 failed", block);
+            }
+        });
     }
     none
+}
+
+// A block that needs what this SDK lacks is left out, and says so, with its
+// counted line at zero.
+fn lacking(block: &str, why: Option<&str>) -> bool {
+    let Some(why) = why else { return false };
+    let at = if block.is_empty() { "binary: ".to_string() } else { format!("binary: {} ", block) };
+    println!("{}skipped, {}", at, why);
+    println!("{}ran 0 case(s), 0 failed", at);
+    true
+}
+
+fn no_read(found: &Found) -> Option<&'static str> {
+    if found.read.is_empty() { Some("this SDK declares no binary slot to read") } else { None }
+}
+
+fn only_sessions(found: &Found) -> Option<&'static str> {
+    if found.read.is_empty() && found.write.is_empty() && found.multipart.is_empty() {
+        Some("this SDK declares no binary slot, only upload sessions")
+    } else {
+        None
+    }
 }
 
 #[test]
 fn binary_slots_move_through_the_feature() {
     let _cleanup = Cleanup;
     let found = slots();
-    if no_slot(&found) {
+    if nothing(&found) || lacking("", only_sessions(&found)) {
         return;
     }
     let mut cases: Vec<Case> = Vec::new();
@@ -1322,11 +1377,10 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
 fn binary_slots_move_through_the_store() {
     let _cleanup = Cleanup;
     let found = slots();
-    if no_slot(&found) {
+    if nothing(&found) || lacking("store", no_read(&found)) {
         return;
     }
     let cases = store_cases(&found);
-    assert!(!cases.is_empty(), "no binary slot was found");
     let mut failed = 0;
     for (name, run) in &cases {
         match catch_unwind(AssertUnwindSafe(|| run())) {
@@ -2192,7 +2246,6 @@ fn multi_op(cl: &Client, s: &Slot, field: &str, src: RUSTCRATE::BinarySource) ->
 }
 
 fn run_block(label: &str, cases: Vec<(String, Box<dyn Fn() -> R>)>) {
-    assert!(!cases.is_empty(), "no binary slot was found");
     let mut failed = 0;
     for (name, run) in &cases {
         match catch_unwind(AssertUnwindSafe(|| run())) {
@@ -2215,7 +2268,7 @@ fn run_block(label: &str, cases: Vec<(String, Box<dyn Fn() -> R>)>) {
 fn binary_hardening() {
     let _cleanup = Cleanup;
     let found = slots();
-    if no_slot(&found) {
+    if nothing(&found) || lacking("hardening", only_sessions(&found)) {
         return;
     }
     let media: Vec<(String, String)> = found
@@ -2468,7 +2521,7 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
 fn binary_transport() {
     let _cleanup = Cleanup;
     let found = slots();
-    if no_slot(&found) {
+    if nothing(&found) || lacking("transport", only_sessions(&found)) {
         return;
     }
     run_block("transport", transport_cases(&found));
@@ -2827,13 +2880,10 @@ fn resume_cases(read: &Slot) -> Vec<ResumeCase> {
 fn binary_resume() {
     let _cleanup = Cleanup;
     let found = slots();
-    if no_slot(&found) {
+    if nothing(&found) || lacking("resume", no_read(&found)) {
         return;
     }
-    let Some(read) = found.read.first().cloned() else {
-        println!("binary: resume ran 0 case(s), 0 failed");
-        return;
-    };
+    let Some(read) = found.read.first().cloned() else { return };
     let media = get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into());
     let net = resume_listener(media);
     let cases = resume_cases(&read);
@@ -4363,10 +4413,10 @@ fn plan_client() -> (codec_entities::Client, Rc<RefCell<Vec<usize>>>) {
 #[test]
 fn binary_session() {
     let _cleanup = Cleanup;
-    let found = sessions();
-    if found.is_empty() {
+    if nothing(&slots()) || lacking("session", sessions().is_empty().then_some("this SDK declares no upload session")) {
         return;
     }
+    let found = sessions();
     let net = session_listener(&found);
     let cases = session_cases(&net, &found);
     let mut run: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();

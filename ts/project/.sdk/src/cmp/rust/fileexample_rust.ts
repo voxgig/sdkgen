@@ -1,11 +1,15 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { crateIdent, rustVarName, rustMethodName } from './utility_rust'
+import { crateIdent, rustMethodName } from './utility_rust'
+
+
+// The names the file examples declare or call beside the entity's own variable.
+const LOCALS = ['client', 'content', 'err', 'handle', 'head', 'i', 'info', 'jo', 'keep', 'resumed', 'source', 'token']
 
 
 type Item = { name: string, code: string }
@@ -49,7 +53,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const Name = model.const.Name
   const err = Name + 'Error'
   const slots = entitySlots(ent)
-  const eVar = rustVarName(ent.name)
+  const eVar = fileExampleVarName(ent.name, target.name, LOCALS)
   const method = rustMethodName(ent.name)
   const cls = entityClassName(ent, entityCollection(model))
   // A lone unnamed slot's accessor takes no argument.

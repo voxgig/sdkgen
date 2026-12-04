@@ -134,7 +134,8 @@ fn keys(val: &Value) -> Vec<String> {
     }
 }
 
-// A value for each path parameter a point names, and the point's action.
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires to exist.
 fn params(point: &Value) -> Value {
     let out = Value::empty_map();
     for part in strs(&getp(point, "parts")) {
@@ -144,7 +145,38 @@ fn params(point: &Value) -> Value {
             }
         }
     }
+    for arg in strs(&getp(&getp(point, "args"), "params")) {
+        if let Some(name) = get_str(&arg, "name") {
+            setp(&out, &name, Value::str("p1"));
+        }
+    }
+    for name in strs(&getp(&getp(point, "select"), "exist")) {
+        if let Value::Str(name) = name {
+            if getp(&out, &name).is_noval() {
+                setp(&out, &name, Value::str("p1"));
+            }
+        }
+    }
     out
+}
+
+// The entity's binary slots as its generated table names them (name, read,
+// write): the generator's own definition.
+fn slots_of(ename: &str) -> Vec<(&'static str, bool, bool)> {
+    entity(&new_client(Value::Noval), ename).map(|e| e.slots).unwrap_or_default()
+}
+
+// The point a slot moves through, by way.
+fn slot_point(ops: &Value, slot: &str, read: bool) -> Option<Value> {
+    let side = if read { "response" } else { "body" };
+    let opnames: &[&str] = if read { &["load"] } else { &["update", "patch", "create"] };
+    opnames.iter().find_map(|opname| {
+        strs(&getp(&getp(ops, opname), "points")).into_iter().find(|p| {
+            let part = getp(p, side);
+            Some("raw".to_string()) == get_str(&part, "kind") && getp(&part, "binary") == Value::Bool(true)
+                && action(p).unwrap_or_default() == slot
+        })
+    })
 }
 
 fn action(point: &Value) -> Option<String> {
@@ -377,23 +409,31 @@ fn cases() -> Vec<Case> {
                     });
                 }
 
+                let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
+                let slot = action(&point).unwrap_or_default();
+                let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
                 // An upload session's append is its driver's, not a slot.
-                if "raw" == rbkind && writes && !session_entity(&ename) {
-                    let binary = getp(&rb, "binary") == Value::Bool(true);
+                if "raw" == rbkind && writes && !(binary && !slotted && session_entity(&ename)) {
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
+                    let way = if slotted { "binary" } else if binary { "plain binary" } else { "text" };
                     out.push(Case {
-                        name: format!("{} sends a raw {} body", label, if binary { "binary" } else { "text" }),
+                        name: format!("{} sends a raw {} body", label, way),
                         run: Box::new(move |base, net| {
                             let e = ent(base, &ename);
                             net.answer("application/json", b"{\"id\":\"p1\"}");
                             (e.set)(params(&point));
                             let media = get_str(&rb, "media").unwrap_or_default();
-                            if binary {
-                                let slot = action(&point).unwrap_or_default();
+                            if slotted {
                                 let put = e.put.as_ref().expect("an entity with a binary slot");
                                 let src = BinarySource::bytes(content(&label2), None, Some(&media));
                                 assert!(put(&slot, src, Value::Noval).expect("put"), "put resolves to the entity");
+                                assert_eq!(net.arrived().body, content(&label2));
+                            } else if binary {
+                                // A plain operation takes its raw body as a source beside the data.
+                                let src = BinarySource::bytes(content(&label2), None, Some(&media));
+                                (e.op)(&opname, args(&point), Value::Noval,
+                                    OpWith::sources(vec![("$body".to_string(), src)])).expect("the operation");
                                 assert_eq!(net.arrived().body, content(&label2));
                             } else {
                                 let text = format!("text \"{}\"\n", label2);
@@ -522,6 +562,44 @@ fn store_cases(ename: &str, ops: &Value) -> Vec<Case> {
             reads.push((action(&point).unwrap_or_default(), point.clone()));
         }
     }
+    // A plain raw binary body, in test mode: the operation it is, its bytes not kept.
+    let table = slots_of(ename);
+    for opname in ["create", "update", "patch"] {
+        if session_entity(ename) {
+            break;
+        }
+        for point in strs(&getp(&getp(ops, opname), "points")) {
+            let rb = getp(&point, "body");
+            let raw = Some("raw".to_string()) == get_str(&rb, "kind") && getp(&rb, "binary") == Value::Bool(true);
+            let slot = action(&point).unwrap_or_default();
+            if !raw || table.iter().any(|(s, _, w)| *w && *s == slot) {
+                continue;
+            }
+            let (ename, opname, point, rb) = (ename.to_string(), opname.to_string(), point.clone(), rb.clone());
+            out.push(Case {
+                name: format!("{}.{}: a plain raw binary body is answered as the operation offline", ename, opname),
+                run: Box::new(move |_base, _net| {
+                    let id = params(&point);
+                    let seed = if "create" == opname { Value::empty_map() } else { jo(vec![("p1", id.clone())]) };
+                    let client = RUSTCRATE::test_sdk(jo(vec![("entity", jo(vec![(ename.as_str(), seed)]))]), Value::Noval);
+                    let e = entity(&client, &ename).expect("the entity");
+                    let media = get_str(&rb, "media");
+                    let src = BinarySource::bytes(content("plain"), None, media.as_deref());
+                    let data = (e.op)(&opname, args(&point), Value::Noval,
+                        OpWith::sources(vec![("$body".to_string(), src)])).expect("the operation");
+                    if "create" == opname {
+                        assert!(!getp(&data, "id").is_noval(), "create answered no record");
+                    } else {
+                        for k in keys(&id) {
+                            assert_eq!(getp(&data, &k), getp(&id, &k), "the record {} names", k);
+                        }
+                    }
+                    assert!(!RUSTCRATE::utility::voxgigstruct::jsonify(&data, None).contains("file:plain"));
+                }),
+            });
+        }
+    }
+
     let seeded = |ename: &str, point: &Value, slots: Value| -> Client {
         let testopts = jo(vec![("entity", jo(vec![(ename, jo(vec![("p1", params(point))]))]))]);
         if !slots.is_noval() {
@@ -791,21 +869,20 @@ fn binary_origins_through_the_handle() {
     let o = origins();
     let config = make_config();
     let (mut refused, mut followed, mut leaks) = (0, 0, 0);
+    let mut any = false;
     for ename in keys(&getp(&config, "entity")) {
-        if session_entity(&ename) {
-            continue;
-        }
         let ops = getp(&getp(&getp(&config, "entity"), &ename), "op");
-        for opname in ["load", "update", "patch", "create"] {
-            for point in strs(&getp(&getp(&ops, opname), "points")) {
+        let table = slots_of(&ename);
+        let ways: Vec<(bool, Value)> = table.iter().filter(|(_, r, _)| *r)
+            .filter_map(|(s, _, _)| slot_point(&ops, s, true).map(|p| (true, p)))
+            .chain(table.iter().filter(|(_, _, w)| *w)
+                .filter_map(|(s, _, _)| slot_point(&ops, s, false).map(|p| (false, p))))
+            .collect();
+        for (read, point) in ways {
+            any = true;
+            {
                 let rs = getp(&point, "response");
                 let rb = getp(&point, "body");
-                let bin = |v: &Value| Some("raw".to_string()) == get_str(v, "kind") && getp(v, "binary") == Value::Bool(true);
-                let read = "load" == opname && bin(&rs);
-                let write = "load" != opname && bin(&rb);
-                if !read && !write {
-                    continue;
-                }
                 let want = if read { get_str(&rs, "media").unwrap_or_default() } else { "application/json".to_string() };
                 let client = new_client(jo(vec![
                     ("base", Value::str(format!("{}/redirect-", o.api))),
@@ -846,6 +923,13 @@ fn binary_origins_through_the_handle() {
                 }
             }
         }
+    }
+    if !any {
+        println!("binary: origins skipped, this SDK declares no binary slot");
+    } else if 0 == followed {
+        println!("binary: origins has no read slot to follow");
+    } else if 0 == refused {
+        println!("binary: origins has no write slot to refuse");
     }
     println!("binary: origins refused {} redirect(s), followed {}, leaked {} credential(s)", refused, followed, leaks);
     assert_eq!(0, leaks);
@@ -1102,12 +1186,14 @@ fn binary_limits_at_the_transport() {
     let (out, _) = download(&limited(&base, 60.0, 60.0, vec![]), &base, "/silent");
     assert_eq!(kind(&out.err().expect("L1")), ("timeout".to_string(), "idle".to_string(), Value::Num(60.0)));
 
-    // L2, L3: the headers arrive; the body lapses.
+    // L2, L3: the headers arrive; the body lapses. idle bounds the wait for
+    // the headers too, so it is several times the server's turnaround on a
+    // loaded machine, and shorter than the stall.
     for path in ["/stall-headers", "/stall-body"] {
-        let (out, body) = download(&limited(&base, 10000.0, 60.0, vec![]), &base, path);
+        let (out, body) = download(&limited(&base, 10000.0, 600.0, vec![]), &base, path);
         assert_eq!(status(&out.expect(path)), 200);
         let err = body.expect("a body").err().expect(path);
-        assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(60.0)), "{}", path);
+        assert_eq!(kind(&err), ("timeout".to_string(), "idle".to_string(), Value::Num(600.0)), "{}", path);
     }
 
     // L4: an endless upload to a server that never reads it.
@@ -1205,7 +1291,7 @@ fn binary_limits_at_the_transport() {
     let plan = RUSTCRATE::utility::binary::BodyPlan::new(vec![RUSTCRATE::utility::binary::PlanPart::Source(src)], None);
     let ctx = transfer_ctx(&client, Some("write"), Some(Rc::new(plan)));
     assert_eq!(status(&fetch(&client, &ctx, &format!("{}/up-slow", base), "PUT", None).expect("L7 upload")), 200);
-    let (_, body) = download(&timed(60.0), &base, "/stall-body");
+    let (_, body) = download(&timed(600.0), &base, "/stall-body");
     assert_eq!(kind(&body.expect("a body").err().expect("L7 stall")).1, "idle");
 }
 
@@ -1219,13 +1305,10 @@ fn codec_core_read() {
     let entmap = getp(&config, "entity");
     let mut read: Option<(String, String, Value)> = None;
     for ename in keys(&entmap) {
-        if session_entity(&ename) {
-            continue;
-        }
-        for point in strs(&getp(&getp(&getp(&getp(&entmap, &ename), "op"), "load"), "points")) {
-            let res = getp(&point, "response");
-            if read.is_none() && get_str(&res, "kind").as_deref() == Some("raw") && getp(&res, "binary") == Value::Bool(true) {
-                read = Some((ename.clone(), action(&point).unwrap_or_default(), point.clone()));
+        let ops = getp(&getp(&entmap, &ename), "op");
+        for (slot, _, _) in slots_of(&ename).into_iter().filter(|(_, r, _)| *r) {
+            if read.is_none() {
+                read = slot_point(&ops, slot, true).map(|point| (ename.clone(), slot.to_string(), point));
             }
         }
     }

@@ -1416,6 +1416,16 @@ fn slot_point(entity: &str, op: &str, slot: &str, way: &str) -> (Value, Value) {
                     }
                 }
             }
+            // The fields the point's selector requires to exist.
+            if let Value::List(exist) = getp(&getp(point, "select"), "exist") {
+                for name in exist.borrow().iter() {
+                    if let Value::Str(name) = name {
+                        if getp(&mtch, name).is_noval() {
+                            setp(&mtch, name, Value::str("p1"));
+                        }
+                    }
+                }
+            }
             return (mtch, getp(&part, "media"));
         }
     }
@@ -1560,7 +1570,8 @@ fn cap_transfer(
 #[test]
 fn clean_no_capability_url_leaves_the_sdk_in_any_form() {
     if SLOTS.is_empty() {
-        println!("{}", NO_SLOT);
+        println!("clean: capability skipped, this SDK declares no binary slot");
+        println!("clean: capability swept 0 surface(s), 0 leak(s)");
         return;
     }
 

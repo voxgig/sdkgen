@@ -312,7 +312,8 @@ fn test_fetch(
         }
     };
 
-    let kind = slot_kind(&ctx.point.borrow(), &op.name);
+    let loads = getp(&getp(&getp(&getp(&ctx.config.borrow(), "entity"), &op.entity), "op"), "load");
+    let kind = slot_kind(&ctx.point.borrow(), &op.name, &getp(&loads, "points"));
     if let Some(way @ (SlotKind::Read | SlotKind::Write)) = kind {
         let ent = slot_record(ctx, &entmap);
         if ent.is_noval() {

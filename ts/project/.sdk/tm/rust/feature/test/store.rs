@@ -51,14 +51,24 @@ fn kind_of(v: &Value) -> String {
 
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
 // body whose binary fields each fill a slot.
-pub fn slot_kind(point: &Value, opname: &str) -> Option<SlotKind> {
+// An unnamed raw write is a slot only where the entity reads an unnamed one
+// (its load points, `loads`); elsewhere its bytes are a plain body, not kept.
+pub fn slot_kind(point: &Value, opname: &str, loads: &Value) -> Option<SlotKind> {
     let writes = matches!(opname, "create" | "update" | "patch");
     let res = getp(point, "response");
     let body = getp(point, "body");
     if "load" == opname && "raw" == kind_of(&res) && is_true(&getp(&res, "binary")) {
         return Some(SlotKind::Read);
     }
-    if writes && "raw" == kind_of(&body) && is_true(&getp(&body, "binary")) {
+    let named = |p: &Value| get_str(&getp(p, "select"), "$action").is_some();
+    let unnamed_read = || match loads {
+        Value::List(l) => l.borrow().iter().any(|p| {
+            let rs = getp(p, "response");
+            !named(p) && "raw" == kind_of(&rs) && is_true(&getp(&rs, "binary"))
+        }),
+        _ => false,
+    };
+    if writes && "raw" == kind_of(&body) && is_true(&getp(&body, "binary")) && (named(point) || unnamed_read()) {
         return Some(SlotKind::Write);
     }
     if writes && "multipart" == kind_of(&body) && binary_fields(point).len() > 0 {
