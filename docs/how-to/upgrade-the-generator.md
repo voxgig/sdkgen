@@ -20,8 +20,10 @@ npm run generate
 
 `package update` checks the copies before it fetches anything, then
 installs the latest release with a tilde range and brings the copies up to
-it. A copy the project changed takes the update by a three-way merge; one
-it cannot merge stops the update with nothing changed, as
+it. A library the project declares and holds below the release's floor,
+such as `aontu`, rises in the same install. A copy the project changed
+takes the update by a three-way merge; one it cannot merge stops the update
+with nothing changed, as
 [The copies in `.sdk` merge](../explanation/copies-merge.md) explains.
 `doctor` then reports anything left over, and exits non-zero while it does.
 
@@ -86,13 +88,283 @@ A project whose pin resolves to 4.41.0 or earlier, such as `~4.40.1`,
 installs with no lockfile a release whose command line fails on every verb
 with `One is not a function`, because it resolves a newer `shape` than it
 was written for. `package update` is one of those verbs, so it cannot move
-the pin. Move it by hand, with the tilde range `package update` writes:
+the pin. Move it by hand, with the tilde range `package update` writes and
+the floors the release sets for `aontu` and `jostraca`:
 
 ```bash
-npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest
+npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3' 'jostraca@>=0.43.0'
 ```
 
-Then take the safe path.
+Those are the floors of 4.58.0, and `npm view @voxgig/sdkgen
+peerDependencies` lists the current ones. Where the project's own range for
+either library stops below its floor, npm refuses an install that leaves it
+out, with `ERESOLVE`. Then take the safe path.
+
+## Upgrade to 4.58.0
+
+4.58.0 refuses a client made without the credential its API needs, lets a
+client choose a server by name and set path and query parameters once, and
+drops `pino` from the TS and JS SDKs. Move the packages the generator works
+with, regenerate, then change what calls the SDK.
+
+### Move apidef, the language pack and docgen with the generator
+
+`.sdk/package.json` pins `@voxgig/apidef` and `@voxgig/docgen` beside the
+generator, and `@voxgig/sdkgen-langpack` where the project has a `dart`,
+`haskell` or `lean` target. Each declares the others, or the libraries they
+share, as peers, so npm checks every move against what the project holds.
+Move them in this order:
+
+```bash
+npx voxgig-sdkgen package update @voxgig/sdkgen
+npx voxgig-sdkgen package update @voxgig/sdkgen-langpack   # only with a language pack target
+npm install --save-dev --save-prefix=~ @voxgig/apidef@latest @voxgig/docgen@latest
+npx voxgig-sdkgen doctor
+npm run generate
+```
+
+4.58.0 needs `aontu` 0.76.3 and `jostraca` 0.43.0 or later, and its
+`package update` installs the generator alone, so npm stops with
+`ERESOLVE` where the project holds either below that floor. Add the
+package the report names to the same install, at the range the report
+gives. [4.61.0](#upgrade-to-4610) raises them itself. The language pack's
+targets keep the copies of the pack release they came from until the pack
+moves. From 8.37.0, apidef also reads servers the guide declares, which
+[Choose a server by name](#choose-a-server-by-name) uses.
+
+### Clear leftover files
+
+An entity renamed in the guide, from `i_frame_instance` to
+`iframe_instance` for example, leaves files under its old name in two
+places.
+
+`generate` keeps a file it generated under a name that differs from the new
+one only in case, such as `IFrameInstanceEntity.ts` beside
+`IframeInstanceEntity.ts`, and the TS build refuses the pair. Delete the
+old file by hand. On a case-insensitive file system, the default on macOS
+and Windows, the two names reach one file: rename it with `git mv`, so the
+repository records the new spelling. [4.61.0](#upgrade-to-4610) deletes
+the old file where the file system holds the two names as two files.
+
+The flow files apidef wrote under the old name stay in `.sdk/model/flow/`,
+included by nothing, with apidef releases before 8.37.1. From 8.37.1,
+apidef removes the flow files a run no longer writes, so moving it with
+the generator clears them. With an earlier release, `doctor` reports them
+as orphan model files, and
+[Leftover output and model files](#leftover-output-and-model-files) shows
+how to list and delete them.
+
+### Refresh each TS and JS lockfile
+
+The TS and JS SDKs no longer declare `pino` or `pino-pretty` as peer
+dependencies. The `log` feature writes through the `logger` option, else
+through a built-in logger that writes one JSON line per record to standard
+output, so an application that read pino-pretty's lines reads JSON instead.
+One that wants pino passes it, as `logger: pino()`.
+
+Generation rewrites each SDK's `package.json`, but its lockfile still lists
+both packages. `npm ci` installs neither, and `npm install` writes the
+lockfile without them. Run it in each generated `ts/` and `js/` directory
+that keeps a lockfile, then commit the lockfile with the regenerated
+source:
+
+```bash
+(cd ../ts && npm install)
+(cd ../js && npm install)
+```
+
+### Pass the credential, or build without one
+
+A client of an API whose scheme takes a credential at construction (HTTP
+Basic, a bearer token or an API key) is refused when it is made without
+that credential, with the error code `auth_required`, where earlier
+releases made the client. The message names each missing option:
+`apikey`, and `secret` as well under HTTP Basic. Three clients still
+construct without it:
+
+- One built with `auth: null`, for an application that calls only
+  endpoints needing no credential. The message spells this in the SDK's
+  own language, and the Lua SDK takes `auth = false`.
+- One in test mode.
+- One with the `secrets` feature active, which supplies the credential
+  later.
+
+Look for each place the application makes a client, and each component or
+template the project keeps in `.sdk` that makes one, and pass the
+credential or say there is none. `ts/test/construction.test.ts` pins the
+refusal and the three exemptions.
+A README's quick start constructs the client in its first step, so run it
+with the variables set. In C++ the refusal is an exception the steps do not
+catch, and the program ends on it.
+
+
+### Choose a server by name
+
+The `server` option also takes the name of a server the API declares, and
+the client then sends to that server's URL, with its own variables at
+their defaults. The map of server variables earlier releases took still
+works. A name the API does not declare is refused with `server_unknown`,
+listing the names, in test mode too, and a `base` option given beside a
+name wins. Each target's `REFERENCE.md` lists the names where the API
+declares more than one server.
+
+A server's name is the one the project gives it, else one made from its
+description, as the
+[model reference](../reference/model.md#mainkitinfo-from-apidef) describes.
+With apidef 8.37.0 or later, a server the definition leaves out can be
+declared by name in the guide, `.sdk/model/guide/guide.aontu`:
+
+```jsonic
+guide: server: cert: { url: 'https://api-cert.example.com' }
+```
+
+### Set path and query parameters once
+
+The `params` client option holds defaults for the path and query parameters
+an operation declares, keyed by the model's name for a parameter or the
+API's: `params: { account_id: '...' }`. A value the call gives, or one the
+entity holds, wins, and a default never enters a request body. An
+application that passes the same parameter on every call can set it once.
+[The client options](../reference/model.md#mainkitoptspec) give the full
+rule, and `ts/test/paramdefault.test.ts` pins it.
+
+## Upgrade to 4.61.0
+
+4.61.0 builds the C++ SDK into a static library, clears more of what a
+rename or an old add leaves behind, raises the generator's peers in the
+same install, keeps the request body out of the explain record, fills a
+`direct()` placeholder from the `params` option, refuses a feature the SDK
+does not generate, and keeps a field the language reserves in the typed
+models. [The safe path](#the-safe-path) is the whole upgrade. What follows
+is what a project then changes.
+
+### Link the C++ library
+
+The C++ SDK was header-only. It now builds into `libsdk.a`, one object per
+pipeline utility, with `make lib` in the SDK's directory, and a program
+that includes `core/sdk.hpp` links that library and the libraries
+`make -s ldlibs` prints. Add the build step and the link line where the
+program is built; the SDK's README gives both, as:
+
+```bash
+make -C third_party/<sdk>/cpp lib
+g++ -std=c++17 -pthread -iquote third_party/<sdk>/cpp your_app.cpp \
+  third_party/<sdk>/cpp/libsdk.a $(make -s -C third_party/<sdk>/cpp ldlibs) -o your_app
+```
+
+The C SDK already linked `libsdk.a`. Its Makefile gains the same `lib`
+target, which builds the library without running the tests, and its README's
+compile line puts the SDK root on the quote path, so a program written from
+the README's examples compiles as shown.
+The SDK's own `make test` builds the library before its test binaries, so
+it takes longer than the header-only build did; allow for that in a CI
+budget.
+
+
+### Let the upgrade clear leftover files
+
+`generate` now deletes a file it generated under a name that differs from
+a new one only in case, such as `IFrameInstanceEntity.ts` beside
+`IframeInstanceEntity.ts`, where the file system holds the two names as two
+files. Where it holds them as one, the two names reach one file: `generate` keeps it and
+warns, naming the spelling to give it, and `git mv` records that spelling.
+`ts/test/generated.test.ts` pins both cases.
+
+A project that added a Go, Lua, Perl, PHP, Python, or Ruby target before
+4.34.1 can also hold its `SdkError` fragment,
+`src/cmp/<t>/fragment/SdkError.fragment.<ext>`, which no release since has
+read. `doctor` now reports it as stale, where earlier releases called it
+project-owned. `target add` removes one that the copy record shows
+unchanged since an add wrote it; delete any other by hand.
+
+### Read doctor's closing line
+
+`doctor` closes with a count of each kind of drift it found, orphan model
+files included, and names the step that clears each kind: `target add` for
+forked, edited and missing copies, `doctor prune` for superseded output,
+`doctor prune --orphans` with `--select` for orphan model files, and
+deleting by hand for a stale file no add removes. Earlier releases counted
+forked, edited, stale and missing files alone, so a project whose only
+drift was orphan model files read as clean in that line, and was told to
+run `target add`.
+
+### Move the peers with the generator
+
+`package update` reads the release's peer ranges before it installs, and
+installs each peer the project declares and holds below its range in the
+same `npm install`, so the `ERESOLVE` stop under
+[Upgrade to 4.58.0](#upgrade-to-4580) does not recur. The held version is
+the installed copy, else the lockfile's, else an exact declared version. A
+dry run installs nothing and names the install a real run would perform.
+
+### Read the request body from the explain record's spec
+
+The explain record's fetch definition, `explain.fetchdef`, carried the
+request body as the transport was handed it, serialised, where `clean`
+could not mask a field by its name, so a password in a sent body reached
+the cleaned record. The cleaned copy now keeps `url`, `method` and
+`headers`, and `bodySize` in place of the body. The body stays readable in
+`explain.spec.body`, masked field by field, and with `clean` off the
+record is the live one, as before. An application that read the body from
+the fetch definition reads it from the spec.
+
+### Let `direct()` take a placeholder from `params`
+
+A `direct()` call names its path placeholders as the API writes them,
+`{accountId}`, while the `params` client option is keyed by the model's
+names, `account_id`, so a client configured with `params: { account_id }`
+had every `direct()` call of such a path refused for a missing value. The
+client now fills a placeholder the call leaves out from the option under
+the first model name, in sorted order, that stands for it and that the
+option holds, else under the placeholder's own name. The call's own
+`params` still win. The
+[model reference](../reference/model.md#mainkitoptspec) says how
+`direct()` resolves a placeholder.
+
+### Read an inert corpus section as a skip
+
+A generated feature corpus runner that skipped every case of a section,
+because each composes a feature the SDK does not generate, failed the
+section. It now prints `feature.<name>: inert (every case needs a feature
+this SDK does not generate: <features>)` and skips it, so an SDK generated
+with `timeout` and without `netsim` passes its own suite. Running no case
+for any other reason still fails.
+A section for a feature the SDK does not generate at all prints
+`feature.<name>: inert (this SDK does not generate the feature)` instead,
+and skips the same way.
+
+
+### Name only a feature the SDK generates
+
+An `options.feature` entry naming a feature the SDK does not generate was
+accepted and did nothing, so `feature: { retry: { active: true } }` on an
+SDK generated without `retry` ran with no retries and no warning. The
+constructor now refuses it with `feature_unknown`, naming the feature and
+the features the SDK does generate; a feature an `extend` instance carries
+counts as generated. An application that names a feature its SDK was
+generated without either adds the feature to the project's model and
+regenerates, or removes the entry.
+The language pack's dart, haskell and lean SDKs, at 0.3.0, do not refuse
+such an entry yet.
+
+
+### Read every operation's counters from the metrics sink
+
+The metrics sink record passed through `clean` as one value, and `clean`
+masks a field by its name, so an operation whose name holds a sensitive
+word, `api_key_scope.list`, reached the sink with its counters masked. An
+operation name is a name, not a field: each bucket is now cleaned on its
+own, and the record carries every operation's counters in full.
+
+### Keep a field the language reserves
+
+A field named by a keyword of the target language, `type` in Scala or
+`class` in Java, Kotlin or C++, was dropped from the Scala, Java, and Kotlin
+typed models, and in C++ was emitted as the keyword, which does not
+compile. The typed models now keep it: backquoted in Scala and Kotlin, and
+with a trailing underscore in Java and C++, which have no escaped form. An
+application reads such a field from the typed model under that spelling;
+the wire name is unchanged.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

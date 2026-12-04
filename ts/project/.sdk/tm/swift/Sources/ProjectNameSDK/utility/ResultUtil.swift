@@ -742,6 +742,9 @@ func doneUtil(_ ctx: Context) throws -> Value {
     // out of the ctrl map), so a replacement would leave them reading the
     // raw one.
     if let cleaned = cleanUtil(ctx, .map(explain)).asMap, cleaned !== explain {
+      if let live = explain.entries["fetchdef"]?.asMap, let copied = cleaned.entries["fetchdef"]?.asMap {
+        cleaned.entries["fetchdef"] = .map(sentFetchdef(copied, live))
+      }
       explain.entries = cleaned.entries
     }
     if let rm = explain.entries["result"]?.asMap {
@@ -754,6 +757,33 @@ func doneUtil(_ ctx: Context) throws -> Value {
   }
 
   return try makeErrorUtil(ctx, nil)
+}
+
+// The body is serialised here, where clean cannot mask a field by its name,
+// so only its size is kept; explain.spec.body holds the payload. A record
+// cleaned before has no body left, and keeps the size it was given.
+private func sentFetchdef(_ cleaned: VMap, _ live: VMap) -> VMap {
+  let fetchdef = VMap()
+  for key in ["url", "method", "headers"] {
+    if let val = cleaned.entries[key] {
+      fetchdef.entries[key] = val
+    }
+  }
+  switch live.entries["body"] ?? .noval {
+  case .string(let text):
+    fetchdef.entries["bodySize"] = .int(Int64(text.count))
+  case .native(let ref):
+    if let data = ref.value as? Data {
+      fetchdef.entries["bodySize"] = .int(Int64(data.count))
+    } else if let bytes = ref.value as? [UInt8] {
+      fetchdef.entries["bodySize"] = .int(Int64(bytes.count))
+    }
+  default:
+    if let size = live.entries["bodySize"] {
+      fetchdef.entries["bodySize"] = size
+    }
+  }
+  return fetchdef
 }
 
 // Whether a named value is a secret: by its name, or by a registered value

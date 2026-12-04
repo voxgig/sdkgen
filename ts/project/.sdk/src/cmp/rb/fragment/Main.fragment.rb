@@ -153,7 +153,8 @@ class ProjectNameSDK
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option allow.method value: \"#{allow_method}\"")
     end
-    params = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")) || {}
+    params = ProjectNameUtilities.direct_params(ctx, path,
+      ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
     query = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}
     headers = utility.prepare_headers.call(ctx)
 

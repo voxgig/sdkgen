@@ -1081,6 +1081,61 @@ public class FeatureMetricsTest
     }
 }
 
+// --- sensitive names ------------------------------------------------------------
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+
+public class FeatureSensitiveNamesTest
+{
+    private static long Count(object? bucket) =>
+        Convert.ToInt64(((Dictionary<string, object?>)bucket!)["count"]);
+
+    [Fact]
+    public void MetricsSinkGetsTheCountersOfEachSuchOperation()
+    {
+        if (Fh.SkipWithout("metrics")) return;
+        var seen = new List<Dictionary<string, object?>>();
+        var f = new MetricsFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["sink"] = (Action<Dictionary<string, object?>>)(m => seen.Add(m)),
+        }));
+        h.Op(new FhOpSpec { Entity = "api_key_scope", Op = "list" });
+        h.Op(new FhOpSpec { Entity = "token", Op = "load" });
+        Assert.Equal(2, seen.Count);
+        var ops = (Dictionary<string, object?>)seen[1]["ops"]!;
+        Assert.Equal(1, Count(ops["api_key_scope.list"]));
+        Assert.Equal(1, Count(ops["token.load"]));
+        Assert.Equal(2, Count(seen[1]["total"]));
+    }
+
+    [Fact]
+    public void CostSinkGetsEachSuchActorAndOperation()
+    {
+        if (Fh.SkipWithout("cost")) return;
+        var sunk = new List<CostRecord>();
+        var f = new CostFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["unit"] = 1,
+            ["sink"] = (Action<CostRecord>)(r => sunk.Add(r)),
+        }));
+        h.Op(new FhOpSpec
+        {
+            Entity = "api_key_scope",
+            Op = "list",
+            Ctrl = new Dictionary<string, object?> { ["actor"] = "token-bot" },
+        });
+        Assert.Equal("api_key_scope", sunk[0].Entity);
+        Assert.Equal("token-bot", sunk[0].Actor);
+        Assert.Equal(1, f.Ops["api_key_scope.list"].Calls);
+        Assert.Equal(1.0, f.Ops["api_key_scope.list"].Amount);
+        Assert.Equal(1, f.Actors["token-bot"].Calls);
+        Assert.Equal(1.0, f.Actors["token-bot"].Amount);
+    }
+}
+
+
 // --- telemetry ------------------------------------------------------------------
 
 public class FeatureTelemetryTest
@@ -1230,6 +1285,72 @@ public class FeatureDebugTest
         var h = Fh.Make(null, (f, new Dictionary<string, object?> { ["active"] = false }));
         h.Op(new FhOpSpec { Op = "load" });
         Assert.Empty(f.Entries);
+    }
+
+    [Fact]
+    public void TraceOffByDefaultAndOnRecordsContextSpecFetchdef()
+    {
+        if (Fh.SkipWithout("debug")) return;
+        var off = new DebugFeature();
+        Fh.Make(null, (off, null)).Op(new FhOpSpec { Op = "load" });
+        Assert.False(off.Entries[0].ContainsKey("trace"), "expected no trace by default");
+
+        var f = new DebugFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?> { ["trace"] = true }));
+        h.Op(new FhOpSpec
+        {
+            Op = "create",
+            Reqdata = new Dictionary<string, object?> { ["name"] = "w1" },
+            Query = new Dictionary<string, object?> { ["q"] = "x" },
+            Body = new Dictionary<string, object?> { ["name"] = "w1" },
+            Headers = new Dictionary<string, object?>
+            {
+                ["authorization"] = "Bearer secret",
+                ["x-plain"] = "kept",
+            },
+        });
+        var trace = (Dictionary<string, object?>)f.Entries[0]["trace"]!;
+        var context = (Dictionary<string, object?>)trace["context"]!;
+        var spec = (Dictionary<string, object?>)trace["spec"]!;
+        var fetchdef = (Dictionary<string, object?>)trace["fetchdef"]!;
+        Assert.Equal("create", context["op"]);
+        Assert.Equal(new List<object?> { "name" }, context["reqdata"] as List<object?>);
+        Assert.Equal("POST", spec["method"]);
+        Assert.Equal("x", ((Dictionary<string, object?>)spec["query"]!)["q"]);
+        Assert.Equal("w1", ((Dictionary<string, object?>)spec["body"]!)["name"]);
+        Assert.Equal("[redacted]", ((Dictionary<string, object?>)spec["headers"]!)["authorization"]);
+        Assert.Equal("POST", fetchdef["method"]);
+        Assert.Contains("q=x", (string)fetchdef["url"]!);
+        Assert.Equal("kept", ((Dictionary<string, object?>)fetchdef["headers"]!)["x-plain"]);
+    }
+
+    [Fact]
+    public void TraceKeepsTheBodySizeNeverASensitiveField()
+    {
+        if (Fh.SkipWithout("debug")) return;
+        const string field = "CANARY-PW-j4k8m2n6p0";
+        var seen = new List<Dictionary<string, object?>>();
+        var rec = new FhRecorder();
+        var f = new DebugFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?>
+        {
+            ["trace"] = true,
+            ["onEntry"] = (Action<Dictionary<string, object?>>)(e => seen.Add(e)),
+        }));
+        var data = new Dictionary<string, object?> { ["name"] = "w1", ["password"] = field };
+        h.Op(new FhOpSpec { Op = "create", Reqdata = data, Body = data });
+        var sent = Assert.IsType<string>(((Dictionary<string, object?>)rec.Calls[0]["fetchdef"]!)["body"]);
+        Assert.Contains(field, sent);
+        foreach (var output in new object[] { f.Entries, seen })
+        {
+            var text = StructUtils.Jsonify(output);
+            Assert.Contains("fetchdef", text);
+            Assert.DoesNotContain(field, text);
+        }
+        var trace = (Dictionary<string, object?>)f.Entries[0]["trace"]!;
+        var fetchdef = (Dictionary<string, object?>)trace["fetchdef"]!;
+        Assert.Equal(sent.Length, fetchdef["bodySize"]);
+        Assert.False(fetchdef.ContainsKey("body"), "expected no body in the fetch definition");
     }
 }
 

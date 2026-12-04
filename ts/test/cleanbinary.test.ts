@@ -441,7 +441,7 @@ for (const lang of ['ts', 'js']) {
     })
 
 
-    test('done: the explain record describes the body in the spec and in the fetch definition', () => {
+    test('done: the explain record describes the body in the spec and sizes it in the fetch definition', () => {
       const { cleanmod, done } = loadPipeline(lang)
       const body = bytes()
       const spec = { method: 'PUT', headers: { 'content-type': 'audio/wav' }, body }
@@ -455,7 +455,7 @@ for (const lang of ['ts', 'js']) {
       deepStrictEqual(carried(explain), [])
       const desc = { binary$: 'bytes', size: SIZE, type: 'audio/wav' }
       deepStrictEqual(explain.spec.body, desc)
-      deepStrictEqual(explain.fetchdef.body, desc)
+      deepStrictEqual(explain.fetchdef, { url: 'http://h/p', method: 'PUT', bodySize: SIZE })
       strictEqual(spec.body, body)
     })
   })

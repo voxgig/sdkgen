@@ -52,12 +52,15 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
 (* make_options resolves the feature add-order into __derived__.featureorder:
    a map defaults test-first (so the test mock is the base transport), an
    explicit array preserves the developer order, and a map without test is
-   deterministic (names sorted). *)
+   deterministic (names sorted). The config declares each feature named here:
+   make_options refuses any other. *)
 let resolve_order (feature : value) : value =
   let cl = client () in
   let ctx = mk_ctx cl "load" in
   ctx.c_options <- jo [("feature", feature)];
-  ctx.c_config <- jo [("options", empty_map ())];
+  ctx.c_config <- jo [("options", empty_map ());
+                      ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
+                                      ("retry", empty_map ()); ("test", empty_map ())])];
   cl.cl_utility.u_make_options ctx
 
 let order_str (opts : value) : string =
@@ -262,10 +265,38 @@ let () =
       | (Some r, None) -> (match r.rs_err with Some e -> check_str "code" e.err_code "request_no_response" | None -> failwith "expected resp err")
       | _ -> failwith "unexpected");
 
+  test "done.explain_keeps_the_body_size_never_a_sensitive_field" (fun () ->
+      let field = "CANARY-PW-j4k8m2n6p0" in
+      let cl = client () in
+      let ctx = mk_ctx cl "load" ~ctrl:(jo [("explain", empty_map ())]) in
+      let sent = ref Noval in
+      let u = copy_utility cl.cl_utility in
+      u.u_fetcher <- (fun _ _ fd ->
+          sent := getp fd "body";
+          (jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
+               ("json", json_thunk Noval); ("body", Str "b")], None));
+      ctx.c_utility <- Some u;
+      let sp = full_spec () in
+      sp.sp_method <- "POST";
+      sp.sp_body <- jo [("password", Str field); ("title", Str "t")];
+      ctx.c_spec <- Some sp;
+      ignore (u.u_make_request ctx);
+      setp ctx.c_ctrl.ctrl_explain "spec" (spec_to_value sp);
+      ctx.c_result <- Some (new_result (jo [("ok", Bool true)]));
+      ignore (u.u_done ctx);
+      let body = match !sent with Str s -> s | _ -> "" in
+      check "the transport was handed the field" (substr_contains body field);
+      check "the explain record keeps no field"
+        (not (substr_contains (jsonify ctx.c_ctrl.ctrl_explain) field));
+      let fetchdef = getp ctx.c_ctrl.ctrl_explain "fetchdef" in
+      check_vnum "bodySize" (getp fetchdef "bodySize") (float_of_int (String.length body));
+      check "no body in the fetch definition" (getp fetchdef "body" = Noval);
+      check_vstr "method" (getp fetchdef "method") "POST");
+
   (* Nothing listens on port 9; this target has no transport of its own, so
    * a request the guard let through fails as fetch_no_transport. *)
   test "fetcher.getonly_guard" (fun () ->
-      let cl = Sdk_client.make (jo [("base", Str "http://127.0.0.1:9")]) in
+      let cl = Sdk_client.make (jo [("base", Str "http://127.0.0.1:9"); ("auth", Null)]) in
       let ctx = mk_ctx cl "create" in
       let url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01" in
       let def m = jo [("method", Str m); ("headers", empty_map ())] in

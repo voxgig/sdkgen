@@ -574,6 +574,21 @@ pub fn done_util(ctx: *Context) E!Value {
     return make_error_util(ctx);
 }
 
+// The body is serialised here, where clean cannot mask a field by its name,
+// so only its size is kept; explain.spec.body holds the payload. A record
+// cleaned before has no body left, and keeps the size it was given.
+fn sent_fetchdef(cleaned: Value, live: Value) Value {
+    const fetchdef = h.omap();
+    for ([_][]const u8{ "url", "method", "headers" }) |key| {
+        const val = h.getp(cleaned, key);
+        if (val != .null) h.setp(fetchdef, key, val);
+    }
+    const body = h.getp(live, "body");
+    const size = if (body == .string) h.vnum(@intCast(body.string.len)) else h.getp(live, "bodySize");
+    if (size != .null) h.setp(fetchdef, "bodySize", size);
+    return fetchdef;
+}
+
 // Clean the explain record in place. The caller holds this map, so the
 // masked entries replace its own; with clean off the cleaned record is that
 // map, already current.
@@ -583,6 +598,9 @@ pub fn clean_explain_util(ctx: *Context) void {
     const explain = c.explain;
     const cleaned = clean_util(ctx, explain);
     if (cleaned == .object and cleaned.object != explain.object) {
+        const live = h.getp(explain, "fetchdef");
+        const copied = h.getp(cleaned, "fetchdef");
+        if (live == .object and copied == .object) h.setp(cleaned, "fetchdef", sent_fetchdef(copied, live));
         explain.object.data.clearRetainingCapacity();
         var it = cleaned.object.iterator();
         while (it.next()) |kv| h.setp(explain, kv.key_ptr.*, kv.value_ptr.*);
@@ -989,27 +1007,68 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // delete.
     if (auth_suppressed) h.setp(opts, "auth", h.vnull());
 
+    const testmode =
+        is_true(h.getpath(&.{ "test", "active" }, opts)) or
+        is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
+    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
+        .string => |s| if (0 < s.len) s else "SDK",
+        else => "SDK",
+    };
+
+    // A server named by the caller gives the base URL, unless the caller gave
+    // one, and its own variables' defaults.
+    var server = h.getp(opts, "server");
+    switch (h.getp(options, "server")) {
+        .string => |wanted| {
+            var named: Value = h.vnull();
+            var found = false;
+            var names: std.ArrayList(u8) = .empty;
+            switch (h.getp(config, "servers")) {
+                .array => |l| {
+                    for (l.data.items) |sv| {
+                        switch (h.getp(sv, "name")) {
+                            .string => |sn| {
+                                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+                                names.appendSlice(h.A(), sn) catch {};
+                                if (!found and std.mem.eql(u8, sn, wanted)) {
+                                    named = sv;
+                                    found = true;
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                },
+                else => {},
+            }
+            if (!found) {
+                const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+                return ctx.fail("server_unknown", clean_string(clean_view(cleancfg), fmt(
+                    "{s}: no server is named '{s}': the API declares {s}",
+                    .{ sdkname, wanted, declared },
+                )));
+            }
+            const based = switch (h.getp(options, "base")) {
+                .string => |b| 0 < b.len,
+                else => false,
+            };
+            if (!based) h.setp(opts, "base", h.getp(named, "url"));
+            server = h.getp(named, "variables");
+        },
+        else => {},
+    }
+
     // Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    // Every placeholder must resolve to a non-empty value: from options.server
-    // (user), else the Config default. A placeholder that resolves to "" is a
-    // construction ERROR in live mode - the URL cannot work - but in test mode
-    // substitutes the deterministic value "test-<name>" so offline tests need
-    // no configuration.
+    // Every placeholder must resolve to a non-empty value: from the server
+    // variables. A placeholder that resolves to "" is a construction ERROR in
+    // live mode - the URL cannot work - but in test mode substitutes the
+    // deterministic value "test-<name>" so offline tests need no configuration.
     //
     // Scanned by hand: a placeholder is `{` followed by [A-Za-z0-9_]+ and `}`;
     // anything else is literal text, so a stray brace in a URL is left alone.
     switch (h.getp(opts, "base")) {
         .string => |base| {
             if (null != std.mem.indexOfScalar(u8, base, '{')) {
-                const testmode =
-                    is_true(h.getpath(&.{ "test", "active" }, opts)) or
-                    is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
-                const server = h.getp(opts, "server");
-                const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
-                    .string => |s| if (0 < s.len) s else "SDK",
-                    else => "SDK",
-                };
-
                 var out: std.ArrayList(u8) = .empty;
                 var i: usize = 0;
                 while (i < base.len) {
@@ -1053,6 +1112,80 @@ pub fn make_options_util(ctx: *Context) E!Value {
             }
         },
         else => {},
+    }
+
+    // An active feature is one this SDK generates, or one an extension
+    // carries (station's adopt path): new_with names those in shared.
+    {
+        var generated: std.ArrayList([]const u8) = .empty;
+        const genv = h.getp(config, "feature");
+        if (genv == .object) {
+            var git = genv.object.iterator();
+            while (git.next()) |kv| generated.append(h.A(), kv.key_ptr.*) catch {};
+        }
+        std.mem.sort([]const u8, generated.items, {}, mo_str_less);
+        var unknown: ?[]const u8 = null;
+        const fmapv = h.getp(opts, "feature");
+        if (fmapv == .object) {
+            var fit = fmapv.object.iterator();
+            while (fit.next()) |kv| {
+                if (!is_true(h.getp(kv.value_ptr.*, "active"))) continue;
+                var known = false;
+                for (generated.items) |g| {
+                    if (std.mem.eql(u8, g, kv.key_ptr.*)) known = true;
+                }
+                if (is_true(h.getp(h.getp(ctx.shared, "extend$"), kv.key_ptr.*))) known = true;
+                if (!known and (null == unknown or mo_str_less({}, kv.key_ptr.*, unknown.?))) {
+                    unknown = kv.key_ptr.*;
+                }
+            }
+        }
+        if (unknown) |fname| {
+            var names: std.ArrayList(u8) = .empty;
+            for (generated.items) |g| {
+                if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+                names.appendSlice(h.A(), g) catch {};
+            }
+            const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+            return ctx.fail("feature_unknown", clean_string(clean_view(cleancfg), fmt(
+                "{s}: no feature is named '{s}': the SDK generates {s}",
+                .{ sdkname, fname, declared },
+            )));
+        }
+    }
+
+    // Refused without the credential the API's scheme needs, unless auth is
+    // off, the client is in test mode, or the secrets feature supplies it later.
+    if (!auth_suppressed and !testmode and
+        !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
+    {
+        var missing: std.ArrayList(u8) = .empty;
+        var count: usize = 0;
+        switch (h.getp(config, "credential")) {
+            .array => |l| {
+                for (l.data.items) |item| {
+                    if (item != .string) continue;
+                    const have = switch (h.getp(opts, item.string)) {
+                        .string => |v| 0 < v.len,
+                        else => false,
+                    };
+                    if (!have) {
+                        if (0 < count) missing.appendSlice(h.A(), " and ") catch {};
+                        missing.appendSlice(h.A(), item.string) catch {};
+                        count += 1;
+                    }
+                }
+            },
+            else => {},
+        }
+        if (0 < count) {
+            const plural: []const u8 = if (1 < count) "s" else "";
+            return ctx.fail("auth_required", clean_string(clean_view(cleancfg), fmt(
+                "{s}: the API requires a credential: set the {s} option{s}, or, for a " ++
+                    "client that calls only endpoints needing no credential, pass .auth = null",
+                .{ sdkname, missing.items, plural },
+            )));
+        }
     }
 
     // Restore system.fetch.
@@ -1690,6 +1823,9 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         h.setp(c.explain, "fetchdef", shown);
     }
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out_set("fetchdef", .{ .val = fetchdef });
+
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";
@@ -1859,7 +1995,7 @@ fn param_alias(point: Value, key: []const u8) []const u8 {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 pub fn param_value(ctx: *Context, point: Value, key: []const u8) Value {
     const akey = param_alias(point, key);
 
@@ -1874,7 +2010,121 @@ pub fn param_value(ctx: *Context, point: Value, key: []const u8) Value {
         if (h.is_noval(val)) val = h.getp(ctx.data, akey);
     }
 
+    if (h.is_noval(val)) {
+        const pl: Value = h.getpath(&.{ "args", "params" }, point);
+        if (pl == .array) {
+            for (pl.array.data.items) |pd| {
+                const name = h.getp(pd, "name");
+                if (name == .string and std.mem.eql(u8, name.string, key)) {
+                    val = param_default(ctx, key, h.get_str(pd, "orig") orelse "");
+                    break;
+                }
+            }
+        }
+    }
+
     return val;
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+pub fn param_default(ctx: *Context, name: []const u8, orig: []const u8) Value {
+    const params = h.getp(ctx.options, "params");
+
+    var val = h.getp(params, name);
+    if (h.is_noval(val) and orig.len != 0) val = h.getp(params, orig);
+
+    return val;
+}
+
+// A model-names table beside the config it came from.
+var model_names_config: Value = .{ .null = {} };
+var model_names_table: Value = .{ .null = {} };
+
+fn model_name_less(_: void, a: Value, b: Value) bool {
+    return std.mem.lessThan(u8, a.string, b.string);
+}
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+fn model_names(config: Value) Value {
+    if (config == .object and model_names_config == .object and
+        model_names_config.object == config.object) return model_names_table;
+
+    const table = h.omap();
+    const entities = h.getp(config, "entity");
+    if (entities == .object) {
+        var eit = entities.object.iterator();
+        while (eit.next()) |ent| {
+            const ops = h.getp(ent.value_ptr.*, "op");
+            if (ops != .object) continue;
+            var oit = ops.object.iterator();
+            while (oit.next()) |op| {
+                const points = h.getp(op.value_ptr.*, "points");
+                if (points != .array) continue;
+                for (points.array.data.items) |point| {
+                    const pl: Value = h.getpath(&.{ "args", "params" }, point);
+                    if (pl != .array) continue;
+                    for (pl.array.data.items) |pd| {
+                        const name = h.get_str(pd, "name") orelse "";
+                        const orig = h.get_str(pd, "orig") orelse "";
+                        if (name.len == 0 or orig.len == 0) continue;
+                        var named = h.getp(table, orig);
+                        if (named != .array) {
+                            named = h.olist();
+                            h.setp(table, orig, named);
+                        }
+                        var have = false;
+                        for (named.array.data.items) |n| {
+                            if (std.mem.eql(u8, n.string, name)) have = true;
+                        }
+                        if (!have) named.array.append(h.vstr(name)) catch {};
+                    }
+                }
+            }
+        }
+    }
+
+    var tit = table.object.iterator();
+    while (tit.next()) |kv| std.mem.sort(Value, kv.value_ptr.array.data.items, {}, model_name_less);
+
+    model_names_config = config;
+    model_names_table = table;
+    return table;
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+fn direct_default(ctx: *Context, name: []const u8) Value {
+    const named = h.getp(model_names(ctx.config), name);
+    if (named == .array) {
+        for (named.array.data.items) |model| {
+            const val = param_default(ctx, model.string, "");
+            if (!h.is_noval(val)) return val;
+        }
+    }
+    return param_default(ctx, name, "");
+}
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+pub fn direct_params(ctx: *Context, path: []const u8, params: Value) Value {
+    const out = h.omap();
+    if (params == .object) {
+        var it = params.object.iterator();
+        while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+
+    for (placeholders(path)) |placeholder| {
+        const name = placeholder[1 .. placeholder.len - 1];
+        if (h.is_noval(h.getp(out, name))) {
+            const val = direct_default(ctx, name);
+            if (!h.is_noval(val)) h.setp(out, name, val);
+        }
+    }
+
+    return out;
 }
 
 pub fn prepare_method_util(ctx: *Context) []const u8 {
@@ -2344,9 +2594,10 @@ pub fn prepare_query_util(ctx: *Context) Value {
         }
     }
 
-    // A create or update passes its query arguments in its data.
+    // A create or update passes its query arguments in its data, and the
+    // client's params option gives one the call does not.
     for (call_args(ctx, "query")) |arg| {
-        var contained = h.is_noval(arg.val) or names_key(aparams, arg.name) or
+        var contained = names_key(aparams, arg.name) or
             ((names_key(aheader, arg.name) or names_key(acookie, arg.name) or listed(fields, arg.name)) and
                 !names_key(aquery, arg.name));
         if (params == .array) {
@@ -2354,7 +2605,10 @@ pub fn prepare_query_util(ctx: *Context) Value {
                 if (v == .string and std.mem.eql(u8, v.string, arg.name)) contained = true;
             }
         }
-        if (!contained) h.setp(out, arg.wire, arg.val);
+        if (contained) continue;
+        var val = arg.val;
+        if (h.is_noval(val) and h.is_noval(h.getp(out, arg.wire))) val = param_default(ctx, arg.name, arg.wire);
+        if (!h.is_noval(val)) h.setp(out, arg.wire, val);
     }
     return out;
 }

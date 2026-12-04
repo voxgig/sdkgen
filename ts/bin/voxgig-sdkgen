@@ -88,20 +88,10 @@ async function operate(options) {
   }
 
   // A CHECKING verb (`doctor`, `package check`) must fail the process so CI
-  // can gate on it. Everything else reports success by not throwing.
-  //
-  // The verb supplies its own `summary` where it has one, because only the
-  // verb knows what its findings mean; `doctor` predates that field and its
-  // wording is kept here rather than moved for the sake of moving it.
+  // can gate on it. Everything else reports success by not throwing. The verb
+  // supplies the `summary`, because only the verb knows what its findings mean.
   if (res && res.report && false === res.report.ok) {
-    const r = res.report
-
-    ;(options.json ? KONSOLE.error : KONSOLE.log)('\n' + (null == r.summary ?
-      `.sdk has drifted from the scaffold: ` +
-      `${r.forked.length} forked, ${r.edited.length} edited, ` +
-      `${r.stale.length} stale, ${r.missing.length} missing. ` +
-      `Run \`voxgig-sdkgen target add <lang>\` to resync, ` +
-      `and move any project decision into .sdk/model/.` : r.summary))
+    ;(options.json ? KONSOLE.error : KONSOLE.log)('\n' + res.report.summary)
 
     exit(new Error('sdk drift'))
   }

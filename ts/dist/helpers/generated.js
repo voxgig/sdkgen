@@ -242,14 +242,29 @@ function removeEmptyDirs(fs, out, abs) {
         dir = node_path_1.default.dirname(dir);
     }
 }
+// Equal for paths that reach one file, as names differing only in case do on a
+// case-insensitive file system. Undefined where the file system cannot tell.
+function identity(fs, abs) {
+    try {
+        const stat = fs.statSync(abs, { bigint: true });
+        return 0 == stat.ino ? undefined : stat.dev + ':' + stat.ino;
+    }
+    catch (err) {
+        return undefined;
+    }
+}
 // Why a recorded file this run did not emit is not this record's to delete.
-function keptBecause(fs, out, rel, folded) {
+// `reached` says why when a file this run decided on reaches it.
+function keptBecause(fs, out, rel, reached) {
     const abs = node_path_1.default.resolve(out, rel);
-    return folded.has(rel.toLowerCase()) ? 'a generated file has its name in another case' :
-        linked(fs, out, rel) ? 'a folder above it is a symbolic link' :
-            true !== isFile(fs, abs) ? 'it is not a plain file' :
-                protectedFile(fs, abs) ? 'it carries the ' + PROTECT + ' marker' :
-                    undefined;
+    if (linked(fs, out, rel)) {
+        return 'a folder above it is a symbolic link';
+    }
+    if (true !== isFile(fs, abs)) {
+        return 'it is not a plain file';
+    }
+    return reached(abs, rel) ??
+        (protectedFile(fs, abs) ? 'it carries the ' + PROTECT + ' marker' : undefined);
 }
 function shown(paths) {
     return paths.slice(0, SHOWN).join(', ') + (SHOWN < paths.length ? ', ...' : '');
@@ -286,7 +301,29 @@ function pruneGenerated(ctx) {
             emitted.delete(rel);
         }
     }
-    const folded = new Set(Array.from(emitted).map((rel) => rel.toLowerCase()));
+    // Built only once a recorded file is about to go. Where the file system cannot
+    // identify the recorded file, a decided name in another case is kept as one.
+    let byId;
+    const byFold = new Map();
+    const reached = (abs, rel) => {
+        if (null == byId) {
+            byId = new Map();
+            for (const name of new Set([...emitted, ...seen, ...declared, ...injected])) {
+                byFold.set(name.toLowerCase(), name);
+                const id = identity(fs, node_path_1.default.resolve(out, name));
+                if (null != id) {
+                    byId.set(id, name);
+                }
+            }
+        }
+        const id = identity(fs, abs);
+        const same = null == id ? byFold.get(rel.toLowerCase()) : byId.get(id);
+        return null == same ? undefined : null != id ?
+            'it is the file generated as ' + same + ', reached under another name; ' +
+                'where its name on disk is still ' + rel + ', rename it to ' + same :
+            'it has the name of ' + same + ', generated this run, in another case, and the ' +
+                'file system cannot say whether the two are one file';
+    };
     const files = {};
     const pruned = [];
     const unowned = [];
@@ -317,7 +354,7 @@ function pruneGenerated(ctx) {
         if (!scopes.has(owner)) {
             continue;
         }
-        const why = keptBecause(fs, out, rel, folded);
+        const why = keptBecause(fs, out, rel, reached);
         if (null == why) {
             pruned.push(rel);
         }

@@ -100,10 +100,17 @@ local function prepare_query_util(ctx)
     end
   end
 
-  -- A create or update passes its query arguments in its data.
+  -- A create or update passes its query arguments in its data, and the
+  -- client's params option gives one the call does not.
   for _, arg in ipairs(helpers.call_args(ctx, "query")) do
-    if arg.val ~= nil and not contains_param(params, arg.name) then
-      out[arg.wire] = arg.val
+    if not contains_param(params, arg.name) then
+      local val = arg.val
+      if val == nil and out[arg.wire] == nil then
+        val = helpers.param_default(ctx, arg.name, arg.wire)
+      end
+      if val ~= nil then
+        out[arg.wire] = val
+      end
     end
   end
 

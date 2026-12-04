@@ -541,7 +541,7 @@ class CleanTest extends TestCase
             $feature['log'] = ['active' => true, 'logger' => $capture('log')];
         }
         if (self::has_feature('debug')) {
-            $feature['debug'] = ['active' => true, 'onEntry' => $capture('debug')];
+            $feature['debug'] = ['active' => true, 'trace' => true, 'onEntry' => $capture('debug')];
         }
         if (self::has_feature('audit')) {
             $feature['audit'] = ['active' => true, 'sink' => $capture('audit')];
@@ -1285,7 +1285,11 @@ class CleanTest extends TestCase
                 $this->assertSame($desc, $failed->spec['body'] ?? null, $carrier . ': the thrown spec');
                 $explained = $explains[$carrier . '/ok/explain'] ?? [];
                 $this->assertSame($desc, $explained['spec']['body'] ?? null, $carrier . ': the explain record');
-                $this->assertSame($desc, $explained['fetchdef']['body'] ?? null,
+                // The explained fetch keeps the size of what was sent, never
+                // the body.
+                $fetched = $explained['fetchdef'] ?? [];
+                $this->assertArrayNotHasKey('body', $fetched, $carrier . ': the explained fetch definition');
+                $this->assertSame(strlen(self::CONTENT), $fetched['bodySize'] ?? null,
                     $carrier . ': the explained fetch definition');
 
                 // The sources lifted from the request data hold what the

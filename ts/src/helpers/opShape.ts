@@ -296,14 +296,22 @@ function opReachableAt(op: any, given: string[], action: string): boolean {
 }
 
 
-// The path parameters of an operation's first plain route, each with a test
-// value that a URL shows, when its path is all a call needs to reach it.
-function routeParams(op: any): { name: string, type: any, value: string | number }[] {
+// An operation's first plain route, when its path is all a call needs to reach it.
+function routePoint(op: any): any {
   const pt = selectablePoints(op).find((p: any) => null == p?.q?.['$action'] && !answersBytes(p))
   const params: any[] = pt?.g?.params ? each(pt.g.params) : []
   const query: any[] = pt?.g?.query ? each(pt.g.query) : []
-  if (null == pt || query.some((q: any) => false !== q?.r) ||
-    pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n))) {
+  return null == pt || query.some((q: any) => false !== q?.r) ||
+    pointPlaceholders(pt).some((n: string) => !params.some((p: any) => n === p?.n)) ? null : pt
+}
+
+
+// The path parameters of an operation's first plain route, each with a test
+// value that a URL shows, when its path is all a call needs to reach it.
+function routeParams(op: any): { name: string, type: any, value: string | number }[] {
+  const pt = routePoint(op)
+  const params: any[] = pt?.g?.params ? each(pt.g.params) : []
+  if (null == pt) {
     return []
   }
   return params.filter((p: any) => null != p?.n).map((p: any, i: number) => {
@@ -313,6 +321,37 @@ function routeParams(op: any): { name: string, type: any, value: string | number
       value: 'INTEGER' === key || 'NUMBER' === key ? 101 + i : 'route' + (101 + i),
     }
   })
+}
+
+
+// The path of the route routeParams describes, as the API names its
+// placeholders, when a direct() call of it fills each from those parameters
+// under the model's names: no other of them stands for the same placeholder
+// on any point of the model. Else ''.
+function routeDirectPath(model: any, op: any): string {
+  const pt = routePoint(op)
+  const params: any[] = (pt?.g?.params ? each(pt.g.params) : []).filter((p: any) => null != p?.n)
+  if (null == pt || 'string' !== typeof pt.o || 0 === params.length) {
+    return ''
+  }
+  const given = new Set(params.map((p: any) => String(p.n)))
+  const stands = new Map<string, Set<string>>()
+  for (const ent of each(entityCollection(model))) {
+    for (const o of each(ent?.op || {})) {
+      for (const point of each(o?.points || [])) {
+        for (const p of each(point?.g?.params || [])) {
+          if (null != p?.n && null != p?.or) {
+            stands.set(String(p.or), (stands.get(String(p.or)) || new Set<string>()).add(String(p.n)))
+          }
+        }
+      }
+    }
+  }
+  const wire = (p: any) => String(p.or ?? p.n)
+  const placeholders = [...pt.o.matchAll(/\{([^{}/]+)\}/g)].map((m: any) => m[1])
+  return placeholders.every((name: string) => params.some((p: any) => name === wire(p))) &&
+    params.every((p: any) => [...(stands.get(wire(p)) || [])]
+      .every((n: string) => n === String(p.n) || !given.has(n))) ? pt.o : ''
 }
 
 
@@ -1013,6 +1052,7 @@ export {
   opReachable,
   opReachableAt,
   routeParams,
+  routeDirectPath,
   opNeedsHandle,
   opNeedsAction,
   ownPoint,

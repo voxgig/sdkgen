@@ -75,7 +75,7 @@ static MetricsBucket* ops_entry(MetricsFeature* mf, const char* key) {
   return &mf->op_buckets[mf->ops_len++];
 }
 
-static voxgig_value* metrics_track(Feature* f);
+static voxgig_value* metrics_counters(MetricsFeature* mf, Context* ctx);
 
 static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
   // Record once per operation: the missing start marker makes a second call
@@ -108,7 +108,7 @@ static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
 
   voxgig_value* sink = getp(mf->options, "sink");
   if (voxgig_is_func(sink)) {
-    call_vfn(sink, clean_util(ctx, metrics_track((Feature*)mf)));
+    call_vfn(sink, metrics_counters(mf, ctx));
   }
 }
 
@@ -172,6 +172,16 @@ static voxgig_value* metrics_track(Feature* f) {
     setp(ops, mf->op_keys[i], bucket_value(&mf->op_buckets[i]));
   }
   return cmap(2, "total", bucket_value(&mf->total), "ops", ops);
+}
+
+// Each bucket is cleaned on its own, so a sensitive word in an operation name
+// cannot mask the counters filed under it.
+static voxgig_value* metrics_counters(MetricsFeature* mf, Context* ctx) {
+  voxgig_value* ops = v_map();
+  for (size_t i = 0; i < mf->ops_len; i++) {
+    setp(ops, mf->op_keys[i], clean_util(ctx, bucket_value(&mf->op_buckets[i])));
+  }
+  return cmap(2, "total", clean_util(ctx, bucket_value(&mf->total)), "ops", ops);
 }
 
 static const FeatureVT METRICS_VT = {

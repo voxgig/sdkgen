@@ -834,6 +834,14 @@ let metrics_feature () : feature =
     bump_num b (if ok then "ok" else "err") 1.;
     bump_num b "totalMs" dur;
     if dur > (match getp b "maxMs" with Num n -> n | _ -> 0.) then setp b "maxMs" (Num dur) in
+  (* Each bucket is cleaned on its own, so a sensitive word in an operation
+     name cannot mask the counters filed under it. *)
+  let counters ctx m =
+    let clean = (cu ctx).u_clean ctx in
+    let ops = getp m "ops" in
+    let out = empty_map () in
+    List.iter (fun k -> setp out k (clean (getp ops k))) (keysof ops);
+    jo [("total", clean (getp m "total")); ("ops", out)] in
   let record ctx ok =
     match scratch_get ctx "metrics_start" with
     | Some (Num start) ->
@@ -856,7 +864,7 @@ let metrics_feature () : feature =
            [getp m "total"; opb]
        | Some (_, _, None) | None -> ());
       (match getp !options "sink" with
-       | Func _ as fn -> (try ignore (call_vfn fn ((cu ctx).u_clean ctx m)) with _ -> ())
+       | Func _ as fn -> (try ignore (call_vfn fn (counters ctx m)) with _ -> ())
        | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
@@ -973,6 +981,30 @@ let debug_feature () : feature =
       List.iter (fun k -> if List.mem (string_lower k) patterns then setp out k (Str "[redacted]") else setp out k (getp headers k)) (keysof headers);
       (cu ctx).u_clean ctx out
     | _ -> empty_map () in
+  let tracing () = getp !options "trace" = Bool true in
+  (* Names, never values: bounded whatever the call carries. *)
+  let key_names v =
+    match v with
+    | Map _ -> lst (List.map (fun k -> Str k) (List.sort compare (keysof v)))
+    | _ -> lst [] in
+  let copy_map v =
+    let out = empty_map () in
+    (match v with Map _ -> List.iter (fun k -> setp out k (getp v k)) (keysof v) | _ -> ());
+    out in
+  let open_entry ctx =
+    match scratch_get ctx "debug_entry" with
+    | Some (Map _ as entry) -> entry
+    | _ ->
+      let opname = (if ctx.c_op.op_entity <> "" then ctx.c_op.op_entity else "_") ^ "." ^ (if ctx.c_op.op_name <> "" then ctx.c_op.op_name else "_") in
+      let entry = jo [
+        ("op", Str opname);
+        ("correlationId", Str ctx.c_id);
+        ("method", Noval); ("url", Noval); ("headers", Noval);
+        ("start", Num (now_of !options)); ("status", Noval); ("ok", Noval);
+        ("durationMs", Noval); ("error", Noval) ] in
+      if tracing () then setp entry "trace" (empty_map ());
+      scratch_set ctx "debug_entry" entry;
+      entry in
   let finish ctx ok =
     match scratch_get ctx "debug_entry" with
     | Some (Map _ as entry) ->
@@ -997,22 +1029,54 @@ let debug_feature () : feature =
       ignore (debug ctx));
   f.f_hook <- (fun name ctx ->
       if f.f_active then match name with
+        (* A trace opens the entry with the call, so a call that stops before
+           its request is recorded too. *)
+        | "PrePoint" ->
+          if tracing () then
+            (match getp (open_entry ctx) "trace" with
+             | Map _ as trace ->
+               setp trace "context" (jo [
+                 ("op", Str ctx.c_op.op_name); ("entity", Str ctx.c_op.op_entity);
+                 ("match", key_names ctx.c_match); ("data", key_names ctx.c_data);
+                 ("reqmatch", key_names ctx.c_reqmatch); ("reqdata", key_names ctx.c_reqdata) ])
+             | _ -> ())
         | "PreRequest" ->
-          let opname = (if ctx.c_op.op_entity <> "" then ctx.c_op.op_entity else "_") ^ "." ^ (if ctx.c_op.op_name <> "" then ctx.c_op.op_name else "_") in
-          let entry = jo [
-            ("op", Str opname);
-            ("correlationId", Str ctx.c_id);
-            ("method", (match ctx.c_spec with Some s -> Str s.sp_method | None -> Noval));
-            ("url", (match ctx.c_spec with Some s -> Str (if s.sp_url <> "" then s.sp_url else s.sp_path) | None -> Noval));
-            ("headers", redact ctx (match ctx.c_spec with Some s -> s.sp_headers | None -> Noval));
-            ("start", Num (now_of !options)); ("status", Noval); ("ok", Noval);
-            ("durationMs", Noval); ("error", Noval) ] in
-          scratch_set ctx "debug_entry" entry
+          let entry = open_entry ctx in
+          (match ctx.c_spec with
+           | Some s ->
+             setp entry "method" (Str s.sp_method);
+             setp entry "url" (Str (if s.sp_url <> "" then s.sp_url else s.sp_path));
+             let headers = redact ctx s.sp_headers in
+             setp entry "headers" headers;
+             (* Copied now: a later hook adds to the live spec. *)
+             (match getp entry "trace" with
+              | Map _ as trace ->
+                let snap = jo [
+                  ("method", Str s.sp_method); ("path", Str s.sp_path);
+                  ("params", copy_map s.sp_params); ("query", copy_map s.sp_query);
+                  ("headers", headers) ] in
+                if s.sp_url <> "" then setp snap "url" (Str s.sp_url);
+                (match s.sp_body with Noval -> () | b -> setp snap "body" b);
+                setp trace "spec" snap
+              | _ -> ())
+           | None -> setp entry "headers" (redact ctx Noval))
         | "PreResponse" ->
           (match scratch_get ctx "debug_entry" with
            | Some (Map _ as entry) ->
              (match ctx.c_response with Some r -> setp entry "status" (vint_of r.rs_status) | None -> ());
-             (match getp entry "url" with (Noval | Str "") -> (match ctx.c_spec with Some s when s.sp_url <> "" -> setp entry "url" (Str s.sp_url) | _ -> ()) | _ -> ())
+             (match getp entry "url" with (Noval | Str "") -> (match ctx.c_spec with Some s when s.sp_url <> "" -> setp entry "url" (Str s.sp_url) | _ -> ()) | _ -> ());
+             (* The body is serialised here, where clean cannot mask a field by its
+                name, so only its size is kept; trace.spec.body holds the payload. *)
+             (match getp entry "trace", scratch_get ctx "fetchdef" with
+              | (Map _ as trace), Some (Map _ as fetchdef) ->
+                let sent = jo [
+                  ("url", getp fetchdef "url"); ("method", getp fetchdef "method");
+                  ("headers", redact ctx (getp fetchdef "headers")) ] in
+                (match getp fetchdef "body" with
+                 | Str b -> setp sent "bodySize" (vint_of (String.length b))
+                 | _ -> ());
+                setp trace "fetchdef" sent
+              | _ -> ())
            | _ -> ())
         | "PreDone" -> finish ctx true
         | "PreUnexpected" ->
@@ -2539,7 +2603,7 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
     raise (Sdk_error_exc (ctx_make_error ctx "spec_method_allow"
       ("Method \"" ^ method_ ^ "\" not allowed by SDK option allow.method value: \"" ^
        (match allow_method with Str s -> s | _ -> "") ^ "\"")));
-  let params = match to_map (getp fetchargs "params") with Map _ as m -> m | _ -> empty_map () in
+  let params = direct_params ctx path (to_map (getp fetchargs "params")) in
   let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
   let base = match getp options "base" with Str s -> s | _ -> "" in

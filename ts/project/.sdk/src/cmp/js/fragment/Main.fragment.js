@@ -7,6 +7,7 @@ const { noBody, unreadableBody } = require('./utility/ResultBodyUtility')
 const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { allowed } = require('./utility/PrepareMethodUtility')
+const { directParams } = require('./utility/ParamUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
@@ -153,7 +154,7 @@ class ProjectNameSDK {
       suffix: options.suffix,
       path: fetchargs.path || '',
       method,
-      params: fetchargs.params || {},
+      params: directParams(ctx, fetchargs.path, fetchargs.params),
       query: fetchargs.query || {},
       headers: prepareHeaders(ctx),
       body: fetchargs.body,

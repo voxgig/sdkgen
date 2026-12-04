@@ -1,6 +1,6 @@
 
-import { cmp, each, Content, codecTier, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -111,6 +111,8 @@ ${refusal}
 | --- | --- | --- |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -374,6 +376,11 @@ Return the entity name.
 
 `)
     })
+
+
+    // A closed value union holds no feature instance or function, so `extend`
+    // and `utility` change nothing here.
+    ReadmeRefOptions({ target, omit: ['extend', 'utility'] })
 
 
     // Features section

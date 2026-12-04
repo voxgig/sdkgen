@@ -21,7 +21,7 @@ use MIME::Base64 ();
 
 use ProjectNameSDK;
 
-my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1' });
+my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef });
 my $CONFIG = $PROBE->get_root_ctx->{config};
 
 sub accessors {
@@ -219,7 +219,7 @@ sub serve {
 
 sub client_for {
   my ($net) = @_;
-  return ProjectNameSDK->new({ 'base' => $net->{base} });
+  return ProjectNameSDK->new({ 'base' => $net->{base}, 'auth' => undef });
 }
 
 sub same {

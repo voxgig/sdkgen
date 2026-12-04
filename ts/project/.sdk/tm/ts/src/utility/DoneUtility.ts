@@ -26,11 +26,47 @@ function cleanExplain(ctx: Context) {
   }
   const cleaned = clean(ctx, explain)
   if (cleaned !== explain) {
+    if (null != explain.fetchdef && null != cleaned.fetchdef) {
+      cleaned.fetchdef = sentFetchdef(cleaned.fetchdef, explain.fetchdef)
+    }
     for (const k of Object.keys(explain)) delete explain[k]
     Object.assign(explain, cleaned)
   }
   // With clean off, explain.result is the live result makeError reads.
   if (null != explain.result) explain.result = ctx.utility.struct.delprop({ ...explain.result }, 'err')
+}
+
+
+// The body is serialised here, where clean cannot mask a field by its name,
+// so only its size is kept; explain.spec.body holds the payload. A record
+// cleaned before has no body left, and keeps the size it was given.
+function sentFetchdef(cleaned: any, live: any) {
+  const fetchdef: any = {}
+  for (const key of ['url', 'method', 'headers']) {
+    if (undefined !== cleaned[key]) {
+      fetchdef[key] = cleaned[key]
+    }
+  }
+  const size = bodySize(live.body) ?? live.bodySize
+  if (null != size) {
+    fetchdef.bodySize = size
+  }
+  return fetchdef
+}
+
+
+// Characters of a string, bytes of a byte value; none for any other body.
+function bodySize(body: any): number | undefined {
+  if ('string' === typeof body) {
+    return body.length
+  }
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    return body.byteLength
+  }
+  if ('undefined' !== typeof Blob && body instanceof Blob) {
+    return body.size
+  }
+  return undefined
 }
 
 

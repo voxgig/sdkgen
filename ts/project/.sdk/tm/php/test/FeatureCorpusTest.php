@@ -577,17 +577,12 @@ class FeatureCorpusTest extends TestCase
         $this->assertSame($expect, $actual, $path);
     }
 
-    // Whether the SDK built the feature at all. The activity record is the
-    // wrong probe: most features create theirs on first use, so an idle
-    // client has none and every section but the eager ones read as inert.
-    private static function present($client, string $name): bool
+    // Whether this SDK was generated with the feature: a client switching on
+    // one it was not is refused at construction.
+    private static function generated(string $name): bool
     {
-        foreach ($client->features ?? [] as $f) {
-            if (($f->name ?? null) === $name) {
-                return true;
-            }
-        }
-        return false;
+        $feature = ProjectNameConfig::shared_config()['feature'] ?? null;
+        return is_array($feature) && isset($feature[$name]);
     }
 
     private static function record($client, string $name)
@@ -596,9 +591,8 @@ class FeatureCorpusTest extends TestCase
         return $client->$prop ?? null;
     }
 
-    // The first feature a case composes that this SDK does not generate,
-    // probed as a section's own feature is. Such a case is skipped rather
-    // than failed.
+    // The first feature a case composes that this SDK does not generate.
+    // Such a case is skipped rather than failed.
     private static function missingFeature(array $kase, array &$have): ?string
     {
         $spec = $kase['feature'] ?? null;
@@ -618,9 +612,7 @@ class FeatureCorpusTest extends TestCase
                 continue;
             }
             if (!array_key_exists($name, $have)) {
-                $have[$name] = self::present(
-                    self::buildClient(['feature' => [['name' => $name, 'active' => true]]]),
-                    $name);
+                $have[$name] = self::generated($name);
             }
             if (!$have[$name]) {
                 return $name;
@@ -894,10 +886,7 @@ class FeatureCorpusTest extends TestCase
                 "corpus section feature.$name ran ZERO cases - a renamed "
                 . 'section or an emptied fixture must fail loudly');
 
-            // Probed by ACTIVATING it: the feature defaults to inactive, so an
-            // idle client never builds it and its absence says nothing.
-            $probe = self::buildClient(['feature' => [['name' => $name, 'active' => true]]]);
-            if (!self::present($probe, $name)) {
+            if (!self::generated($name)) {
                 // The one line every runner prints for an inert section.
                 fwrite(STDERR, sprintf(
                     "feature.%s: inert (this SDK does not generate the feature)\n", $name));
@@ -1074,6 +1063,21 @@ class FeatureCorpusTest extends TestCase
                     $msg = $e->getMessage();
                     $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";
                 }
+            }
+
+            // A section whose every case composes a feature this SDK does not
+            // generate is inert, as one naming such a feature is.
+            $absent = [];
+            foreach (0 === $ran ? $cases : [] as $c) {
+                $absent[] = self::missingFeature($c, $have);
+            }
+            if ([] !== $absent && !in_array(null, $absent, true)) {
+                $absent = array_unique($absent);
+                sort($absent);
+                fwrite(STDERR, sprintf(
+                    "feature.%s: inert (every case needs a feature this SDK does not generate: %s)\n",
+                    $name, implode(', ', $absent)));
+                continue;
             }
 
             // Say how many ran. A partial run is legitimate (an SDK with one

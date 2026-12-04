@@ -232,14 +232,17 @@ sub recording_server {
       my $url = $self->build_url($ctx->{spec});
       $ctx->{spec}{url} = $url;
 
+      my $body = $ctx->{spec}{body};
       my $fetchdef = {
         'url' => $url,
         'method' => $ctx->{spec}{method},
         'headers' => $ctx->{spec}{headers},
-        'body' => $ctx->{spec}{body},
+        # Serialised, as make_fetch_def serialises a structured body.
+        'body' => Voxgig::Struct::isnode($body) ? Voxgig::Struct::jsonify($body) : $body,
       };
       $fetchdef->{reopen} = $args{reopen} if ref $args{reopen} eq 'CODE';
       $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
+      $ctx->{out}{fetchdef} = $fetchdef;
       my ($fetched, $fetch_err) = $self->{utility}{fetcher}->($ctx, $url, $fetchdef);
 
       $ctx->{response} = Voxgig::Struct::ismap($fetched)
@@ -918,6 +921,37 @@ if (has_feature('metrics')) {
 else { note('feature "metrics" not present in this SDK') }
 
 
+# === sensitive names ===
+# clean masks a value by the name of its field, and an operation or an actor
+# is no field: a name holding a sensitive word reaches the sink in full.
+
+if (has_feature('metrics')) {
+  my $seen = [];
+  my $h = harness([fspec('metrics', 'sink' => sub { push @$seen, $_[0] })]);
+  $h->op('entity' => 'api_key_scope', 'opname' => 'list');
+  $h->op('entity' => 'token');
+  is(scalar(@$seen), 2, 'sensitive names metrics: one sink call per operation');
+  is($seen->[1]{ops}{'api_key_scope.list'}{count}, 1,
+    'sensitive names metrics: an api_key_scope operation keeps its counters');
+  is($seen->[1]{ops}{'token.load'}{count}, 1,
+    'sensitive names metrics: a token operation keeps its counters');
+  is($seen->[1]{total}{count}, 2, 'sensitive names metrics: total');
+}
+
+if (has_feature('cost')) {
+  my $sink = [];
+  my $h = harness([fspec('cost', 'unit' => 1, 'sink' => sub { push @$sink, $_[0] })]);
+  $h->op('entity' => 'api_key_scope', 'opname' => 'list', 'ctrl' => { 'actor' => 'token-bot' });
+  is($sink->[0]{entity}, 'api_key_scope', 'sensitive names cost: the sink names the entity');
+  is($sink->[0]{actor}, 'token-bot', 'sensitive names cost: the sink names the actor');
+  my $cost = $h->track('_cost');
+  is_deeply($cost->{ops}{'api_key_scope.list'}, { 'calls' => 1, 'amount' => 1 },
+    'sensitive names cost: the operation');
+  is_deeply($cost->{actors}{'token-bot'}, { 'calls' => 1, 'amount' => 1 },
+    'sensitive names cost: the actor');
+}
+
+
 # === telemetry ===
 
 if (has_feature('telemetry')) {
@@ -992,6 +1026,48 @@ if (has_feature('debug')) {
     my $entry = $h->track('_debug')->{entries}[0];
     is($entry->{headers}{'x-secret'}, '[redacted]', 'debug custom redact');
     is($entry->{headers}{'x-ok'}, 'show', 'debug leaves other headers');
+  }
+
+  {
+    my $off = harness([fspec('debug')]);
+    $off->op;
+    ok(!exists $off->track('_debug')->{entries}[0]{trace}, 'debug trace is off by default');
+
+    my $h = harness([fspec('debug', 'trace' => 1)]);
+    $h->op('opname' => 'create', 'reqdata' => { 'name' => 'w1' }, 'query' => { 'q' => 'x' },
+      'body' => { 'name' => 'w1' },
+      'headers' => { 'authorization' => 'Bearer secret', 'x-plain' => 'kept' });
+    my $trace = $h->track('_debug')->{entries}[0]{trace};
+    is($trace->{context}{op}, 'create', 'debug trace context op');
+    is_deeply($trace->{context}{reqdata}, ['name'], 'debug trace context reqdata keys');
+    is($trace->{spec}{method}, 'POST', 'debug trace spec method');
+    is_deeply($trace->{spec}{query}, { 'q' => 'x' }, 'debug trace spec query');
+    is_deeply($trace->{spec}{body}, { 'name' => 'w1' }, 'debug trace spec body');
+    is($trace->{spec}{headers}{authorization}, '[redacted]', 'debug trace spec headers redacted');
+    is($trace->{fetchdef}{method}, 'POST', 'debug trace fetchdef method');
+    like($trace->{fetchdef}{url}, qr/q=x/, 'debug trace fetchdef url');
+    is($trace->{fetchdef}{headers}{'x-plain'}, 'kept', 'debug trace fetchdef headers');
+  }
+
+  {
+    require Data::Dumper;
+    my $field = 'CANARY-PW-j4k8m2n6p0';
+    my $seen = [];
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('debug', 'trace' => 1, 'onEntry' => sub { push @$seen, $_[0] })],
+      server => $server);
+    my $data = { 'name' => 'w1', 'password' => $field };
+    $h->op('opname' => 'create', 'reqdata' => $data, 'body' => $data);
+    my $sent = $calls->[0]{fetchdef}{body};
+    ok(defined $sent && !ref $sent && index($sent, $field) >= 0,
+      'debug trace: the transport was handed the field');
+    for my $out ($h->track('_debug')->{entries}, @$seen) {
+      unlike(Data::Dumper->new([$out])->Indent(0)->Terse(1)->Dump, qr/\Q$field\E/,
+        'debug trace: a field under a sensitive name never leaves');
+    }
+    my $fetchdef = $h->track('_debug')->{entries}[0]{trace}{fetchdef};
+    is($fetchdef->{bodySize}, length($sent), 'debug trace: the size of the body sent');
+    ok(!exists $fetchdef->{body}, 'debug trace: no body in the fetch definition');
   }
 }
 else { note('feature "debug" not present in this SDK') }

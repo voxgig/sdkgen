@@ -13,6 +13,7 @@
 #include <string>
 
 #include "../core/types.hpp"
+#include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
 #include "../utility/transfer.hpp"
@@ -87,7 +88,7 @@ private:
     if (ctx->result) {
       map_put(record, "status", Value(ctx->result->status));
     }
-    std::string action = opAction(ctx);
+    std::string action = util::opAction(ctx);
     if (!action.empty()) map_put(record, "action", Value(action));
     std::string slot, direction;
     int64_t bytes = 0;

@@ -654,7 +654,8 @@ let core_cases () : (string * (unit -> unit)) list =
 let () =
   let port = listen () in
   let base = "http://127.0.0.1:" ^ string_of_int port in
-  let client () = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)])]) in
+  let client () = Sdk_client.make (jo [("base", Str base); ("auth", Null);
+                                           ("system", jo [("fetch", fetch port)])]) in
   let (origins, origins_line) = origins_cases () in
   let all = cases client @ file_cases base port @ core_cases () @ origins in
   let ran = ref 0 and failed = ref 0 in

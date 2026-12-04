@@ -28,6 +28,9 @@ module ProjectNameUtilities
     # The transfer record can come to hold the bytes it read: never shown.
     ctx.ctrl.explain["fetchdef"] = fetchdef.reject { |k, _| k == "transfer" || k == "reopen" } if ctx.ctrl.explain
 
+    # What the transport is handed, for the hooks after this step.
+    ctx.out["fetchdef"] = fetchdef
+
     spec.step = "prerequest"
     url = fetchdef["url"] || ""
     signal = ctx.ctrl&.signal

@@ -575,6 +575,40 @@ let () =
         check_vnum "count" (getpath_s (track h "metrics") "total.count") 0.)
   end;
 
+  (* ---------------- sensitive names ---------------- *)
+  (* clean masks a value by the name of its field, and an operation or an
+     actor is no field: a name holding a sensitive word reaches the sink in
+     full. *)
+  if fh_present "metrics" then
+    test "sensitive-names.metrics_sink_gets_each_such_operation" (fun () ->
+        let seen = ref [] in
+        let sink = vfunc1 (fun v -> seen := !seen @ [v]; Noval) in
+        let h = make_client [("metrics", jo [("sink", sink)])] in
+        ignore (op h ~op:"list" ~entity:"api_key_scope" ());
+        ignore (op h ~op:"load" ~entity:"token" ());
+        check_int "sink calls" (List.length !seen) 2;
+        let last = List.nth !seen 1 in
+        let ops = getp last "ops" in
+        check_vnum "api_key_scope.list" (getp (getp ops "api_key_scope.list") "count") 1.;
+        check_vnum "token.load" (getp (getp ops "token.load") "count") 1.;
+        check_vnum "total" (getp (getp last "total") "count") 2.);
+  if fh_present "cost" then
+    test "sensitive-names.cost_sink_gets_each_such_actor_and_operation" (fun () ->
+        let sunk = ref [] in
+        let sink = vfunc1 (fun v -> sunk := !sunk @ [v]; Noval) in
+        let h = make_client [("cost", jo [("unit", Num 1.); ("sink", sink)])] in
+        ignore (op h ~op:"list" ~entity:"api_key_scope" ~ctrl:(jo [("actor", Str "token-bot")]) ());
+        check_int "sunk" (List.length !sunk) 1;
+        check_vstr "entity" (getp (List.nth !sunk 0) "entity") "api_key_scope";
+        check_vstr "actor" (getp (List.nth !sunk 0) "actor") "token-bot";
+        let c = track h "cost" in
+        let o = getp (getp c "ops") "api_key_scope.list" in
+        check_vnum "op calls" (getp o "calls") 1.;
+        check_vnum "op amount" (getp o "amount") 1.;
+        let a = getp (getp c "actors") "token-bot" in
+        check_vnum "actor calls" (getp a "calls") 1.;
+        check_vnum "actor amount" (getp a "amount") 1.);
+
   (* ---------------- telemetry ---------------- *)
   if fh_present "telemetry" then begin
     test "telemetry.opens_spans_propagates" (fun () ->
@@ -644,7 +678,53 @@ let () =
     test "debug.inactive" (fun () ->
         let h = make_client [("debug", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ());
-        check_int "entries" (size (getp (track h "debug") "entries")) 0)
+        check_int "entries" (size (getp (track h "debug") "entries")) 0);
+    test "debug.trace_context_spec_fetchdef" (fun () ->
+        let off = make_client [("debug", empty_map ())] in
+        ignore (op off ~op:"load" ());
+        let e0 = getelem (getp (track off "debug") "entries") (Num 0.) in
+        check "trace off by default" (getp e0 "trace" = Noval);
+        let h = make_client [("debug", jo [("trace", Bool true)])] in
+        ignore (op h ~op:"create" ~reqdata:(jo [("name", Str "w1")]) ~query:(jo [("q", Str "x")])
+                  ~body:(jo [("name", Str "w1")])
+                  ~headers:[("authorization", Str "Bearer secret"); ("x-plain", Str "kept")] ());
+        let trace = getp (getelem (getp (track h "debug") "entries") (Num 0.)) "trace" in
+        let context = getp trace "context" and spec = getp trace "spec"
+        and fetchdef = getp trace "fetchdef" in
+        check_vstr "context op" (getp context "op") "create";
+        check "reqdata names" (getp context "reqdata" = ja [Str "name"]);
+        check_vstr "spec method" (getp spec "method") "POST";
+        check_vstr "spec query" (getp (getp spec "query") "q") "x";
+        check_vstr "spec body" (getp (getp spec "body") "name") "w1";
+        check_vstr "spec auth" (getp (getp spec "headers") "authorization") "[redacted]";
+        check_vstr "fetchdef method" (getp fetchdef "method") "POST";
+        let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
+        let rec has i = i + 3 <= String.length url && (String.sub url i 3 = "q=x" || has (i + 1)) in
+        check "fetchdef url" (has 0);
+        check_vstr "fetchdef headers" (getp (getp fetchdef "headers") "x-plain") "kept");
+    test "debug.trace_body_size_never_a_sensitive_field" (fun () ->
+        let field = "CANARY-PW-j4k8m2n6p0" in
+        let seen = ref [] in
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv
+            [("debug", jo [("trace", Bool true); ("onEntry", vfunc1 (fun e -> seen := !seen @ [e]; Noval))])] in
+        let data = jo [("name", Str "w1"); ("password", Str field)] in
+        ignore (op h ~op:"create" ~reqdata:data ~body:data ());
+        let sent = vs_str (getp (getp (List.nth !calls 0) "fetchdef") "body") in
+        let contains s sub =
+          let n = String.length sub in
+          let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+          at 0 in
+        check "the transport was handed the field" (contains sent field);
+        let entries = getp (track h "debug") "entries" in
+        List.iter (fun out ->
+            let text = jsonify out in
+            check "the trace was rendered" (contains text "fetchdef");
+            check "a field under a sensitive name never leaves" (not (contains text field)))
+          (entries :: !seen);
+        let fetchdef = getp (getp (getelem entries (Num 0.)) "trace") "fetchdef" in
+        check_vnum "bodySize" (getp fetchdef "bodySize") (float_of_int (String.length sent));
+        check "no body in the fetch definition" (getp fetchdef "body" = Noval))
   end;
 
   (* ---------------- audit ---------------- *)

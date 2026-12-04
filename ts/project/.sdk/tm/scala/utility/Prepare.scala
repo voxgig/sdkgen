@@ -123,9 +123,11 @@ object PrepareQuery {
       if (v != null && "$action" != key && !containsStr(params, key)) out.put(wire.getOrDefault(key, key), v)
     }
 
-    // A create or update passes its query arguments in its data.
-    for ((name, orig, v) <- Param.callArgs(ctx, "query") if v != null && !containsStr(params, name)) {
-      out.put(orig, v)
+    // A create or update passes its query arguments in its data, and the
+    // client's params option gives one the call does not.
+    for ((name, orig, passed) <- Param.callArgs(ctx, "query") if !containsStr(params, name)) {
+      val v = if (passed == null && out.get(orig) == null) Param.paramDefault(ctx, name, orig) else passed
+      if (v != null) out.put(orig, v)
     }
     out
   }

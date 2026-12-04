@@ -36,10 +36,17 @@ static Value liveOptions() {
                {"allow", vmap({{"op", Value(std::string("direct"))}})}});
 }
 
+// A client that sends no credential, as nothing here is the API's.
+static Value offlineOptions() {
+  Value options = liveOptions();
+  map_put(options, "auth", Value(nullptr));
+  return options;
+}
+
 // A live client whose transport answers at once, showing `seen` the headers
 // of each request.
 static std::shared_ptr<ProjectNameSDK> liveClient(
-    const Value& options = liveOptions(), std::function<void(const Value&)> seen = nullptr) {
+    const Value& options = offlineOptions(), std::function<void(const Value&)> seen = nullptr) {
   auto client = std::make_shared<ProjectNameSDK>(options);
   // Through the base: an entity accessor may share the member's name.
   SdkClient& base = *client;

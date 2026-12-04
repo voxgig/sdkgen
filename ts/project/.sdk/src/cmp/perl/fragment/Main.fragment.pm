@@ -182,8 +182,8 @@ sub prepare {
     die $ctx->make_error('spec_method_allow',
       "Method \"$method_val\" not allowed by SDK option allow.method value: \"$allow_method\"");
   }
-  my $params = ProjectNameHelpers::to_map(
-    ProjectNameHelpers::gp($fetchargs, 'params')) || {};
+  my $params = ProjectNameUtilities::direct_params($ctx, $path,
+    ProjectNameHelpers::to_map(ProjectNameHelpers::gp($fetchargs, 'params')));
   my $query = ProjectNameHelpers::to_map(
     ProjectNameHelpers::gp($fetchargs, 'query')) || {};
   my $headers = $utility->{prepare_headers}->($ctx);

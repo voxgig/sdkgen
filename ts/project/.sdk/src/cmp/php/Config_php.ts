@@ -255,7 +255,7 @@ ${serverBlock}${authBlock}                "headers" => ${formatPhpArray(headers,
                 "entity" => (object)[],
             ],
             "entity" => (object)[],
-        ];
+${constructEntries(configDef)}        ];
 `)
     } else {
     Content(`            ],
@@ -274,7 +274,7 @@ ${serverBlock}${authBlock}                "headers" => ${formatPhpArray(headers,
             ],
             "entity" => ${formatPhpArray(
 configDef.entity, 3).replace(/\${2,}/g, (run: string) => `' . "${templateSafe('php', run)}" . '`)},
-        ];
+${constructEntries(configDef)}        ];
 `)
     }
 
@@ -293,6 +293,16 @@ ${featurePluginsBlock}
 `)
   })
 })
+
+
+
+// The servers a caller names, and the options a client is refused without.
+function constructEntries(configDef: any): string {
+  return (null == configDef.servers ? '' :
+    `            "servers" => ${templateSafe('php', formatPhpArray(configDef.servers, 3))},\n`) +
+    (null == configDef.credential ? '' :
+      `            "credential" => ${formatPhpArray(configDef.credential, 3)},\n`)
+}
 
 
 export {

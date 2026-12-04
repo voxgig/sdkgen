@@ -480,7 +480,7 @@ public class CleanTest
         {
             feature["debug"] = new Dictionary<string, object?>
             {
-                ["active"] = true, ["onEntry"] = Capture("debug"),
+                ["active"] = true, ["trace"] = true, ["onEntry"] = Capture("debug"),
             };
         }
         if (Fh.HasFeature("audit"))
@@ -1156,8 +1156,12 @@ ${candidateLines}
                 carrier.Name + ": the ok scenario should explain");
             AssertSame(desc, StructUtils.GetPath(explained, StructUtils.Jt("spec", "body")),
                 carrier.Name + ": the explain record");
-            AssertSame(desc, StructUtils.GetPath(explained, StructUtils.Jt("fetchdef", "body")),
-                carrier.Name + ": the explained fetch definition");
+            // The explained fetch keeps the size of what was sent, never the body.
+            var fetched = explained.GetValueOrDefault("fetchdef") as Dictionary<string, object?>;
+            Assert.True(null != fetched && !fetched.ContainsKey("body"),
+                carrier.Name + ": the explained fetch definition keeps the body: " + Render(fetched));
+            Assert.True(Equals(ContentBytes.Length, fetched!.GetValueOrDefault("bodySize")),
+                carrier.Name + ": the explained fetch definition: " + Render(fetched));
         }
     }
 

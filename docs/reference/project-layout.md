@@ -177,7 +177,11 @@ or a phase switched off keeps its files, because its component did not run. A
 file jostraca declined to write, protected by `JOSTRACA_PROTECT` or by the
 `existing` policy, is kept. A file a component writes only when it is absent,
 such as `sdk-test-control.json`, is the project's from its first write and is
-never recorded. A dry run lists what it would remove.
+never recorded. A file whose name differs only in case from one the run wrote,
+as an entity renamed from `i_frame_instance` to `iframe_instance` leaves, is
+another file on a case-sensitive file system and is deleted. On a
+case-insensitive file system both names reach one file, so it is kept, with a
+warning naming the case to rename it to. A dry run lists what it would remove.
 
 Wording for the generated README files belongs under `main.kit.text`, in
 `.sdk/model/text.aontu`. Generation rewrites `README.md`, and a re-scaffold

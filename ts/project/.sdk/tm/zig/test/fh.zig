@@ -26,10 +26,12 @@ fn vnull() Value {
 }
 
 // A live client over `opts`, given a plain base where they name none, so a
-// server variable of the API's own URL cannot refuse it.
+// server variable of the API's own URL cannot refuse it, and auth null where
+// they name no apikey, so neither can the credential its scheme needs.
 pub fn live_client(opts: Value) *sdk.SDK {
     const o: Value = if (opts == .object) opts else h.omap();
     if (h.getp(o, "base") != .string) h.setp(o, "base", h.vstr("http://localhost:8080"));
+    if (h.getp(o, "apikey") != .string and h.getp(o, "auth") == .null) h.setp(o, "auth", vnull());
     return switch (sdk.SDK.new(o)) {
         .ok => |client| client,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
@@ -475,9 +477,15 @@ pub const FhHarness = struct {
         h.setp(fetchdef, "url", h.vstr(url));
         h.setp(fetchdef, "method", h.vstr(spec.method));
         h.setp(fetchdef, "headers", spec.headers);
-        if (!h.is_noval(spec.body)) h.setp(fetchdef, "body", spec.body);
+        // Serialised, as make_fetch_def serialises a structured body.
+        if (spec.body == .object or spec.body == .array) {
+            h.setp(fetchdef, "body", h.vstr(h.jsonify_compact(spec.body)));
+        } else if (!h.is_noval(spec.body)) {
+            h.setp(fetchdef, "body", spec.body);
+        }
         if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
         if (o.reopen == .function) h.setp(fetchdef, "reopen", o.reopen);
+        ctx.out_set("fetchdef", .{ .val = fetchdef });
 
         var fetched_val: Value = h.vnull();
         var had_err = false;

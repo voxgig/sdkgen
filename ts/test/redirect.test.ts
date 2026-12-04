@@ -67,7 +67,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     follows: 'sdk', marks: [/Redirect\/NEVER/, /\(default-http-fetch u d trust ctx\)\) governed follows\)/] },
   elixir: { fetcher: 'elixir/lib/projectname/utility.ex', test: 'elixir/test/pipeline_test.exs',
     follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, send, governed, follows\)/] },
-  cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/pipeline.hpp' },
+  cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/fetcher.cpp' },
   zig: { none: 'live transport unavailable', fetcher: 'zig/core/utility.zig' },
   ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_runtime.ml' },
 }

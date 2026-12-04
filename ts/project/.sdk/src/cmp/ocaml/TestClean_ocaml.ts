@@ -240,7 +240,7 @@ let diagnostics (sinks : sinks) : value =
   let feature = empty_map () in
   let on name kvs = if Harness.has_feature name then setp feature name (jo (("active", Bool true) :: kvs)) in
   on "log" [("logger", capture "log")];
-  on "debug" [("onEntry", capture "debug")];
+  on "debug" [("onEntry", capture "debug"); ("trace", Bool true)];
   on "audit" [("sink", capture "audit")];
   on "telemetry" [("exporter", capture "telemetry")];
   on "cost" [("sink", capture "cost")];

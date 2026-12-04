@@ -47,6 +47,7 @@ def _live_client():
         }, None
 
     return ProjectNameSDK({
+        "auth": None,
         "base": "http://concurrency.test/api",
         "allow": {"op": "direct"},
         "system": {"fetch": fetch},

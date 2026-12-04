@@ -62,7 +62,7 @@ class CodecTest {
   private var ran = 0
   private var failed = 0
 
-  private val probe = ProjectNameSDK(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1"))
+  private val probe = ProjectNameSDK(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1", "auth" to null))
 
   private fun config(): MutableMap<String, Any?> = probe.getRootCtx().config!!
 
@@ -672,7 +672,7 @@ class CodecTest {
       synchronized(arrivals) { arrivals.clear() }
       answer = Answer(200, "application/json", ByteArray(0))
       try {
-        kase.run(ProjectNameSDK(linkedMapOf<String, Any?>("base" to base)))
+        kase.run(ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "auth" to null)))
       } catch (err: Throwable) {
         failed++
         throw err

@@ -72,13 +72,15 @@ class PipelineTest < Minitest::Test
   # (defaults test-first); make_options records the resolved order in
   # __derived__.featureorder.
 
+  # The config declares each feature named here: make_options refuses any other.
   def resolve_order(feature)
     ctx = @utility.make_context.call({
       "client" => @client,
       "utility" => @utility,
     }, nil)
     ctx.options = { "feature" => feature }
-    ctx.config = { "options" => {} }
+    ctx.config = { "options" => {},
+                   "feature" => { "cache" => {}, "metrics" => {}, "retry" => {}, "test" => {} } }
     opts = @utility.make_options.call(ctx)
     (opts["__derived__"]["featureorder"] || []).join(",")
   end
@@ -395,6 +397,31 @@ class PipelineTest < Minitest::Test
     ctx.spec = request_spec
     u.make_request.call(ctx)
     refute_nil ctx.ctrl.explain["fetchdef"]
+  end
+
+  def test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field
+    field = "CANARY-PW-j4k8m2n6p0"
+    sent = nil
+    u = util_with(->(_c, _u, fetchdef) {
+      sent = fetchdef["body"]
+      [{ "status" => 200, "statusText" => "OK", "headers" => {},
+         "json" => -> { nil }, "body" => "b" }, nil]
+    })
+    ctx = make_ctx(utility: u)
+    ctx.ctrl.explain = {}
+    ctx.spec = spec_of("base" => "http://h", "path" => "a", "method" => "POST",
+                       "body" => { "password" => field, "title" => "t" })
+    u.make_request.call(ctx)
+    ctx.ctrl.explain["spec"] = ctx.spec
+    ctx.result.ok = true
+    u.done.call(ctx)
+    assert_kind_of String, sent
+    assert_includes sent, field
+    refute_includes ctx.ctrl.explain.inspect, field
+    fetchdef = ctx.ctrl.explain["fetchdef"]
+    refute fetchdef.key?("body"), "the explain record keeps the body"
+    assert_equal sent.length, fetchdef["bodySize"]
+    assert_equal "POST", fetchdef["method"]
   end
 
   def test_make_request_a_fetchdef_error_surfaces_as_a_response_error

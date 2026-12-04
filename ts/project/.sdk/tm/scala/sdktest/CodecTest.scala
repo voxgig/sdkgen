@@ -237,11 +237,11 @@ object SdkCodecTestMain {
     text(out.toByteArray)
   }
 
-  private def client(net: Listener): ProjectNameSDK = new ProjectNameSDK(om("base" -> net.base))
+  private def client(net: Listener): ProjectNameSDK = new ProjectNameSDK(om("base" -> net.base, "auth" -> null))
 
   private def cases(): Seq[CodecCase] = {
     val out = scala.collection.mutable.ArrayBuffer[CodecCase]()
-    val probe = new ProjectNameSDK(om("base" -> "http://127.0.0.1:1"))
+    val probe = new ProjectNameSDK(om("base" -> "http://127.0.0.1:1", "auth" -> null))
     val access = accessors(probe)
     val entities = mapOf(Config.sharedConfig().get("entity"))
     if (entities == null) return Seq.empty

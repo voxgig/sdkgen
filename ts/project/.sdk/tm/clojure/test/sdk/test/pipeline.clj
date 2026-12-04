@@ -34,7 +34,7 @@
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
 ;; "sent" for a request it let through.
 (defn getonly-probe []
-  (let [sdk (client/make-sdk (vs/jm "base" "http://127.0.0.1:9"))
+  (let [sdk (client/make-sdk (vs/jm "base" "http://127.0.0.1:9" "auth" nil))
         ctx (make-ctx sdk "create")
         url "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"]
     (apply str (for [method ["POST" "GET"]]
@@ -65,7 +65,7 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (vs/jm "base" base))
+            sdk (client/make-sdk (vs/jm "base" base "auth" nil))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -122,7 +122,7 @@
         api (origin-server api-seen (fn [path] (get moved path [200 nil])))
         base (str "http://127.0.0.1:" (.getPort (.getAddress api)))
         fetch (fn [path method body & opts]
-                (let [sdk (client/make-sdk (apply vs/jm "base" base "apikey" redirect-secret opts))
+                (let [sdk (client/make-sdk (apply vs/jm "base" base "apikey" redirect-secret "auth" nil opts))
                       ctx (make-ctx sdk "load")
                       fetchdef (vs/jm "method" method
                                       "headers" (vs/jm "authorization" "Bearer abc" "cookie" "sid=abc"
@@ -369,6 +369,30 @@
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
                       (t/is-eq (:code (core/oget response :err)) "fetchdef_boom" "code")))))
+      (chk "done-explain-keeps-the-body-size-never-a-sensitive-field"
+           (fn [] (let [field "CANARY-PW-j4k8m2n6p0"
+                        sent (atom nil)
+                        u (core/get-utility sdk)
+                        _ (core/oset! u :fetcher (fn [_c _u f]
+                                                   (reset! sent (vs/getprop f "body"))
+                                                   [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm)) "body" "b") nil]))
+                        ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)
+                        spec (spec-of "method" "POST" "base" "http://h" "path" "a" "body" (vs/jm "password" field "title" "t"))
+                        explain (vs/jm)]
+                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
+                    (core/oset! (core/oget ctx :ctrl) :explain explain)
+                    (core/oset! ctx :spec spec)
+                    ((core/uget ctx :make-request) ctx)
+                    (.put ^java.util.Map explain "spec" spec)
+                    (core/oset! ctx :result (core/make-result (vs/jm "ok" true)))
+                    ((core/uget ctx :done) ctx)
+                    (t/is-true (and (string? @sent) (clojure.string/includes? @sent field)) "the transport was handed the field")
+                    (t/is-true (not (clojure.string/includes? (pr-str explain) field)) "the explain record keeps no field")
+                    (let [fetchdef (mget explain "fetchdef")]
+                      (t/is-eq (mget fetchdef "bodySize") (count @sent) "the size of the body sent")
+                      (t/is-true (not (.containsKey ^java.util.Map fetchdef "body")) "no body in the fetch definition")
+                      (t/is-eq (mget fetchdef "method") "POST" "the method")))))
 
       ;; ---- make-fetch-def ----
       (chk "fetchdef-guards-missing-spec"
@@ -439,12 +463,15 @@
       ;; make-options resolves the feature add-order into
       ;; __derived__.featureorder: a map defaults test-first (so the test mock
       ;; is the base transport), an explicit array preserves the developer
-      ;; order, and a map without test is deterministic (names sorted).
+      ;; order, and a map without test is deterministic (names sorted). The
+      ;; config declares each feature named here: make-options refuses any other.
       (let [resolve-order
             (fn [feature]
               (let [ctx (make-ctx sdk "load")]
                 (core/oset! ctx :options (vs/jm "feature" feature))
-                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
+                (core/oset! ctx :config (vs/jm "options" (vs/jm)
+                                               "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
+                                                                "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
                   o)))]
         (chk "feature-order-map-test-first"

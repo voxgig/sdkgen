@@ -1,12 +1,9 @@
 -- ProjectName SDK debug feature
 --
--- Request/response capture for debugging. Records a bounded ring buffer
--- of per-operation traces — op, method, URL, redacted headers, response
--- status and timing — on `client._debug.entries`. Every entry passes
--- through the SDK's clean rules (clean.keys and every registered secret);
--- the `redact` option ADDS header names on top of them. An optional
--- `onEntry` callback receives each finished entry. `max` caps the buffer
--- (default 100). The clock is injectable (`now`) for deterministic tests.
+-- Request/response capture for debugging: a bounded ring buffer (`max`) of
+-- per-operation traces on `client._debug.entries`, cleaned whole, with
+-- header names in `redact` masked on top. With `trace` on, each entry also
+-- holds the context, the spec and the fetch definition, by step.
 
 local BaseFeature = require("feature.base_feature")
 
@@ -51,29 +48,40 @@ function DebugFeature:init(ctx, options)
 end
 
 
+-- A trace opens the entry with the call, so a call that stops before its
+-- request is recorded too.
+function DebugFeature:PrePoint(ctx)
+  if not self.active or self.options["trace"] ~= true then
+    return
+  end
+  self:_open(ctx).trace.context = self:_context(ctx)
+end
+
+
 function DebugFeature:PreRequest(ctx)
   if not self.active then
     return
   end
   local spec = ctx.spec
-  local url = nil
-  local method = nil
-  local headers = nil
+  local entry = self:_open(ctx)
   if spec ~= nil then
-    method = spec.method
-    url = (spec.url ~= nil and spec.url ~= "") and spec.url or spec.path
-    headers = spec.headers
+    entry.method = spec.method
+    entry.url = (spec.url ~= nil and spec.url ~= "") and spec.url or spec.path
   end
-  local entry = {
-    op = ((ctx.op ~= nil and ctx.op.entity) or "_") .. "." ..
-      ((ctx.op ~= nil and ctx.op.name) or "_"),
-    correlationId = ctx.id,
-    method = method,
-    url = url,
-    headers = self:_redact(ctx, headers),
-    start = self:_now(),
-  }
-  self.entries[ctx] = entry
+  entry.headers = self:_redact(ctx, spec ~= nil and spec.headers or nil)
+
+  -- Copied now: a later hook adds to the live spec.
+  if entry.trace ~= nil and spec ~= nil then
+    entry.trace.spec = {
+      method = spec.method,
+      url = (spec.url ~= nil and spec.url ~= "") and spec.url or nil,
+      path = spec.path,
+      params = self:_copy(spec.params),
+      query = self:_copy(spec.query),
+      headers = entry.headers,
+      body = spec.body,
+    }
+  end
 end
 
 
@@ -93,6 +101,19 @@ function DebugFeature:PreResponse(ctx)
         entry.url = ctx.spec.url
       end
     end
+  end
+
+  -- The body is serialised here, where clean cannot mask a field by its
+  -- name, so only its size is kept; trace.spec.body holds the payload.
+  local fetchdef = ctx.out ~= nil and ctx.out["fetchdef"] or nil
+  if entry.trace ~= nil and type(fetchdef) == "table" then
+    local body = fetchdef["body"]
+    entry.trace.fetchdef = {
+      url = fetchdef["url"],
+      method = fetchdef["method"],
+      headers = self:_redact(ctx, fetchdef["headers"]),
+      bodySize = type(body) == "string" and #body or nil,
+    }
   end
 end
 
@@ -119,6 +140,59 @@ function DebugFeature:PreUnexpected(ctx)
     end
   end
   self:_finish(ctx, false)
+end
+
+
+function DebugFeature:_open(ctx)
+  local entry = self.entries[ctx]
+  if entry ~= nil then
+    return entry
+  end
+  entry = {
+    op = ((ctx.op ~= nil and ctx.op.entity) or "_") .. "." ..
+      ((ctx.op ~= nil and ctx.op.name) or "_"),
+    correlationId = ctx.id,
+    start = self:_now(),
+  }
+  if self.options["trace"] == true then
+    entry.trace = {}
+  end
+  self.entries[ctx] = entry
+  return entry
+end
+
+
+-- Names, never values: bounded whatever the call carries.
+function DebugFeature:_context(ctx)
+  local function keys(val)
+    local names = {}
+    if type(val) == "table" then
+      for k, _ in pairs(val) do
+        names[#names + 1] = tostring(k)
+      end
+    end
+    table.sort(names)
+    return names
+  end
+  return {
+    op = ctx.op ~= nil and ctx.op.name or nil,
+    entity = ctx.op ~= nil and ctx.op.entity or nil,
+    match = keys(ctx.match),
+    data = keys(ctx.data),
+    reqmatch = keys(ctx.reqmatch),
+    reqdata = keys(ctx.reqdata),
+  }
+end
+
+
+function DebugFeature:_copy(val)
+  local out = {}
+  if type(val) == "table" then
+    for k, v in pairs(val) do
+      out[k] = v
+    end
+  end
+  return out
 end
 
 

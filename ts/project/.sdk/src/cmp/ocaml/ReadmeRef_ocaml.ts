@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -118,6 +118,8 @@ Create a new SDK client instance from a \`value\` options map. Use
 | \`options\` | \`value\` | SDK configuration options (a Map). |
 ${optionRows}
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -381,6 +383,11 @@ The entity name.
 
 `)
     })
+
+
+    // A closed value union holds no feature instance or function, so `extend`
+    // and `utility` change nothing here.
+    ReadmeRefOptions({ target, omit: ['extend', 'utility'] })
 
 
     // Features section

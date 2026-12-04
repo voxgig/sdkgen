@@ -151,7 +151,7 @@
   (some #(when (= "test" (core/feature-get-name %)) %) @(core/client-features sdk)))
 
 (defn- run-case [{:keys [kind entity op action point] :as c} net base]
-  (let [sdk (client/make-sdk (vs/jm "base" base))
+  (let [sdk (client/make-sdk (vs/jm "base" base "auth" nil))
         ent ((ens entity "make") sdk nil)
         opfn (when op (ens entity op))
         answer (fn [type body] (reset! (:answer net) {:type type :body body}))

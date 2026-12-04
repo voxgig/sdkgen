@@ -679,6 +679,33 @@ class TestMetricsFeature:
         assert h.client._metrics["total"]["count"] == 0
 
 
+# --- sensitive names --------------------------------------------------------------
+# clean masks a value by the name of its field, and an operation or an actor is
+# no field: a name holding a sensitive word reaches the sink in full.
+class TestSensitiveNames:
+
+    @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
+    def test_metrics_the_sink_gets_the_counters_of_each_such_operation(self):
+        seen = []
+        h = make_client([{"name": "metrics", "options": {"sink": seen.append}}])
+        h.op(entity="api_key_scope", op="list")
+        h.op(entity="token", op="load")
+        assert len(seen) == 2
+        assert seen[1]["ops"]["api_key_scope.list"]["count"] == 1
+        assert seen[1]["ops"]["token.load"]["count"] == 1
+        assert seen[1]["total"]["count"] == 2
+
+    @pytest.mark.skipif(not has_feature("cost"), reason="cost not in this SDK")
+    def test_cost_the_sink_gets_each_such_actor_and_operation(self):
+        sink = []
+        h = make_client([{"name": "cost", "options": {"unit": 1, "sink": sink.append}}])
+        h.op(entity="api_key_scope", op="list", ctrl={"actor": "token-bot"})
+        assert sink[0]["entity"] == "api_key_scope"
+        assert sink[0]["actor"] == "token-bot"
+        assert h.client._cost["ops"]["api_key_scope.list"] == {"calls": 1, "amount": 1}
+        assert h.client._cost["actors"]["token-bot"] == {"calls": 1, "amount": 1}
+
+
 # --- telemetry --------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("telemetry"),
                     reason="telemetry not in this SDK")
@@ -787,6 +814,43 @@ class TestDebugFeature:
         h = make_client([{"name": "debug", "options": {"active": False}}])
         h.op(op="load")
         assert len(h.client._debug["entries"]) == 0
+
+    def test_trace_off_by_default_and_on_records_context_spec_fetchdef(self):
+        off = make_client([{"name": "debug"}])
+        off.op(op="load")
+        assert "trace" not in off.client._debug["entries"][0]
+
+        h = make_client([{"name": "debug", "options": {"trace": True}}])
+        h.op(op="create", reqdata={"name": "w1"}, query={"q": "x"},
+             body={"name": "w1"},
+             headers={"authorization": "Bearer secret", "x-plain": "kept"})
+        trace = h.client._debug["entries"][0]["trace"]
+        assert trace["context"]["op"] == "create"
+        assert trace["context"]["reqdata"] == ["name"]
+        assert trace["spec"]["method"] == "POST"
+        assert trace["spec"]["query"] == {"q": "x"}
+        assert trace["spec"]["body"] == {"name": "w1"}
+        assert trace["spec"]["headers"]["authorization"] == "[redacted]"
+        assert trace["fetchdef"]["method"] == "POST"
+        assert "q=x" in trace["fetchdef"]["url"]
+        assert trace["fetchdef"]["headers"]["x-plain"] == "kept"
+
+    def test_trace_keeps_the_body_size_never_a_sensitive_field(self):
+        field = "CANARY-PW-j4k8m2n6p0"
+        seen = []
+        server, calls = recording_server()
+        h = make_client([{"name": "debug",
+                          "options": {"trace": True, "onEntry": seen.append}}],
+                        server=server)
+        data = {"name": "w1", "password": field}
+        h.op(op="create", reqdata=data, body=data)
+        sent = calls[0]["fetchdef"]["body"]
+        assert isinstance(sent, str) and field in sent
+        for out in [h.client._debug["entries"], *seen]:
+            assert field not in json.dumps(out, default=str)
+        fetchdef = h.client._debug["entries"][0]["trace"]["fetchdef"]
+        assert fetchdef["bodySize"] == len(sent)
+        assert "body" not in fetchdef
 
 
 # --- audit ---------------------------------------------------------------------

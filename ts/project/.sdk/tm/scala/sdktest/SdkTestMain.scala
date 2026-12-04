@@ -204,8 +204,11 @@ object SdkTestMain {
 
       val fetchdef = new LinkedHashMap[String, Object]()
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
-      if (ctx.spec.body != null) fetchdef.put("body", ctx.spec.body)
+      // Serialised, as makeFetchDef serialises a structured body.
+      if (ctx.spec.body != null) fetchdef.put("body",
+        if (Struct.isnode(ctx.spec.body)) Struct.jsonify(ctx.spec.body) else ctx.spec.body)
       if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
+      ctx.out.put("fetchdef", fetchdef)
 
       var response: Object = null
       var fetchErr: RuntimeException = null
@@ -760,6 +763,32 @@ object SdkTestMain {
       h.op(fhOp("load")); eqI("metrics.inactive", 0, f.total.count) }
   }
 
+  // clean masks a value by the name of its field, and an operation or an actor
+  // is no field: a name holding a sensitive word reaches the sink in full.
+  private def testSensitiveNames(): Unit = {
+    { val seen = new ArrayList[JMap[String, Object]](); val f = new MetricsFeature()
+      val sink: Consumer[JMap[String, Object]] = (m) => seen.add(m)
+      val h = fhMake(null, fhF(f, om("sink" -> sink)))
+      h.op(fhOp("list").withEntity("api_key_scope")); h.op(fhOp("load").withEntity("token"))
+      eqI("sensitiveNames.metrics.calls", 2, seen.size())
+      val ops = seen.get(1).get("ops").asInstanceOf[JMap[String, Object]]
+      def count(m: Object): Object = if (m == null) null else m.asInstanceOf[JMap[String, Object]].get("count")
+      eq("sensitiveNames.metrics.apiKeyScope", I(1), count(ops.get("api_key_scope.list")))
+      eq("sensitiveNames.metrics.token", I(1), count(ops.get("token.load")))
+      eq("sensitiveNames.metrics.total", I(2), count(seen.get(1).get("total"))) }
+    { val sunk = new ArrayList[CostRecord](); val f = new CostFeature()
+      val sink: Consumer[CostRecord] = (r) => sunk.add(r)
+      val h = fhMake(null, fhF(f, om("unit" -> I(1), "sink" -> sink)))
+      h.op(fhOp("list").withEntity("api_key_scope").withCtrl(om("actor" -> "token-bot")))
+      eq("sensitiveNames.cost.entity", "api_key_scope", sunk.get(0).entity)
+      eq("sensitiveNames.cost.actor", "token-bot", sunk.get(0).actor)
+      val op = f.ops.get("api_key_scope.list")
+      check("sensitiveNames.cost.op", op != null && 1 == op.calls && 1.0 == op.amount, "ops " + f.ops.keySet())
+      val actor = f.actors.get("token-bot")
+      check("sensitiveNames.cost.actorBucket", actor != null && 1 == actor.calls && 1.0 == actor.amount,
+        "actors " + f.actors.keySet()) }
+  }
+
   private def testTelemetry(): Unit = {
     { val rec = new FhRecorder(); val exported = new ArrayList[JMap[String, Object]](); val f = new TelemetryFeature()
       val exp: Consumer[JMap[String, Object]] = (m) => exported.add(m)
@@ -798,6 +827,43 @@ object SdkTestMain {
     { val f = new DebugFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false))))
       h.op(fhOp("load")); eqI("debug.inactive", 0, f.entries.size()) }
+    { val off = new DebugFeature()
+      fhMake(null, fhF(off, null)).op(fhOp("load"))
+      eq("debug.trace.off", B(false), B(off.entries.get(0).containsKey("trace")))
+      val f = new DebugFeature()
+      val h = fhMake(null, fhF(f, om("trace" -> B(true))))
+      val o = fhOp("create").withReqdata(om("name" -> "w1")).withQuery(om("q" -> "x"))
+        .withHeaders(om("authorization" -> "Bearer secret", "x-plain" -> "kept"))
+      o.body = om("name" -> "w1")
+      h.op(o)
+      val trace = Helpers.toMapAny(f.entries.get(0).get("trace"))
+      val context = Helpers.toMapAny(trace.get("context"))
+      val spec = Helpers.toMapAny(trace.get("spec"))
+      val fetchdef = Helpers.toMapAny(trace.get("fetchdef"))
+      eq("debug.trace.context.op", "create", context.get("op"))
+      eq("debug.trace.context.reqdata", jl("name"), context.get("reqdata"))
+      eq("debug.trace.spec.method", "POST", spec.get("method"))
+      eq("debug.trace.spec.query", om("q" -> "x"), spec.get("query"))
+      eq("debug.trace.spec.body", om("name" -> "w1"), spec.get("body"))
+      eq("debug.trace.spec.auth", "[redacted]", Helpers.toMapAny(spec.get("headers")).get("authorization"))
+      eq("debug.trace.fetchdef.method", "POST", fetchdef.get("method"))
+      eq("debug.trace.fetchdef.url", B(true), B(String.valueOf(fetchdef.get("url")).contains("q=x")))
+      eq("debug.trace.fetchdef.headers", "kept", Helpers.toMapAny(fetchdef.get("headers")).get("x-plain")) }
+    { val field = "CANARY-PW-j4k8m2n6p0"
+      val seen = new ArrayList[JMap[String, Object]](); val f = new DebugFeature()
+      val oe: Consumer[JMap[String, Object]] = (m) => seen.add(m)
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("trace" -> B(true), "onEntry" -> oe)))
+      val o = fhOp("create").withReqdata(om("name" -> "w1", "password" -> field))
+      o.body = om("name" -> "w1", "password" -> field)
+      h.op(o)
+      val sent = rec.fetchdef(0).get("body") match { case s: String => s; case _ => "" }
+      check("debug.trace.body.sent", sent.contains(field), "expected the transport to be handed the field, got " + sent)
+      check("debug.trace.body.buffer", !String.valueOf(f.entries).contains(field), "the field left the buffer: " + f.entries)
+      check("debug.trace.body.onEntry", !String.valueOf(seen).contains(field), "the field left through onEntry: " + seen)
+      val fetchdef = Helpers.toMapAny(Helpers.toMapAny(f.entries.get(0).get("trace")).get("fetchdef"))
+      eq("debug.trace.body.size", I(sent.length), fetchdef.get("bodySize"))
+      check("debug.trace.body.absent", !fetchdef.containsKey("body"), "expected no body, got " + fetchdef) }
   }
 
   private def testAudit(): Unit = {
@@ -1027,6 +1093,36 @@ object SdkTestMain {
     check("transformResponse.noValue.resdata", ctx.result.resdata == null, "resdata " + ctx.result.resdata)
   }
 
+  // ---- the explain record --------------------------------------------------
+
+  private def testExplainBodySize(): Unit = {
+    val field = "CANARY-PW-j4k8m2n6p0"
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    var sent: Object = null
+    utility.fetcher = (_, _, fd) => { sent = fd.get("body"); fhResponse(200, null, null) }
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    ctxmap.put("ctrl", om("explain" -> om()))
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    val spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    spec.body = om("password" -> field, "title" -> "t")
+    ctx.spec = spec
+    utility.makeRequest(ctx)
+    val explain = ctx.ctrl.explain
+    explain.put("spec", spec)
+    ctx.result = new Result(om("ok" -> java.lang.Boolean.TRUE))
+    utility.done(ctx)
+    val body = sent match { case s: String => s; case _ => "" }
+    check("explain.body.sent", body.contains(field), "expected the transport to be handed the field, got " + sent)
+    check("explain.body.record", !String.valueOf(explain).contains(field), "the explain record carries the field: " + explain)
+    val fetchdef = Helpers.toMapAny(explain.get("fetchdef"))
+    eq("explain.body.size", I(body.length), fetchdef.get("bodySize"))
+    check("explain.body.absent", !fetchdef.containsKey("body"), "expected no body, got " + fetchdef)
+    eq("explain.body.method", "POST", fetchdef.get("method"))
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1043,9 +1139,11 @@ object SdkTestMain {
     val client = ProjectNameSDK.testSDK()
     val utility = client.getUtility()
 
+    // The config declares each feature named here: makeOptions refuses any other.
     def resolve(feature: Object): JMap[String, Object] = {
       val options = om("feature" -> feature)
-      val cfg = om("options" -> new LinkedHashMap[String, Object]())
+      val cfg = om("options" -> new LinkedHashMap[String, Object](),
+        "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
       ctxmap.put("options", options); ctxmap.put("config", cfg)
@@ -1120,6 +1218,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
+      opts.put("auth", null)
       val client = new ProjectNameSDK(opts)
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1165,6 +1264,7 @@ object SdkTestMain {
     try {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
+      opts.put("auth", null)
       val client = new ProjectNameSDK(opts)
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
@@ -1230,7 +1330,7 @@ object SdkTestMain {
     // Sent by a live client that holds the secret as its apikey, which is
     // how a caller's reaches the registry.
     def send(cleanactive: Boolean, method: String, path: String, body: String): JMap[String, Object] = {
-      val client = new ProjectNameSDK(om("base" -> apibase, "apikey" -> REDIRECT_SECRET,
+      val client = new ProjectNameSDK(om("base" -> apibase, "apikey" -> REDIRECT_SECRET, "auth" -> null,
         "clean" -> om("active" -> B(cleanactive))))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
@@ -1399,7 +1499,7 @@ object SdkTestMain {
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
-      "metrics" -> testMetrics, "telemetry" -> testTelemetry,
+      "metrics" -> testMetrics, "sensitiveNames" -> testSensitiveNames, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,
       "clienttrack" -> testClienttrack,
       "paging" -> testPaging, "streaming" -> testStreaming, "proxy" -> testProxy,
@@ -1412,7 +1512,8 @@ object SdkTestMain {
       "redirectBody" -> testRedirectBody, "redirectMethods" -> testRedirectMethods,
       "redirectLimit" -> testRedirectLimit,
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
-      "transformResponseNoValue" -> testTransformResponseNoValue)
+      "transformResponseNoValue" -> testTransformResponseNoValue,
+      "explainBodySize" -> testExplainBodySize)
 
     suites.foreach { case (name, fn) =>
       try fn()
@@ -1432,6 +1533,7 @@ object SdkGetOnlyProbe {
   def probe(): String = {
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", "http://127.0.0.1:9")
+    opts.put("auth", null)
     val client = new ProjectNameSDK(opts)
     val utility = client.getUtility()
     val cm = new LinkedHashMap[String, Object]()

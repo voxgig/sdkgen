@@ -276,6 +276,31 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
 }
 
+test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
+    const field = "CANARY-PW-j4k8m2n6p0";
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const rec = fh.Recorder.new(null);
+    utility.fetcher = rec.fetcher();
+    const ctx = plCtx(client, utility, h.jo(&.{.{ "explain", h.omap() }}));
+    const spec = reqSpec();
+    spec.method = "POST";
+    spec.body = h.jo(&.{ .{ "password", h.vstr(field) }, .{ "title", h.vstr("t") } });
+    ctx.spec = spec;
+    _ = utility.make_request(ctx) catch {};
+    h.setp(ctx.ctrl.explain, "spec", spec.to_value());
+    ctx.result = sdk.SdkResult.make(h.jo(&.{.{ "ok", h.vbool(true) }}));
+    _ = utility.done(ctx) catch unreachable;
+    const sent = h.get_str(fh.rec_fetchdef(rec, 0), "body") orelse "";
+    try testing.expect(std.mem.indexOf(u8, sent, field) != null);
+    const text = h.jsonify_compact(ctx.ctrl.explain);
+    try testing.expect(std.mem.indexOf(u8, text, field) == null);
+    const fetchdef = h.getp(ctx.ctrl.explain, "fetchdef");
+    try testing.expect(h.veq(h.getp(fetchdef, "bodySize"), h.vnum(@intCast(sent.len))));
+    try testing.expect(h.is_noval(h.getp(fetchdef, "body")));
+    try testing.expect(h.veq(h.getp(fetchdef, "method"), h.vstr("POST")));
+}
+
 // =====================================================================
 // done / make_error
 // =====================================================================
@@ -532,13 +557,22 @@ test "pipeline prepare_auth: public api no auth block drops the credential" {
 
 // --- feature order (array form + test-first default) ------------------------
 
+// The config declares each feature named here: make_options refuses any other.
 fn makeOptsFeature(feature: Value) Value {
     const client = sdk.test_sdk(vnull(), vnull());
     const utility = client.get_utility();
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
         .options = h.jo(&.{.{ "feature", feature }}),
-        .config = h.jo(&.{.{ "options", h.omap() }}),
+        .config = h.jo(&.{
+            .{ "options", h.omap() },
+            .{ "feature", h.jo(&.{
+                .{ "cache", h.omap() },
+                .{ "metrics", h.omap() },
+                .{ "retry", h.omap() },
+                .{ "test", h.omap() },
+            }) },
+        }),
     }, null);
     return utility.make_options(ctx) catch unreachable;
 }

@@ -107,12 +107,18 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 	}
 
 	if f.options["sink"] != nil {
-		ops := map[string]any{}
-		for k, b := range f.Ops {
-			ops[k] = b.record()
-		}
-		fsink(f.options["sink"], fclean(ctx, map[string]any{"total": f.Total.record(), "ops": ops}))
+		fsink(f.options["sink"], f.counters(ctx))
 	}
+}
+
+// Each bucket is cleaned on its own, so a sensitive word in an operation name
+// cannot mask the counters filed under it.
+func (f *MetricsFeature) counters(ctx *core.Context) map[string]any {
+	ops := map[string]any{}
+	for name, b := range f.Ops {
+		ops[name] = fclean(ctx, b.record())
+	}
+	return map[string]any{"total": fclean(ctx, f.Total.record()), "ops": ops}
 }
 
 func (b *MetricsBucket) record() map[string]any {

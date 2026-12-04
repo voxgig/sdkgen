@@ -46,6 +46,9 @@ local function make_request_util(ctx)
     ctx.ctrl.explain["fetchdef"] = shown
   end
 
+  -- What the transport is handed, for the hooks after this step.
+  ctx.out["fetchdef"] = fetchdef
+
   spec.step = "prerequest"
 
   local url = fetchdef["url"] or ""

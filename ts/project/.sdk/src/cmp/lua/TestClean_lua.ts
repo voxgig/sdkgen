@@ -498,7 +498,7 @@ local function diagnostics(sinks)
     feature.log = { active = true, logger = logger }
   end
   if has_feature("debug") then
-    feature.debug = { active = true, onEntry = capture("debug") }
+    feature.debug = { active = true, trace = true, onEntry = capture("debug") }
   end
   if has_feature("audit") then
     feature.audit = { active = true, sink = capture("audit") }

@@ -88,6 +88,12 @@ pub const ProjectNameSDK = struct {
             .shared = h.omap(),
         }, null);
 
+        // make_options refuses an active feature the config lacks unless an
+        // extension carries its name, so it reads the names from here.
+        const extended = h.omap();
+        for (extend) |f| h.setp(extended, f.name(), h.vbool(true));
+        h.setp(rootctx.shared, "extend$", extended);
+
         const opts = sdk.sdkUtility.make_options(rootctx) catch return .{ .err = rootctx.take_err().? };
         sdk.options = opts;
 
@@ -230,10 +236,7 @@ pub const ProjectNameSDK = struct {
                 .{ method, shown }) catch "");
         }
 
-        const params: Value = switch (h.to_map(h.getp(fetchargs, "params"))) {
-            .object => h.to_map(h.getp(fetchargs, "params")),
-            else => h.omap(),
-        };
+        const params: Value = utility_mod.direct_params(ctx, path, h.to_map(h.getp(fetchargs, "params")));
         const query: Value = switch (h.to_map(h.getp(fetchargs, "query"))) {
             .object => h.to_map(h.getp(fetchargs, "query")),
             else => h.omap(),

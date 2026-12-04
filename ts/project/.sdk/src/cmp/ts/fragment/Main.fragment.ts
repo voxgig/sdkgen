@@ -10,6 +10,7 @@ import { noBody, unreadableBody } from './utility/ResultBodyUtility'
 import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { allowed } from './utility/PrepareMethodUtility'
+import { directParams } from './utility/ParamUtility'
 import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
 import type { BinarySources } from './utility/BinaryUtility'
 
@@ -159,7 +160,7 @@ class ProjectNameSDK {
       suffix: options.suffix,
       path: fetchargs.path || '',
       method,
-      params: fetchargs.params || {},
+      params: directParams(ctx, fetchargs.path, fetchargs.params),
       query: fetchargs.query || {},
       headers: prepareHeaders(ctx),
       body: fetchargs.body,

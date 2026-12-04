@@ -332,7 +332,7 @@ def _diagnostics(sinks):
             logger[level] = capture("log." + level)
         feature["log"] = {"active": True, "logger": logger}
     if has_feature("debug"):
-        feature["debug"] = {"active": True, "onEntry": capture("debug")}
+        feature["debug"] = {"active": True, "trace": True, "onEntry": capture("debug")}
     if has_feature("audit"):
         feature["audit"] = {"active": True, "sink": capture("audit")}
     if has_feature("telemetry"):

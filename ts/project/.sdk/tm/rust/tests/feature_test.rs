@@ -1371,6 +1371,71 @@ fn feature_metrics_inactive_records_nothing() {
     assert_eq!(f.borrow().total.count, 0, "expected no records");
 }
 
+// --- sensitive names ------------------------------------------------------------
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+
+#[test]
+fn feature_sensitive_names_metrics_sink_gets_the_counters_of_each_such_operation() {
+    if !fh_present(&["metrics"]) {
+        return;
+    }
+    let seen: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let sk = seen.clone();
+    let f = Rc::new(RefCell::new(MetricsFeature::new()));
+    let sink = vfn(move |m| {
+        sk.borrow_mut().push(m.clone());
+        Value::Noval
+    });
+    let h = fh_make(None, vec![(fr(&f), jo(vec![("sink", sink)]))]);
+    h.op(FhOpSpec {
+        entity: "api_key_scope".to_string(),
+        ..opspec("list")
+    });
+    h.op(FhOpSpec {
+        entity: "token".to_string(),
+        ..opspec("load")
+    });
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 2);
+    let ops = getp(&seen[1], "ops");
+    assert_eq!(getp(&getp(&ops, "api_key_scope.list"), "count"), Value::Num(1.0));
+    assert_eq!(getp(&getp(&ops, "token.load"), "count"), Value::Num(1.0));
+    assert_eq!(getp(&getp(&seen[1], "total"), "count"), Value::Num(2.0));
+}
+
+#[test]
+fn feature_sensitive_names_cost_sink_gets_each_such_actor_and_operation() {
+    if !fh_present(&["cost"]) {
+        return;
+    }
+    let sunk: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let sk = sunk.clone();
+    let f = Rc::new(RefCell::new(CostFeature::new()));
+    let sink = vfn(move |r| {
+        sk.borrow_mut().push(r.clone());
+        Value::Noval
+    });
+    let h = fh_make(
+        None,
+        vec![(fr(&f), jo(vec![("unit", Value::Num(1.0)), ("sink", sink)]))],
+    );
+    h.op(FhOpSpec {
+        entity: "api_key_scope".to_string(),
+        ctrl: jo(vec![("actor", Value::str("token-bot"))]),
+        ..opspec("list")
+    });
+    let sunk = sunk.borrow();
+    assert_eq!(getp(&sunk[0], "entity"), Value::str("api_key_scope"));
+    assert_eq!(getp(&sunk[0], "actor"), Value::str("token-bot"));
+    let fb = f.borrow();
+    let t = fb.track.borrow();
+    let op = t.ops.get("api_key_scope.list").map(|b| (b.calls, b.amount));
+    assert_eq!(op, Some((1, 1.0)));
+    let actor = t.actors.get("token-bot").map(|b| (b.calls, b.amount));
+    assert_eq!(actor, Some((1, 1.0)));
+}
+
 // --- telemetry ------------------------------------------------------------------
 
 #[test]
@@ -1590,6 +1655,91 @@ fn feature_debug_inactive_records_nothing() {
     let h = fh_make(None, vec![(fr(&f), jo(vec![("active", Value::Bool(false))]))]);
     h.op(opspec("load"));
     assert_eq!(f.borrow().entries.len(), 0, "expected no entries");
+}
+
+#[test]
+fn feature_debug_trace_off_by_default_and_on_records_context_spec_fetchdef() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    let off = Rc::new(RefCell::new(DebugFeature::new()));
+    fh_make(None, vec![(fr(&off), Value::Noval)]).op(opspec("load"));
+    assert!(getp(&off.borrow().entries[0], "trace").is_noval(), "expected no trace by default");
+
+    let f = Rc::new(RefCell::new(DebugFeature::new()));
+    let h = fh_make(None, vec![(fr(&f), jo(vec![("trace", Value::Bool(true))]))]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        reqdata: jo(vec![("name", Value::str("w1"))]),
+        query: jo(vec![("q", Value::str("x"))]),
+        body: jo(vec![("name", Value::str("w1"))]),
+        headers: jo(vec![
+            ("authorization", Value::str("Bearer secret")),
+            ("x-plain", Value::str("kept")),
+        ]),
+        ..Default::default()
+    });
+    let fb = f.borrow();
+    let trace = getp(&fb.entries[0], "trace");
+    let context = getp(&trace, "context");
+    let spec = getp(&trace, "spec");
+    let fetchdef = getp(&trace, "fetchdef");
+    assert_eq!(getp(&context, "op"), Value::str("create"));
+    assert_eq!(getp(&context, "reqdata"), ja(vec![Value::str("name")]));
+    assert_eq!(getp(&spec, "method"), Value::str("POST"));
+    assert_eq!(getp(&getp(&spec, "query"), "q"), Value::str("x"));
+    assert_eq!(getp(&getp(&spec, "body"), "name"), Value::str("w1"));
+    assert_eq!(getp(&getp(&spec, "headers"), "authorization"), Value::str("[redacted]"));
+    assert_eq!(getp(&fetchdef, "method"), Value::str("POST"));
+    assert!(getp(&fetchdef, "url").as_str().unwrap_or_default().contains("q=x"),
+        "expected the fetch definition's url");
+    assert_eq!(getp(&getp(&fetchdef, "headers"), "x-plain"), Value::str("kept"));
+}
+
+#[test]
+fn feature_debug_trace_keeps_the_body_size_never_a_sensitive_field() {
+    if !fh_present(&["debug"]) {
+        return;
+    }
+    let field = "CANARY-PW-j4k8m2n6p0";
+    let seen: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let sc = seen.clone();
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(DebugFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&f),
+            jo(vec![
+                ("trace", Value::Bool(true)),
+                (
+                    "onEntry",
+                    vfn(move |e| {
+                        sc.borrow_mut().push(e.clone());
+                        Value::Noval
+                    }),
+                ),
+            ]),
+        )],
+    );
+    let data = jo(vec![("name", Value::str("w1")), ("password", Value::str(field))]);
+    h.op(FhOpSpec {
+        op: "create".to_string(),
+        reqdata: data.clone(),
+        body: data,
+        ..Default::default()
+    });
+    let sent = getp(&getp(&calls.borrow()[0], "fetchdef"), "body");
+    let sent = sent.as_str().unwrap_or_default().to_string();
+    assert!(sent.contains(field), "the transport was not handed the field: {:?}", sent);
+    let fb = f.borrow();
+    for out in fb.entries.iter().chain(seen.borrow().iter()) {
+        let text = format!("{:?}", out);
+        assert!(!text.contains(field), "the field left the trace: {}", text);
+    }
+    let fetchdef = getp(&getp(&fb.entries[0], "trace"), "fetchdef");
+    assert_eq!(getp(&fetchdef, "bodySize"), Value::Num(sent.len() as f64));
+    assert!(getp(&fetchdef, "body").is_noval(), "expected no body, got {:?}", fetchdef);
 }
 
 // --- audit ----------------------------------------------------------------------

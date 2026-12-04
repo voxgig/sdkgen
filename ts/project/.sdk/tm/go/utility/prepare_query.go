@@ -100,10 +100,18 @@ func prepareQueryUtil(ctx *core.Context) map[string]any {
 		}
 	}
 
-	// A create or update passes its query arguments in its data.
+	// A create or update passes its query arguments in its data, and the
+	// client's params option gives one the call does not.
 	for _, arg := range callArgs(ctx, "query") {
-		if arg.val != nil && !containsStr(params, arg.name) {
-			out[arg.wire] = arg.val
+		if containsStr(params, arg.name) {
+			continue
+		}
+		val := arg.val
+		if val == nil && out[arg.wire] == nil {
+			val = paramDefault(ctx, arg.name, arg.wire)
+		}
+		if val != nil {
+			out[arg.wire] = val
 		}
 	}
 

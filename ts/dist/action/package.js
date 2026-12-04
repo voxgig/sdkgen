@@ -10,6 +10,9 @@ exports.package_update = package_update;
 exports.installedFrom = installedFrom;
 exports.npmFetchArgs = npmFetchArgs;
 exports.npmFetchCommand = npmFetchCommand;
+exports.npmViewArgs = npmViewArgs;
+exports.npmFetch = npmFetch;
+exports.fetchPackage = fetchPackage;
 exports.resolvePackage = resolvePackage;
 exports.selectItems = selectItems;
 exports.parseAliases = parseAliases;
@@ -489,26 +492,36 @@ async function fetchPackage(pkgname, installed, actx) {
         });
         return;
     }
+    const local = null != actx.fetchPackage ? undefined :
+        installed.find((i) => '' !== i.base && !isNodeModules(i.base));
     if (true === actx.opts?.dryrun) {
+        const would = null != actx.fetchPackage || null != local ? '' :
+            await dryrunInstall(pkgname, actx);
         actx.log.info({
             point: 'package-update-dryrun-fetch', package: pkgname,
-            note: pkgname + ': ** DRY RUN ** not fetching; the check and the ' +
-                're-add below run against the source already installed'
+            note: pkgname + ': ** DRY RUN ** not fetching' + would + '; the check and ' +
+                'the re-add below run against the source already installed'
         });
         return;
     }
-    const fetch = actx.fetchPackage ?? npmFetch;
-    if (null == actx.fetchPackage) {
-        const local = installed.find((i) => '' !== i.base && !isNodeModules(i.base));
-        if (null != local) {
-            throw new utility_1.SdkGenError(pkgname + ': installed from ' + local.base + ', which npm does not ' +
-                'manage, so fetching would update a different copy and change ' +
-                'nothing here.' +
-                '\n  Update that source yourself (git pull, rebuild, …) and re-run ' +
-                'with --no-fetch.');
-        }
+    if (null != local) {
+        throw new utility_1.SdkGenError(pkgname + ': installed from ' + local.base + ', which npm does not ' +
+            'manage, so fetching would update a different copy and change ' +
+            'nothing here.' +
+            '\n  Update that source yourself (git pull, rebuild, …) and re-run ' +
+            'with --no-fetch.');
     }
-    await fetch(pkgname, actx);
+    await (actx.fetchPackage ?? npmFetch)(pkgname, actx);
+}
+// What a real run would install, read without installing anything.
+async function dryrunInstall(pkgname, actx) {
+    try {
+        const plan = await npmPlan(pkgname, actx);
+        return '; a real run would run npm ' + npmFetchArgs(pkgname, plan.version, plan.raised).join(' ');
+    }
+    catch (err) {
+        return '; what a real run would install is unknown, as ' + (err.message || String(err));
+    }
 }
 // Is this base inside a `node_modules` directory — i.e. is it npm's to
 // update? Checked on the '/'-normalised recorded value, which is how `base`
@@ -519,37 +532,122 @@ function isNodeModules(base) {
     return norm.startsWith('node_modules/') || norm.includes('/node_modules/');
 }
 async function npmFetch(pkgname, actx) {
-    const { execFile } = require('node:child_process');
-    const { promisify } = require('node:util');
-    const run = promisify(execFile);
     const cwd = actx.folder ?? '.';
+    let plan;
+    try {
+        plan = await npmPlan(pkgname, actx);
+    }
+    catch (err) {
+        throw fetchFailed(pkgname, err);
+    }
+    for (const peer of plan.below) {
+        actx.log.info({
+            point: 'package-update-peer', package: pkgname, peer: peer.name,
+            had: peer.had, range: peer.range,
+            note: pkgname + '@' + plan.version + ' needs ' + peer.name + ' ' + peer.range +
+                ', and the project has ' + peer.had + ', so the same install raises it'
+        });
+    }
+    const args = npmFetchArgs(pkgname, plan.version, plan.raised);
     actx.log.info({
         point: 'package-update-fetch', package: pkgname, cwd,
-        note: pkgname + ': npm install ' + pkgname + '@latest'
+        note: pkgname + ': npm ' + args.join(' ')
     });
     try {
-        const npm = npmFetchCommand(pkgname);
-        const out = await run(npm.file, npm.args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+        const out = await runNpm(args, actx);
         actx.log.debug({
             point: 'package-update-fetched', package: pkgname,
             stdout: out.stdout, stderr: out.stderr
         });
     }
     catch (err) {
-        throw new utility_1.SdkGenError(pkgname + ': fetch failed — ' + (err.message || String(err)) +
-            '\n  nothing has been overwritten. Fetch it yourself and re-run with ' +
-            '--no-fetch, or fix the install and try again.' +
-            (null == err.stderr ? '' : '\n\n' + err.stderr));
+        throw fetchFailed(pkgname, err);
     }
+}
+function fetchFailed(pkgname, err) {
+    return new utility_1.SdkGenError(pkgname + ': fetch failed — ' + (err.message || String(err)) +
+        '\n  nothing has been overwritten. Fetch it yourself and re-run with ' +
+        '--no-fetch, or fix the install and try again.' +
+        (null == err.stderr ? '' : '\n\n' + err.stderr));
+}
+async function runNpm(args, actx) {
+    const { execFile } = require('node:child_process');
+    const { promisify } = require('node:util');
+    const npm = (0, npm_1.npmCommand)('npm', args, actx.npmHost);
+    return promisify(execFile)(npm.file, npm.args, { cwd: actx.folder ?? '.', maxBuffer: 64 * 1024 * 1024 });
+}
+// npm refuses an install whose peer range excludes a version the project
+// already holds (ERESOLVE), so each such peer is raised in the same install.
+async function npmPlan(pkgname, actx) {
+    const out = await runNpm(npmViewArgs(pkgname), actx);
+    const { version, peers } = viewed(pkgname, String(out.stdout));
+    const below = Object.keys(peers).sort().flatMap((name) => {
+        const had = heldVersion(actx, name);
+        return null != had && false === (0, semver_1.satisfies)(had, peers[name]) ?
+            [{ name, range: peers[name], had }] : [];
+    });
+    return { version, raised: below.map((peer) => peer.name + '@' + peer.range), below };
+}
+// `npm view` prints the bare value when only one of the fields asked for is set.
+function viewed(pkgname, stdout) {
+    let found;
+    try {
+        found = JSON.parse(stdout);
+    }
+    catch (err) {
+        found = undefined;
+    }
+    const version = 'string' === typeof found ? found : found?.version;
+    if ('string' !== typeof version || '' === version) {
+        throw new Error('npm view ' + pkgname + '@latest named no version: ' + stdout.trim());
+    }
+    const peers = 'string' === typeof found ? {} : found.peerDependencies ?? {};
+    return {
+        version,
+        peers: Object.fromEntries(Object.entries(peers)
+            .filter(([, range]) => 'string' === typeof range)),
+    };
+}
+// The version of a dependency the project declares, as npm will find it: the
+// installed copy, else the lockfile's, else the declared version when it is
+// exact. Undefined for anything else, which npm resolves afresh.
+function heldVersion(actx, name) {
+    const fs = actx.fs();
+    const folder = actx.folder ?? '.';
+    const json = (rel) => {
+        try {
+            return JSON.parse(String(fs.readFileSync(node_path_1.default.join(folder, ...rel.split('/')), 'utf8')));
+        }
+        catch (err) {
+            return undefined;
+        }
+    };
+    const pkg = json('package.json');
+    const declared = [pkg?.dependencies, pkg?.devDependencies, pkg?.optionalDependencies]
+        .map((deps) => deps?.[name]).find((spec) => 'string' === typeof spec);
+    if (null == declared) {
+        return undefined;
+    }
+    const lock = json('package-lock.json');
+    return [
+        json('node_modules/' + name + '/package.json')?.version,
+        lock?.packages?.['node_modules/' + name]?.version,
+        lock?.dependencies?.[name]?.version,
+        declared,
+    ].find((version) => 'string' === typeof version && null != (0, semver_1.parseVersion)(version));
+}
+function npmViewArgs(pkgname) {
+    return ['view', pkgname + '@latest', 'version', 'peerDependencies', '--json'];
 }
 // The saved range is a tilde, as the scaffold writes it: a caret would let
 // the next minor float in, and a scaffold contract can change in a minor.
 // An .npmrc `save-exact` outranks the prefix, so it is switched off here.
-function npmFetchArgs(pkgname) {
-    return ['install', '--save-dev', '--save-exact=false', '--save-prefix=~', pkgname + '@latest'];
+function npmFetchArgs(pkgname, version = 'latest', raised = []) {
+    return ['install', '--save-dev', '--save-exact=false', '--save-prefix=~',
+        pkgname + '@' + version, ...raised];
 }
-function npmFetchCommand(pkgname, host) {
-    return (0, npm_1.npmCommand)('npm', npmFetchArgs(pkgname), host);
+function npmFetchCommand(pkgname, host, version, raised) {
+    return (0, npm_1.npmCommand)('npm', npmFetchArgs(pkgname, version, raised), host);
 }
 function validateFetched(pkgname, installed, actx) {
     const base = installed.find((i) => '' !== i.base)?.base;

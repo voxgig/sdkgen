@@ -337,6 +337,7 @@ class FtHarness
             $fetchdef['body'] = is_string($ctx->spec->body)
                 ? $ctx->spec->body : json_encode($ctx->spec->body);
         }
+        $ctx->out['fetchdef'] = $fetchdef;
 
         [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $fetchdef['url'], $fetchdef);
 
@@ -1090,6 +1091,44 @@ class FeatureTest extends TestCase
     }
 
 
+    // --- sensitive names ------------------------------------------------------
+    // clean masks a value by the name of its field, and an operation or an
+    // actor is no field: a name holding a sensitive word reaches the sink in full.
+
+    public function test_sensitive_names_metrics_the_sink_gets_the_counters_of_each_such_operation(): void
+    {
+        $this->needs('metrics');
+        $seen = [];
+        $h = new FtHarness([
+            ['name' => 'metrics', 'options' => ['sink' => function ($m) use (&$seen) { $seen[] = $m; }]],
+        ]);
+        $h->op(['entity' => 'api_key_scope', 'op' => 'list']);
+        $h->op(['entity' => 'token', 'op' => 'load']);
+        $this->assertCount(2, $seen);
+        $this->assertSame(1, $seen[1]['ops']['api_key_scope.list']['count']);
+        $this->assertSame(1, $seen[1]['ops']['token.load']['count']);
+        $this->assertSame(2, $seen[1]['total']['count']);
+    }
+
+    public function test_sensitive_names_cost_the_sink_gets_each_such_actor_and_operation(): void
+    {
+        $this->needs('cost');
+        $sink = [];
+        $h = new FtHarness([
+            ['name' => 'cost', 'options' => [
+                'unit' => 1,
+                'sink' => function ($r) use (&$sink) { $sink[] = $r; },
+            ]],
+        ]);
+        $h->op(['entity' => 'api_key_scope', 'op' => 'list', 'ctrl' => ['actor' => 'token-bot']]);
+        $this->assertSame('api_key_scope', $sink[0]['entity']);
+        $this->assertSame('token-bot', $sink[0]['actor']);
+        $cost = $h->client->_cost;
+        $this->assertEquals(['calls' => 1, 'amount' => 1], $cost['ops']['api_key_scope.list']);
+        $this->assertEquals(['calls' => 1, 'amount' => 1], $cost['actors']['token-bot']);
+    }
+
+
     // --- telemetry ------------------------------------------------------------
 
     public function test_telemetry_opens_spans_and_propagates_trace_headers(): void
@@ -1183,6 +1222,51 @@ class FeatureTest extends TestCase
         $e = $h->client->_debug['entries'][0];
         $this->assertSame('[redacted]', $e['headers']['x-secret']);
         $this->assertSame('show', $e['headers']['x-ok']);
+    }
+
+    public function test_debug_trace_off_by_default_and_on_records_context_spec_fetchdef(): void
+    {
+        $this->needs('debug');
+        $off = new FtHarness([['name' => 'debug']]);
+        $off->op(['op' => 'load']);
+        $this->assertArrayNotHasKey('trace', $off->client->_debug['entries'][0]);
+
+        $h = new FtHarness([['name' => 'debug', 'options' => ['trace' => true]]]);
+        $h->op(['op' => 'create', 'reqdata' => ['name' => 'w1'], 'query' => ['q' => 'x'],
+            'body' => ['name' => 'w1'],
+            'headers' => ['authorization' => 'Bearer secret', 'x-plain' => 'kept']]);
+        $trace = $h->client->_debug['entries'][0]['trace'];
+        $this->assertSame('create', $trace['context']['op']);
+        $this->assertSame(['name'], $trace['context']['reqdata']);
+        $this->assertSame('POST', $trace['spec']['method']);
+        $this->assertSame(['q' => 'x'], $trace['spec']['query']);
+        $this->assertSame(['name' => 'w1'], $trace['spec']['body']);
+        $this->assertSame('[redacted]', $trace['spec']['headers']['authorization']);
+        $this->assertSame('POST', $trace['fetchdef']['method']);
+        $this->assertStringContainsString('q=x', $trace['fetchdef']['url']);
+        $this->assertSame('kept', $trace['fetchdef']['headers']['x-plain']);
+    }
+
+    public function test_debug_trace_keeps_the_body_size_never_a_sensitive_field(): void
+    {
+        $this->needs('debug');
+        $field = 'CANARY-PW-j4k8m2n6p0';
+        $seen = [];
+        $rec = new FtRecorder();
+        $h = new FtHarness([['name' => 'debug', 'options' => [
+            'trace' => true, 'onEntry' => function ($e) use (&$seen) { $seen[] = $e; },
+        ]]], $rec->server());
+        $data = ['name' => 'w1', 'password' => $field];
+        $h->op(['op' => 'create', 'reqdata' => $data, 'body' => $data]);
+        $sent = $rec->calls[0]['fetchdef']['body'];
+        $this->assertIsString($sent);
+        $this->assertStringContainsString($field, $sent);
+        foreach (array_merge([$h->client->_debug['entries']], $seen) as $out) {
+            $this->assertStringNotContainsString($field, json_encode($out, JSON_THROW_ON_ERROR));
+        }
+        $fetchdef = $h->client->_debug['entries'][0]['trace']['fetchdef'];
+        $this->assertSame(strlen($sent), $fetchdef['bodySize']);
+        $this->assertArrayNotHasKey('body', $fetchdef);
     }
 
 

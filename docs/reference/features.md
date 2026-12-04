@@ -43,7 +43,7 @@ is no runtime to install and no service to call.
 | [`telemetry`](#telemetry) | Opens a span per operation, propagates W3C trace context | `PrePoint`, `PreRequest`, `PreDone`, `PreUnexpected` |
 | [`metrics`](#metrics) | Counts calls and latency, in total and per operation | `PrePoint`, `PreDone`, `PreUnexpected` |
 | [`audit`](#audit) | Emits a compliance record per operation: actor, outcome, correlation id | `PreDone`, `PreUnexpected` |
-| [`debug`](#debug) | Captures a ring buffer of traces with redacted headers | `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
+| [`debug`](#debug) | Captures a ring buffer of traces with redacted headers | `PrePoint`, `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected` |
 | [`clienttrack`](#clienttrack) | Stamps `User-Agent`, client-session and per-request ids | `PostConstruct`, `PreRequest` |
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
 | [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token or client credentials for short-lived access tokens | `PreSpec` + transport |
@@ -1518,23 +1518,26 @@ audit forwarding can never take down a call.
 > Request/response capture ring buffer for debugging
 
 Records a bounded ring buffer of per-operation traces: operation, method,
-URL, headers, response status, duration, and any error. Every entry passes
-through the SDK's [secret redaction](../explanation/secret-redaction.md),
-and header names in `redact` are masked on top of that, so a captured trace
-can be pasted into a bug report without leaking a token.
+URL, headers, response status, duration, and any error. With `trace` on,
+each entry also holds what the call built on its way to the transport.
+Every entry passes through the SDK's
+[secret redaction](../explanation/secret-redaction.md), and header names in
+`redact` are masked on top of that, so a captured trace can be pasted into
+a bug report without leaking a token.
 
-**Seam:** `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected`.
+**Seam:** `PrePoint`, `PreRequest`, `PreResponse`, `PreDone`, `PreUnexpected`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `max` | `100` | Maximum retained entries. |
 | `redact` | `authorization`, `cookie`, `set-cookie`, `api-key`, `apikey`, `x-api-key`, `idempotency-key` | Header names to mask, added to `clean.keys`. |
+| `trace` | `false` | Add the context, the spec and the fetch definition to each entry. `active: true` alone leaves it off. |
 | `onEntry(entry)` | none | Called with each finished entry, e.g. to stream to a console. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
-feature: { debug: { active: true, onEntry: (e) => console.error(e) } }
+feature: { debug: { active: true, trace: true, onEntry: (e) => console.error(e) } }
 ```
 
 An entry is
@@ -1542,9 +1545,40 @@ An entry is
 where `correlationId` is the operation's own id, as on its `telemetry`
 span and its `audit` record, so one call's three records can be joined.
 
-**Notes.** Replacing `redact` replaces only the feature's own additions;
-the SDK's `clean` rules still apply to every entry. A throwing `onEntry` is
-swallowed.
+With `trace` on, an entry also has `trace`, with one part per step that
+built something. Each part is copied at the first hook after its step:
+
+| Part | Copied at | Holds |
+| --- | --- | --- |
+| `context` | `PrePoint` | `op` and `entity`, and the key names of the entity's `match` and `data` and of the call's `reqmatch` and `reqdata`, sorted. Names only, never values. |
+| `spec` | `PreRequest` | `method`, `url` once one is set, `path`, `params`, `query`, `headers` and `body`, the payload as the call built it. |
+| `fetchdef` | `PreResponse` | What the transport was handed: `url`, `method` and `headers`, and `bodySize` in place of the body. |
+
+A part shows its value at its own step, so a header that a later
+`PreRequest` hook adds is in `fetchdef` and not in `spec`. A part the call
+never reached is absent: a call whose URL cannot be built has `context`,
+`spec` and its `error`, and no `fetchdef`. With `trace` on the entry opens
+at `PrePoint`, so a call refused or failed before its request is recorded
+too, with `context` alone; without it an entry opens at `PreRequest`.
+
+The trace passes through the same redaction as the rest of the entry: a
+credential in a header, the query or the URL is masked, so is a field of
+`spec.body` under a sensitive name, and a body of bytes is described
+rather than copied. The transport is handed the body already serialised,
+a JSON or form-encoded string in which redaction can mask a registered
+secret but not a field by its name, so `fetchdef` never copies it. Its
+`bodySize` is the length of that body: the bytes of a byte value, and
+the characters of a string, except in `go`, `php`, `rust`, `c`, `cpp`,
+`lua`, `zig`, `elixir` and `ocaml`, whose strings are bytes and count as
+bytes. It is absent for a stream, a form-data object or a call with no
+body. A trace copies each call's `spec.body`, so `max` bounds what the
+buffer holds.
+
+**Notes.** The feature prints nothing: `onEntry` is how an entry reaches a
+console. `trace` is an option like any other, read when the client is
+constructed, with no build flag. Replacing `redact` replaces only the
+feature's own additions; the SDK's `clean` rules still apply to every
+entry. A throwing `onEntry` is swallowed.
 
 ## `clienttrack`
 

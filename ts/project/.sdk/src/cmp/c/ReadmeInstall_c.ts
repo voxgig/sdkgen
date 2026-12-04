@@ -24,6 +24,21 @@ a source file of its own: the headers of two SDKs declare the same type names.
 }
 
 
+// A consumer's compile and link line.
+function link(target: any): string {
+  const dir = readerDir(target)
+  return `Link your program against \`libsdk.a\` and the libraries \`make -s ldlibs\`
+prints, and include \`core/api.h\`:
+
+\`\`\`bash
+cc -iquote ${dir} -I ${Path.posix.join(dir, 'core')} -I ${Path.posix.join(dir, 'utility/struct')} \\
+   myapp.c ${Path.posix.join(dir, 'libsdk.a')} $(make -s -C ${dir} ldlibs) -o myapp
+\`\`\`
+
+`
+}
+
+
 const ReadmeInstall = cmp(function ReadmeInstall(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
@@ -36,10 +51,10 @@ ${installCommand(model, target.name)}
 Or build it from a source checkout with the bundled \`Makefile\`:
 
 \`\`\`bash
-${cdTarget(target)}make
+${cdTarget(target)}make lib      # builds libsdk.a
 \`\`\`
 
-${linking(target, model)}`)
+${link(target)}${linking(target, model)}`)
     return
   }
 
@@ -55,19 +70,11 @@ source checkout with the bundled \`Makefile\`; the voxgig struct library is
 vendored under \`utility/struct\`${free ? ', so there are no external dependencies to\nfetch' : ''}:
 
 \`\`\`bash
-${cdTarget(target)}make          # builds libsdk.a
+${cdTarget(target)}make lib      # builds libsdk.a
 ${cdTarget(target)}make test     # builds + runs the test binaries
 \`\`\`
 
-Link your program against \`libsdk.a\` and the libraries \`make -s ldlibs\`
-prints, and include \`core/api.h\`:
-
-\`\`\`bash
-cc -I ${Path.posix.join(readerDir(target), 'core')} -I ${Path.posix.join(readerDir(target), 'utility/struct')} \\
-   myapp.c ${Path.posix.join(readerDir(target), 'libsdk.a')} $(make -s -C ${readerDir(target)} ldlibs) -o myapp
-\`\`\`
-
-${linking(target, model)}`)
+${link(target)}${linking(target, model)}`)
 })
 
 

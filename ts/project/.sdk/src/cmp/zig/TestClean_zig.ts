@@ -556,6 +556,7 @@ fn diagnostics(sinks: *Sinks) Value {
     if (fh.fh_has_feature("debug")) h.setp(feature, "debug", h.jo(&.{
         .{ "active", h.vbool(true) },
         .{ "onEntry", Capture.make(sinks, "debug") },
+        .{ "trace", h.vbool(true) },
     }));
     if (fh.fh_has_feature("audit")) h.setp(feature, "audit", h.jo(&.{
         .{ "active", h.vbool(true) },

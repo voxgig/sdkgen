@@ -105,7 +105,7 @@ defmodule ProjectName.Feature.Metrics do
 
       if S.isfunc(sink) do
         try do
-          sink.(F.clean(ctx, metrics))
+          sink.(counters(ctx, metrics))
         rescue
           _ -> nil
         catch
@@ -115,6 +115,19 @@ defmodule ProjectName.Feature.Metrics do
 
       nil
     end
+  end
+
+  # Each bucket is cleaned on its own, so a sensitive word in an operation
+  # name cannot mask the counters filed under it.
+  defp counters(ctx, metrics) do
+    ops = S.getprop(metrics, "ops")
+    out = S.jm([])
+
+    Enum.each(S.keysof(ops), fn name ->
+      S.setprop(out, name, F.clean(ctx, S.getprop(ops, name)))
+    end)
+
+    S.jm(["total", F.clean(ctx, S.getprop(metrics, "total")), "ops", out])
   end
 
   # A bucket gains `bytes` the first time a transfer is recorded in it.

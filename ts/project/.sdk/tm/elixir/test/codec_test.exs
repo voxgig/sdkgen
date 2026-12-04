@@ -111,7 +111,7 @@ defmodule ProjectName.CodecTest do
   end
 
   defp entity(base, ename) do
-    client = ProjectName.new(S.jm(["base", base]))
+    client = ProjectName.new(S.jm(["base", base, "auth", nil]))
     Code.ensure_loaded(ProjectName)
     accessor = String.to_atom(ename)
     assert function_exported?(ProjectName, accessor, 2), "no accessor for " <> ename

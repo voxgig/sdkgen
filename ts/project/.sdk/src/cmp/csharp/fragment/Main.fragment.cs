@@ -165,8 +165,8 @@ public class ProjectNameSDK
                 (allowMethod as string ?? "") + "\"");
         }
 
-        var pathParams = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "params"))
-            ?? new Dictionary<string, object?>();
+        var pathParams = global::ProjectNameSdk.Util.SdkUtility.DirectParams(ctx, path,
+            global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "params")));
         var query = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(fetchargs, "query"))
             ?? new Dictionary<string, object?>();
 

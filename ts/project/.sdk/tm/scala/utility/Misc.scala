@@ -485,9 +485,29 @@ object Clean {
     if (explain == null) return
     val cleaned = Helpers.toMapAny(clean(ctx, explain))
     if (cleaned != null && (cleaned ne explain)) {
+      val live = Helpers.toMapAny(explain.get("fetchdef"))
+      val copied = Helpers.toMapAny(cleaned.get("fetchdef"))
+      if (live != null && copied != null) cleaned.put("fetchdef", sentFetchdef(copied, live))
       explain.clear()
       explain.putAll(cleaned)
     }
+  }
+
+  // The body is serialised here, where clean cannot mask a field by its name,
+  // so only its size is kept; explain.spec.body holds the payload. A record
+  // cleaned before has no body left, and keeps the size it was given.
+  private def sentFetchdef(cleaned: JMap[String, Object], live: JMap[String, Object]): JMap[String, Object] = {
+    val fetchdef = new LinkedHashMap[String, Object]()
+    for (key <- Seq("url", "method", "headers")) {
+      if (cleaned.containsKey(key)) fetchdef.put(key, cleaned.get(key))
+    }
+    val size: Object = live.get("body") match {
+      case s: String => java.lang.Integer.valueOf(s.length)
+      case b: Array[Byte] => java.lang.Integer.valueOf(b.length)
+      case _ => live.get("bodySize")
+    }
+    if (size != null) fetchdef.put("bodySize", size)
+    fetchdef
   }
 
   // Whether a named value is a secret: by its name, or by a registered value
@@ -546,7 +566,8 @@ object Param {
   }
 
   // The value the call or its entity gives a point's parameter, under its
-  // name or the point's alias for it.
+  // name or the point's alias for it, else the client's default for a
+  // declared one.
   def value(ctx: Context, point: Object, key: String): Object = {
     val akey = alias(point, key)
 
@@ -559,7 +580,94 @@ object Param {
       v = Struct.getprop(ctx.reqdata, akey, null)
       if (v == null) v = Struct.getprop(ctx.data, akey, null)
     }
+    if (v == null && point != null) {
+      Struct.getpath(point, java.util.List.of("args", "params")) match {
+        case l: JList[_] =>
+          l.toArray.find(pd => key == Struct.getprop(pd, "name", null)).foreach { pd =>
+            v = paramDefault(ctx, key, Struct.getprop(pd, "orig", null) match { case s: String => s; case _ => null })
+          }
+        case _ =>
+      }
+    }
     v
+  }
+
+  // The client's params option for a parameter, under the model's name for
+  // it, else the API's.
+  def paramDefault(ctx: Context, name: String, orig: String = null): Object = {
+    val params = Struct.getprop(ctx.options, "params", null)
+
+    var v = Struct.getprop(params, name, null)
+    if (v == null && orig != null && orig.nonEmpty) v = Struct.getprop(params, orig, null)
+    v
+  }
+
+  // A model-names table beside the config it came from.
+  private final class ModelNames(val config: JMap[String, Object], val names: Map[String, List[String]])
+
+  @volatile private var modelNamesLast: ModelNames = null
+
+  private def values(v: Object): Seq[AnyRef] = v match {
+    case m: JMap[_, _] => m.values.toArray.toSeq
+    case _ => Seq.empty
+  }
+
+  private def items(v: Object): Seq[AnyRef] = v match {
+    case l: JList[_] => l.toArray.toSeq
+    case _ => Seq.empty
+  }
+
+  // The model's names for each name the API gives a path parameter, sorted,
+  // from every point the config declares. Derived once per config.
+  private def modelNames(config: JMap[String, Object]): Map[String, List[String]] = {
+    val last = modelNamesLast
+    if (config != null && last != null && (last.config eq config)) return last.names
+
+    val found = scala.collection.mutable.Map[String, scala.collection.mutable.TreeSet[String]]()
+    for {
+      entity <- values(Struct.getprop(config, "entity", null))
+      op <- values(Struct.getprop(entity, "op", null))
+      point <- items(Struct.getprop(op, "points", null))
+      pd <- items(Struct.getpath(point, java.util.List.of("args", "params")))
+    } {
+      (Struct.getprop(pd, "name", null), Struct.getprop(pd, "orig", null)) match {
+        case (name: String, orig: String) if name.nonEmpty && orig.nonEmpty =>
+          found.getOrElseUpdate(orig, scala.collection.mutable.TreeSet[String]()) += name
+        case _ =>
+      }
+    }
+
+    val names = found.map { case (orig, named) => orig -> named.toList }.toMap
+    if (config != null) modelNamesLast = new ModelNames(config, names)
+    names
+  }
+
+  // The client's params option for a placeholder of a direct call's path,
+  // which has no point to name its parameter: under the first model name the
+  // API's name stands for, in sorted order, that the option holds, else the
+  // API's.
+  private def directDefault(ctx: Context, name: String): Object =
+    modelNames(ctx.config).getOrElse(name, Nil).iterator
+      .map(model => paramDefault(ctx, model))
+      .find(_ != null)
+      .getOrElse(paramDefault(ctx, name))
+
+  private val Placeholder = "\\{([^{}/]+)\\}".r
+
+  // A direct call's path parameters: the call's own, and the client's params
+  // option for each other placeholder its path names.
+  def directParams(ctx: Context, path: String, params: JMap[String, Object]): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    if (params != null) out.putAll(params)
+
+    for (found <- Placeholder.findAllMatchIn(if (path == null) "" else path)) {
+      val name = found.group(1)
+      if (out.get(name) == null) {
+        val v = directDefault(ctx, name)
+        if (v != null) out.put(name, v)
+      }
+    }
+    out
   }
 
   // The arguments a point declares in one location, query or header, each as

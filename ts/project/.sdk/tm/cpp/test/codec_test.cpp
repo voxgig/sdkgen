@@ -865,6 +865,7 @@ std::vector<std::string> sortedKeys(const Value& m) {
 
 int main() {
   CLIENT = std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://127.0.0.1:1") },
+    { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", fetchValue() } }) } }));
 
   Value entities = getp(sharedConfig(), "entity");

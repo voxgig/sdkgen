@@ -89,13 +89,17 @@ final class PipelineTest: XCTestCase {
 
   // resolveOpts runs makeOptions over an options.feature value (map or list)
   // and returns the derived options so __derived__.featureorder can be
-  // asserted.
+  // asserted. The config declares each feature named here: makeOptions
+  // refuses any other.
   private func resolveOpts(_ feature: Value) -> VMap {
     let (client, utility) = plClient(nil)
     let options = VMap()
     options.entries["feature"] = feature
     let cfg = VMap()
     cfg.entries["options"] = .map(VMap())
+    let generated = VMap()
+    for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
+    cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
       "client": client, "utility": utility, "options": options, "config": cfg,
     ]
@@ -301,6 +305,33 @@ final class PipelineTest: XCTestCase {
     ctx.spec = reqSpec()
     _ = try! utility.makeRequest(ctx)
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
+  }
+
+  func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+    let field = "CANARY-PW-j4k8m2n6p0"
+    var sent = ""
+    let (client, _) = plClient(nil)
+    let utility = utilWith(client) { _, _, fd in
+      sent = fd.entries["body"]?.asString ?? ""
+      return .map(self.plResponse(200, .noval, nil))
+    }
+    let ctx = plCtx(client, utility, vm(("explain", .map(VMap()))))
+    let spec = reqSpec()
+    spec.method = "POST"
+    spec.body = .map(vm(("password", .string(field)), ("title", .string("t"))))
+    ctx.spec = spec
+    _ = try! utility.makeRequest(ctx)
+    let explain = ctx.ctrl.explain!
+    explain.entries["spec"] = .nat(spec)
+    ctx.result = Result(vm(("ok", .bool(true))))
+    _ = try! utility.done(ctx)
+    XCTAssertTrue(sent.contains(field), "expected the transport to be handed the field, got \(sent)")
+    let text = jsonify(.map(explain), indent: 0)
+    XCTAssertFalse(text.contains(field), "the explain record carries the field: \(text)")
+    let fetchdef = explain.entries["fetchdef"]?.asMap
+    XCTAssertEqual(fetchdef?.entries["bodySize"], .int(Int64(sent.count)))
+    XCTAssertNil(fetchdef?.entries["body"], "expected no body in the fetch definition")
+    XCTAssertEqual(fetchdef?.entries["method"], .string("POST"))
   }
 
   // --- Done / MakeError -------------------------------------------------------

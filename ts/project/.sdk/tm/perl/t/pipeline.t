@@ -14,6 +14,7 @@ use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
+use Data::Dumper ();
 
 use ProjectNameSDK;
 
@@ -381,6 +382,33 @@ sub request_spec {
 }
 
 {
+  my $field = 'CANARY-PW-j4k8m2n6p0';
+  my $sent;
+  my $u = util_with(sub {
+    my (undef, undef, $fetchdef) = @_;
+    $sent = $fetchdef->{body};
+    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {},
+      'json' => sub { undef }, 'body' => 'b' }, undef);
+  });
+  my $ctx = make_ctx(utility => $u);
+  $ctx->{ctrl}{explain} = {};
+  $ctx->{spec} = spec_of('base' => 'http://h', 'path' => 'a', 'method' => 'POST',
+    'body' => { 'password' => $field, 'title' => 't' });
+  $u->{make_request}->($ctx);
+  $ctx->{ctrl}{explain}{spec} = $ctx->{spec};
+  $ctx->{result}{ok} = 1;
+  $u->{done}->($ctx);
+  ok(defined $sent && !ref $sent && index($sent, $field) >= 0,
+    'explain canary: the transport was handed the field');
+  my $record = Data::Dumper->new([$ctx->{ctrl}{explain}])->Indent(0)->Terse(1)->Dump;
+  ok(index($record, $field) < 0, 'explain canary: the cleaned record never carries the field');
+  my $fetchdef = $ctx->{ctrl}{explain}{fetchdef};
+  ok(!exists $fetchdef->{body}, 'explain canary: the cleaned record keeps no body');
+  is($fetchdef->{bodySize}, length($sent), 'explain canary: the cleaned record keeps the body size');
+  is($fetchdef->{method}, 'POST', 'explain canary: the cleaned record keeps the method');
+}
+
+{
   my $u = $client->get_utility;
   $u->{make_fetch_def} = sub {
     return (undef, ProjectNameError->new('fetchdef_boom', 'boom'));
@@ -546,14 +574,16 @@ sub named_feature {
   # make_options resolves the feature add-order into
   # __derived__.featureorder: a map defaults test-first (so the test mock is
   # the base transport), an explicit array preserves the developer order, and
-  # a map without test is deterministic (names sorted).
+  # a map without test is deterministic (names sorted). The config declares
+  # each feature named here: make_options refuses any other.
   my $resolve = sub {
     my ($feature) = @_;
     my $ctx = $utility->{make_context}->({
       'client' => $client, 'utility' => $utility,
     }, undef);
     $ctx->{options} = { 'feature' => $feature };
-    $ctx->{config} = { 'options' => {} };
+    $ctx->{config} = { 'options' => {},
+      'feature' => { 'cache' => {}, 'metrics' => {}, 'retry' => {}, 'test' => {} } };
     return $utility->{make_options}->($ctx);
   };
 

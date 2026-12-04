@@ -26,7 +26,7 @@ type Net = {
 }
 
 
-const PROBE: any = new (ProjectNameSDK as any)({ base: 'http://127.0.0.1:1' })
+const PROBE: any = new (ProjectNameSDK as any)({ base: 'http://127.0.0.1:1', auth: null })
 const CONFIG: any = PROBE._rootctx.config
 
 
@@ -488,7 +488,7 @@ describe('codec', () => {
       arrivals.length = 0
       answer = {}
       try {
-        await kase.run(new (ProjectNameSDK as any)({ base }), net)
+        await kase.run(new (ProjectNameSDK as any)({ base, auth: null }), net)
       }
       catch (err) {
         failed++

@@ -49,6 +49,9 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		ctx.Ctrl.Explain["fetchdef"] = shown
 	}
 
+	// What the transport is handed, for the hooks after this step.
+	ctx.Out["fetchdef"] = fetchdef
+
 	spec.Step = "prerequest"
 
 	url, _ := fetchdef["url"].(string)

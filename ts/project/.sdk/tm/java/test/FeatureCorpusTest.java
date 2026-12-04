@@ -749,8 +749,8 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * The first feature a case composes that this SDK does not generate, probed
-   * as a section's own feature is. Such a case is skipped rather than failed.
+   * The first feature a case composes that this SDK does not generate. Such a
+   * case is skipped rather than failed.
    */
   private static String missingFeature(Object kaseRaw, Map<String, Boolean> have) {
     Object spec = kaseRaw instanceof Map ? ((Map<String, Object>) kaseRaw).get("feature") : null;
@@ -768,8 +768,7 @@ public class FeatureCorpusTest {
     for (String name : names) {
       Boolean known = have.get(name);
       if (null == known) {
-        known = null != record(buildClient(Map.of("feature",
-            List.of(Map.of("name", name, "active", true)))), name);
+        known = FeatureHarness.fhHasFeature(name);
         have.put(name, known);
       }
       if (!known) {
@@ -1126,11 +1125,7 @@ public class FeatureCorpusTest {
           "corpus section feature." + name + " ran ZERO cases - a renamed "
               + "section or an emptied fixture must fail loudly");
 
-      // Probed by ACTIVATING it: the feature defaults to inactive, so an idle
-      // client never builds it and its absence says nothing.
-      ProjectNameSDK probe = buildClient(Map.of("feature",
-          List.of(Map.of("name", name, "active", true))));
-      if (null == record(probe, name)) {
+      if (!FeatureHarness.fhHasFeature(name)) {
         // The one line every runner prints for an inert section.
         System.err.println(String.format(
             "feature.%s: inert (this SDK does not generate the feature)", name));
@@ -1312,6 +1307,27 @@ public class FeatureCorpusTest {
         catch (AssertionError | Exception e) {
           String msg = String.valueOf(e.getMessage());
           failed.add(msg.startsWith(label) ? msg : label + ": " + msg);
+        }
+      }
+
+      // A section whose every case composes a feature this SDK does not
+      // generate is inert, as one naming such a feature is.
+      if (0 == ran) {
+        java.util.TreeSet<String> absent = new java.util.TreeSet<>();
+        boolean inert = !cases.isEmpty();
+        for (Object rawCase : cases) {
+          String missing = missingFeature(rawCase, have);
+          if (null == missing) {
+            inert = false;
+            break;
+          }
+          absent.add(missing);
+        }
+        if (inert) {
+          System.err.println(String.format(
+              "feature.%s: inert (every case needs a feature this SDK does not generate: %s)",
+              name, String.join(", ", absent)));
+          continue;
         }
       }
 

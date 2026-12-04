@@ -232,7 +232,7 @@ function diagnostics(sinks) {
     }
     feature.log = { active: true, logger }
   }
-  if (hasFeature('debug')) feature.debug = { active: true, onEntry: capture('debug') }
+  if (hasFeature('debug')) feature.debug = { active: true, trace: true, onEntry: capture('debug') }
   if (hasFeature('audit')) feature.audit = { active: true, sink: capture('audit') }
   if (hasFeature('telemetry')) feature.telemetry = { active: true, exporter: capture('telemetry') }
   if (hasFeature('cost')) feature.cost = { active: true, sink: capture('cost') }

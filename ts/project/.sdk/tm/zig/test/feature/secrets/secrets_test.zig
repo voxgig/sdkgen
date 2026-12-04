@@ -392,19 +392,19 @@ fn direct_probe(client: *sdk.SDK) Value {
 test "secrets inactive: apikey option behaves exactly as before" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
-    const client = live_client(w, h.jo(&.{.{ "apikey", h.vstr("OPTKEY01") }}));
+    const client = live_client(w, h.jo(&.{ .{ "apikey", h.vstr("OPTKEY01") }, .{ "secret", h.vstr("PASS01") } }));
     // No feature options, no install: `extend` hands the feature in, but an
     // inactive feature installs nothing on the transport.
     const res = direct_probe(client);
     try testing.expect(h.get_bool(res, "ok") orelse false);
     try testing.expect(w.api().len == 1);
-    try credential_is(w.api()[0].auth, "OPTKEY01");
+    try paired_is(w.api()[0].auth, "OPTKEY01", "PASS01");
 }
 
 test "secrets inactive: no apikey means no credential header" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
-    const client = live_client(w, h.omap());
+    const client = live_client(w, h.jo(&.{.{ "auth", vnull() }}));
     _ = direct_probe(client);
     try testing.expect(w.api().len == 1);
     try testing.expect(w.api()[0].auth == null);

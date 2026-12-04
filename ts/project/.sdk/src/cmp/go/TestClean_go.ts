@@ -449,7 +449,7 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 		}
 	}
 	if fhHasFeature("debug") {
-		feature["debug"] = map[string]any{"active": true, "onEntry": capture("debug")}
+		feature["debug"] = map[string]any{"active": true, "trace": true, "onEntry": capture("debug")}
 	}
 	if fhHasFeature("audit") {
 		feature["audit"] = map[string]any{"active": true, "sink": capture("audit")}

@@ -413,6 +413,7 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
     let client = ProjectNameSDK::new(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("OPTKEY01")),
+        ("secret", Value::str("PASS01")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
@@ -432,7 +433,7 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
         .expect("direct");
 
     assert_eq!(wire.sent(), 1);
-    credential_is(call_auth(&wire.api(), 0), "OPTKEY01");
+    paired_is(call_auth(&wire.api(), 0), "OPTKEY01", "PASS01");
 
     // No feature, no accessor.
     let shared = client.get_root_ctx().shared.borrow().clone();

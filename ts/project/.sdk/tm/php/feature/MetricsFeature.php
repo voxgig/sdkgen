@@ -113,7 +113,7 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
         $sink = $this->options['sink'] ?? null;
         if (is_callable($sink)) {
             try {
-                $sink(($ctx->utility->clean)($ctx, $client->_metrics));
+                $sink($this->_counters($ctx, $client->_metrics));
             } catch (\Throwable $e) {
             }
         }
@@ -123,6 +123,18 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
     {
         $bucket['bytes'] ??= ['read' => 0, 'written' => 0];
         $bucket['bytes'][$way] += $bytes;
+    }
+
+    // Each bucket is cleaned on its own, so a sensitive word in an operation
+    // name cannot mask the counters filed under it.
+    private function _counters(ProjectNameContext $ctx, array $metrics): array
+    {
+        $clean = $ctx->utility->clean;
+        $ops = [];
+        foreach ($metrics['ops'] as $name => $bucket) {
+            $ops[$name] = $clean($ctx, $bucket);
+        }
+        return ['total' => $clean($ctx, $metrics['total']), 'ops' => $ops];
     }
 
     private function _bump(array &$bucket, bool $ok, float $dur): void

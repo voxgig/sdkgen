@@ -26,6 +26,7 @@ type DoctorReport = {
     ignoredLog: boolean;
     untested: string[];
     ok: boolean;
+    summary: string;
 };
 type ItemDrift = {
     package?: string;

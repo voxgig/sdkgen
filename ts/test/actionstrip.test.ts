@@ -308,8 +308,8 @@ const SITES: Record<string, { query: Site, body: Site }> = {
     body: ['rust/utility/transform_request.rs'],
   },
   cpp: {
-    query: ['cpp/utility/pipeline.hpp', 'inline Value prepareQuery('],
-    body: ['cpp/utility/pipeline.hpp', 'inline Value transformRequest('],
+    query: ['cpp/utility/prepare_query.cpp', 'Value prepareQuery('],
+    body: ['cpp/utility/transform_request.cpp', 'Value transformRequest('],
   },
   zig: {
     query: ['zig/core/utility.zig', 'pub fn prepare_query_util('],
@@ -411,7 +411,7 @@ const BODY_SITES: Record<string, Site> = {
   lua: ['lua/utility/prepare_body.lua'],
   perl: ['perl/utility/prepare_body.pm'],
   rust: ['rust/utility/prepare_body.rs'],
-  cpp: ['cpp/utility/pipeline.hpp', 'inline Value prepareBody('],
+  cpp: ['cpp/utility/prepare_body.cpp', 'Value prepareBody('],
   zig: ['zig/core/utility.zig', 'pub fn prepare_body_util('],
   swift: ['swift/Sources/ProjectNameSDK/utility/Prepare.swift', 'func prepareBodyUtil('],
   kotlin: ['kotlin/utility/Prepare.kt', 'fun prepareBody('],

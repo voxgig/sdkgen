@@ -719,9 +719,38 @@ final class Clean {
     }
     Map<String, Object> cleaned = Helpers.toMapAny(clean(ctx, explain));
     if (cleaned != null && cleaned != explain) {
+      Map<String, Object> live = Helpers.toMapAny(explain.get("fetchdef"));
+      Map<String, Object> copied = Helpers.toMapAny(cleaned.get("fetchdef"));
+      if (live != null && copied != null) {
+        cleaned.put("fetchdef", sentFetchdef(copied, live));
+      }
       explain.clear();
       explain.putAll(cleaned);
     }
+  }
+
+  // The body is serialised here, where clean cannot mask a field by its name,
+  // so only its size is kept; explain.spec.body holds the payload. A record
+  // cleaned before has no body left, and keeps the size it was given.
+  private static Map<String, Object> sentFetchdef(
+      Map<String, Object> cleaned, Map<String, Object> live) {
+    Map<String, Object> fetchdef = new LinkedHashMap<>();
+    for (String key : new String[] {"url", "method", "headers"}) {
+      if (cleaned.containsKey(key)) {
+        fetchdef.put(key, cleaned.get(key));
+      }
+    }
+    Object body = live.get("body");
+    if (body instanceof String) {
+      fetchdef.put("bodySize", ((String) body).length());
+    }
+    else if (body instanceof byte[]) {
+      fetchdef.put("bodySize", ((byte[]) body).length);
+    }
+    else if (live.containsKey("bodySize")) {
+      fetchdef.put("bodySize", live.get("bodySize"));
+    }
+    return fetchdef;
   }
 
   // Whether a named value is a secret: by its name, or by a registered value

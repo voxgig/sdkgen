@@ -1161,7 +1161,7 @@ int main(void) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
   PNError* cerr = NULL;
-  CLIENT = projectname_sdk_new(cmap(1, "base", v_str(base)), &cerr);
+  CLIENT = projectname_sdk_new(cmap(2, "base", v_str(base), "auth", v_null()), &cerr);
   CHECK(NULL != CLIENT, "a live client");
 
   voxgig_value* entities = getp(shared_config(), "entity");

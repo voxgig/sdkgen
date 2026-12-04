@@ -92,6 +92,9 @@ Response* make_request_util(Context* ctx, PNError** err) {
     setp(c->explain, "fetchdef", shown);
   }
 
+  // What the transport is handed, for the hooks after this step.
+  ctx_out_extra_set(ctx, "fetchdef", v_share(fetchdef));
+
   spec_set_step(spec, "prerequest");
 
   const char* url = get_str(fetchdef, "url");

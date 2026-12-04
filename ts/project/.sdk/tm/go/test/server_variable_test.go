@@ -15,7 +15,7 @@ const serverVarBase = "https://api.example.test/bot{zzvar}"
 
 func TestServerVariableMissingOrEmptyRefusesConstruction(t *testing.T) {
 	for _, server := range []map[string]any{{}, {"zzvar": ""}} {
-		client, err := sdk.NewProjectNameSDK(map[string]any{"base": serverVarBase, "server": server})
+		client, err := sdk.NewProjectNameSDK(map[string]any{"base": serverVarBase, "server": server, "auth": nil})
 		if nil != client || nil == err {
 			t.Fatalf("construction should refuse without a value for zzvar: %v", server)
 		}
@@ -31,7 +31,7 @@ func TestServerVariableMissingOrEmptyRefusesConstruction(t *testing.T) {
 }
 
 func TestServerVariableFillsTheBase(t *testing.T) {
-	client := newClient(map[string]any{"base": serverVarBase, "server": map[string]any{"zzvar": "T1"}})
+	client := newClient(map[string]any{"base": serverVarBase, "server": map[string]any{"zzvar": "T1"}, "auth": nil})
 	if base := client.OptionsMap()["base"]; "https://api.example.test/botT1" != base {
 		t.Fatalf("a server value should fill the base: %v", base)
 	}

@@ -19,7 +19,7 @@ import type {
 
 import { SdkGenError, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, credentialPlacement, isAuthSuppressed, isHttpBasicAuth,
   CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr,
-  configReprSetting, configDefinition, clean, rawStringLiteral } from './utility'
+  configReprSetting, configDefinition, configOptions, clean, rawStringLiteral } from './utility'
 
 import { Main } from './cmp/Main'
 import { featureApplies, targetFeatures, featureTags, unknownTags, TAGS } from './helpers/applicability'
@@ -55,6 +55,9 @@ import { ReadmeHowto } from './cmp/ReadmeHowto'
 import { ReadmeExplanation } from './cmp/ReadmeExplanation'
 import { ReadmeRef } from './cmp/ReadmeRef'
 import { ReadmeRefFeatures } from './cmp/ReadmeRefFeatures'
+import { ReadmeRefServers } from './cmp/ReadmeRefServers'
+import { ReadmeRefOptions, optionDocs } from './cmp/ReadmeRefOptions'
+import type { OptionDoc } from './cmp/ReadmeRefOptions'
 import { ReadmeRefFiles, ReadmeEntityFiles, fileMethods } from './cmp/ReadmeFiles'
 import { featureDocs } from './cmp/FeatureDocs'
 import type { FeatureDoc } from './cmp/FeatureDocs'
@@ -85,7 +88,7 @@ import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/c
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { fileContentDigest } from './helpers/fileFlow'
-import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams } from './helpers/opShape'
+import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
@@ -1056,6 +1059,7 @@ export type {
   Manifest,
   ManifestRead,
   FeatureDoc,
+  OptionDoc,
 }
 
 export type {
@@ -1141,6 +1145,8 @@ export {
   ReadmeExplanation,
   ReadmeRef,
   ReadmeRefFeatures,
+  ReadmeRefServers,
+  ReadmeRefOptions,
   ReadmeRefFiles,
   ReadmeEntityFiles,
   fileMethods,
@@ -1181,6 +1187,7 @@ export {
   configRepr,
   configReprSetting,
   configDefinition,
+  configOptions,
   clean,
   rawStringLiteral,
 
@@ -1227,6 +1234,7 @@ export {
   entitySession,
   fileContentDigest,
   routeParams,
+  routeDirectPath,
   invalidRequest,
   opNeedsAction,
   opNeedsHandle,
@@ -1358,6 +1366,7 @@ export {
   featureApplies,
   targetFeatures,
   featureDocs,
+  optionDocs,
   featureTags,
   unknownTags,
   TAGS,

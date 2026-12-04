@@ -101,10 +101,18 @@ final class PrepareQuery {
       }
     }
 
-    // A create or update passes its query arguments in its data.
+    // A create or update passes its query arguments in its data, and the
+    // client's params option gives one the call does not.
     for (Param.CallArg arg : Param.callArgs(ctx, "query")) {
-      if (arg.val() != null && !containsStr(params, arg.name())) {
-        out.put(arg.wire(), arg.val());
+      if (containsStr(params, arg.name())) {
+        continue;
+      }
+      Object val = arg.val();
+      if (val == null && out.get(arg.wire()) == null) {
+        val = Param.paramDefault(ctx, arg.name(), arg.wire());
+      }
+      if (val != null) {
+        out.put(arg.wire(), val);
       }
     }
 

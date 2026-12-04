@@ -51,6 +51,9 @@ final class MakeRequest {
       ctx.ctrl.explain.put("fetchdef", explained);
     }
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out.put("fetchdef", fetchdef);
+
     spec.step = "prerequest";
 
     Object url = fetchdef.get("url");

@@ -2,6 +2,7 @@ package JAVAPACKAGE.utility;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,8 +11,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Schema;
+import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -190,16 +193,50 @@ final class MakeOptions {
     // resolves to "" is a construction ERROR in live mode - the URL cannot
     // work - but in test mode substitutes the deterministic value
     // `test-<name>` so offline tests need no configuration.
+    boolean testmode =
+        Boolean.TRUE.equals(Struct.getpath(opts, List.of("test", "active")))
+        || Boolean.TRUE.equals(
+            Struct.getpath(opts, List.of("feature", "test", "active")));
+    String sdkname = "SDK";
+    Object mainName = Struct.getpath(config, List.of("main", "name"));
+    if (mainName instanceof String && !"".equals(mainName)) {
+      sdkname = (String) mainName;
+    }
+
+    // A server named by the caller gives the base URL, unless the caller gave
+    // one, and its own variables' defaults.
+    Map<String, Object> server = Helpers.toMapAny(opts.get("server"));
+    Object given = options.get("server");
+    if (given instanceof String) {
+      Map<String, Object> named = null;
+      List<String> names = new ArrayList<>();
+      Object servers = config.get("servers");
+      if (servers instanceof List) {
+        for (Object s : (List<Object>) servers) {
+          Map<String, Object> sm = Helpers.toMapAny(s);
+          if (sm != null && sm.get("name") instanceof String) {
+            names.add((String) sm.get("name"));
+            if (named == null && given.equals(sm.get("name"))) {
+              named = sm;
+            }
+          }
+        }
+      }
+      if (named == null) {
+        throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("server_unknown",
+            sdkname + ": no server is named '" + given + "': the API declares "
+            + (names.isEmpty() ? "none" : String.join(", ", names))));
+      }
+      Object givenBase = options.get("base");
+      if (!(givenBase instanceof String) || "".equals(givenBase)) {
+        opts.put("base", named.get("url"));
+      }
+      server = Helpers.toMapAny(named.get("variables"));
+    }
+
     Object baseObj = opts.get("base");
     if (baseObj instanceof String && ((String) baseObj).indexOf('{') >= 0) {
       String base = (String) baseObj;
-
-      boolean testmode =
-          Boolean.TRUE.equals(Struct.getpath(opts, List.of("test", "active")))
-          || Boolean.TRUE.equals(
-              Struct.getpath(opts, List.of("feature", "test", "active")));
-
-      Map<String, Object> server = Helpers.toMapAny(opts.get("server"));
 
       Matcher m = SERVER_VAR.matcher(base);
       StringBuilder resolved = new StringBuilder();
@@ -214,11 +251,6 @@ final class MakeOptions {
             val = "test-" + name;
           }
           else {
-            String sdkname = "SDK";
-            Object mainName = Struct.getpath(config, List.of("main", "name"));
-            if (mainName instanceof String) {
-              sdkname = (String) mainName;
-            }
             throw new IllegalArgumentException(
                 sdkname + ": the server variable '" + name + "' is required: "
                 + "the API base URL is '" + base + "' - pass "
@@ -233,6 +265,56 @@ final class MakeOptions {
       resolved.append(base.substring(at));
 
       opts.put("base", resolved.toString());
+    }
+
+    // An active feature is one this SDK generates, or one an extend instance
+    // carries (station's adopt path): the constructor can add no other.
+    {
+      Map<String, Object> cfgFeature = Helpers.toMapAny(config.get("feature"));
+      List<String> generated = new ArrayList<>();
+      if (cfgFeature != null) {
+        generated.addAll(cfgFeature.keySet());
+      }
+      Collections.sort(generated);
+      List<String> known = new ArrayList<>(generated);
+      if (opts.get("extend") instanceof List) {
+        for (Object f : (List<Object>) opts.get("extend")) {
+          if (f instanceof Feature) {
+            known.add(((Feature) f).getName());
+          }
+        }
+      }
+      Map<String, Object> fmap = Helpers.toMapAny(opts.get("feature"));
+      List<String> fnames = new ArrayList<>(fmap == null ? List.of() : fmap.keySet());
+      Collections.sort(fnames);
+      for (String fname : fnames) {
+        Map<String, Object> fopts = Helpers.toMapAny(fmap.get(fname));
+        if (fopts != null && Boolean.TRUE.equals(fopts.get("active")) && !known.contains(fname)) {
+          throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("feature_unknown",
+              sdkname + ": no feature is named '" + fname + "': the SDK generates "
+              + (generated.isEmpty() ? "none" : String.join(", ", generated))));
+        }
+      }
+    }
+
+    // Refused without the credential the API's scheme needs, unless auth is
+    // off, the client is in test mode, or the secrets feature supplies it later.
+    List<String> missing = new ArrayList<>();
+    Object credential = config.get("credential");
+    if (credential instanceof List) {
+      for (Object n : (List<Object>) credential) {
+        Object val = opts.get(String.valueOf(n));
+        if (!(val instanceof String) || "".equals(val)) {
+          missing.add(String.valueOf(n));
+        }
+      }
+    }
+    if (!missing.isEmpty() && !authSuppressed && !testmode
+        && !Boolean.TRUE.equals(Struct.getpath(opts, List.of("feature", "secrets", "active")))) {
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("auth_required",
+          sdkname + ": the API requires a credential: set the " + String.join(" and ", missing)
+          + " option" + (1 < missing.size() ? "s" : "") + ", or, for a client that calls only "
+          + "endpoints needing no credential, pass options.put(\"auth\", null)"));
     }
 
     // Resolve the feature add-order: an explicit list order (above) wins, and

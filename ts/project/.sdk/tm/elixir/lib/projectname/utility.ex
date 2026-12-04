@@ -583,6 +583,12 @@ defmodule ProjectName.Utility do
       cleaned = clean(ctx, explain)
 
       if S.ismap(cleaned) and cleaned != explain do
+        live = S.getprop(explain, "fetchdef")
+        copied = S.getprop(cleaned, "fetchdef")
+
+        if S.ismap(live) and S.ismap(copied),
+          do: S.setprop(cleaned, "fetchdef", sent_fetchdef(copied, live))
+
         Enum.each(S.keysof(explain), fn k -> S.delprop(explain, k) end)
         Enum.each(H.entries(cleaned), fn {k, v} -> S.setprop(explain, k, v) end)
       end
@@ -592,6 +598,23 @@ defmodule ProjectName.Utility do
     end
 
     nil
+  end
+
+  # The body is serialised here, where clean cannot mask a field by its name,
+  # so only its size is kept; explain.spec.body holds the payload. A record
+  # cleaned before has no body left, and keeps the size it was given.
+  defp sent_fetchdef(cleaned, live) do
+    fetchdef = S.jm([])
+
+    Enum.each(["url", "method", "headers"], fn key ->
+      val = S.getprop(cleaned, key)
+      if val != nil, do: S.setprop(fetchdef, key, val)
+    end)
+
+    body = S.getprop(live, "body")
+    size = if is_binary(body), do: byte_size(body), else: S.getprop(live, "bodySize")
+    if size != nil, do: S.setprop(fetchdef, "bodySize", size)
+    fetchdef
   end
 
   # Whether a named value is a secret: by its name, or by a registered value
@@ -850,24 +873,67 @@ defmodule ProjectName.Utility do
     # Restore the suppression the optspec default would otherwise erase.
     if auth_suppressed, do: S.setprop(opts, "auth", nil)
 
+    testmode =
+      true == S.getpath(opts, "test.active") or
+        true == S.getpath(opts, "feature.test.active")
+
+    mn = S.getpath(config, "main.name")
+    sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
+
+    # A server named by the caller gives the base URL, unless the caller gave
+    # one, and its own variables' defaults.
+    wanted = S.getprop(options, "server")
+
+    server =
+      if is_binary(wanted) do
+        servers = S.getprop(config, "servers")
+
+        declared =
+          if S.islist(servers) and S.size(servers) > 0 do
+            0..(S.size(servers) - 1)
+            |> Enum.map(fn i -> S.getelem(servers, i) end)
+            |> Enum.filter(fn sv -> S.ismap(sv) and is_binary(S.getprop(sv, "name")) end)
+          else
+            []
+          end
+
+        named = Enum.find(declared, fn sv -> S.getprop(sv, "name") == wanted end)
+
+        if named == nil do
+          names = Enum.map(declared, fn sv -> S.getprop(sv, "name") end)
+
+          raise ProjectName.Error,
+            code: "server_unknown",
+            sdk: "ProjectName",
+            msg:
+              clean_impl(
+                cleanctx,
+                "#{sdkname}: no server is named '#{wanted}': the API declares " <>
+                  if(names == [], do: "none", else: Enum.join(names, ", "))
+              )
+        end
+
+        givenbase = S.getprop(options, "base")
+
+        if not (is_binary(givenbase) and givenbase != "") do
+          S.setprop(opts, "base", S.getprop(named, "url"))
+        end
+
+        H.or_(S.getprop(named, "variables"), S.jm([]))
+      else
+        H.or_(S.getprop(opts, "server"), S.jm([]))
+      end
+
     # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    # Every placeholder must resolve to a non-empty value: from options.server
-    # (user), else the Config default. A placeholder that resolves to "" is a
-    # construction ERROR in live mode - the URL cannot work - but in test mode
-    # substitutes the deterministic value "test-<name>" so offline tests need
-    # no configuration. The SDK constructor has no error return, so a missing
-    # required variable RAISES: construction-time misconfiguration.
+    # Every placeholder must resolve to a non-empty value: from the server
+    # variables. A placeholder that resolves to "" is a construction ERROR in
+    # live mode - the URL cannot work - but in test mode substitutes the
+    # deterministic value "test-<name>" so offline tests need no configuration.
+    # The SDK constructor has no error return, so a missing required variable
+    # RAISES: construction-time misconfiguration.
     base = S.getprop(opts, "base")
 
     if is_binary(base) and String.contains?(base, "{") do
-      testmode =
-        true == S.getpath(opts, "test.active") or
-          true == S.getpath(opts, "feature.test.active")
-
-      server = H.or_(S.getprop(opts, "server"), S.jm([]))
-      mn = S.getpath(config, "main.name")
-      sdkname = if is_binary(mn) and mn != "", do: mn, else: "SDK"
-
       resolved =
         Regex.replace(~r/\{([A-Za-z0-9_]+)\}/, base, fn _match, name ->
           val = S.getprop(server, name)
@@ -892,6 +958,74 @@ defmodule ProjectName.Utility do
         end)
 
       S.setprop(opts, "base", resolved)
+    end
+
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    cfgf = S.getprop(config, "feature")
+    generated = if S.ismap(cfgf), do: Enum.sort(S.keysof(cfgf)), else: []
+    ext = S.getprop(opts, "extend")
+
+    extended =
+      if S.islist(ext) and S.size(ext) > 0 do
+        Enum.map(0..(S.size(ext) - 1), &S.getelem(ext, &1))
+        |> Enum.filter(&S.ismap/1)
+        |> Enum.map(&S.getprop(&1, "name"))
+      else
+        []
+      end
+
+    fopts = S.getprop(opts, "feature")
+    fnames = if S.ismap(fopts), do: Enum.sort(S.keysof(fopts)), else: []
+
+    unknown =
+      Enum.find(fnames, fn fname ->
+        fom = H.to_map(S.getprop(fopts, fname))
+
+        fom != nil and S.getprop(fom, "active") == true and fname not in generated and
+          fname not in extended
+      end)
+
+    if unknown != nil do
+      raise ProjectName.Error,
+        code: "feature_unknown",
+        sdk: "ProjectName",
+        msg:
+          clean_impl(
+            cleanctx,
+            "#{sdkname}: no feature is named '#{unknown}': the SDK generates " <>
+              if(generated == [], do: "none", else: Enum.join(generated, ", "))
+          )
+    end
+
+    # Refused without the credential the API's scheme needs, unless auth is
+    # off, the client is in test mode, or the secrets feature supplies it later.
+    credential = S.getprop(config, "credential")
+
+    missing =
+      if S.islist(credential) and S.size(credential) > 0 do
+        0..(S.size(credential) - 1)
+        |> Enum.map(fn i -> S.getelem(credential, i) end)
+        |> Enum.filter(fn name ->
+          val = if is_binary(name), do: S.getprop(opts, name), else: nil
+          is_binary(name) and not (is_binary(val) and val != "")
+        end)
+      else
+        []
+      end
+
+    if missing != [] and not auth_suppressed and not testmode and
+         true != S.getpath(opts, "feature.secrets.active") do
+      raise ProjectName.Error,
+        code: "auth_required",
+        sdk: "ProjectName",
+        msg:
+          clean_impl(
+            cleanctx,
+            "#{sdkname}: the API requires a credential: set the #{Enum.join(missing, " and ")} " <>
+              "option#{if length(missing) > 1, do: "s", else: ""}, or, for a client that calls " <>
+              "only endpoints needing no credential, pass %{\"auth\" => nil}"
+          )
     end
 
     if sys_fetch != nil do
@@ -1484,6 +1618,9 @@ defmodule ProjectName.Utility do
             S.setprop(explain, "fetchdef", shown)
           end
 
+          # What the transport is handed, for the hooks after this step.
+          S.setprop(out, "fetchdef", fetchdef)
+
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
           signal = S.getprop(ctrl, "signal")
@@ -1977,7 +2114,7 @@ defmodule ProjectName.Utility do
   end
 
   # The value the call or its entity gives a point's parameter, under its name
-  # or the point's alias for it.
+  # or the point's alias for it, else the client's default for a declared one.
   defp param_value(ctx, point, key) do
     akey = param_alias(point, key)
     reqmatch = S.getprop(ctx, "reqmatch")
@@ -1990,12 +2127,103 @@ defmodule ProjectName.Utility do
     val = if val == nil, do: S.getprop(reqdata, key), else: val
     val = if val == nil, do: S.getprop(data, key), else: val
 
-    if val == nil and akey != "" do
-      v2 = S.getprop(reqdata, akey)
-      if v2 == nil, do: S.getprop(data, akey), else: v2
+    val =
+      if val == nil and akey != "" do
+        v2 = S.getprop(reqdata, akey)
+        if v2 == nil, do: S.getprop(data, akey), else: v2
+      else
+        val
+      end
+
+    pl = if val == nil and point != nil, do: S.getpath(point, "args.params"), else: nil
+
+    if S.islist(pl) and S.size(pl) > 0 do
+      pd = Enum.find_value(0..(S.size(pl) - 1), fn i ->
+        pd = S.getelem(pl, i)
+        if S.getprop(pd, "name") == key, do: pd
+      end)
+
+      if pd != nil, do: param_default(ctx, key, S.getprop(pd, "orig")), else: nil
     else
       val
     end
+  end
+
+  # The client's params option for a parameter, under the model's name for it,
+  # else the API's.
+  def param_default(ctx, name, orig \\ nil) do
+    params = S.getprop(S.getprop(ctx, "options"), "params")
+    val = S.getprop(params, name)
+
+    if val == nil and is_binary(orig) and orig != "",
+      do: S.getprop(params, orig),
+      else: val
+  end
+
+  # A model-names table beside the config it came from.
+  @model_names_key {__MODULE__, :model_names}
+
+  # The model's names for each name the API gives a path parameter, sorted,
+  # from every point the config declares. Derived once per config.
+  defp model_names(config) do
+    case :persistent_term.get(@model_names_key, nil) do
+      {known, names} when known === config and config != nil ->
+        names
+
+      _ ->
+        values = fn node -> if S.ismap(node), do: Enum.map(H.entries(node), &elem(&1, 1)), else: [] end
+        elems = fn l -> if S.islist(l), do: Enum.map(0..(S.size(l) - 1)//1, &S.getelem(l, &1)), else: [] end
+
+        pairs =
+          for entity <- values.(S.getprop(config, "entity")),
+              op <- values.(S.getprop(entity, "op")),
+              point <- elems.(S.getprop(op, "points")),
+              pd <- elems.(S.getpath(point, "args.params")),
+              do: {S.getprop(pd, "name"), S.getprop(pd, "orig")}
+
+        names =
+          pairs
+          |> Enum.filter(fn {name, orig} ->
+            is_binary(name) and name != "" and is_binary(orig) and orig != ""
+          end)
+          |> Enum.group_by(fn {_, orig} -> orig end, fn {name, _} -> name end)
+          |> Map.new(fn {orig, named} -> {orig, named |> Enum.uniq() |> Enum.sort()} end)
+
+        if config != nil, do: :persistent_term.put(@model_names_key, {config, names})
+        names
+    end
+  end
+
+  # The client's params option for a placeholder of a direct call's path, which
+  # has no point to name its parameter: under the first model name the API's
+  # name stands for, in sorted order, that the option holds, else the API's.
+  defp direct_default(ctx, name) do
+    found =
+      Enum.find_value(Map.get(model_names(S.getprop(ctx, "config")), name, []), fn model ->
+        val = param_default(ctx, model)
+        if val != nil, do: {val}
+      end)
+
+    case found do
+      {val} -> val
+      nil -> param_default(ctx, name)
+    end
+  end
+
+  # A direct call's path parameters: the call's own, and the client's params
+  # option for each other placeholder its path names.
+  def direct_params(ctx, path, params) do
+    out = S.jm([])
+    Enum.each(H.entries(params), fn {key, val} -> S.setprop(out, key, val) end)
+
+    Enum.each(Regex.scan(~r/\{([^{}\/]+)\}/, if(is_binary(path), do: path, else: "")), fn [_, name] ->
+      if S.getprop(out, name) == nil do
+        val = direct_default(ctx, name)
+        if val != nil, do: S.setprop(out, name, val)
+      end
+    end)
+
+    out
   end
 
   # The arguments a point declares in one location, query or header, each as
@@ -2555,9 +2783,17 @@ defmodule ProjectName.Utility do
       end
     end)
 
-    # A create or update passes its query arguments in its data.
+    # A create or update passes its query arguments in its data, and the
+    # client's params option gives one the call does not.
     Enum.each(call_args(ctx, "query"), fn {name, orig, val} ->
-      if val != nil and not Enum.member?(param_strs, name), do: S.setprop(out, orig, val)
+      if not Enum.member?(param_strs, name) do
+        val =
+          if val == nil and S.getprop(out, orig) == nil,
+            do: param_default(ctx, name, orig),
+            else: val
+
+        if val != nil, do: S.setprop(out, orig, val)
+      end
     end)
 
     out

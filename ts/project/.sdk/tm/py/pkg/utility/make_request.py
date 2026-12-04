@@ -39,6 +39,9 @@ def make_request_util(ctx):
         ctx.ctrl.explain["fetchdef"] = {k: v for k, v in fetchdef.items()
                                         if k not in ("transfer", "reopen")}
 
+    # What the transport is handed, for the hooks after this step.
+    ctx.out["fetchdef"] = fetchdef
+
     spec.step = "prerequest"
 
     url = fetchdef.get("url", "")

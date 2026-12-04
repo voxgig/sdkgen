@@ -602,7 +602,7 @@ int main(void) {
   char base[64];
   char url[256];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2, "base", v_str(base),
+  ProjectNameSDK* sdk = projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(),
     "allow", cmap(1, "op", v_str("direct"))), NULL);
   PNError* err = NULL;
 
@@ -819,7 +819,7 @@ int main(void) {
   char msg[128];
   for (int cleanon = 1; 0 <= cleanon; cleanon--) {
     const char* with = cleanon ? "" : ", with clean switched off";
-    ProjectNameSDK* keyed = projectname_sdk_new(cmap(3, "base", v_str(base),
+    ProjectNameSDK* keyed = projectname_sdk_new(cmap(4, "base", v_str(base), "auth", v_null(),
       "apikey", v_str(REDIRECT_SECRET), "clean", cmap(1, "active", v_bool(1 == cleanon))), NULL);
     snprintf(url, sizeof(url), "%s/out", base);
     res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()),
@@ -842,7 +842,7 @@ int main(void) {
     CHECK(NULL == strstr(voxgig_jsonify(away, NULL), REDIRECT_SECRET), msg);
   }
 
-  ProjectNameSDK* keyed = projectname_sdk_new(cmap(2, "base", v_str(base),
+  ProjectNameSDK* keyed = projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(),
     "apikey", v_str(REDIRECT_SECRET)), NULL);
   snprintf(url, sizeof(url), "%s/in", base);
   res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);

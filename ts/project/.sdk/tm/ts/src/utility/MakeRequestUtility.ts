@@ -58,6 +58,9 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       ctx.ctrl.explain.fetchdef = shown
     }
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out.fetchdef = fetchdef
+
     spec.step = 'prerequest'
 
     const fetched = await fetcher(ctx, fetchdef.url, fetchdef)
@@ -102,8 +105,7 @@ function maxBuffer(ctx: Context): number {
 }
 
 
-// A request that failed once its signal aborted failed because of it, whatever
-// the transport rejected with.
+// A request that failed once its signal aborted failed because of the abort.
 function abortError(ctx: Context, err: any): any {
   const signal = ctx.ctrl?.signal
   if (true !== signal?.aborted) {

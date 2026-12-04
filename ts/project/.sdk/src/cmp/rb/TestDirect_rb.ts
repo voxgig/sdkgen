@@ -415,6 +415,7 @@ ${0 === exampleIds.length ? '' : `    # A path parameter's example stands in for
   }
 
   client = ${model.const.Name}SDK.new({
+    "auth" => nil,
     "base" => "http://localhost:8080",
     "system" => {
       "fetch" => mock_fetch,

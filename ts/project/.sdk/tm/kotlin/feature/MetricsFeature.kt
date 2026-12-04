@@ -95,13 +95,8 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
 
     val sink = this.options?.get("sink")
     if (sink is Consumer<*>) {
-      val ops = linkedMapOf<String, Any?>()
-      for ((k, b) in this.ops) {
-        ops[k] = b.record()
-      }
-      val raw: MutableMap<String, Any?> = linkedMapOf("total" to this.total.record(), "ops" to ops)
       @Suppress("UNCHECKED_CAST")
-      val counters = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, raw)) ?: raw
+      val counters = counters(ctx)
       // A failing sink never changes the operation's outcome.
       try {
         (sink as Consumer<MutableMap<String, Any?>>).accept(counters)
@@ -115,6 +110,17 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     bucket.bytes = bytes
     val way = if ("read" == moved["direction"]) "read" else "written"
     bytes[way] = (bytes[way] as Number).toLong() + (moved["bytes"] as Number).toLong()
+  }
+
+  // Each bucket is cleaned on its own, so a sensitive word in an operation
+  // name cannot mask the counters filed under it.
+  private fun counters(ctx: Context): MutableMap<String, Any?> {
+    val cleaned = { b: MutableMap<String, Any?> -> Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, b)) ?: b }
+    val ops = linkedMapOf<String, Any?>()
+    for ((k, b) in this.ops) {
+      ops[k] = cleaned(b.record())
+    }
+    return linkedMapOf("total" to cleaned(this.total.record()), "ops" to ops)
   }
 
   private fun bump(bucket: MetricsBucket, ok: Boolean, dur: Long) {

@@ -134,8 +134,13 @@ final class FhHarness {
     fetchdef.entries["url"] = .string(ctx.spec!.url)
     fetchdef.entries["method"] = .string(ctx.spec!.method)
     fetchdef.entries["headers"] = .map(ctx.spec!.headers)
-    if !isNil(ctx.spec!.body) { fetchdef.entries["body"] = ctx.spec!.body }
+    // Serialised, as makeFetchDef serialises a structured body.
+    if !isNil(ctx.spec!.body) {
+      fetchdef.entries["body"] = ctx.spec!.body.isNode
+        ? Value.string(jsonify(ctx.spec!.body, indent: 0)) : ctx.spec!.body
+    }
     if let signal = ctx.ctrl.signal { fetchdef.entries["signal"] = .nat(signal) }
+    ctx.out["fetchdef"] = fetchdef
 
     var response: Value = .noval
     var fetchErr: Error?
@@ -875,6 +880,42 @@ final class FeatureMetricsTest: XCTestCase {
   }
 }
 
+// --- sensitive names ---------------------------------------------------------
+// clean masks a value by the name of its field, and an operation or an actor is
+// no field: a name holding a sensitive word reaches the sink in full.
+
+final class FeatureSensitiveNamesTest: XCTestCase {
+  func testMetricsSinkGetsTheCountersOfEachSuchOperation() {
+    if Fh.skipWithout("metrics") { return }
+    var seen: [VMap] = []
+    let sink: (VMap) -> Void = { seen.append($0) }
+    let f = MetricsFeature()
+    let h = Fh.make(nil, (f, vm(("sink", .nat(sink)))))
+    _ = h.op(FhOpSpec(entity: "api_key_scope", op: "list"))
+    _ = h.op(FhOpSpec(entity: "token", op: "load"))
+    XCTAssertEqual(seen.count, 2)
+    let ops = seen.last?.entries["ops"]?.asMap
+    XCTAssertEqual(ops?.entries["api_key_scope.list"]?.asMap?.entries["count"], .int(1))
+    XCTAssertEqual(ops?.entries["token.load"]?.asMap?.entries["count"], .int(1))
+    XCTAssertEqual(seen.last?.entries["total"]?.asMap?.entries["count"], .int(2))
+  }
+
+  func testCostSinkGetsEachSuchActorAndOperation() {
+    if Fh.skipWithout("cost") { return }
+    var sunk: [CostRecord] = []
+    let sink: (CostRecord) -> Void = { sunk.append($0) }
+    let f = CostFeature()
+    let h = Fh.make(nil, (f, vm(("unit", .int(1)), ("sink", .nat(sink)))))
+    _ = h.op(FhOpSpec(entity: "api_key_scope", op: "list", ctrl: vm(("actor", .string("token-bot")))))
+    XCTAssertEqual(sunk.first?.entity, "api_key_scope")
+    XCTAssertEqual(sunk.first?.actor, "token-bot")
+    XCTAssertEqual(f.ops["api_key_scope.list"]?.calls, 1)
+    XCTAssertEqual(f.ops["api_key_scope.list"]?.amount, 1)
+    XCTAssertEqual(f.actors["token-bot"]?.calls, 1)
+    XCTAssertEqual(f.actors["token-bot"]?.amount, 1)
+  }
+}
+
 // --- telemetry ---------------------------------------------------------------
 
 final class FeatureTelemetryTest: XCTestCase {
@@ -969,6 +1010,55 @@ final class FeatureDebugTest: XCTestCase {
     let h = Fh.make(nil, (f, vm(("active", .bool(false)))))
     _ = h.op(FhOpSpec(op: "load"))
     XCTAssertEqual(f.entries.count, 0)
+  }
+
+  func testTraceOffByDefaultAndOnRecordsContextSpecFetchdef() {
+    if Fh.skipWithout("debug") { return }
+    let off = DebugFeature()
+    _ = Fh.make(nil, (off, nil)).op(FhOpSpec(op: "load"))
+    XCTAssertNil(off.entries[0].entries["trace"], "expected no trace by default")
+
+    let f = DebugFeature()
+    let h = Fh.make(nil, (f, vm(("trace", .bool(true)))))
+    _ = h.op(FhOpSpec(op: "create", query: vm(("q", .string("x"))),
+      headers: vm(("authorization", .string("Bearer secret")), ("x-plain", .string("kept"))),
+      body: .map(vm(("name", .string("w1")))),
+      reqdata: vm(("name", .string("w1")))))
+    let trace = f.entries[0].entries["trace"]?.asMap
+    let context = trace?.entries["context"]?.asMap
+    let spec = trace?.entries["spec"]?.asMap
+    let fetchdef = trace?.entries["fetchdef"]?.asMap
+    XCTAssertEqual(context?.entries["op"], .string("create"))
+    XCTAssertEqual(context?.entries["reqdata"]?.asList?.items, [Value.string("name")])
+    XCTAssertEqual(spec?.entries["method"], .string("POST"))
+    XCTAssertEqual(spec?.entries["query"]?.asMap?.entries["q"], .string("x"))
+    XCTAssertEqual(spec?.entries["body"]?.asMap?.entries["name"], .string("w1"))
+    XCTAssertEqual(spec?.entries["headers"]?.asMap?.entries["authorization"], .string("[redacted]"))
+    XCTAssertEqual(fetchdef?.entries["method"], .string("POST"))
+    XCTAssertTrue((fetchdef?.entries["url"]?.asString ?? "").contains("q=x"))
+    XCTAssertEqual(fetchdef?.entries["headers"]?.asMap?.entries["x-plain"], .string("kept"))
+  }
+
+  func testTraceKeepsTheBodySizeNeverASensitiveField() {
+    if Fh.skipWithout("debug") { return }
+    let field = "CANARY-PW-j4k8m2n6p0"
+    var seen: [VMap] = []
+    let onEntry: (VMap) -> Void = { seen.append($0) }
+    let rec = FhRecorder()
+    let f = DebugFeature()
+    let h = Fh.make(rec.fetch, (f, vm(("trace", .bool(true)), ("onEntry", .nat(onEntry)))))
+    let data = vm(("name", .string("w1")), ("password", .string(field)))
+    _ = h.op(FhOpSpec(op: "create", body: .map(data), reqdata: data))
+    let sent = rec.fetchdef(0).entries["body"]?.asString ?? ""
+    XCTAssertTrue(sent.contains(field), "expected the transport to be handed the field, got \(sent)")
+    for out in [f.entries, seen] {
+      let text = jsonify(.list(out.map { Value.map($0) }), indent: 0)
+      XCTAssertTrue(text.contains("fetchdef"), "the trace recorded nothing: \(text)")
+      XCTAssertFalse(text.contains(field), "the field left the trace: \(text)")
+    }
+    let fetchdef = f.entries[0].entries["trace"]?.asMap?.entries["fetchdef"]?.asMap
+    XCTAssertEqual(fetchdef?.entries["bodySize"], .int(Int64(sent.count)))
+    XCTAssertNil(fetchdef?.entries["body"], "expected no body in the fetch definition")
   }
 }
 

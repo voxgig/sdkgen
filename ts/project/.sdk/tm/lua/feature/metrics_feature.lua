@@ -120,8 +120,20 @@ function MetricsFeature:_record(ctx, ok)
 
   local sink = self.options["sink"]
   if type(sink) == "function" then
-    pcall(sink, ctx.utility.clean(ctx, m))
+    pcall(sink, self:_counters(ctx, m))
   end
+end
+
+
+-- Each bucket is cleaned on its own, so a sensitive word in an operation name
+-- cannot mask the counters filed under it.
+function MetricsFeature:_counters(ctx, m)
+  local clean = ctx.utility.clean
+  local ops = {}
+  for name, bucket in pairs(m.ops) do
+    ops[name] = clean(ctx, bucket)
+  end
+  return { total = clean(ctx, m.total), ops = ops }
 end
 
 

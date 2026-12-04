@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, opRequestShape, validateSeeds, fact, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -264,11 +264,19 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
 
     const flowBody = (flow: any) => {
       const steps = flowSteps(flow) as any[]
-      Content(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), entidEnv, accessor,
-        strict) + '\n')
-
-      // Check if the flow has a create step
       const flowHasCreate = steps.some((s: any) => s.o === 'create')
+
+      // Never emit a REMOVE (or its removed-item verify LIST) without a
+      // preceding CREATE: a coherent CRUD flow only removes what it created,
+      // so a create-less remove would mutate pre-existing (live) data.
+      const emits = (step: any) => null != GENERATE_OP[step.o] && (flowHasCreate ||
+        ('remove' !== step.o &&
+          !('list' === step.o && (step.v || []).some((v: any) => 'ItemNotExists' === v.apply))))
+      const runs = steps.some(emits)
+
+      Content(liveFlowGate(entity, liveFlowNeeds(entity, flow), liveIdentity(entity, flow), entidEnv, accessor,
+        strict || !runs) + '\n')
+
       if (!flowHasCreate) {
         Content(`        // Bootstrap entity data from existing test data.
         $${entity.name}_ref01_data_raw = Vs::items(Helpers::to_map(
@@ -281,25 +289,17 @@ ${failureTests(model, entity, accessor)}${validateListTest(model, entity, access
 `)
       }
 
-      // Model-driven step iteration
       each(steps, (step: any, index: any) => {
-        // Never emit a REMOVE (or its removed-item verify LIST) without a
-        // preceding CREATE: a coherent CRUD flow only removes what it created,
-        // so a create-less remove would mutate pre-existing (live) data.
-        if (!flowHasCreate) {
-          if ('remove' === step.o) { return }
-          if ('list' === step.o &&
-            (step.v || []).some((v: any) => 'ItemNotExists' === v.apply)) { return }
-        }
-        const opgen: OpGen = GENERATE_OP[step.o]
-        if (opgen) {
+        if (emits(step)) {
           Content(LIVE_PACE)
-          opgen({ ...genCtx, flow }, step, index)
+          GENERATE_OP[step.o]({ ...genCtx, flow }, step, index)
           Content('\n')
         }
       })
 
-      Content(strict ? '' : `        } catch (\\Throwable $e) {
+      // PHPUnit reports a test that asserts nothing as risky, neither a pass nor a skip.
+      Content(!runs ? `        $this->markTestSkipped(${formatPhpValue(entity.name + ': the basic flow has no step to run')});
+` : strict ? '' : `        } catch (\\Throwable $e) {
             Runner::live_observe($e, $setup, self::LIVE_STRICT);
         }
 `)
@@ -1091,8 +1091,8 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
 }
 
 
-// An invalid request fails with validate's own error, before it is sent.
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(model: Model, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1103,14 +1103,40 @@ function routeTest(model: Model, entity: ModelEntity, accessor: string): string 
     public function test_create_route(): void
     {
         $client = ${model.const.Name}SDK::test(null, null);
-        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}]] as [$ent, $data]) {
+        $dflt = ${model.const.Name}SDK::test(null, ["params" => ${given}]);
+        foreach ([[$client->${accessor}(${given}), []], [$client->${accessor}(null), ${given}],
+            [$dflt->${accessor}(null), []]] as [$ent, $data]) {
             $this->assertSame($ent, $ent->create($data, null));
+        }
+    }
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '[' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ' => ' + formatPhpValue(p.value)).join(', ') + ']'
+  return `
+    public function test_direct_route(): void
+    {
+        $given = ${given};
+        $fetchdef = ${model.const.Name}SDK::test(null, ["params" => $given])
+            ->prepare(["path" => ${formatPhpValue(path)}, "method" => "GET"]);
+        foreach ($given as $val) {
+            $this->assertStringContainsString((string) $val, $fetchdef["url"]);
         }
     }
 `
 }
 
 
+// An invalid request fails with validate's own error, before it is sent.
 function validateTest(model: Model, entity: ModelEntity, accessor: string): string {
   const bad = invalidRequest(entity)
   if (null == bad) {

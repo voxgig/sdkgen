@@ -137,6 +137,7 @@ class PipelineTest extends TestCase
     // (defaults test-first); make_options records the resolved order in
     // __derived__.featureorder.
 
+    // The config declares each feature named here: make_options refuses any other.
     private static function resolve_order(mixed $feature): string
     {
         $utility = self::utility();
@@ -146,7 +147,8 @@ class PipelineTest extends TestCase
             'utility' => $utility,
         ], null);
         $ctx->options = ['feature' => $feature];
-        $ctx->config = ['options' => []];
+        $ctx->config = ['options' => [], 'feature' => [
+            'cache' => [], 'metrics' => [], 'retry' => [], 'station' => [], 'test' => []]];
         $opts = ($utility->make_options)($ctx);
         $order = $opts['__derived__']['featureorder'] ?? [];
         return implode(',', $order);
@@ -510,6 +512,34 @@ class PipelineTest extends TestCase
         $this->assertNotNull($ctx->ctrl->explain['fetchdef'] ?? null);
     }
 
+    public function test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field(): void
+    {
+        $field = 'CANARY-PW-j4k8m2n6p0';
+        $sent = null;
+        $utility = self::utility();
+        $utility->fetcher = function (ProjectNameContext $_c, string $_u, array $fetchdef) use (&$sent): array {
+            $sent = $fetchdef['body'] ?? null;
+            return [PipelineTest::resp_public(200, []), null];
+        };
+        $ctx = self::ctx([
+            'utility' => $utility,
+            'spec' => new ProjectNameSpec(['step' => 's', 'method' => 'POST', 'base' => 'http://h',
+                'parts' => ['a'], 'body' => ['password' => $field, 'title' => 't']]),
+        ]);
+        $ctx->ctrl->explain = ['on' => true];
+        ProjectNameMakeRequest::call($ctx);
+        $ctx->ctrl->explain['spec'] = $ctx->spec;
+        $ctx->result->ok = true;
+        ProjectNameDone::call($ctx);
+        $this->assertIsString($sent);
+        $this->assertStringContainsString($field, $sent);
+        $this->assertStringNotContainsString($field, json_encode($ctx->ctrl->explain, JSON_THROW_ON_ERROR));
+        $fetchdef = $ctx->ctrl->explain['fetchdef'];
+        $this->assertArrayNotHasKey('body', $fetchdef);
+        $this->assertSame(strlen($sent), $fetchdef['bodySize']);
+        $this->assertSame('POST', $fetchdef['method']);
+    }
+
     public function test_make_request_a_fetchdef_error_surfaces_as_a_response_error(): void
     {
         $utility = self::utility();
@@ -573,7 +603,7 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(['base' => $base]);
+            $client = new ProjectNameSDK(['base' => $base, 'auth' => null]);
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);
@@ -662,7 +692,8 @@ class PipelineTest extends TestCase
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
             stream_set_blocking($pipes[1], false);
-            $client = new ProjectNameSDK(['base' => $base, 'apikey' => self::REDIRECT_SECRET] + $options);
+            $client = new ProjectNameSDK(['base' => $base, 'apikey' => self::REDIRECT_SECRET, 'auth' => null]
+                + $options);
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
             $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {
@@ -750,7 +781,7 @@ class PipelineTest extends TestCase
         }
         $sdk = realpath(__DIR__ . '/../projectname_sdk.php');
         $code = 'require ' . var_export($sdk, true) . ';'
-            . ' $client = new ProjectNameSDK(["base" => "http://127.0.0.1:9"]);'
+            . ' $client = new ProjectNameSDK(["base" => "http://127.0.0.1:9", "auth" => null]);'
             . ' $utility = $client->get_utility();'
             . ' $ctx = ($utility->make_context)(["opname" => "create", "client" => $client,'
             . ' "utility" => $utility], null);'
@@ -782,7 +813,7 @@ class PipelineTest extends TestCase
         $sentinel = \Voxgig\Struct\Struct::undef();
         $sentinel->pipelinetest = true;
         try {
-            $client = new ProjectNameSDK(['base' => 'http://localhost:8080']);
+            $client = new ProjectNameSDK(['base' => 'http://localhost:8080', 'auth' => null]);
             $this->assertArrayNotHasKey('fetch', $client->options['system'] ?? []);
             $this->assertNull(ProjectNameFetcher::systemFetch($client->options_map()));
             $this->assertTrue(ProjectNameFetcher::usesDefault(self::ctx(['client' => $client])));

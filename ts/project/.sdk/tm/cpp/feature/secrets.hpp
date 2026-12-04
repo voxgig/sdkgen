@@ -79,17 +79,17 @@
 //     Definition (sekreto::providerplugin) builds the bridge from it, which
 //     is how upstream's own provider slots work.
 //
-//   * The cpp core ships no HTTP client (utility/pipeline.hpp fetcher). The
+//   * The cpp core ships no HTTP client (utility/fetcher.cpp). The
 //     exchange therefore uses options.system.fetch when supplied - the seam
 //     every live cpp request already lives under - and otherwise
 //     `secrets_rawfetch`, which lives in the GENERATED feature/secrets/
 //     kinds.cpp: the vendored sekreto HTTPS client when a plugin group is
 //     active, a transport error that says so when none is (see Config_cpp).
 //
-//   * The SDK is header-only and the vendored port is not. This header
+//   * The feature is inline and the vendored port is not. This header
 //     declares what the port defines; the generated feature/secrets/kinds.mk
 //     (read by tm/cpp/Makefile, which names no feature) has the port
-//     compiled into libsdkfeature.a, and core/config.hpp includes this
+//     compiled into libsdk.a, and core/config.hpp includes this
 //     header only when the model activates the feature - so a tree without
 //     the feature never sees a sekreto declaration.
 //
@@ -117,7 +117,7 @@
 #include "options.hpp"
 
 // The vendored @voxgig/sekreto port (multi-TU; compiled by the Makefile into
-// libsdkfeature.a through the generated kinds.mk). Its headers reach voxgig/plugin by explicit ../plugin/
+// libsdk.a through the generated kinds.mk). Its headers reach voxgig/plugin by explicit ../plugin/
 // paths, so no include path is involved and no SDK header is shadowed.
 #include "secrets/sekreto/Providers.hpp"
 #include "secrets/sekreto/Sekreto.hpp"

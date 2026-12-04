@@ -54,6 +54,9 @@ pub fn make_request_util(
         }
     }
 
+    // What the transport is handed, for the hooks after this step.
+    ctx.out_set("fetchdef", OutVal::Val(fetchdef.clone()));
+
     spec.borrow_mut().step = "prerequest".to_string();
 
     let url = get_str(&fetchdef, "url").unwrap_or_default();

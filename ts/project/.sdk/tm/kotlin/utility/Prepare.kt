@@ -67,7 +67,7 @@ private fun paramAlias(point: Map<String, Any?>?, key: String): String {
 }
 
 // The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it.
+// or the point's alias for it, else the client's default for a declared one.
 fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
   val akey = paramAlias(point, key)
 
@@ -96,7 +96,101 @@ fun paramValue(ctx: Context, point: Map<String, Any?>?, key: String): Any? {
     }
   }
 
+  if (v == null && point != null) {
+    val pd = (Struct.getpath(point, listOf("args", "params")) as? List<*>)
+      ?.firstOrNull { key == Struct.getprop(it, "name", null) }
+    if (pd != null) {
+      v = paramDefault(ctx, key, Struct.getprop(pd, "orig", null) as? String)
+    }
+  }
+
   return v
+}
+
+// The client's params option for a parameter, under the model's name for it,
+// else the API's.
+fun paramDefault(ctx: Context, name: String, orig: String? = null): Any? {
+  val params = Struct.getprop(ctx.options, "params", null)
+
+  var v = Struct.getprop(params, name, null)
+
+  if (v == null && orig != null && orig.isNotEmpty()) {
+    v = Struct.getprop(params, orig, null)
+  }
+
+  return v
+}
+
+// A model-names table beside the config it came from.
+private class ModelNames(val config: Map<String, Any?>, val names: Map<String, List<String>>)
+
+@Volatile
+private var modelNamesLast: ModelNames? = null
+
+// The model's names for each name the API gives a path parameter, sorted,
+// from every point the config declares. Derived once per config.
+private fun modelNames(config: Map<String, Any?>?): Map<String, List<String>> {
+  val last = modelNamesLast
+  if (config != null && last != null && last.config === config) {
+    return last.names
+  }
+
+  val found = mutableMapOf<String, java.util.TreeSet<String>>()
+  for (entity in (Struct.getprop(config, "entity", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
+    for (op in (Struct.getprop(entity, "op", null) as? Map<*, *>)?.values ?: emptyList<Any?>()) {
+      for (point in Struct.getprop(op, "points", null) as? List<*> ?: emptyList<Any?>()) {
+        for (pd in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: emptyList<Any?>()) {
+          val name = Struct.getprop(pd, "name", null) as? String
+          val orig = Struct.getprop(pd, "orig", null) as? String
+          if (!name.isNullOrEmpty() && !orig.isNullOrEmpty()) {
+            found.getOrPut(orig) { java.util.TreeSet() }.add(name)
+          }
+        }
+      }
+    }
+  }
+
+  val names = found.mapValues { it.value.toList() }
+  if (config != null) {
+    modelNamesLast = ModelNames(config, names)
+  }
+  return names
+}
+
+// The client's params option for a placeholder of a direct call's path, which
+// has no point to name its parameter: under the first model name the API's
+// name stands for, in sorted order, that the option holds, else the API's.
+private fun directDefault(ctx: Context, name: String): Any? {
+  for (model in modelNames(ctx.config)[name] ?: emptyList()) {
+    val v = paramDefault(ctx, model)
+    if (v != null) {
+      return v
+    }
+  }
+  return paramDefault(ctx, name)
+}
+
+private val PLACEHOLDER = Regex("\\{([^{}/]+)\\}")
+
+// A direct call's path parameters: the call's own, and the client's params
+// option for each other placeholder its path names.
+fun directParams(ctx: Context, path: String, params: Map<String, Any?>?): MutableMap<String, Any?> {
+  val out = linkedMapOf<String, Any?>()
+  if (params != null) {
+    out.putAll(params)
+  }
+
+  for (found in PLACEHOLDER.findAll(path)) {
+    val name = found.groupValues[1]
+    if (out[name] == null) {
+      val v = directDefault(ctx, name)
+      if (v != null) {
+        out[name] = v
+      }
+    }
+  }
+
+  return out
 }
 
 // One argument a point declares, with the name it travels under and the
@@ -377,10 +471,18 @@ fun prepareQuery(ctx: Context): MutableMap<String, Any?> {
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   for (arg in callArgs(ctx, "query")) {
-    if (arg.v != null && !containsStr(params, arg.name)) {
-      out[arg.wire] = arg.v
+    if (containsStr(params, arg.name)) {
+      continue
+    }
+    var v = arg.v
+    if (v == null && out[arg.wire] == null) {
+      v = paramDefault(ctx, arg.name, arg.wire)
+    }
+    if (v != null) {
+      out[arg.wire] = v
     }
   }
 

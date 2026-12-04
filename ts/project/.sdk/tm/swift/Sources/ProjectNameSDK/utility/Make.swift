@@ -452,6 +452,9 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     explain.entries["fetchdef"] = .map(fetchdef)
   }
 
+  // What the transport is handed, for the hooks after this step.
+  ctx.out["fetchdef"] = fetchdef
+
   spec.step = "prerequest"
 
   let url = gp(fetchdef, "url").asString ?? ""

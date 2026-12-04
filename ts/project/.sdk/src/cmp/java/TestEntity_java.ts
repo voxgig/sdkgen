@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -319,7 +319,8 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     featureOpts.put("streaming", streamingOpts);
     streamingActive.put("feature", featureOpts);
 
-    RunnerSupport.EntityTestSetup setup = ${accessor}BasicSetup(streamingActive);
+    RunnerSupport.EntityTestSetup setup =
+        ${accessor}BasicSetup(hasFeature("streaming") ? streamingActive : null);
     Assumptions.assumeFalse(setup.live,
         "stream test streams the seeded fixture data (unit mode only)");
 
@@ -356,6 +357,7 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
       Content(failureTests(SDK, entity, accessor, hasList))
     }
     Content(routeTest(SDK, entity, accessor))
+    Content(directRouteTest(SDK, model, entity))
 
     // Generate setup function
     Content(`  static RunnerSupport.EntityTestSetup ${accessor}BasicSetup(Map<String, Object> extra) {
@@ -1153,7 +1155,8 @@ function failureTests(SDK: string, entity: ModelEntity, accessor: string, hasLis
 }
 
 
-// A create's path parameters are given on the entity or in the data.
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
 function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   const params = routeParams((entity.op as any)?.create)
   if (0 === params.length) {
@@ -1167,6 +1170,32 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
     assertTrue(onEntity == onEntity.create(Struct.jm(), null));
     SdkEntity inData = client.${accessor}(null);
     assertTrue(inData == inData.create(${given}, null));
+    SdkEntity byOption = ${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null);
+    assertTrue(byOption == byOption.create(Struct.jm(), null));
+  }
+
+`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(SDK: string, model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = 'Struct.jm(' + routeParams((entity.op as any)?.create)
+    .map((p) => JSON.stringify(p.name) + ', ' + JSON.stringify(p.value)).join(', ') + ')'
+  return `  @Test
+  public void directRoute() {
+    Map<String, Object> given = ${given};
+    Map<String, Object> fetchdef = ${SDK}.testSDK(null, Struct.jm("params", given))
+        .prepare(Struct.jm("path", ${JSON.stringify(path)}, "method", "GET"));
+    String url = String.valueOf(fetchdef.get("url"));
+    for (Object val : given.values()) {
+      assertTrue(url.contains(String.valueOf(val)), url);
+    }
   }
 
 `
