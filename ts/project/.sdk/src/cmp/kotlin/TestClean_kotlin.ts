@@ -111,6 +111,10 @@ import ${kotlinpackage}.utility.struct.Struct
 @Suppress("UNCHECKED_CAST")
 class CleanTest {
 
+  companion object {
+    private var slotSkipSaid = false
+  }
+
   // Generated: the credential's wire placement is fixed when the SDK is built.
   private val authSuppressed = ${auth.suppressed}
   private val authWhere = "${ktstr(auth.where)}"
@@ -561,6 +565,12 @@ class CleanTest {
               }
             }
           }
+          val exist = Struct.getprop(Struct.getprop(point, "select", null), "exist", null)
+          if (exist is List<*>) {
+            for (key in exist) {
+              match.putIfAbsent(key.toString(), "p1")
+            }
+          }
           val action = Struct.getprop(Struct.getprop(point, "select", null), "\\$action", null)
           if (action != null) {
             match["\\$action"] = action
@@ -627,7 +637,7 @@ class CleanTest {
   private val capSig = "CANARY-CAPSIG-o2p7a4s9d3"
   private val capability = "https://" + capHost + "/" + capPath + "/object.bin?sig=" + capSig + "&x=1"
 
-  private val noSlot = "no slot of this SDK moves bytes; nothing to sweep"
+  private val noSlot = "this SDK declares no binary slot"
 
   private val capForms: List<String> = listOf(capPath, capSig).flatMap {
     listOf(it, b64(it), URLEncoder.encode(it, StandardCharsets.UTF_8))
@@ -649,15 +659,28 @@ class CleanTest {
         continue
       }
       val opdefs = Helpers.toMapAny(Struct.getprop(entities[inst.name], "op", null)) ?: continue
+      // As the generator defines a slot: an unnamed write is one only beside an
+      // unnamed read, and a slot is written by its first writer.
+      val reads = mutableListOf<String>()
+      val written = mutableListOf<String>()
       for (opname in listOf("load", "update", "patch", "create")) {
         val points = Struct.getprop(opdefs[opname], "points", null) as? List<*> ?: continue
         for (point in points) {
           val res = Struct.getprop(point, "response", null)
           val body = Struct.getprop(point, "body", null)
+          val action = Struct.getprop(Struct.getprop(point, "select", null), "\\$action", null)
+          val slotname = action as? String ?: ""
           val read = "load" == opname && "raw" == Struct.getprop(res, "kind", null) &&
             true == Struct.getprop(res, "binary", null)
           val write = "load" != opname && "raw" == Struct.getprop(body, "kind", null) &&
-            true == Struct.getprop(body, "binary", null)
+            true == Struct.getprop(body, "binary", null) && slotname !in written &&
+            ("" != slotname || "" in reads)
+          if (read) {
+            reads.add(slotname)
+          }
+          if (write) {
+            written.add(slotname)
+          }
           if (!read && !write) {
             continue
           }
@@ -671,10 +694,14 @@ class CleanTest {
               }
             }
           }
-          val action = Struct.getprop(Struct.getprop(point, "select", null), "\\$action", null)
+          val exist = Struct.getprop(Struct.getprop(point, "select", null), "exist", null)
+          if (exist is List<*>) {
+            for (key in exist) {
+              match.putIfAbsent(key.toString(), "p1")
+            }
+          }
           val media = Struct.getprop(if (read) res else body, "media", null)
-          out.add(Slot(m, action as? String ?: "", if (read) "read" else "write", match,
-            media as? String))
+          out.add(Slot(m, slotname, if (read) "read" else "write", match, media as? String))
         }
       }
     }
@@ -853,11 +880,13 @@ class CleanTest {
     return err
   }
 
-  // No slot is a visible skip, which prints no capability line.
+  // No slot is a visible skip, said once, with the capability line at zero.
   private fun slotsOrSkip(): List<Slot> {
     val slots = binarySlots()
-    if (slots.isEmpty()) {
-      println("clean: skipped: " + noSlot)
+    if (slots.isEmpty() && !slotSkipSaid) {
+      slotSkipSaid = true
+      println("clean: capability skipped, " + noSlot)
+      println("clean: capability swept 0 surface(s), 0 leak(s)")
     }
     assumeTrue(slots.isNotEmpty(), noSlot)
     return slots

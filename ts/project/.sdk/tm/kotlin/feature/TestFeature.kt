@@ -156,7 +156,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       entity[op.entity] = entmap
     }
 
-    val slotkind = slotKind(ctx.point, op.name)
+    val slotkind = slotKind(ctx.config, op.entity, ctx.point, op.name)
     if ("read" == slotkind || "write" == slotkind) {
       return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
     }
@@ -251,8 +251,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   }
 
   // What a point moves: bytes out of a slot, bytes into one, or a multipart
-  // body whose binary fields each fill a slot.
-  private fun slotKind(point: Any?, opname: String): String? {
+  // body whose binary fields each fill a slot. An unnamed raw binary write is
+  // a slot's only beside an unnamed read; otherwise it is the operation's body.
+  private fun slotKind(config: Any?, entityName: String?, point: Any?, opname: String): String? {
     val writes = "create" == opname || "update" == opname || "patch" == opname
     val res = Struct.getprop(point, "response", null)
     val body = Struct.getprop(point, "body", null)
@@ -262,7 +263,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     }
     if (writes && "raw" == Struct.getprop(body, "kind", null) &&
       true == Struct.getprop(body, "binary", null)) {
-      return "write"
+      return if (null != Struct.getprop(Struct.getprop(point, "select", null), "\$action", null) ||
+        unnamedRead(config, entityName)) "write" else null
     }
     val fields = Struct.getprop(body, "fields", null)
     if (writes && "multipart" == Struct.getprop(body, "kind", null) && fields is List<*> &&
@@ -271,6 +273,14 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     }
     return null
   }
+
+  private fun unnamedRead(config: Any?, entityName: String?): Boolean =
+    (Struct.getpath(config, listOf("entity", entityName ?: "", "op", "load", "points")) as? List<*>
+      ?: listOf<Any?>()).any { point ->
+      val res = Struct.getprop(point, "response", null)
+      "raw" == Struct.getprop(res, "kind", null) && true == Struct.getprop(res, "binary", null) &&
+        null == Struct.getprop(Struct.getprop(point, "select", null), "\$action", null)
+    }
 
   private fun slotKey(entity: Any?, id: Any?, slot: String): String = "$entity\u0000$id\u0000$slot"
 

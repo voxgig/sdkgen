@@ -91,6 +91,8 @@ class CodecTest {
   private fun session(accessor: Method): Boolean =
     accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for (part in point["parts"] as? List<*> ?: listOf<Any?>()) {
@@ -99,8 +101,41 @@ class CodecTest {
         out[m.groupValues[1]] = "p1"
       }
     }
+    for (key in (point["select"] as? Map<String, Any?>)?.get("exist") as? List<*> ?: listOf<Any?>()) {
+      out.putIfAbsent(key.toString(), "p1")
+    }
     return out
   }
+
+  private fun rawBinary(part: Any?): Boolean =
+    "raw" == (part as? Map<String, Any?>)?.get("kind") && true == (part as? Map<String, Any?>)?.get("binary")
+
+  // An entity's slots as the generator defines them, each to the op that reads
+  // it and the op that writes it: a raw binary load reads one, a raw binary
+  // update, patch or create writes one, and an unnamed write is a slot only
+  // beside an unnamed read.
+  private fun slots(ops: Map<String, Any?>): Map<String, Array<String?>> {
+    val out = sortedMapOf<String, Array<String?>>()
+    for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+      val point = p as Map<String, Any?>
+      if (rawBinary(point["response"])) {
+        out.getOrPut(action(point) ?: "") { arrayOf(null, null) }[0] = "load"
+      }
+    }
+    for (opname in listOf("update", "patch", "create")) {
+      for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+        val point = p as Map<String, Any?>
+        val name = action(point) ?: ""
+        if (!rawBinary(point["body"]) || ("" == name && !out.containsKey(""))) continue
+        val slot = out.getOrPut(name) { arrayOf(null, null) }
+        if (slot[1] == null) slot[1] = opname
+      }
+    }
+    return out
+  }
+
+  private fun writesSlot(ops: Map<String, Any?>, opname: String, point: Map<String, Any?>): Boolean =
+    rawBinary(point["body"]) && opname == slots(ops)[action(point) ?: ""]?.get(1)
 
   private fun action(point: Map<String, Any?>): String? =
     (point["select"] as? Map<String, Any?>)?.get("\$action") as? String
@@ -293,19 +328,28 @@ class CodecTest {
               assertEquals(1024, arrived().body.size)
             })
             val bin = true == rb["binary"]
+            val slot = writesSlot(ops, opname, point)
             if (!session(accessor)) out.add(Case("$label sends a raw " + (if (bin) "binary" else "text") + " body") { client ->
               answer = Answer(200, "application/json", json())
               val ent = entity(client)
               ent.data(params(point))
               ent.match(params(point))
-              if (bin) {
+              if (slot) {
                 val got = call(handle(ent, action(point)), "put",
                   arrayOf(Any::class.java, Map::class.java, Map::class.java),
                   client.binary.bytes(content(label), null, rb["media"] as? String), null, null)
                 assertSame(ent, got)
                 assertArrayEquals(content(label), arrived().body)
+              } else if (bin) {
+                val data = params(point)
+                data.putAll(select(point))
+                data["\$body"] = client.binary.bytes(content(label), null, rb["media"] as? String)
+                assertSame(ent, call(ent, opname, arrayOf(MutableMap::class.java, MutableMap::class.java),
+                  data, null))
+                assertArrayEquals(content(label), arrived().body)
               } else {
-                val data = select(point)
+                val data = params(point)
+                data.putAll(select(point))
                 data["\$body"] = "text \"$label\"\n"
                 call(ent, opname, arrayOf(MutableMap::class.java, MutableMap::class.java), data, null)
                 assertEquals("text \"$label\"\n", String(arrived().body, Charsets.UTF_8))
@@ -454,6 +498,29 @@ class CodecTest {
               assertEquals(bytes.size, (one["size"] as Number).toInt())
             })
           }
+          // A raw binary body that is no slot is the operation's own: in test
+          // mode the operation answers its record, and no bytes are kept.
+          if (rawBinary(rb) && !writesSlot(ops, opname, point) && !session(accessor)) {
+            out.add(Case("$ename.$opname: a plain raw binary body answers a record offline") { _ ->
+              val sdk = offline(nest(ename, nest("p1", params(point))), null)
+              val ent = entity(sdk)
+              if ("create" != opname) {
+                ent.data(params(point))
+                ent.match(params(point))
+              }
+              val data = params(point)
+              data.putAll(select(point))
+              data["\$body"] = sdk.binary.bytes(content("plain $opname"), null, rb["media"] as? String)
+              assertSame(ent, call(ent, opname, arrayOf(MutableMap::class.java, MutableMap::class.java),
+                data, null))
+              val record = ent.data() as? Map<String, Any?>
+              assertNotNull(record, "no record was answered")
+              assertNotNull(record!!["id"], "the record has no id: $record")
+              assertFalse(record.toString().contains("plain "), "the bytes reached the record")
+              val kept = store(sdk)[ename] as? Map<*, *>
+              assertTrue(kept == null || kept.isEmpty(), "bytes were kept: $kept")
+            })
+          }
           if ("multipart" == rb["kind"] && "create" == opname) {
             for (f in rb["fields"] as? List<*> ?: listOf<Any?>()) {
               val field = f as Map<String, Any?>
@@ -509,6 +576,12 @@ class CodecTest {
     if (originsRan) {
       println("binary: origins refused $refusedHops redirect(s), followed $followedHops, " +
         "leaked $leaked credential(s)")
+      val lack = listOfNotNull(if (originRead) null else "no read slot to follow",
+        if (originWrite) null else "no write slot to refuse")
+      if (lack.isNotEmpty()) println("binary: origins has " + lack.joinToString(" and "))
+    } else {
+      println("binary: origins skipped, this SDK declares no binary slot")
+      println("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
     }
     for (one in listOf(server, api, other)) {
       one?.stop(0)
@@ -531,6 +604,8 @@ class CodecTest {
   private var api: HttpServer? = null
   private var other: HttpServer? = null
   private var originsRan = false
+  private var originRead = false
+  private var originWrite = false
   private var refusedHops = 0
   private var followedHops = 0
   private var leaked = 0
@@ -600,8 +675,10 @@ class CodecTest {
           val rs = point["response"] as? Map<String, Any?> ?: mapOf()
           val rb = point["body"] as? Map<String, Any?> ?: mapOf()
           val read = "load" == opname && "raw" == rs["kind"] && true == rs["binary"]
-          val write = "load" != opname && "raw" == rb["kind"] && true == rb["binary"]
+          val write = "load" != opname && writesSlot(ops, opname, point)
           if (!read && !write) continue
+          originRead = originRead || read
+          originWrite = originWrite || write
           val slot = action(point)
           out.add(DynamicTest.dynamicTest("$ename slot \"" + (slot ?: "") + "\": " +
             (if (read) "a download follows to another origin, bare"

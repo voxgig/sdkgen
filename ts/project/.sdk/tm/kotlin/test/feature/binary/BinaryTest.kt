@@ -59,6 +59,12 @@ private const val SIZE = 70000
 private const val STORE = 1000
 private const val NO_SLOT = "this SDK declares no binary slot"
 
+private const val NO_READ = "this SDK declares no binary slot to read"
+
+private const val NO_SESSION = "this SDK declares no upload session"
+
+private const val ONLY_SESSIONS = "this SDK declares no binary slot, only upload sessions"
+
 @Suppress("UNCHECKED_CAST")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class BinaryTest {
@@ -120,10 +126,15 @@ class BinaryTest {
     return out
   }
 
+  // The match and data a call on the point needs: its path parameters and the
+  // fields its selector requires.
   internal fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for (part in point["parts"] as? List<*> ?: listOf<Any?>()) {
       Regex("^\\{(.+)\\}$").matchEntire(part.toString())?.let { out[it.groupValues[1]] = "p1" }
+    }
+    for (key in sub(point, "select")["exist"] as? List<*> ?: listOf<Any?>()) {
+      out.putIfAbsent(key.toString(), "p1")
     }
     return out
   }
@@ -135,32 +146,48 @@ class BinaryTest {
   internal fun sub(node: Any?, key: String): Map<String, Any?> =
     (node as? Map<String, Any?>)?.get(key) as? Map<String, Any?> ?: emptyMap()
 
-  // The slots: an action's (or the entity's own) raw binary load, its raw
-  // binary upload by update, patch or create, and multipart bodies with a file.
+  private fun points(ops: Map<String, Any?>, opname: String): List<Map<String, Any?>> =
+    (sub(ops, opname)["points"] as? List<*> ?: listOf<Any?>()).map { it as Map<String, Any?> }
+
+  private fun rawBinary(part: Map<String, Any?>): Boolean =
+    "raw" == part["kind"] && true == part["binary"]
+
+  private fun slotName(point: Map<String, Any?>): String =
+    sub(point, "select")["\$action"]?.toString() ?: ""
+
+  // The slots as the generator defines them: a raw binary load reads one, a
+  // raw binary update, patch or create writes one, and an unnamed write is a
+  // slot only beside an unnamed read. Beside them, multipart bodies with a file.
   internal fun slots(): Map<String, List<Slot>> {
     val read = mutableListOf<Slot>()
     val write = mutableListOf<Slot>()
     val multipart = mutableListOf<Slot>()
     val entities = config()["entity"] as Map<String, Any?>
     for ((ename, accessor) in accessors()) {
-      // An upload session's append is its driver's, not a slot.
-      if (accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity) continue
-      for ((opname, opdef) in sub(entities[ename], "op").toSortedMap()) {
-        for (p in (opdef as Map<String, Any?>)["points"] as? List<*> ?: listOf<Any?>()) {
-          val point = p as Map<String, Any?>
-          val slot = sub(point, "select")["\$action"]?.toString() ?: ""
-          val one = Slot(ename, accessor, slot, opname, point)
-          val rs = sub(point, "response")
-          val rb = sub(point, "body")
-          if ("load" == opname && "raw" == rs["kind"] && true == rs["binary"]) read.add(one)
-          val writes = opname in listOf("update", "patch", "create")
-          if (writes && "raw" == rb["kind"] && true == rb["binary"] &&
-            write.none { it.entity == ename && it.slot == slot }) {
-            write.add(one)
+      val ops = sub(entities[ename], "op")
+      val reads = mutableListOf<String>()
+      for (point in points(ops, "load")) {
+        if (rawBinary(sub(point, "response"))) {
+          reads.add(slotName(point))
+          read.add(Slot(ename, accessor, slotName(point), "load", point))
+        }
+      }
+      val written = mutableListOf<String>()
+      for (opname in listOf("update", "patch", "create")) {
+        for (point in points(ops, opname)) {
+          val slot = slotName(point)
+          if (rawBinary(sub(point, "body")) && slot !in written && ("" != slot || "" in reads)) {
+            written.add(slot)
+            write.add(Slot(ename, accessor, slot, opname, point))
           }
-          if (writes && "multipart" == rb["kind"] &&
+        }
+      }
+      for (opname in listOf("create", "patch", "update")) {
+        for (point in points(ops, opname)) {
+          val rb = sub(point, "body")
+          if ("multipart" == rb["kind"] &&
             (rb["fields"] as? List<*>)?.any { true == (it as? Map<*, *>)?.get("binary") } == true) {
-            multipart.add(one)
+            multipart.add(Slot(ename, accessor, slotName(point), opname, point))
           }
         }
       }
@@ -1061,21 +1088,29 @@ class BinaryTest {
 
   // An SDK whose model declares no binary slot has nothing for this suite to
   // drive: every test skips, by name.
-  private fun noSlot(): Boolean = slots().values.all { it.isEmpty() }
+  private fun noSlot(): Boolean = slots().let {
+    it["read"]!!.isEmpty() && it["write"]!!.isEmpty() && it["multipart"]!!.isEmpty()
+  }
+
+  private fun noRead(): Boolean = slots()["read"]!!.isEmpty()
 
   private fun skipWithoutSlot() {
     Assumptions.assumeFalse(noSlot(), NO_SLOT)
   }
 
+  private fun skipWithoutRead() {
+    Assumptions.assumeFalse(noRead(), NO_READ)
+  }
+
   @Test
   fun thisSdkHasASlotToStore() {
-    skipWithoutSlot()
+    skipWithoutRead()
     assertFalse(storeCases().isEmpty(), "no binary slot was found")
   }
 
   @TestFactory
   fun store(): Stream<DynamicTest> {
-    skipWithoutSlot()
+    skipWithoutRead()
     return storeCases().stream().map { kase ->
       DynamicTest.dynamicTest(kase.name) {
         storeRan++
@@ -1103,10 +1138,8 @@ class BinaryTest {
   // entity is held keeps it, and the feature does not keep the entity alive.
   @Test
   fun aSlotsInfoLivesAsLongAsItsEntity() {
-    skipWithoutSlot()
-    val reads = slots()["read"]!!
-    Assumptions.assumeFalse(reads.isEmpty(), "this SDK declares no binary read")
-    val slot = reads[0]
+    skipWithoutRead()
+    val slot = slots()["read"]!![0]
     val sdk = offline(slot)
     val h = H(sdk, slot)
     h.bytes()
@@ -1126,19 +1159,29 @@ class BinaryTest {
     assertTrue(gone.get() == null, "the feature kept an entity alive")
   }
 
+  // A block this SDK lacks the means for says so, with its counted line at zero.
+  private fun counted(block: String, ran: Int, failed: Int, lacking: String?) {
+    if (lacking != null) println("binary: ${block}skipped, $lacking")
+    println("binary: ${block}ran $ran case(s), $failed failed")
+  }
+
   @AfterAll
   fun report() {
-    if (noSlot()) {
-      println("binary: skipped, this SDK declares no binary slot")
+    if (noSlot() && sessioner.found().isEmpty()) {
+      println("binary: skipped, $NO_SLOT")
+      for (block in listOf("", "store ", "resume ", "session ", "hardening ", "transport ")) {
+        println("binary: ${block}ran 0 case(s), 0 failed")
+      }
     } else {
-      println("binary: ran $ran case(s), $failed failed")
-      println("binary: store ran $storeRan case(s), $storeFailed failed")
-      println("binary: hardening ran ${harden.hard[0]} case(s), ${harden.hard[1]} failed")
-      println("binary: transport ran ${harden.wire[0]} case(s), ${harden.wire[1]} failed")
-      println("binary: resume ran ${resumer.tally[0]} case(s), ${resumer.tally[1]} failed")
-    }
-    if (!noSlot() || sessioner.found().isNotEmpty()) {
-      println("binary: session ran ${sessioner.tally[0]} case(s), ${sessioner.tally[1]} failed")
+      val any = if (noSlot()) ONLY_SESSIONS else null
+      val read = if (noRead()) NO_READ else null
+      counted("", ran, failed, any)
+      counted("store ", storeRan, storeFailed, read)
+      counted("hardening ", harden.hard[0], harden.hard[1], any)
+      counted("transport ", harden.wire[0], harden.wire[1], any)
+      counted("resume ", resumer.tally[0], resumer.tally[1], read)
+      counted("session ", sessioner.tally[0], sessioner.tally[1],
+        if (sessioner.found().isEmpty()) NO_SESSION else null)
     }
     stalled.countDown()
     server?.stop(0)
