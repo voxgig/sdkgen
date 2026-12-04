@@ -44,3 +44,17 @@ main: kit: feature: cost: config: optspec: {
   actor: '`$STRING`'
   sink: '`$FUNCTION`'
 }
+
+
+main: kit: feature: cost: option: {
+  budget: desc: 'The spend limit, checked against spend so far. Zero sets no limit.'
+  currency: desc: 'The label for the amounts. Nothing is converted.'
+  header: desc: 'The response header that carries a reported usage figure.'
+  onBudget: { name: 'overrun', desc: 'What an overrun does: `warn` records it, `deny` refuses the call.' }
+  path: desc: 'The dot path into the response body that carries a usage figure.'
+  perUnit: { name: 'price', desc: 'The price of one reported unit.' }
+  rates: desc: 'The cost of an attempt, keyed by operation key.'
+  unit: desc: 'The flat cost of an attempt, where nothing else applies.'
+  actor: desc: 'The actor spend is attributed to where the call names none.'
+  sink: desc: 'A function called with each finished record.'
+}

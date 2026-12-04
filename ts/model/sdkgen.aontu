@@ -218,6 +218,14 @@ main: kit: feature: &: {
     strict: *true | boolean
   }
 
+  # Keyed by the option's key in `config`: its canonical name, where that
+  # differs from the key, and one line on what it does.
+  option: &: {
+    name: **'' | string
+    desc: **'' | string
+  }
+  option: active: desc: *'Whether the feature is on.' | string
+
   plugin: &: {
     name: key()
     active: *false | boolean

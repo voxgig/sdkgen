@@ -41,3 +41,18 @@ main: kit: feature: netsim: {
 
   hook: {}
 }
+
+
+main: kit: feature: netsim: option: {
+  errorTimes: { name: 'error.times', desc: 'How many first calls fail at the connection.' }
+  failEvery: { name: 'fail.every', desc: 'Every how many calls one fails. Zero fails none.' }
+  failRate: { name: 'fail.rate', desc: 'The chance, from 0 to 1, that a call fails.' }
+  failStatus: { name: 'fail.status', desc: 'The status a failed call carries.' }
+  failTimes: { name: 'fail.times', desc: 'How many first calls fail with the failure status.' }
+  latency: desc: 'The latency of each call in milliseconds, or a `min` and `max` to sample between.'
+  offline: desc: 'Whether every call fails, as in an outage.'
+  rateLimitTimes: { name: 'ratelimit.times', desc: 'How many first calls answer 429 with `Retry-After`.' }
+  retryAfter: { name: 'ratelimit.after', desc: 'The seconds `Retry-After` advertises.' }
+  seed: desc: 'The seed for random failures and sampled latency.'
+  sleep: desc: 'A wait to use in place of a real one.'
+}

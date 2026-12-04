@@ -37,3 +37,9 @@ main: kit: feature: test: config: optspec: {
   # netsim-shaped conditions for the mock transport
   net: '`$MAP`'
 }
+
+
+main: kit: feature: test: option: {
+  entity: desc: 'Seed data, keyed by entity name and then by id.'
+  net: desc: 'A network simulation, with the options of `netsim`.'
+}

@@ -30,3 +30,11 @@ main: kit: feature: proxy: config: optspec: {
   # builds the transport agent for a proxy URL
   agent: '`$FUNCTION`'
 }
+
+
+main: kit: feature: proxy: option: {
+  fromEnv: { name: 'env', desc: 'Whether the proxy is read from `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.' }
+  noProxy: { name: 'bypass', desc: 'The hosts reached without the proxy, as a list or a comma-separated string.' }
+  url: desc: 'The proxy URL.'
+  agent: desc: 'A function that makes the transport\'s agent for the proxy.'
+}

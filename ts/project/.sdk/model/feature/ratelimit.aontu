@@ -30,3 +30,11 @@ main: kit: feature: ratelimit: config: optspec: {
   # injected delay, so a test need not really wait
   sleep: '`$FUNCTION`'
 }
+
+
+main: kit: feature: ratelimit: option: {
+  rate: desc: 'The tokens added each second.'
+  burst: desc: 'The bucket\'s capacity, so the size of an allowed spike.'
+  now: desc: 'A clock to use in place of the system\'s.'
+  sleep: desc: 'A wait to use in place of a real one.'
+}
