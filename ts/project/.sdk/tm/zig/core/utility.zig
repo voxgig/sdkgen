@@ -788,6 +788,72 @@ fn mo_without(opts: Value, keys: []const []const u8) Value {
     return out;
 }
 
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+// Per thread, so no lock.
+threadlocal var mo_given_optspecs: ?std.StringHashMap(Value) = null;
+
+fn mo_given_optspec(optspec: Value, opts: Value) Value {
+    const top = mo_unused_optional(optspec, opts);
+    const named = mo_unused_optional(h.getp(optspec, "feature"), h.getp(opts, "feature"));
+    if (0 == top.len and 0 == named.len) return optspec;
+    var key: std.ArrayList(u8) = .empty;
+    for (top) |name| {
+        key.appendSlice(h.A(), name) catch {};
+        key.append(h.A(), 0x1f) catch {};
+    }
+    key.append(h.A(), 0x1e) catch {};
+    for (named) |name| {
+        key.appendSlice(h.A(), name) catch {};
+        key.append(h.A(), 0x1f) catch {};
+    }
+    if (null == mo_given_optspecs) mo_given_optspecs = std.StringHashMap(Value).init(h.A());
+    const memo = &mo_given_optspecs.?;
+    if (memo.get(key.items)) |spec| return spec;
+    const spec = h.clone(optspec);
+    for (top) |name| h.del_prop(spec, h.vstr(name));
+    const feature = h.getp(spec, "feature");
+    for (named) |name| h.del_prop(feature, h.vstr(name));
+    memo.put(key.items, spec) catch {};
+    return spec;
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+fn mo_unused_optional(spec: Value, given_in: Value) []const []const u8 {
+    const given = if (given_in == .null) h.omap() else given_in;
+    if (spec != .object or given != .object) return &.{};
+    const keys = vs.keysof(h.A(), spec) catch return &.{};
+    var drop: std.ArrayList([]const u8) = .empty;
+    var named = false;
+    for (keys.array.data.items) |k| {
+        if (null != std.mem.indexOfScalar(u8, k.string, '$')) continue;
+        if (null == given.object.get(k.string) and mo_optional_entry(h.getp(spec, k.string))) {
+            drop.append(h.A(), k.string) catch {};
+        } else {
+            named = true;
+        }
+    }
+    const child = vs.haskey(h.A(), spec, h.vstr("`$CHILD`")) catch false;
+    return if (named or child) drop.items else &.{};
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+fn mo_optional_entry(spec: Value) bool {
+    const count = h.get_elem(spec, .{ .integer = 1 }, h.vnull());
+    const first = h.get_elem(spec, .{ .integer = 0 }, h.vnull());
+    const last = h.get_elem(spec, .{ .integer = -1 }, h.vnull());
+    const nkeys = if (vs.keysof(h.A(), count)) |keys| keys.array.data.items.len else |_| 0;
+    const least = h.getp(count, "min");
+    return spec == .array and first == .string and std.mem.eql(u8, "`$NOF`", first.string) and
+        last == .string and std.mem.eql(u8, "`$NIL`", last.string) and count == .object and
+        1 == nkeys and switch (least) {
+        .integer => |n| 1 == n,
+        .float => |n| 1 == n,
+        else => false,
+    };
+}
+
 pub fn make_options_util(ctx: *Context) E!Value {
     const options: Value = switch (ctx.options) {
         .object => ctx.options,
@@ -891,7 +957,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // so without this one client's options (headers, server, ...) are written
     // into the shared config and inherited by every client built after it.
     const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
-    const vres = vs.validate(h.A(), merged, optspec) catch null;
+    const vres = vs.validate(h.A(), merged, mo_given_optspec(optspec, merged)) catch null;
     if (vres) |vr| {
         if (vr.err) |msg| {
             return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));

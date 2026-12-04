@@ -128,7 +128,7 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   let merged = merge(.list([.map(VMap()), clone(.map(cfgopts)), .map(opts)]))
   let vinj = Injection(val: .noval, parent: .noval)
   vinj.errs = VList()
-  let validated = (try? validate(merged, optspec, vinj)) ?? .noval
+  let validated = (try? validate(merged, givenOptspec(optspec, merged), vinj)) ?? .noval
   if !vinj.errs.items.isEmpty {
     let verrs = vinj.errs
     // The initializer cannot throw, so a construction error traps, as zig's panics.
@@ -204,6 +204,59 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   cleanAddOptions(cleanctx, cleanOmit(result, ["clean", "__derived__"]))
 
   return result
+}
+
+// The spec less the optional entries the options leave out, one per set:
+// validating their alternatives is the bulk of a client's construction.
+private let givenOptspecLock = NSLock()
+private var givenOptspecs: [String: Value] = [:]
+
+private func givenOptspec(_ optspec: Value, _ opts: Value) -> Value {
+  let top = unusedOptional(optspec, opts)
+  let named = unusedOptional(gp(optspec, "feature"), gp(opts, "feature"))
+  if top.isEmpty && named.isEmpty {
+    return optspec
+  }
+  let key = top.joined(separator: "\u{0}") + "\u{1}" + named.joined(separator: "\u{0}")
+  givenOptspecLock.lock()
+  defer { givenOptspecLock.unlock() }
+  if let spec = givenOptspecs[key] {
+    return spec
+  }
+  let spec = clone(optspec)
+  top.forEach { _ = try? delprop(spec, .string($0)) }
+  named.forEach { _ = try? delprop(gp(spec, "feature"), .string($0)) }
+  givenOptspecs[key] = spec
+  return spec
+}
+
+// An absent value gives no keys. A map spec left with no named key validates
+// as open, unless its `$CHILD` names every given key anyway.
+private func unusedOptional(_ spec: Value, _ given: Value) -> [String] {
+  let given = given.isNoval || given.isNull ? Value.map(VMap()) : given
+  if !ismap(spec) || !ismap(given) {
+    return []
+  }
+  let names = keysof(given)
+  let keys = keysof(spec)
+  let drop = keys.filter { !$0.contains("$") && !names.contains($0) && optionalEntry(gp(spec, $0)) }
+  let named = keys.contains { !$0.contains("$") && !drop.contains($0) }
+  return named || haskey(spec, .string("`$CHILD`")) ? drop : []
+}
+
+// [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+private func optionalEntry(_ spec: Value) -> Bool {
+  let count = getelem(spec, .int(1))
+  guard islist(spec), case .string("`$NOF`") = getelem(spec, .int(0)),
+    case .string("`$NIL`") = getelem(spec, .int(-1)), ismap(count), 1 == keysof(count).count
+  else {
+    return false
+  }
+  switch gp(count, "min") {
+  case .int(let least): return 1 == least
+  case .double(let least): return 1 == least
+  default: return false
+  }
 }
 
 // The model's options for a feature sit beneath the caller's, key by key: a
