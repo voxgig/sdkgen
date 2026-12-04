@@ -125,7 +125,8 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 				"status":     status,
 				"statusText": "OK",
 				"json":       (func() any)(func() any { return payload }),
-				"body":       "not-used",
+				// Bytes, not text: the mock offers no text.
+				"body": []byte("not-used"),
 			}
 			if extra != nil {
 				for k, v := range extra {
@@ -285,7 +286,7 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 			return map[string]any{
 				"status":     status,
 				"statusText": "Simulated Failure",
-				"body":       "not-used",
+				"body":       []byte("not-used"),
 				"json":       (func() any)(func() any { return nil }),
 				"headers":    map[string]any{},
 			}, nil

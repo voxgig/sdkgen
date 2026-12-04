@@ -290,6 +290,14 @@ fn sdk(wire: &Wire, secrets: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
 
 // `extra` is client options beside the feature's own.
 fn sdk_with(wire: &Wire, secrets: Vec<(&str, Value)>, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    try_sdk_with(wire, secrets, extra).unwrap()
+}
+
+fn try_sdk_with(
+    wire: &Wire,
+    secrets: Vec<(&str, Value)>,
+    extra: Vec<(&str, Value)>,
+) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
     let fopts = jo(vec![("active", Value::Bool(true))]);
     for (k, v) in secrets {
         RUSTCRATE::core::helpers::setp(&fopts, k, v);
@@ -305,7 +313,7 @@ fn sdk_with(wire: &Wire, secrets: Vec<(&str, Value)>, extra: Vec<(&str, Value)>)
         RUSTCRATE::core::helpers::setp(&opts, k, v);
     }
 
-    ProjectNameSDK::new(opts).unwrap()
+    ProjectNameSDK::new(opts)
 }
 
 fn providers(list: Vec<Value>) -> (&'static str, Value) {
@@ -1408,6 +1416,125 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     assert_eq!(wire.api().len(), 2, "expected the request to be retried");
     paired_is(call_auth(&wire.api(), 0), "ACCESS01", "PASS01");
     paired_is(call_auth(&wire.api(), 1), "ACCESS02", "PASS01");
+
+    // Under Basic the secret's own encoded form masks the pair's tail and
+    // leaves the token's half in view, so half the pair is a leak.
+    let basic_on = cred_form().1;
+    let held = if basic_on { basic("ACCESS02:PASS01") } else { "ACCESS02".to_string() };
+    let pieces: Vec<&str> = if basic_on {
+        vec![&held[..held.len() / 2], &held[held.len() / 2..]]
+    } else {
+        vec![held.as_str()]
+    };
+    let rootctx = client.get_root_ctx();
+    let cleaned = client
+        .get_utility()
+        .clean(&rootctx, &Value::str(format!("credential {}", held)));
+    let surfaces = [
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
+    ];
+    let leaks = surfaces
+        .iter()
+        .filter(|s| pieces.iter().any(|piece| s.contains(piece)))
+        .count();
+    println!(
+        "secrets: the token bought on a refusal was placed {}, {} leak(s)",
+        if basic_on { "as a Basic pair" } else { "bare" },
+        leaks
+    );
+    assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
+}
+
+// The refresh grant renews a token past its expires_in before it is sent, as
+// the client grant does, and keeps one still in its life.
+#[test]
+fn a_token_past_its_expires_in_is_renewed_before_it_is_sent() {
+    if skipped_without_auth() {
+        return;
+    }
+    let wire = Wire::new().expires(3600.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    assert_eq!(wire.token().len(), 1, "a token still in its life was rebought");
+
+    let wire = Wire::new().expires(1.0);
+    let client = exchange_sdk(&wire, vec![exchange(vec![])]);
+    client.direct(jo(vec![("path", Value::str("/one"))])).expect("direct");
+    let before = wire.token().len();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    client.direct(jo(vec![("path", Value::str("/two"))])).expect("direct");
+    let renewed = wire.token().len() - before;
+    assert!(renewed > 0, "an expired token went out instead of a new one");
+    for call in wire.token() {
+        assert_eq!(getp(&bodyof(&call), "refresh_token"), Value::str(REFRESH));
+    }
+    assert_eq!(wire.api().len(), 2, "the renewal waited for a refusal");
+    credential_is(call_auth(&wire.api(), 1), &format!("ACCESS0{}", wire.token().len()));
+    println!("secrets: refresh grant renewed {} token(s) on expiry", renewed);
+}
+
+// exchange.url is the token endpoint and path is not read, and a client cannot
+// be built with a url that is not absolute http(s).
+#[test]
+fn the_exchange_url_is_the_token_endpoint_and_one_not_absolute_http_is_refused() {
+    if skipped_without_auth() {
+        return;
+    }
+    let url = "https://auth.example.com/auth/token";
+    let wire = Wire::new();
+    let client = exchange_sdk(
+        &wire,
+        vec![exchange(vec![("url", Value::str(url)), ("path", Value::str("not/here"))])],
+    );
+    client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
+
+    let bought: Vec<String> = wire.token().iter().map(|c| c.url.clone()).collect();
+    assert_eq!(bought, vec![url.to_string()], "the purchase did not go to exchange.url");
+    assert_eq!(wire.api().len(), 1, "expected one API call");
+    assert!(
+        wire.api()[0].url.starts_with(&format!("{}/", BASE)),
+        "the API left the base: {}",
+        wire.api()[0].url
+    );
+    credential_is(call_auth(&wire.api(), 0), "ACCESS01");
+
+    let mut refused = 0;
+    for bad in [
+        "auth/token",
+        "/auth/token",
+        "ftp://auth.example.com/token",
+        "https://",
+        "auth.example.com/token",
+        "http://?x",
+    ] {
+        let built = try_sdk_with(
+            &Wire::new(),
+            vec![
+                ("name", Value::str("refresh_token")),
+                providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
+                exchange(vec![("url", Value::str(bad))]),
+            ],
+            vec![],
+        );
+        let message = match built {
+            Ok(_) => String::new(),
+            Err(err) => err.to_string(),
+        };
+        assert!(
+            message.contains("feature.secrets") && message.contains(&format!("url:{}", bad)),
+            "exchange.url {} was not refused at construction: {}",
+            bad,
+            message
+        );
+        refused += 1;
+    }
+    println!(
+        "secrets: exchange.url bought {} token(s) at its endpoint, and construction refused {} url(s)",
+        wire.token().len(),
+        refused
+    );
 }
 
 #[test]

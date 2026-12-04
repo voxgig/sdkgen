@@ -108,7 +108,7 @@ carried into every target by the generated `Schema` module:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `true` | The one opt-out, for secrets and for bodies of bytes alike. Off means raw diagnostics, for local debugging only. |
-| `keys` | `key,secret,token,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
+| `keys` | `key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
 | `values` | `''` | Extra literal values to register, comma-separated. |
 | `mask` | `[redacted]` | The replacement text. |
 | `hint` | `'0'` | Trailing characters of a masked value left visible. |

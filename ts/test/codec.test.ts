@@ -72,6 +72,7 @@ function runtime(lang: string): any {
     fetchdef: mod('MakeFetchDefUtility'),
     result: mod('ResultBodyUtility'),
     clean: mod('CleanUtility'),
+    response: load('Response'),
   }
 }
 
@@ -230,11 +231,12 @@ describe('codec: a raw response is read to maxBuffer', () => {
       return ctx
     }
 
-    test(lang + ': text comes back under $body', async () => {
+    test(lang + ': text comes back under $body, and as the result\'s text', async () => {
       const ctx = await read({ kind: 'raw', media: 'text/vtt' },
         response(streamOf(['WEBVTT\n\n', '00:01 cafÃ©'], { n: 0 }), { 'content-length': '22' }))
       strictEqual(ctx.result.err, undefined)
       deepStrictEqual(ctx.result.body, { $body: 'WEBVTT\n\n00:01 café' })
+      strictEqual(ctx.result.text, 'WEBVTT\n\n00:01 café')
     })
 
     test(lang + ': a declared length past the bound is refused unread', async () => {
@@ -270,6 +272,7 @@ describe('codec: a raw response is read to maxBuffer', () => {
       const ctx = await read({ kind: 'raw', media: 'audio/wav', binary: true },
         response(streamOf(['RIFF\u0000ÿ'], { n: 0 })), {}, { transfer })
       strictEqual(ctx.result.body, undefined)
+      strictEqual(ctx.result.text, undefined)
       deepStrictEqual(Array.from(transfer.bytes), [0x52, 0x49, 0x46, 0x46, 0, 0xff])
     })
 
@@ -297,6 +300,50 @@ describe('codec: a raw response is read to maxBuffer', () => {
       ctx.response = { ...response('x'), json: async () => ({ id: 'e1' }) }
       await rt.result.resultBody(ctx)
       deepStrictEqual(ctx.result.body, { id: 'e1' })
+    })
+  }
+})
+
+
+describe('codec: a response with no body has empty text', () => {
+  for (const lang of LANGS) {
+    const rt = RT[lang]
+
+    const answer = async (resmap: any) => {
+      const ctx = makeCtx(rt, { op: 'load' })
+      ctx.result.status = resmap.status
+      ctx.response = new rt.response.Response(resmap)
+      await rt.result.resultBody(ctx)
+      return ctx.result
+    }
+
+    for (const status of [204, 304]) {
+      test(lang + ': a ' + status, async () => {
+        const result = await answer({ status, headers: {}, body: null, text: async () => '' })
+        strictEqual(result.text, '')
+        strictEqual(result.body, undefined)
+      })
+    }
+
+    test(lang + ': a zero content-length', async () => {
+      const result = await answer({ status: 200, headers: response(null, { 'Content-Length': '0' }).headers,
+        body: streamOf([], { n: 0 }), text: async () => '' })
+      strictEqual(result.text, '')
+      strictEqual(result.body, undefined)
+    })
+
+    test(lang + ': a body keeps its own text', async () => {
+      const result = await answer({ status: 200, headers: {}, body: streamOf([], { n: 0 }),
+        text: async () => '{"id":"e1"}' })
+      strictEqual(result.text, '{"id":"e1"}')
+      deepStrictEqual(result.body, { id: 'e1' })
+    })
+
+    test(lang + ': a transport that offers no text leaves it unset', async () => {
+      const result = await answer({ status: 200, headers: {}, body: 'not-used',
+        json: async () => ({ id: 'e1' }) })
+      strictEqual(result.text, undefined)
+      deepStrictEqual(result.body, { id: 'e1' })
     })
   }
 })

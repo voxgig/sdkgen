@@ -346,9 +346,12 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
                        end
                        else begin
                          answer { an_status = 200; an_type = media; an_body = "caf\195\169 " ^ label };
-                         let got = run_op ent "load" (jo (params point @ select point)) in
+                         let explain = jo [] in
+                         let got = ent.e_load (jo (params point @ select point)) (jo [("explain", explain)]) in
                          check "load resolves to the entity" (got == ent);
-                         check_eq "$body" (get_str_d (ent.e_data_get ()) "$body" "") ("caf\195\169 " ^ label)
+                         check_eq "$body" (get_str_d (ent.e_data_get ()) "$body" "") ("caf\195\169 " ^ label);
+                         check_eq "the result's text" (get_str_d (getp explain "result") "text" "")
+                           ("caf\195\169 " ^ label)
                        end)]
                 else [] in
               encoded @ raw_sent @ raw_read) points)

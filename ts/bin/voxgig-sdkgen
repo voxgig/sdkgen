@@ -10,7 +10,7 @@ const { Pino } = require('@voxgig/util')
 
 const { SdkGen, SdkGenError } = require('../dist/sdkgen.js')
 
-const VERSION = '4.58.0'
+const VERSION = '4.59.0'
 const KONSOLE = console
 
 // The verbs `--json` reports for: those whose action returns a report.

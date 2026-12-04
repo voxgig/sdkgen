@@ -72,8 +72,8 @@ object RawCodec {
     }
   }
 
-  // A raw success body: text into the record under `$body`; bytes only into
-  // a binary handle's read, never into the record.
+  // A raw success body: text into the record under `$body`, and as the result's
+  // text; bytes only into a binary handle's read, never into the record.
   def readRaw(ctx: Context): Unit = {
     val response = ctx.response
     val result = ctx.result
@@ -92,5 +92,6 @@ object RawCodec {
     val out = new LinkedHashMap[String, Object]()
     out.put(Media.RawBody, text)
     result.body = out
+    result.text = text
   }
 }

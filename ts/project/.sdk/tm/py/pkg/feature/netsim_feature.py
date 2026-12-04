@@ -152,7 +152,7 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
             "status": status,
             "statusText": "OK",
             "json": lambda: data,
-            "body": "not-used",
+            "body": b"not-used",
         }
         if isinstance(extra, dict):
             for key, val in extra.items():

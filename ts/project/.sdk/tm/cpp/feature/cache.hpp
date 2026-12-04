@@ -101,6 +101,7 @@ private:
     std::string statusText = "";
     Value data = Value::undef();
     Value headers = vmap();
+    Value text = Value::undef();
   };
 
   struct CacheEntry {
@@ -336,6 +337,9 @@ private:
       Value st = getp(res, "statusText");
       if (st.is_string()) snap.statusText = st.as_string();
 
+      Value body = getp(res, "body");
+      if (body.is_string()) snap.text = body;
+
       Value jf = mapget(res, "json");
       if (jf.is_injector()) {
         vs::Injection inj(Value::undef(), Value::undef());
@@ -356,12 +360,13 @@ private:
   }
 
   // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer.
+  // re-readable for every consumer. Its body is the text the transport read, or
+  // chunks when it read none, so a replay offers no text the original did not.
   Value replay(const CacheSnapshot& snap) {
     Value out = vmap();
     map_put(out, "status", Value(snap.status));
     map_put(out, "statusText", Value(snap.statusText));
-    map_put(out, "body", Value("not-used"));
+    map_put(out, "body", snap.text.is_string() ? snap.text : vlist({ Value("not-used") }));
     map_put(out, "json", json_thunk(snap.data));
     map_put(out, "headers", Struct::clone(snap.headers));
     return out;

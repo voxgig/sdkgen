@@ -50,6 +50,7 @@ public class CacheFeature extends BaseFeature {
     String statusText = "";
     Object data;
     Map<String, Object> headers = new LinkedHashMap<>();
+    String text;
   }
 
   public CacheFeature() {
@@ -267,6 +268,9 @@ public class CacheFeature extends BaseFeature {
       if (jf instanceof Supplier) {
         snap.data = ((Supplier<Object>) jf).get();
       }
+      if (rm.get("body") instanceof String) {
+        snap.text = (String) rm.get("body");
+      }
       Object headers = rm.get("headers");
       if (headers instanceof Map) {
         for (Map.Entry<String, Object> h : ((Map<String, Object>) headers).entrySet()) {
@@ -279,14 +283,15 @@ public class CacheFeature extends BaseFeature {
   }
 
   // replay builds a fresh transport-shaped response so the body stays
-  // re-readable for every consumer.
+  // re-readable for every consumer. Its body is the text the transport read,
+  // or bytes when it read none, so a replay offers no text the original did not.
   private Map<String, Object> replay(CacheSnapshot snap) {
     final Object data = snap.data;
     Map<String, Object> headers = new LinkedHashMap<>(snap.headers);
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("status", snap.status);
     out.put("statusText", snap.statusText);
-    out.put("body", "not-used");
+    out.put("body", null == snap.text ? "not-used".getBytes(StandardCharsets.UTF_8) : snap.text);
     out.put("json", (Supplier<Object>) () -> data);
     out.put("headers", headers);
     return out;
