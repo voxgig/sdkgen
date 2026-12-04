@@ -188,26 +188,27 @@ class BinaryTest extends TestCase
     {
         if (self::noSlot() && [] === self::sessions()) {
             fwrite(STDOUT, 'binary: skipped, ' . self::NOSLOT . "\n");
-            foreach (['', 'store ', 'resume ', 'session ', 'hardening ', 'transport '] as $block) {
-                fwrite(STDOUT, "binary: {$block}ran 0 case(s), 0 failed\n");
+            foreach (['binary: ran', 'binary: store ran', 'binary: resume ran', 'binary: session ran',
+                'binary: hardening ran', 'binary: transport ran'] as $line) {
+                fwrite(STDOUT, "{$line} 0 case(s), 0 failed\n");
             }
         } else {
             $any = self::noSlot() ? self::NOSLOT . ', only upload sessions' : null;
             $read = null === self::readSlot() ? self::NOSLOT . ' to read' : null;
             foreach ([
-                ['', self::$ran, self::$failed, $any],
-                ['store ', self::$storeRan, self::$storeFailed, $read],
-                ['hardening ', self::$hardRan, self::$hardFailed, $any],
-                ['transport ', self::$wireRan, self::$wireFailed, $any],
-                ['resume ', self::$resumeRan, self::$resumeFailed, $read],
-                ['session ', self::$sessionRan, self::$sessionFailed,
+                ['binary: ran', 'binary: skipped', self::$ran, self::$failed, $any],
+                ['binary: store ran', 'binary: store skipped', self::$storeRan, self::$storeFailed, $read],
+                ['binary: hardening ran', 'binary: hardening skipped', self::$hardRan, self::$hardFailed, $any],
+                ['binary: transport ran', 'binary: transport skipped', self::$wireRan, self::$wireFailed, $any],
+                ['binary: resume ran', 'binary: resume skipped', self::$resumeRan, self::$resumeFailed, $read],
+                ['binary: session ran', 'binary: session skipped', self::$sessionRan, self::$sessionFailed,
                     [] === self::sessions() ? 'this SDK declares no upload session' : null],
-            ] as [$block, $ran, $failed, $why]) {
+            ] as [$ranLine, $skipLine, $ran, $failed, $why]) {
                 // A block left out says why, with its counted line at zero.
                 if (null !== $why) {
-                    fwrite(STDOUT, "binary: {$block}skipped, {$why}\n");
+                    fwrite(STDOUT, "{$skipLine}, {$why}\n");
                 }
-                fwrite(STDOUT, "binary: {$block}ran {$ran} case(s), {$failed} failed\n");
+                fwrite(STDOUT, "{$ranLine} {$ran} case(s), {$failed} failed\n");
             }
         }
         if (null !== self::$sessionProc) {
