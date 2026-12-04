@@ -1,6 +1,7 @@
 # ProjectName SDK utility: fetcher
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any, Callable, cast
 import base64
 import http.client
 import io
@@ -14,10 +15,13 @@ import ssl
 import threading
 import zlib
 from contextvars import ContextVar
-from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import getproxies_environment, proxy_bypass_environment
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit
+from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.error import ProjectNameError
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
 # Default User-Agent — many CDNs (notably Cloudflare) reject requests with
@@ -32,7 +36,7 @@ _CREDENTIAL_HEADERS = ("authorization", "cookie", "proxy-authorization")
 
 # The context of the request being sent, for the hops a transport follows
 # inside that one call.
-_SENDING = ContextVar("sending", default=None)
+_SENDING: ContextVar[Any] = ContextVar("sending", default=None)
 
 _REDIRECT_MAX = 5
 _REDIRECT_STATUS = (301, 302, 303, 307, 308)
@@ -43,7 +47,7 @@ _REPLAYABLE = ("GET", "HEAD", "OPTIONS")
 
 # What another origin is not sent: the names every client drops, and
 # whatever the SDK holds as a secret, by its name or by its value.
-def _is_credential(ctx, name, value):
+def _is_credential(ctx: Any, name: Any, value: Any) -> bool:
     if str(name).lower() in _CREDENTIAL_HEADERS:
         return True
     if isinstance(value, bytes):
@@ -53,7 +57,7 @@ def _is_credential(ctx, name, value):
 
 
 # Scheme, host and port; a URL that names no port is on its scheme's own.
-def _origin_of(url):
+def _origin_of(url: Any) -> Any:
     try:
         parts = urlsplit(url)
         return (parts.scheme, parts.hostname,
@@ -65,12 +69,12 @@ def _origin_of(url):
 # Idle connections, keyed by scheme, host, port and proxy. An
 # http.client connection serves one request at a time, so a request
 # checks one out and returns it once its response is read whole.
-_POOL = {}
+_POOL: dict[Any, list[http.client.HTTPConnection]] = {}
 _POOL_LOCK = threading.Lock()
 _POOL_IDLE_MAX = 4
 
 
-def _pool_close():
+def _pool_close() -> None:
     with _POOL_LOCK:
         idle = [conn for conns in _POOL.values() for conn in conns]
         _POOL.clear()
@@ -79,7 +83,7 @@ def _pool_close():
 
 
 # An idle connection the server has closed reads as ready: its EOF.
-def _dropped(conn):
+def _dropped(conn: http.client.HTTPConnection) -> bool:
     sock = conn.sock
     if sock is None:
         return True
@@ -90,7 +94,7 @@ def _dropped(conn):
     return bool(ready)
 
 
-def _checkout(key):
+def _checkout(key: Any) -> http.client.HTTPConnection | None:
     with _POOL_LOCK:
         idle = _POOL.get(key) or []
         while idle:
@@ -101,7 +105,7 @@ def _checkout(key):
     return None
 
 
-def _checkin(key, conn):
+def _checkin(key: Any, conn: http.client.HTTPConnection) -> None:
     with _POOL_LOCK:
         idle = _POOL.setdefault(key, [])
         if len(idle) < _POOL_IDLE_MAX:
@@ -110,7 +114,7 @@ def _checkin(key, conn):
     conn.close()
 
 
-def _basic(user, password):
+def _basic(user: str | None, password: str | None) -> str:
     pair = unquote(user or "") + ":" + unquote(password or "")
     return "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
 
@@ -118,23 +122,23 @@ def _basic(user, password):
 # The proxy a request goes through: the fetch definition's, else the
 # environment's, as other HTTP clients read it. A pinned or trusted
 # connection takes no proxy from the environment.
-def _proxy_for(fullurl, fetchdef, env=True):
+def _proxy_for(fullurl: str, fetchdef: dict[str, Any], env: bool = True) -> str | None:
     proxy = fetchdef.get("proxy")
     if isinstance(proxy, str) and proxy:
         return proxy
     if not env:
         return None
     parts = urlsplit(fullurl)
-    env = getproxies_environment()
-    chosen = env.get(parts.scheme)
-    if not chosen or proxy_bypass_environment(parts.hostname or "", env):
+    found = getproxies_environment()
+    chosen = found.get(parts.scheme)
+    if not chosen or proxy_bypass_environment(parts.hostname or "", found):
         return None
     return chosen
 
 
 # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 # the authority. Empty is unset.
-def _tls_trust(ctx):
+def _tls_trust(ctx: Any) -> tuple[bytes | None, str, str | None]:
     client = getattr(ctx, "client", None)
     options = client.options_map() if client is not None else {}
     fingerprint = vs.getpath(options, "tls.fingerprint")
@@ -156,7 +160,8 @@ def _tls_trust(ctx):
 # ca where one is given); the connection then trusts exactly that
 # certificate, so its own handshake still verifies the name and the dates.
 # dial opens the route to the server: direct, or a proxy's tunnel.
-def _tls_context(host, trust, dial):
+def _tls_context(host: str, trust: tuple[bytes | None, str] | None,
+                 dial: Callable[[], socket.socket]) -> ssl.SSLContext:
     if trust is None:
         return ssl.create_default_context()
     pin, ca = trust
@@ -178,7 +183,7 @@ def _tls_context(host, trust, dial):
     return context
 
 
-def _wrap(sock, context, host):
+def _wrap(sock: socket.socket, context: ssl.SSLContext, host: str) -> Any:
     if isinstance(sock, ssl.SSLSocket):
         return _Nested(sock, context, host)
     try:
@@ -195,7 +200,7 @@ def _wrap(sock, context, host):
 # through the file makefile() gave it, so the outer socket closes with the
 # last of those files.
 class _Nested:
-    def __init__(self, outer, context, host):
+    def __init__(self, outer: ssl.SSLSocket, context: ssl.SSLContext, host: str) -> None:
         self._outer = outer
         self._io_refs = 0
         self._closed = False
@@ -208,7 +213,7 @@ class _Nested:
             outer.close()
             raise
 
-    def _run(self, step, *args):
+    def _run(self, step: Callable[..., Any], *args: Any) -> Any:
         try:
             while True:
                 try:
@@ -230,12 +235,12 @@ class _Nested:
             raise OSError(e.errno, "%s (on the proxy tunnel during %s)" %
                           (e.strerror or e, getattr(step, "__name__", "the inner TLS"))) from e
 
-    def _flush(self):
+    def _flush(self) -> None:
         data = self._outgoing.read()
         if data:
             self._outer.sendall(data)
 
-    def recv_into(self, buffer, nbytes=0):
+    def recv_into(self, buffer: Any, nbytes: int = 0) -> int:
         nbytes = nbytes or len(buffer)
         try:
             data = self._run(self._tls.read, nbytes)
@@ -244,57 +249,57 @@ class _Nested:
         buffer[:len(data)] = data
         return len(data)
 
-    def recv(self, nbytes):
+    def recv(self, nbytes: int) -> bytes:
         buffer = bytearray(nbytes)
         return bytes(buffer[:self.recv_into(buffer)])
 
-    def send(self, data):
-        return self._run(self._tls.write, data)
+    def send(self, data: Any) -> int:
+        return cast(int, self._run(self._tls.write, data))
 
-    def sendall(self, data):
+    def sendall(self, data: Any) -> None:
         view = memoryview(data).cast("B")
         while view:
             view = view[self.send(view):]
 
-    def makefile(self, mode="rb", buffering=-1, **_kw):
+    def makefile(self, mode: str = "rb", buffering: int = -1, **_kw: Any) -> Any:
         self._io_refs += 1
-        raw = socket.SocketIO(self, "rb")
+        raw = socket.SocketIO(cast(socket.socket, self), "rb")
         return raw if 0 == buffering else io.BufferedReader(raw)
 
-    def _decref_socketios(self):
+    def _decref_socketios(self) -> None:
         if 0 < self._io_refs:
             self._io_refs -= 1
         if self._closed:
             self.close()
 
-    def getpeercert(self, binary_form=False):
+    def getpeercert(self, binary_form: bool = False) -> Any:
         return self._tls.getpeercert(binary_form)
 
-    def settimeout(self, timeout):
+    def settimeout(self, timeout: float | None) -> None:
         self._outer.settimeout(timeout)
 
-    def fileno(self):
+    def fileno(self) -> int:
         return self._outer.fileno()
 
-    def close(self):
+    def close(self) -> None:
         self._closed = True
         if self._io_refs <= 0:
             self._outer.close()
 
-    def __enter__(self):
+    def __enter__(self) -> _Nested:
         return self
 
-    def __exit__(self, *_exc):
+    def __exit__(self, *_exc: Any) -> None:
         self.close()
 
 
-def _proxy_port(via):
+def _proxy_port(via: SplitResult) -> int:
     return via.port or (443 if "https" == via.scheme else 80)
 
 
 # A tunnel to host:port through the proxy, over TLS to an https one, which
 # is verified under the normal trust: the tls option is the server's.
-def _tunnel(via, host, port, timeout):
+def _tunnel(via: SplitResult, host: str, port: int, timeout: float | None) -> socket.socket:
     sock = socket.create_connection((via.hostname, _proxy_port(via)), timeout=timeout)
     try:
         if "https" == via.scheme:
@@ -320,24 +325,26 @@ def _tunnel(via, host, port, timeout):
 
 
 class _TunnelledHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, port, via, trust, timeout):
+    def __init__(self, host: str, port: int, via: SplitResult,
+                 trust: tuple[bytes | None, str] | None, timeout: float | None) -> None:
         super().__init__(host, port, timeout=timeout)
         self._via = via
         self._trust = trust
 
-    def connect(self):
-        def dial():
+    def connect(self) -> None:
+        def dial() -> socket.socket:
             return _tunnel(self._via, self.host, self.port, self.timeout)
         context = _tls_context(self.host, self._trust, dial)
         self.sock = _wrap(dial(), context, self.host)
 
 
-def _connect(parts, proxy, timeout, trust=None):
-    host = parts.hostname
+def _connect(parts: SplitResult, proxy: str | None, timeout: float | None,
+             trust: tuple[bytes | None, str] | None = None) -> http.client.HTTPConnection:
+    host = cast(str, parts.hostname)
     port = parts.port or (443 if "https" == parts.scheme else 80)
     if proxy is None:
         if "https" == parts.scheme:
-            def dial():
+            def dial() -> socket.socket:
                 return socket.create_connection((host, port), timeout=timeout or 30)
             return http.client.HTTPSConnection(
                 host, port, timeout=timeout, context=_tls_context(host, trust, dial))
@@ -348,13 +355,14 @@ def _connect(parts, proxy, timeout, trust=None):
         return _TunnelledHTTPS(host, port, via, trust, timeout)
     if "https" == via.scheme:
         return http.client.HTTPSConnection(
-            via.hostname, _proxy_port(via), timeout=timeout, context=ssl.create_default_context())
-    return http.client.HTTPConnection(via.hostname, _proxy_port(via), timeout=timeout)
+            cast(str, via.hostname), _proxy_port(via), timeout=timeout,
+            context=ssl.create_default_context())
+    return http.client.HTTPConnection(cast(str, via.hostname), _proxy_port(via), timeout=timeout)
 
 
 # The body of a response, decoded from the content coding it names. A
 # gzip body sent as several members is read whole, every member.
-def _decode(raw, coding):
+def _decode(raw: bytes, coding: str | None) -> bytes:
     coding = (coding or "").strip().lower()
     if not raw or coding not in ("gzip", "x-gzip", "deflate"):
         return raw
@@ -364,7 +372,7 @@ def _decode(raw, coding):
                 return zlib.decompress(raw)
             except zlib.error:
                 return zlib.decompress(raw, -zlib.MAX_WBITS)
-        out = []
+        out: list[bytes] = []
         rest = raw
         while rest[:2] == b"\x1f\x8b":
             member = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -379,17 +387,18 @@ def _decode(raw, coding):
 # A body still to be read, decoded from its content coding as it arrives.
 # Its connection is not pooled again: closing the body closes it.
 class _StreamBody:
-    def __init__(self, resp, conn):
+    def __init__(self, resp: http.client.HTTPResponse, conn: http.client.HTTPConnection) -> None:
+        self._resp: http.client.HTTPResponse | None
         self._resp = resp
         self._conn = conn
         self._coding = ""
-        self._inflate = None
+        self._inflate: zlib._Decompress | None = None
         self._out = b""
 
-    def decode(self, coding):
+    def decode(self, coding: str | None) -> None:
         self._coding = (coding or "").strip().lower()
 
-    def _inflated(self, data):
+    def _inflated(self, data: bytes) -> bytes:
         if self._coding in ("gzip", "x-gzip"):
             out = b""
             while data:
@@ -405,7 +414,7 @@ class _StreamBody:
             return self._inflate.decompress(data)
         return data
 
-    def read(self, size=-1):
+    def read(self, size: int = -1) -> bytes:
         while self._resp is not None and (size < 0 or len(self._out) < size):
             data = self._resp.read(65536)
             if not data:
@@ -424,7 +433,7 @@ class _StreamBody:
             out, self._out = self._out[:size], self._out[size:]
         return out
 
-    def close(self):
+    def close(self) -> None:
         if self._resp is not None:
             self._resp = None
             self._conn.close()
@@ -432,7 +441,9 @@ class _StreamBody:
 
 # One request and its response, read whole, on a pooled connection; under
 # `stream`, a success body is left unread.
-def _exchange(method, url, data, headers, proxy, timeout, trust=None, stream=False):
+def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: str | None,
+              timeout: float | None, trust: tuple[bytes | None, str] | None = None,
+              stream: bool = False) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
     parts = urlsplit(url)
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
@@ -477,7 +488,8 @@ def _exchange(method, url, data, headers, proxy, timeout, trust=None, stream=Fal
 # The hop a redirect asks for, as other HTTP clients make it: a 302 or 303
 # answering anything but HEAD, and a 301 answering a POST, become a GET
 # with no body.
-def _redirected(method, status, data, headers):
+def _redirected(method: str, status: int, data: Any,
+                headers: dict[str, Any]) -> tuple[str, Any, dict[str, Any]]:
     if status in (307, 308):
         return method, data, headers
     if status in (302, 303) and "HEAD" != method or 301 == status and "POST" == method:
@@ -486,8 +498,8 @@ def _redirected(method, status, data, headers):
     return method, None, {k: v for k, v in headers.items() if k.lower() not in dropped}
 
 
-def _headers_of(resp):
-    out = {}
+def _headers_of(resp: http.client.HTTPResponse) -> dict[str, str]:
+    out: dict[str, str] = {}
     for name, value in resp.getheaders():
         name = name.lower()
         out[name] = out[name] + ", " + value if name in out else value
@@ -495,7 +507,7 @@ def _headers_of(resp):
 
 
 # Text as UTF-8, and bytes or a file object as they are.
-def _request_data(body):
+def _request_data(body: Any) -> Any:
     if isinstance(body, str):
         return body.encode("utf-8")
     if isinstance(body, (bytearray, memoryview)):
@@ -510,7 +522,7 @@ _GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
 
 # A GET-only live run refuses any other method before it is sent. The error
 # names the path alone: the query can carry a credential.
-def _getonly_refusal(fullurl, method):
+def _getonly_refusal(fullurl: str, method: Any) -> ProjectNameError | None:
     method = str(method or "GET").upper()
     if os.environ.get(_GETONLY_ENV) != "TRUE" or method == "GET":
         return None
@@ -524,9 +536,9 @@ def _getonly_refusal(fullurl, method):
 
 # The request headers as sent, with the project's agent unless the caller
 # named one; the agent is recorded in the fetch definition too.
-def _request_headers(fetchdef):
+def _request_headers(fetchdef: dict[str, Any]) -> dict[str, Any]:
     headers = fetchdef.get("headers", {})
-    out = {}
+    out: dict[str, Any] = {}
     for k, v in headers.items():
         if v is not None:
             out[k] = v if isinstance(v, (str, bytes)) else str(v)
@@ -536,8 +548,8 @@ def _request_headers(fetchdef):
     return out
 
 
-def _response(status, reason, headers, body):
-    json_body = None
+def _response(status: int, reason: str | None, headers: dict[str, str], body: str) -> dict[str, Any]:
+    json_body: Any = None
     unreadable = False
     if body.strip():
         try:
@@ -559,7 +571,8 @@ def _response(status, reason, headers, body):
 # cookie store, and redirects followed by hand. Another origin is sent no
 # credential, and a body is not sent on to it: the 3xx is the answer.
 # fetchdef["redirect"] == "manual" answers with the 3xx itself.
-def _default_http_fetch(fullurl, fetchdef, ctx=None):
+def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
+                        ctx: ProjectNameContext | None = None) -> tuple[dict[str, Any] | None, Any]:
     method = str(fetchdef.get("method", "GET") or "GET").upper()
     refused = _getonly_refusal(fullurl, method)
     if refused is not None:
@@ -580,7 +593,7 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
     stream = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
 
     url = fullurl
-    raw = None
+    raw: bytes | _StreamBody | None = None
     hops = 0
     try:
         while True:
@@ -627,7 +640,8 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
     return _response(resp.status, resp.reason, resp_headers, body), None
 
 
-def fetcher_util(ctx, fullurl, fetchdef):
+def fetcher_util(ctx: ProjectNameContext, fullurl: str,
+                 fetchdef: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
     if ctx.client.mode != "live":
         return None, ctx.make_error("fetch_mode_block",
             'Request blocked by mode: "' + ctx.client.mode +
@@ -647,7 +661,7 @@ def fetcher_util(ctx, fullurl, fetchdef):
     if callable(sys_fetch):
         sending = _SENDING.set(ctx)
         try:
-            return sys_fetch(fullurl, fetchdef)
+            return cast(tuple[dict[str, Any] | None, Any], sys_fetch(fullurl, fetchdef))
         finally:
             _SENDING.reset(sending)
 

@@ -8,6 +8,10 @@ require_once __DIR__ . '/Media.php';
 
 class ProjectNamePrepareHeaders
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $options = $ctx->client->options_map();
@@ -93,6 +97,11 @@ class ProjectNamePrepareHeaders
 
     // The caller's cookie pieces with the named cookies removed: a cookie is
     // one ;-delimited piece, whatever its value holds.
+    /**
+     * @param string $header
+     * @param list<string> $names
+     * @return list<string>
+     */
     public static function cookieKeep(string $header, array $names): array
     {
         $kept = [];

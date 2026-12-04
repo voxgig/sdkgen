@@ -8,6 +8,7 @@
 # fails at the import rather than at the first request.
 
 from __future__ import annotations
+from typing import Any
 import threading
 from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urljoin
@@ -20,7 +21,7 @@ from projectname_sdk.utility.fetcher import (
     _request_data, _request_headers, _response)
 
 
-_SESSION = None
+_SESSION: _Session | None = None
 _SESSION_LOCK = threading.Lock()
 
 
@@ -29,7 +30,8 @@ _SESSION_LOCK = threading.Lock()
 class _Session(requests.Session):
     # Another origin is sent no credential, under any name; the same origin
     # keeps the Cookie it was sent.
-    def rebuild_auth(self, prepared_request, response):
+    def rebuild_auth(self, prepared_request: requests.PreparedRequest,
+                     response: requests.Response) -> None:
         sent = response.request
         headers = prepared_request.headers
         if _origin_of(prepared_request.url) != _origin_of(sent.url):
@@ -42,7 +44,7 @@ class _Session(requests.Session):
         super().rebuild_auth(prepared_request, response)
 
     # A body is not sent on to another origin: the 3xx is the answer.
-    def get_redirect_target(self, resp):
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
         target = super().get_redirect_target(resp)
         crosses = target is not None and \
             _origin_of(urljoin(resp.url, target)) != _origin_of(resp.url)
@@ -54,11 +56,11 @@ class _Session(requests.Session):
 # A body still to be read, decoded as it arrives; closing it releases the
 # connection.
 class _StreamBody:
-    def __init__(self, resp):
+    def __init__(self, resp: requests.Response) -> None:
         self._resp = resp
         self._chunks = resp.iter_content(65536)
 
-    def read(self, size=-1):
+    def read(self, size: int = -1) -> bytes:
         out = b""
         for chunk in self._chunks:
             out += chunk
@@ -66,12 +68,12 @@ class _StreamBody:
                 break
         return out
 
-    def close(self):
+    def close(self) -> None:
         self._resp.close()
 
 
 # Pooled connections, retaining no response cookie between calls.
-def _session():
+def _session() -> _Session:
     global _SESSION
     if _SESSION is None:
         with _SESSION_LOCK:
@@ -83,7 +85,7 @@ def _session():
     return _SESSION
 
 
-def requests_fetch(fullurl, fetchdef):
+def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
     method = fetchdef.get("method", "GET")
     refused = _getonly_refusal(fullurl, method)
     if refused is not None:
@@ -92,7 +94,7 @@ def requests_fetch(fullurl, fetchdef):
     headers = _request_headers(fetchdef)
     data = _request_data(fetchdef.get("body"))
 
-    kwargs = {"allow_redirects": fetchdef.get("redirect") != "manual"}
+    kwargs: dict[str, Any] = {"allow_redirects": fetchdef.get("redirect") != "manual"}
 
     proxy = fetchdef.get("proxy")
     if isinstance(proxy, str) and proxy:

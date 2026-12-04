@@ -10,6 +10,7 @@ local Response = require("core.response")
 local ProjectNameError = require("core.error")
 local helpers = require("core.helpers")
 
+---@class ProjectNameContext
 local Context = {}
 Context.__index = Context
 

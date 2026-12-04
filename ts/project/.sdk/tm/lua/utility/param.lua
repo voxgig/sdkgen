@@ -3,18 +3,19 @@
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 
-local function param_util(ctx, paramdef)
-  local pt = vs.typify(paramdef)
-  local key = ""
+---@class ParamDef one entry of a point's args.params
+---@field name string
+---@field orig string
+---@field type string
+---@field kind string
+---@field reqd boolean
+---@field example? any
 
-  if (vs.T_string & pt) > 0 then
-    key = paramdef
-  else
-    local k = vs.getprop(paramdef, "name")
-    if type(k) == "string" then
-      key = k
-    end
-  end
+---@param ctx ProjectNameContext
+---@param paramdef ParamDef
+---@return any
+local function param_util(ctx, paramdef)
+  local key = paramdef.name
 
   local akey = helpers.param_alias(ctx.point, key)
   if ctx.spec ~= nil and akey ~= "" and

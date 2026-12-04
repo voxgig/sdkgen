@@ -990,7 +990,9 @@ class TestPrimaryUtility:
         runsection('operator', subject)
 
     def test_param_basic(self):
-        runsection('param', lambda ctx, name=None: utility.param(ctx, name))
+        # The corpus names the parameter; param takes its record.
+        runsection('param', lambda ctx, name=None: utility.param(
+            ctx, {"name": name} if isinstance(name, str) else name))
 
     def test_prepare_auth_basic(self):
         # Read from the config, never from a probe: a probe that finds no

@@ -14414,6 +14414,97 @@ describe('the js utilities type-check from a generated SDK', () => {
 })
 
 
+// The py utilities' type hints, checked by mypy in strict mode. The vendored
+// struct port is skipped, and the modules mypy reaches through an import are
+// checked without reporting, as the js lane reaches the non-utility sources.
+const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const MYPY_PROBE = 'check_probe.py'
+
+const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
+  ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
+  ['auth basic', BASIC_TEMPLATED, undefined],
+  ['secrets', undefined, ['test', 'secrets']],
+  ['hmac', PAYCONEX_MODEL, ['test', 'hmac']],
+]
+
+
+function mypyCommand(): { bin: string, args: string[] } | null {
+  const mypy = toolchain('mypy')
+  if (null != mypy) return { bin: mypy, args: [] }
+  const py = toolchain('python3') || toolchain('python')
+  if (null != py && probeOk(py, ['-m', 'mypy', '--version'])) return { bin: py, args: ['-m', 'mypy'] }
+  return null
+}
+
+
+function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
+  { line: string, errors: string[], probed: boolean } {
+  const pkg = Fs.readdirSync(sdkroot).find((name) =>
+    name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
+  const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
+  const ctxclass = context.match(/^class (\w+Context)\b/m)![1]
+
+  const files = listFiles(Path.join(sdkroot, pkg, 'utility'), '.py')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !file.includes('/voxgig_struct/'))
+    .sort()
+
+  Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
+    '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
+    '[mypy-' + pkg + '.utility.voxgig_struct.*]\nfollow_imports = skip\n')
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  const probe = pkg + '/utility/' + MYPY_PROBE
+  Fs.writeFileSync(Path.join(sdkroot, probe),
+    'from __future__ import annotations\n\n' +
+    'from ' + pkg + '.core.context import ' + ctxclass + '\n\n\n' +
+    'def probe(ctx: ' + ctxclass + ') -> str:\n    return ctx.nosuchfield\n')
+
+  const ran = run(mypy.bin, [...mypy.args, '--config-file', 'mypy.ini', '--no-error-summary',
+    ...files, probe], sdkroot, pythonEnv())
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^[\w/]+\.py:\d+: error: /.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
+  const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
+
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the py utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-mypy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra, features] of MYPY_MODELS) {
+    test('py: ' + name + ': the utilities pass mypy --strict', async (t) => {
+      const mypy = mypyCommand()
+      if (null == mypy) return t.skip('mypy is not installed')
+
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('py', sdkroot, extra, features)
+
+      const checked = mypyCheck(sdkroot, mypy)
+      console.log(checked.line)
+
+      ok(checked.probed, 'py: mypy did not report the probe; the check ran on nothing')
+      const line = checked.line.match(MYPY_LINE)
+      ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
 describe('the body codecs run from a generated SDK', () => {
 
   let tmp = ''

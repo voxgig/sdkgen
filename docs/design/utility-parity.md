@@ -97,7 +97,14 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### elixir
 
-(pending)
+(a) `@type param_def` in `ProjectName.Utility`, the struct port's map node
+with its keys in a `@typedoc`: the BEAM has no mutable record, and the
+pipeline reads and writes the config through those nodes. (b) The config
+loads as nodes and a `param_def` is one; nothing converts. (c) `@spec` on
+every public utility function; the compiler checks the types they name, and
+nothing checks the rest, as dialyzer is not installed. (d) `param` loses its
+string branch; `param_value` becomes public and the test feature calls
+`Utility.param_value(ctx, S.getprop(ctx, "point"), key)`.
 
 ### go
 
@@ -139,7 +146,12 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### lua
 
-(pending)
+(a) A table, declared once with `---@class ParamDef` and its `---@field`s in
+`utility/param.lua`: Lua has no record type, and the struct port reads the
+config's own tables. (b) The config is table literals; nothing converts.
+(c) `---@param` and `---@return` on every utility; documentation, as
+lua-language-server is not installed. (d) `param` loses its string branch;
+the test feature calls `helpers.param_value(ctx, ctx.point, key)`.
 
 ### ocaml
 
@@ -147,19 +159,40 @@ A target that cannot follow ts in one of these says why (ADR-007).
 
 ### perl
 
-(pending)
+(a) A hash ref, its keys documented once in `utility/param.pm`: Perl has no
+record type, and the struct port reads the config's own hashes. (b) The config
+is hash literals; nothing converts. (c) A one-line signature comment,
+`# (Type $arg, ...) -> Type`, above every utility; documentation, as Perl has
+no checker for it. (d) `param` loses its string branch; the test feature calls
+`ProjectNameUtilities::param_value($ctx, $ctx->{point}, $key)`.
 
 ### php
 
-(pending)
+(a) An array shape, `ParamDef`, declared once as a `@phpstan-type` on
+`ProjectNameParam`: the config is array literals that the struct port reads,
+and a class would need a conversion `getprop` cannot see through. (b) Nothing
+converts; each `args.params` entry already is that array. (c) Docblocks with
+`@param` and `@return` on every utility; documentation, as phpstan is not
+installed. (d) `ProjectNameParam::call` takes `array $paramdef` and loses its
+string branch; the test feature calls `ProjectNameParam::value`.
 
 ### py
 
-(pending)
+(a) A `TypedDict` in `pkg/core/param_def.py`; a `types.py` would shadow the
+standard library's. (b) The config is dict literals, so each `args.params`
+entry already is one; nothing converts. (c) Type hints on every `pkg/utility`
+function and the core records they read, checked by `mypy --strict` in a
+`generatedcompile` lane. (d) `param` loses its string branch; the test feature
+calls `param_value(ctx, ctx.point, key)`; the harness's `param` stub goes.
 
 ### rb
 
-(pending)
+(a) The config's own `Hash`, string-keyed, documented once with YARD
+`@option` tags on `Param`: a `Struct` or `Data` would need a conversion the
+struct port's `getprop` and `select` cannot read through. (b) The config is
+hash literals; nothing converts. (c) YARD `@param` and `@return` on every
+utility; documentation, as no checker (steep) is installed. (d) `Param` loses
+its string branch; the test feature calls `param_value(ctx, ctx.point, key)`.
 
 ### rust
 

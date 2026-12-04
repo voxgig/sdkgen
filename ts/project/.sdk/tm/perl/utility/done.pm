@@ -16,6 +16,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> Any
 $REGISTRY{done} = sub {
   my ($ctx) = @_;
   $REGISTRY{clean_explain}->($ctx);
@@ -30,6 +31,7 @@ $REGISTRY{done} = sub {
 # The caller's own hash is the explain record (the control is built from it,
 # and a stream copies only its ctrl), so the cleaned copy is written back
 # INTO it: assigning a fresh hash would leave the caller holding the raw one.
+# (ProjectNameContext $ctx) -> undef
 $REGISTRY{clean_explain} = sub {
   my ($ctx) = @_;
   my $explain = $ctx->{ctrl}{explain};

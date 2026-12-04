@@ -6,6 +6,8 @@ module ProjectNameUtilities
 
   # application/x-www-form-urlencoded byte serialisation: alphanumerics and
   # `*-._` as they are, a space as `+`, every other byte as %HH.
+  # @param bytes [String]
+  # @return [String]
   def self.form_escape(bytes)
     out = +""
     bytes.each_byte do |byte|
@@ -21,6 +23,10 @@ module ProjectNameUtilities
     out
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param value [Object]
+  # @return [Array(String, nil), Array(nil, ProjectNameError)]
   def self.form_value(ctx, name, value)
     content = source?(value) ? value.data : value
     if stream?(content)
@@ -30,6 +36,10 @@ module ProjectNameUtilities
     bytes?(content) ? content : to_bytes(item_text(content))
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param data [Hash, nil]
+  # @param lifted [Hash]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   EncodeForm = ->(ctx, data, lifted) {
     body = ProjectNameStruct.getprop(ctx.point, "body")
     pairs = []

@@ -1032,12 +1032,13 @@ describe("PrimaryUtility", function()
 
 
   it("param-basic", function()
-    runsection("param", function(cin, paramdef)
+    runsection("param", function(cin, name)
       if type(cin) ~= "table" then
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, client, utility)
 
+      local paramdef = type(name) == "string" and { name = name } or name
       local result = utility.param(ctx, paramdef)
 
       -- Write spec alias back for `match: {ctx: {spec: {alias: ...}}}`

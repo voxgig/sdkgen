@@ -1,5 +1,8 @@
 -- ProjectName SDK utility: make_result
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResult?
+---@return ProjectNameError?
 local function make_result_util(ctx)
   if ctx.out["result"] ~= nil then
     return ctx.out["result"], nil

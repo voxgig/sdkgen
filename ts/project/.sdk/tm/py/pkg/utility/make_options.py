@@ -1,21 +1,25 @@
 # ProjectName SDK utility: make_options
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.clean import (
     clean_util, clean_add_util, clean_add_sensitive, make_clean_config, split_values)
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
 
 # A context carrying only the clean registry, which exists before the real
 # options do.
 class _CleanCtx:
-    def __init__(self, cleancfg):
+    def __init__(self, cleancfg: dict[str, Any]) -> None:
         self.cleancfg = cleancfg
 
 
 
-def _util_member(key):
+def _util_member(key: str) -> str | None:
     """Public camelCase option key -> snake_case utility member name.
 
     Returns None for a key that is NOT a public name. Public utility names are
@@ -37,7 +41,7 @@ def _util_member(key):
     return "".join(out)
 
 
-def make_options_util(ctx):
+def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     options = ctx.options or {}
 
     # Merge custom utility overrides.
@@ -104,8 +108,8 @@ def make_options_util(ctx):
     # The secret registry exists BEFORE validation, fed from the raw input,
     # so the constructor's own rejection of a mistyped credential is clean
     # too.
-    cfgclean = cfgopts.get("clean") if isinstance(cfgopts.get("clean"), dict) else {}
-    rawclean = opts.get("clean") if isinstance(opts.get("clean"), dict) else {}
+    cfgclean: dict[str, Any] = cfgopts["clean"] if isinstance(cfgopts.get("clean"), dict) else {}
+    rawclean: dict[str, Any] = opts["clean"] if isinstance(opts.get("clean"), dict) else {}
     cleancfg = make_clean_config(vs.merge([
         {}, vs.clone(OPTSPEC.get("clean")), vs.clone(cfgclean), rawclean]))
     cleanctx = _CleanCtx(cleancfg)
@@ -122,9 +126,9 @@ def make_options_util(ctx):
     # map (so merge/validate/init are unchanged) and remember the explicit
     # order; a map defaults to test-first so the `test` mock transport is
     # installed as the base of the transport wrapper chain.
-    featureorder = []
+    featureorder: list[str] = []
     if isinstance(opts.get("feature"), list):
-        fmap = {}
+        fmap: Any = {}
         for entry in opts["feature"]:
             if not isinstance(entry, dict):
                 continue
@@ -177,9 +181,9 @@ def make_options_util(ctx):
     merged = vs.merge([{}, vs.clone(cfgopts), opts])
     try:
         validated = vs.validate(merged, optspec)
-    except Exception as err:
+    except Exception as failed:
         # The message quotes the offending value.
-        clean_util(cleanctx, err)
+        clean_util(cleanctx, failed)
         raise
     if not isinstance(validated, dict):
         validated = {}
@@ -222,7 +226,7 @@ def make_options_util(ctx):
         import re as _re
         server = server if isinstance(server, dict) else {}
 
-        def _sub(m):
+        def _sub(m: _re.Match[str]) -> str:
             name = m.group(1)
             val = server.get(name)
             val = val if isinstance(val, str) else ""
@@ -330,9 +334,11 @@ def make_options_util(ctx):
 
 # The caller's scheme, else the named server's, else the default server's
 # where the caller gave no base, else the primary.
-def _auth_scheme(ctx, cleanctx, config, given, sdkname):
-    schemes = config.get("schemes") if isinstance(config, dict) else None
-    schemes = [s for s in schemes if isinstance(s, dict)] if isinstance(schemes, list) else []
+def _auth_scheme(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: dict[str, Any],
+                 sdkname: str) -> dict[str, Any] | None:
+    declared = config.get("schemes") if isinstance(config, dict) else None
+    schemes: list[dict[str, Any]] = \
+        [s for s in declared if isinstance(s, dict)] if isinstance(declared, list) else []
     if ("auth" in given and given["auth"] is None) or 0 == len(schemes):
         return None
 
@@ -352,14 +358,14 @@ def _auth_scheme(ctx, cleanctx, config, given, sdkname):
 
     # A declared name, else a kind exactly one scheme has.
     kinded = [s for s in schemes if name == s.get("kind")]
-    found = next((s for s in schemes if name == s.get("name")), None)
+    found: dict[str, Any] | None = next((s for s in schemes if name == s.get("name")), None)
     if found is None and 1 == len(kinded):
         found = kinded[0]
-    names = [s.get("name") for s in schemes if "" != s.get("name")]
+    names = [str(s.get("name")) for s in schemes if "" != s.get("name")]
     if found is None and 1 < len(kinded):
         err = ctx.make_error(
             "scheme_ambiguous", sdkname + ": the API declares " + str(len(kinded)) + " '" +
-            name + "' schemes: name one of " + ", ".join(s.get("name") for s in kinded))
+            name + "' schemes: name one of " + ", ".join(str(s.get("name")) for s in kinded))
         clean_util(cleanctx, err)
         raise err
     if found is None:
@@ -370,7 +376,7 @@ def _auth_scheme(ctx, cleanctx, config, given, sdkname):
         raise err
 
     # prepare_auth places a credential where the primary scheme does, and nowhere else.
-    def where(auth):
+    def where(auth: Any) -> str:
         return (auth.get("in") if isinstance(auth, dict) else None) or "header"
     cfgauth = vs.getpath(config, "options.auth")
     if "hmac" != found.get("kind") and where(found.get("auth")) != where(cfgauth):
@@ -386,7 +392,7 @@ def _auth_scheme(ctx, cleanctx, config, given, sdkname):
 
 # The model's options for a feature sit beneath the caller's, key by key: a
 # key the caller sets replaces the default whole, so a list is never merged.
-def _feature_defaults(cfgfeature, feature):
+def _feature_defaults(cfgfeature: Any, feature: Any) -> dict[str, Any] | None:
     if feature is not None and not isinstance(feature, dict):
         return None
     out = dict(feature or {})
@@ -406,7 +412,7 @@ def _feature_defaults(cfgfeature, feature):
 # settings count, so `secrets` does not make every setting a secret. Entity
 # blocks (per-entity settings, seeded records) hold no credential, and nor do
 # rbac's rules, keyed by entity and operation names.
-def _clean_add_options(cleanctx, opts):
+def _clean_add_options(cleanctx: _CleanCtx, opts: dict[str, Any]) -> None:
     top = {k: v for k, v in opts.items() if k not in ("feature", "entity")}
     if "test" in top:
         top["test"] = _plain(top["test"], None)
@@ -422,7 +428,7 @@ def _clean_add_options(cleanctx, opts):
         clean_add_sensitive(cleanctx, _plain(fopts, name))
 
 
-def _plain(block, name):
+def _plain(block: Any, name: Any) -> Any:
     if isinstance(block, dict):
         omit = ("entity", "rules") if "rbac" == name else ("entity",)
         return {k: v for k, v in block.items() if k not in omit}

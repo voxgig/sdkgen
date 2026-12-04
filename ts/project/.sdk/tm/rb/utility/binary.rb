@@ -8,6 +8,9 @@ require_relative 'media'
 class ProjectNameBinarySource
   attr_reader :data, :name, :type
 
+  # @param data [String]
+  # @param opts [Hash]
+  # @return [void]
   def initialize(data, opts = {})
     @data = data
     name = ProjectNameUtilities.binary_opt(opts, "name")
@@ -16,29 +19,36 @@ class ProjectNameBinarySource
     @type = type if type.is_a?(String) && !type.empty?
   end
 
+  # @return [String]
   def kind
     "bytes"
   end
 
+  # @return [Integer]
   def size
     @data.bytesize
   end
 
   # A source serialised anywhere is described, never copied.
+  # @return [Hash]
   def to_h
     desc = { "binary$" => "bytes", "size" => size }
     desc["type"] = @type unless @type.nil?
     desc
   end
 
+  # @param args [Array]
+  # @return [String]
   def to_json(*args)
     to_h.to_json(*args)
   end
 
+  # @return [String]
   def to_s
     "BinarySource " + JSON.generate(to_h)
   end
 
+  # @return [String]
   def inspect
     to_s
   end
@@ -47,6 +57,9 @@ end
 # The one source core builds. Ruby has no platform blob: a String of bytes
 # (binary encoding) is taken as it is, any other String as its UTF-8.
 module ProjectNameBinary
+  # @param data [String]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySource]
   def self.bytes(data, opts = {})
     ProjectNameBinarySource.new(ProjectNameUtilities.to_bytes(data), opts || {})
   end
@@ -55,30 +68,46 @@ end
 module ProjectNameUtilities
   BINARY_MAXDEPTH = 32
 
+  # @param opts [Hash]
+  # @param key [String]
+  # @return [Object]
   def self.binary_opt(opts, key)
     return nil unless opts.is_a?(Hash)
     opts.key?(key) ? opts[key] : opts[key.to_sym]
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.bytes?(value)
     value.is_a?(String) && value.encoding == Encoding::BINARY
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.stream?(value)
     !value.is_a?(String) && value.respond_to?(:read)
   end
 
+  # @param value [Object]
+  # @return [String]
   def self.to_bytes(value)
     return value.b if value.is_a?(String) && value.encoding == Encoding::BINARY
     return value.encode(Encoding::UTF_8).b if value.is_a?(String)
     value.to_s.encode(Encoding::UTF_8).b
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.source?(value)
     value.is_a?(ProjectNameBinarySource)
   end
 
   # The path of the first source in a value, or nil.
+  # @param value [Object]
+  # @param path [String]
+  # @param depth [Integer]
+  # @param seen [Array]
+  # @return [String, nil]
   def self.source_at(value, path, depth, seen)
     return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
     return path if source?(value)
@@ -98,6 +127,8 @@ module ProjectNameUtilities
 
   # The data keys whose values are file content: a multipart or form body's
   # binary fields, and the whole of a raw body.
+  # @param point [Hash, nil]
+  # @return [Array<String>]
   def self.binary_names(point)
     body = ProjectNameStruct.getprop(point, "body")
     kind = ProjectNameStruct.getprop(body, "kind")
@@ -112,6 +143,8 @@ module ProjectNameUtilities
   # Moves the values of binary fields out of the request data, before a hook,
   # a transform, validation or clean reads it. A source anywhere else is
   # refused. Answers the refusal, or nil.
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameError, nil]
   def self.lift_sources(ctx)
     return nil unless ctx.sources.nil?
 
@@ -139,6 +172,8 @@ module ProjectNameUtilities
 
   # A response the model declares to be bytes is read only through the
   # entity's binary handle, never into its data.
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameError, nil]
   def self.bytes_refused(ctx)
     response = ProjectNameStruct.getprop(ctx.point, "response")
     return nil unless ProjectNameStruct.getprop(response, "kind") == "raw" &&
@@ -151,6 +186,8 @@ module ProjectNameUtilities
   end
 
   # A plain value as the text of a form pair or a multipart part.
+  # @param value [Object]
+  # @return [String]
   def self.item_text(value)
     return value if value.is_a?(String)
     if value.is_a?(Float) && value.finite? && value == value.floor && value.abs < 1e21
@@ -164,6 +201,10 @@ module ProjectNameUtilities
   # the model declares, in its order, then any other key of the data, in
   # code point order. An array repeats its field per item, or is one value
   # joined by the field's `join`; an absent or nil value sends nothing.
+  # @param body [Hash, nil]
+  # @param data [Hash, nil]
+  # @param lifted [Hash, nil]
+  # @return [Array<Hash>]
   def self.body_items(body, data, lifted)
     fields = ProjectNameStruct.getprop(body, "fields")
     fields = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["name"].is_a?(String) }

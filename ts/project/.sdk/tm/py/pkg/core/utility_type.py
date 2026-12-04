@@ -1,60 +1,61 @@
 # ProjectName SDK utility type
 
 from __future__ import annotations
+from typing import Any, Callable
 
 
 class ProjectNameUtility:
-    _registrar = None
+    _registrar: Callable[[ProjectNameUtility], None] | None = None
 
-    def __init__(self):
-        self.custom = {}
+    def __init__(self) -> None:
+        self.custom: dict[str, Any] = {}
 
         # All utility functions are set by the register module
-        self.clean = None
-        self.clean_add = None
-        self.clean_secret = None
-        self.clean_explain = None
-        self.done = None
-        self.make_error = None
-        self.feature_add = None
-        self.feature_hook = None
-        self.feature_init = None
-        self.fetcher = None
-        self.make_fetch_def = None
-        self.make_context = None
-        self.make_options = None
-        self.make_request = None
-        self.make_response = None
-        self.make_result = None
-        self.make_point = None
-        self.make_spec = None
-        self.make_url = None
-        self.param = None
-        self.prepare_auth = None
-        self.prepare_body = None
-        self.prepare_headers = None
-        self.prepare_method = None
-        self.prepare_params = None
-        self.prepare_path = None
-        self.graphql_body = None
-        self.graphql_errors = None
-        self.prepare_query = None
-        self.result_basic = None
-        self.result_body = None
-        self.result_headers = None
-        self.transform_request = None
-        self.transform_response = None
+        self.clean: Any = None
+        self.clean_add: Any = None
+        self.clean_secret: Any = None
+        self.clean_explain: Any = None
+        self.done: Any = None
+        self.make_error: Any = None
+        self.feature_add: Any = None
+        self.feature_hook: Any = None
+        self.feature_init: Any = None
+        self.fetcher: Any = None
+        self.make_fetch_def: Any = None
+        self.make_context: Any = None
+        self.make_options: Any = None
+        self.make_request: Any = None
+        self.make_response: Any = None
+        self.make_result: Any = None
+        self.make_point: Any = None
+        self.make_spec: Any = None
+        self.make_url: Any = None
+        self.param: Any = None
+        self.prepare_auth: Any = None
+        self.prepare_body: Any = None
+        self.prepare_headers: Any = None
+        self.prepare_method: Any = None
+        self.prepare_params: Any = None
+        self.prepare_path: Any = None
+        self.graphql_body: Any = None
+        self.graphql_errors: Any = None
+        self.prepare_query: Any = None
+        self.result_basic: Any = None
+        self.result_body: Any = None
+        self.result_headers: Any = None
+        self.transform_request: Any = None
+        self.transform_response: Any = None
 
         # The body codecs this SDK was generated with; see utility/codec.
-        self.codec = {}
-        self.multipart_boundary = None
+        self.codec: dict[str, Any] = {}
+        self.multipart_boundary: Any = None
 
         # Let the registrar fill in all functions
         if ProjectNameUtility._registrar is not None:
             ProjectNameUtility._registrar(self)
 
     @classmethod
-    def copy(cls, src):
+    def copy(cls, src: ProjectNameUtility) -> ProjectNameUtility:
         u = cls()
         u.clean = src.clean
         u.clean_add = src.clean_add

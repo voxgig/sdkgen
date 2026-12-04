@@ -18,6 +18,7 @@ my $CRLF = "\r\n";
 
 # A boundary of random bits from the operating system's source; rand() is
 # not one.
+# () -> Str
 sub multipart_boundary {
   my $bytes = '';
   if (open(my $fh, '<:raw', '/dev/urandom')) {
@@ -71,6 +72,7 @@ sub _text_part {
 }
 
 # Answers ({ type, body }, undef) or (undef, error); the body is bytes.
+# (ProjectNameContext $ctx, Any $data, HashRef $lifted) -> ({type => Str, body => Str}|undef, ProjectNameError|undef)
 sub encode_multipart {
   my ($ctx, $data, $lifted) = @_;
   my $body = ProjectNameHelpers::gp($ctx->{point}, 'body');

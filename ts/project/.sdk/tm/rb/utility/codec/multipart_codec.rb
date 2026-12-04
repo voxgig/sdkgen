@@ -7,20 +7,31 @@ module ProjectNameUtilities
   OCTET_MEDIA = "application/octet-stream"
   CRLF = "\r\n"
 
+  # @param _ctx [ProjectNameContext, nil]
+  # @return [String]
   MultipartBoundary = ->(_ctx) { SecureRandom.hex(16) }
 
   # Inside a quoted header parameter nothing may end the quote or the line.
+  # @param text [String]
+  # @return [String]
   def self.multipart_quoted(text)
     text.gsub(/[\\"\r\n]/, "\\" => "%5C", "\"" => "%22", "\r" => "%0D", "\n" => "%0A")
   end
 
   # A local path never leaves: only its last segment, and nothing for an empty one.
+  # @param name [Object]
+  # @return [String, nil]
   def self.base_name(name)
     return nil unless name.is_a?(String)
     base = name.split(/[\\\/]/, -1).last.to_s
     base.empty? ? nil : base
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param field [Hash]
+  # @param value [Object]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   def self.file_part(ctx, name, field, value)
     content = value
     filename = nil
@@ -46,6 +57,10 @@ module ProjectNameUtilities
     }
   end
 
+  # @param name [String]
+  # @param field [Hash]
+  # @param value [Object]
+  # @return [Hash]
   def self.text_part(name, field, value)
     {
       "name" => name,
@@ -54,6 +69,10 @@ module ProjectNameUtilities
     }
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param data [Hash, nil]
+  # @param lifted [Hash]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   EncodeMultipart = ->(ctx, data, lifted) {
     body = ProjectNameStruct.getprop(ctx.point, "body")
     boundary = ctx.utility.multipart_boundary.call(ctx).to_s

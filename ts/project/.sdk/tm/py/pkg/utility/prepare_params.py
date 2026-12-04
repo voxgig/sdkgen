@@ -1,14 +1,18 @@
 # ProjectName SDK utility: prepare_params
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def prepare_params_util(ctx):
+
+def prepare_params_util(ctx: ProjectNameContext) -> dict[str, Any]:
     utility = ctx.utility
     point = ctx.point
 
-    params = []
+    params: list[Any] = []
     if point is not None:
         args = vs.getprop(point, "args")
         if isinstance(args, dict):
@@ -16,13 +20,12 @@ def prepare_params_util(ctx):
             if isinstance(p, list):
                 params = p
 
-    out = {}
+    out: dict[str, Any] = {}
     for pd in params:
+        if not isinstance(pd, dict) or not isinstance(pd.get("name"), str) or "" == pd["name"]:
+            continue
         val = utility.param(ctx, pd)
         if val is not None:
-            if isinstance(pd, dict):
-                name = vs.getprop(pd, "name")
-                if isinstance(name, str) and name != "":
-                    out[name] = val
+            out[pd["name"]] = val
 
     return out

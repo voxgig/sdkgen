@@ -5,6 +5,10 @@ declare(strict_types=1);
 
 class ProjectNamePreparePath
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return string
+     */
     public static function call(ProjectNameContext $ctx): string
     {
         $point = $ctx->point;

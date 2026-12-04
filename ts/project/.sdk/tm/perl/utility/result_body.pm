@@ -16,6 +16,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> ProjectNameResult|undef
 $REGISTRY{result_body} = sub {
   my ($ctx) = @_;
   my $response = $ctx->{response};
@@ -49,6 +50,7 @@ use constant BODY_PREVIEW_LENGTH => 160;
 # A body that is not JSON. An HTTP failure keeps its own error, with the
 # response described; otherwise the code tells a wrong content type from
 # malformed JSON.
+# (ProjectNameContext $ctx, Int $status, HashRef|undef $headers, Any $text, Any $sent, Any $failed) -> Any
 sub unreadable_body {
   my ($ctx, $status, $headers, $text, $sent, $failed) = @_;
   my $type = header_value($headers, 'content-type');

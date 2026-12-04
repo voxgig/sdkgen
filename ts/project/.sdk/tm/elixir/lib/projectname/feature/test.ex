@@ -196,7 +196,7 @@ defmodule ProjectName.Feature.Test do
 
       "create" ->
         build_args(f, fctx, op, S.getprop(fctx, "reqdata"))
-        eid = Utility.param(fctx, "id")
+        eid = Utility.param_value(fctx, S.getprop(fctx, "point"), "id")
         eid = if eid == nil, do: gen_id(), else: eid
         ent = S.clone(S.getprop(fctx, "reqdata"))
 
@@ -314,7 +314,7 @@ defmodule ProjectName.Feature.Test do
       is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
 
       if is_id or is_reqd do
-        v = Utility.param(ctx, key)
+        v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 
         qor = S.jt([S.jm([key, v])])

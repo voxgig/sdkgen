@@ -3,6 +3,8 @@
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 
+---@param ctx ProjectNameContext
+---@return any
 local function transform_response_util(ctx)
   local spec = ctx.spec
   local result = ctx.result

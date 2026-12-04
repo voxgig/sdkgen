@@ -16,6 +16,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> (HashRef|undef, ProjectNameError|undef)
 $REGISTRY{make_fetch_def} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};
