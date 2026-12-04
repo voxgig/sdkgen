@@ -69,9 +69,11 @@ const fetcherUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'FetcherUtility.t
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
 
+const paramUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} })
+
 const transformRequest: any = sandboxLoad(Path.join(UTILITY_DIR, 'TransformRequestUtility.ts'), {
   '../types': {},
-  './ParamUtility': sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} }),
+  './ParamUtility': paramUtility,
 })
 
 
@@ -99,6 +101,7 @@ function loadFeatureModule(name: string, lang = 'ts'): any {
 
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
+    '../../utility/ParamUtility': paramUtility,
     '../../utility/FetcherUtility': fetcherUtility,
     '../../utility/TransformRequestUtility': transformRequest,
 
@@ -215,11 +218,6 @@ function makeClient(spec: {
     clean: cleanmod.clean,
     cleanAdd: cleanmod.cleanAdd,
     cleanSecret: cleanmod.cleanSecret,
-    param: (ctx: any, name: string) => {
-      const p = (ctx.spec && ctx.spec.params) || {}
-      const q = (ctx.spec && ctx.spec.query) || {}
-      return null != p[name] ? p[name] : q[name]
-    },
   }
 
   const cleancfg = cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS, ...((spec.options || {}).clean || {}) })
