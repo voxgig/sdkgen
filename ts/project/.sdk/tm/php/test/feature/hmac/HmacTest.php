@@ -454,7 +454,10 @@ class ProjectNameHmacTest extends TestCase
         try {
             self::client([], null, null, false);
         } catch (\Throwable $e) {
-            $this->assertMatchesRegularExpression('/hmac_inactive|signs every request/', $e->getMessage());
+            // preg_match rather than assertMatchesRegularExpression, which
+            // PHPUnit 8 does not have.
+            $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
+                $e->getMessage());
             return;
         }
         $this->fail('the client was built');
