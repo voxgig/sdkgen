@@ -5933,6 +5933,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'ocaml',
     runner: 'test/feature/hmac/t_hmac.ml',
     needs: 'make and ocamlc',
+    tests: 13,
     command: () => {
       const make = toolchain('make')
       return null == make || null == toolchain('ocamlc') ? null
