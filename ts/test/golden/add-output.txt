@@ -823,7 +823,7 @@ src/cmp/java/ReadmeTopQuick_java.ts 0dfec9f68c4b
 src/cmp/java/ReadmeTopTest_java.ts 145149d54b4b
 src/cmp/java/Schema_java.ts b0793859cf67
 src/cmp/java/SdkError_java.ts 2957202451b0
-src/cmp/java/TestClean_java.ts 53a51d512764
+src/cmp/java/TestClean_java.ts 731739c40d17
 src/cmp/java/TestDirect_java.ts a78ccd044170
 src/cmp/java/TestEntity_java.ts 6d691a836123
 src/cmp/java/Test_java.ts 941460b7f312

@@ -1216,6 +1216,10 @@ public class CleanTest {
     Map<String, Object> feature = diagnostics(sinks);
     feature.put("binary", jm("active", false,
         "hosts", new ArrayList<Object>(listed ? List.of(CAP_HOST) : List.of())));
+    // Live, a signing scheme is refused without its feature.
+    if (SIGNS) {
+      feature.put("hmac", jm("active", true));
+    }
     Map<String, Object> clean = jm("values", CANARY_VALUE);
     if (cleanopts != null) {
       clean.putAll(cleanopts);
