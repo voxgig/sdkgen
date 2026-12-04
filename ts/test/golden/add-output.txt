@@ -955,7 +955,7 @@ tm/js/src/utility/DoneUtility.js 97626237b418
 tm/js/src/utility/FeatureAddUtility.js 7053d7f60b27
 tm/js/src/utility/FeatureHookUtility.js 55ecc0949c72
 tm/js/src/utility/FeatureInitUtility.js 8626f12492c2
-tm/js/src/utility/FetcherUtility.js 9b24e57a9f77
+tm/js/src/utility/FetcherUtility.js 1d76d5a2850c
 tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
@@ -1762,7 +1762,7 @@ tm/rb/utility/graphql.rb 7ba23d07d1f7
 tm/rb/utility/make_context.rb 6c6f8a716cae
 tm/rb/utility/make_error.rb 468e32ed4e48
 tm/rb/utility/make_fetch_def.rb c9abfa5f5e77
-tm/rb/utility/make_options.rb fdbde0ea8193
+tm/rb/utility/make_options.rb 277899aeace3
 tm/rb/utility/make_point.rb 9e69263650ca
 tm/rb/utility/make_request.rb 4d70bcf93af3
 tm/rb/utility/make_response.rb 0ca41a876f23
@@ -2277,7 +2277,7 @@ tm/ts/src/utility/DoneUtility.ts fe5189e4d88f
 tm/ts/src/utility/FeatureAddUtility.ts c391267d72a9
 tm/ts/src/utility/FeatureHookUtility.ts 95985140459e
 tm/ts/src/utility/FeatureInitUtility.ts 389de58bea48
-tm/ts/src/utility/FetcherUtility.ts 028dbf49aa33
+tm/ts/src/utility/FetcherUtility.ts 2762af4cd2f7
 tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
