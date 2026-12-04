@@ -1995,12 +1995,20 @@ type stored_slot = {
 let slot_chunk = 65536
 
 (* What a point moves: bytes out of a slot, bytes into one, or a multipart
- * body whose binary fields each fill a slot. *)
-let slot_kind (point : value) (opname : string) : string option =
+ * body whose binary fields each fill a slot. A raw body of bytes is a
+ * slot's only when named, or beside the entity's own unnamed read; else it
+ * is the operation's body, and the operation answers as for any record. *)
+let slot_kind (config : value) (entname : string) (point : value) (opname : string) : string option =
   let writes = opname = "create" || opname = "update" || opname = "patch" in
   let res = getp point "response" and body = getp point "body" in
-  if opname = "load" && getp res "kind" = Str "raw" && getp res "binary" = Bool true then Some "read"
-  else if writes && getp body "kind" = Str "raw" && getp body "binary" = Bool true then Some "write"
+  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
+  let unnamed p = match getp (getp p "select") "$action" with Str _ -> false | _ -> true in
+  let unnamed_read () =
+    match getpath_s config ("entity." ^ entname ^ ".op.load.points") with
+    | List r -> List.exists (fun p -> raw (getp p "response") && unnamed p) !r
+    | _ -> false in
+  if opname = "load" && raw res then Some "read"
+  else if writes && raw body && (not (unnamed point) || unnamed_read ()) then Some "write"
   else if writes && getp body "kind" = Str "multipart"
           && (match getp body "fields" with
               | List r -> List.exists (fun f -> getp f "binary" = Bool true) !r | _ -> false)
@@ -2441,7 +2449,7 @@ let test_feature () : feature =
       let entmap = match getp entity op.op_entity with
         | Map _ as m -> m
         | _ -> let m = empty_map () in setp entity op.op_entity m; m in
-      let slotkind = slot_kind fctx.c_point op.op_name in
+      let slotkind = slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name in
       match slotkind with
       | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way
       | _ ->

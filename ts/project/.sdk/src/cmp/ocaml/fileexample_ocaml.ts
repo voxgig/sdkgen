@@ -1,11 +1,16 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
-  fileMethods, entitySession,
+  fileMethods, entitySession, fileExampleVarName,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
 import { entityModule, ocamlString, ocamlVarName } from './utility_ocaml'
+
+
+// The names the file examples declare or call beside the entity's own variable.
+const LOCALS = ['client', 'content', 'empty_list', 'empty_map', 'err', 'handle', 'head', 'info', 'jo',
+  'saved', 'sent', 'source', 'token', 'written']
 
 
 type Item = { name: string, code: string }
@@ -73,13 +78,14 @@ const BYTES = '"\\001\\002\\003\\004"'
 function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const slots = entitySlots(ent)
-  const eVar = ocamlVarName(ent.name)
+  const accessor = ocamlVarName(ent.name)
+  const eVar = fileExampleVarName(accessor, target.name, LOCALS)
   const handle = handleOf(ent, eVar)
   const opened = feature ? 'let client = Sdk_client.make (jo [("feature", jo [("binary", ' +
     'jo [("active", Bool true)])])])\n' : ''
   const digest = plugins.includes('digest')
   const resumes = plugins.includes('resume')
-  const instance = 'let ' + eVar + ' = Sdk_client.' + eVar + ' client Noval\n'
+  const instance = 'let ' + eVar + ' = Sdk_client.' + accessor + ' client Noval\n'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
@@ -255,7 +261,7 @@ function sessionExample(ent: any, eVar: string, opened: string): string | undefi
     .map((it) => 'size' === it.name ? { ...it, code: '(Num 4.)' } : it)
   return opened +
     'let content = Sdk_binary.bytes ' + BYTES + '\n' +
-    'let ' + eVar + ' = (Sdk_client.' + eVar + ' client Noval).e_create (' + valueMap(items) + ') Noval\n\n' +
+    'let ' + eVar + ' = (Sdk_client.' + ocamlVarName(ent.name) + ' client Noval).e_create (' + valueMap(items) + ') Noval\n\n' +
     'let sent : entity_obj =\n' +
     '  try ' + mod + '.send ' + eVar + ' content\n' +
     '  with Sdk_error_exc _ ->\n' +

@@ -149,12 +149,16 @@ let fetch = Func (fun _ args _ _ ->
 
 type slot = { s_entity : string; s_slot : string; s_op : string; s_point : value; s_url : string }
 
-let params (point : value) : (string * value) list =
-  match getp point "parts" with
-  | List r -> List.filter_map (function
-      | Str p when String.length p > 2 && p.[0] = '{' -> Some (String.sub p 1 (String.length p - 2), Str "p1")
-      | _ -> None) !r
+let named (list : value) : string list =
+  match list with
+  | List r -> List.filter_map (function Str n -> Some n | p -> (match getp p "name" with Str n -> Some n | _ -> None)) !r
   | _ -> []
+
+(* A value for each path parameter a point names and each field its selector
+   requires; every call on a point is given these. *)
+let params (point : value) : (string * value) list =
+  List.fold_left (fun acc n -> if List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
+    (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
 let url_of (point : value) : string =
   match getp point "parts" with
@@ -176,21 +180,30 @@ let session_entities () : string list =
       | None -> false)
     (List.sort compare (keysof (getp (Sdk_config.make_config ()) "entity")))
 
+(* An entity's slots, as the generator derives them: a load point answering
+   raw bytes is a read; a create, update or patch point taking raw bytes is a
+   write, the first of update, patch and create, and an unnamed one only
+   beside an unnamed read. Every block reads slots here. *)
 let slots () =
   let sessions = session_entities () in
   let entities = getp (Sdk_config.make_config ()) "entity" in
   let read = ref [] and write = ref [] and multipart = ref [] in
+  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
+  let op_points ops op = match getp (getp ops op) "points" with List r -> !r | _ -> [] in
   List.iter (fun ename ->
       let ops = getp (getp entities ename) "op" in
+      let reads = List.filter_map (fun p -> if raw (getp p "response") then Some (action p) else None)
+          (op_points ops "load") in
+      let writer name = List.find_opt (fun op ->
+          List.exists (fun p -> raw (getp p "body") && action p = name) (op_points ops op)) ["update"; "patch"; "create"] in
       List.iter (fun op ->
-          let pts = match getp (getp ops op) "points" with List r -> !r | _ -> [] in
+          let pts = op_points ops op in
           List.iter (fun point ->
               let s = { s_entity = ename; s_slot = action point; s_op = op; s_point = point; s_url = url_of point } in
               let res = getp point "response" and body = getp point "body" in
-              if op = "load" && getp res "kind" = Str "raw" && getp res "binary" = Bool true then
+              if op = "load" && raw res then
                 read := !read @ [s];
-              if List.mem op ["update"; "patch"; "create"] && getp body "kind" = Str "raw"
-                 && getp body "binary" = Bool true
+              if raw body && writer s.s_slot = Some op && (s.s_slot <> "" || List.mem "" reads)
                  && not (List.exists (fun w -> w.s_entity = ename && w.s_slot = s.s_slot) !write) then
                 write := !write @ [s];
               if List.mem op ["create"; "update"; "patch"] && getp body "kind" = Str "multipart"
@@ -2965,6 +2978,16 @@ let run_block label cases =
   Printf.printf "%s %d case(s), %d failed\n%!" label !ran !failed;
   (!ran, !failed)
 
+(* A block that needs what this SDK lacks is left out, and says so once,
+   with its counted line at zero. *)
+let lacking block why =
+  let at = "binary: " ^ (if block = "" then "" else block ^ " ") in
+  print_endline (at ^ "skipped, " ^ why);
+  print_endline (at ^ "ran 0 case(s), 0 failed")
+
+let no_read = "this SDK declares no binary slot to read"
+let only_sessions = "this SDK declares no binary slot, only upload sessions"
+
 let () =
   let (read, write, multipart) = slots () in
   s_refs := session_refs ();
@@ -2972,15 +2995,23 @@ let () =
   (* An upload session drives its entity's own operations, whether or not
      the SDK has a binary slot beside it. *)
   let session () =
-    let cases = session_cases !s_refs (first write) in
-    if !s_refs = [] then 0 else snd (run_block "binary: session ran" cases) in
-  (* An SDK need not declare a binary slot; the binary lanes require the
+    if !s_refs = [] then (lacking "session" "this SDK declares no upload session"; 0)
+    else snd (run_block "binary: session ran" (session_cases !s_refs (first write))) in
+  (* An SDK with no slot and no upload session has nothing to drive: every
+     block skips, and one line says why; the binary lanes require the
      counted lines, so a skip there still fails them. *)
   if read = [] && write = [] && multipart = [] then begin
     if !s_refs = [] then begin
       print_endline "binary: skipped, this SDK declares no binary slot";
+      List.iter (fun b -> print_endline ("binary: " ^ b ^ "ran 0 case(s), 0 failed"))
+        [""; "store "; "resume "; "session "; "hardening "; "transport "];
       exit 0
     end;
+    lacking "" only_sessions;
+    lacking "store" no_read;
+    lacking "resume" no_read;
+    lacking "hardening" only_sessions;
+    lacking "transport" only_sessions;
     let failed = session () in
     cleanup ();
     exit (if failed > 0 then 1 else 0)
@@ -2992,25 +3023,26 @@ let () =
             @ List.concat_map join_cases write @ limit_cases () in
   if all = [] then print_endline "FAIL this SDK has a binary slot to drive: none was found";
   let stored = store_cases read write in
-  let (sran, sfailed) = run_block "binary: store ran" stored in
-  let (ran, failed) = run_block "binary: ran" all in
+  if read <> [] && stored = [] then print_endline "FAIL this SDK has a slot to store: none was found";
+  let sfailed = if read = [] then (lacking "store" no_read; 0) else snd (run_block "binary: store ran" stored) in
+  let (_, failed) = run_block "binary: ran" all in
   let hardening = hardening_cases (first read) (first write) (first multipart)
                   @ (match first read with Some r -> resume_hardening_cases r | None -> []) in
   if hardening = [] then print_endline "FAIL this SDK has a binary slot to harden: none was found";
-  let (hran, hfailed) = run_block "binary: hardening ran" hardening in
+  let (_, hfailed) = run_block "binary: hardening ran" hardening in
   (* This SDK ships no transport: these cases run around a scripted
      system.fetch, and a connection closed early is a body read that fails. *)
   let transport = transport_cases (first read) (first write) (first multipart)
                   @ (match first read with Some r -> resume_transport_cases r @ fault_transport_cases r
                                          | None -> []) in
   if transport = [] then print_endline "FAIL this SDK has a binary slot to send over the wire: none was found";
-  let (tran, tfailed) = run_block "binary: transport ran" transport in
+  let (_, tfailed) = run_block "binary: transport ran" transport in
   let resumed = match first read with Some r -> resume_cases r | None -> [] in
   let unbuilt = resumed = [] && first read <> None && has "fs" in
   if unbuilt then print_endline "FAIL this SDK has a save() to resume: no resume case was built";
-  let (_, rfailed) = run_block "binary: resume ran" resumed in
+  let rfailed = if read = [] then (lacking "resume" no_read; 0) else snd (run_block "binary: resume ran" resumed) in
   let sessfailed = session () in
   cleanup ();
-  exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0
-           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 || unbuilt || rfailed > 0
+  exit (if all = [] || (read <> [] && stored = []) || hardening = [] || transport = []
+           || failed > 0 || sfailed > 0 || hfailed > 0 || tfailed > 0 || unbuilt || rfailed > 0
            || sessfailed > 0 then 1 else 0)

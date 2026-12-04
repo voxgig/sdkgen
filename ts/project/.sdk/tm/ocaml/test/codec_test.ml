@@ -138,17 +138,35 @@ let fetch (port : int) : value =
 
 let content (name : string) : string = "file:" ^ name ^ "\000\255\r\n--"
 
-let params (point : value) : (string * value) list =
-  match getp point "parts" with
-  | List r ->
-    List.filter_map (function
-        | Str p when String.length p > 2 && p.[0] = '{' && p.[String.length p - 1] = '}' ->
-          Some (String.sub p 1 (String.length p - 2), Str "p1")
-        | _ -> None) !r
+let named (list : value) : string list =
+  match list with
+  | List r -> List.filter_map (function Str n -> Some n | p -> (match getp p "name" with Str n -> Some n | _ -> None)) !r
   | _ -> []
+
+(* A value for each path parameter a point names and each field its selector
+   requires; every call on a point is given these. *)
+let params (point : value) : (string * value) list =
+  List.fold_left (fun acc n -> if List.mem_assoc n acc then acc else acc @ [(n, Str "p1")]) []
+    (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist"))
 
 let action (point : value) : string option =
   match getp (getp point "select") "$action" with Str a -> Some a | _ -> None
+
+(* Whether a point of op moves the bytes of the slot named by its action, as
+   the generator derives slots: a load point answering raw bytes is a read; a
+   create, update or patch point taking raw bytes is the slot's write when op
+   is the first of update, patch and create to have one, and an unnamed one
+   only beside an unnamed read. Every block reads slots here. *)
+let slot_of (ename : string) (op : string) (point : value) : bool =
+  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
+  let ops = getp (getp (getp (Sdk_config.make_config ()) "entity") ename) "op" in
+  let points o = match getp (getp ops o) "points" with List r -> !r | _ -> [] in
+  let name = action point in
+  if op = "load" then raw (getp point "response")
+  else raw (getp point "body")
+       && List.find_opt (fun o -> List.exists (fun p -> raw (getp p "body") && action p = name) (points o))
+            ["update"; "patch"; "create"] = Some op
+       && (name <> None || List.exists (fun p -> raw (getp p "response") && action p = None) (points "load"))
 
 let select (point : value) : (string * value) list =
   match action point with Some a -> [("$action", Str a)] | None -> []
@@ -324,8 +342,11 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
                        at_params ent point;
                        if binary then begin
                          let src = Sdk_binary.bytes ?type_:(get_str rb "media") (content label) in
-                         let got = (ent.e_binary (action point)).bh_put src in
-                         check "put resolves to the entity" (got == ent);
+                         let got =
+                           if slot_of ename opname point then (ent.e_binary (action point)).bh_put src
+                           else run_op ent opname ~sources:[(Sdk_binary.raw_body_key, src)]
+                               (jo (params point @ select point)) in
+                         check "resolves to the entity" (got == ent);
                          check_eq "body" (arrived ()).a_body (content label)
                        end
                        else begin
@@ -434,32 +455,52 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
          ignore (run ());
          check_eq "body" (arrived ()).a_body (String.make 1024 'b')));
   List.iter (fun ename ->
+      (* A raw binary body that is no slot is the operation's own: in test
+         mode the operation answers its record, and no bytes are kept. *)
+      if not (session_entity ename) then
+        List.iter (fun op ->
+            List.iter (fun point ->
+                let rb = getp point "body" in
+                if getp rb "kind" = Str "raw" && getp rb "binary" = Bool true && not (slot_of ename op point) then
+                  add (ename ^ "." ^ op ^ ": a plain raw binary body answers a record offline") (fun () ->
+                      let match_ = params point in
+                      let cl = Sdk_client.test_with (jo [("entity", jo [(ename, jo [("p1", jo match_)])])]) Noval in
+                      let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
+                      if op <> "create" then at_params ent point;
+                      let src = Sdk_binary.bytes ?type_:(get_str rb "media") (content ("plain " ^ op)) in
+                      let got = run_op ent op ~sources:[(Sdk_binary.raw_body_key, src)] (jo (match_ @ select point)) in
+                      check "resolves to the entity" (got == ent);
+                      let made = ent.e_data_get () in
+                      check ("the record has no id: " ^ jsonify made) (not (is_nullish (getp made "id")));
+                      check "the bytes reached the record" (not (contains (jsonify made) "plain "));
+                      check "the bytes were kept" (keysof (getp (Sdk_features.test_slots cl) ename) = []))
+              ) (points ename op)) ["create"; "update"; "patch"];
       let reads = List.filter_map (fun p ->
           let rs = getp p "response" in
           if getp rs "kind" = Str "raw" && getp rs "binary" = Bool true then Some (action p, p) else None)
           (points ename "load") in
-      let offline extra =
-        let cl = Sdk_client.test_with (jo ([("entity", jo [(ename, jo [("p1", jo [("id", Str "p1")])])])] @ extra)) Noval in
+      let offline point extra =
+        let cl = Sdk_client.test_with (jo ([("entity", jo [(ename, jo [("p1", jo (params point))])])] @ extra)) Noval in
         let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
-        ent.e_data_set (jo [("id", Str "p1")]); ent.e_match_set (jo [("id", Str "p1")]);
+        at_params ent point;
         (cl, ent) in
       let handle ent slot = ent.e_binary (match slot with None -> None | Some a -> Some a) in
       List.iter (fun (slot, point) ->
           let name = Option.value slot ~default:"" in
           add (ename ^ ": slot \"" ^ name ^ "\" never written answers 404, and a seeded one its bytes") (fun () ->
-              let (_, ent) = offline [] in
+              let (_, ent) = offline point [] in
               check "404" (getp (refusal (fun () -> (handle ent slot).bh_bytes ())).err_result "status" = Num 404.);
               let seed = "seed\000" ^ name in
-              let (_, seeded) = offline [("binary", jo [(ename, jo [("p1", jo [((if name = "" then "$body" else name),
+              let (_, seeded) = offline point [("binary", jo [(ename, jo [("p1", jo [((if name = "" then "$body" else name),
                                                                                 jo [("data", Str seed);
                                                                                     ("type", Str (get_str_d (getp point "response") "media" ""))])])])])] in
               check_eq "seeded" ((handle seeded slot).bh_bytes ()) seed);
           List.iter (fun op ->
               List.iter (fun wp ->
                   let rb = getp wp "body" in
-                  if getp rb "kind" = Str "raw" && getp rb "binary" = Bool true && action wp = slot then
+                  if action wp = slot && slot_of ename op wp then
                     add (ename ^ "." ^ op ^ ": slot \"" ^ name ^ "\" round-trips offline, outside the record") (fun () ->
-                        let (cl, ent) = offline [] in
+                        let (cl, ent) = offline wp [] in
                         let bytes = "offline " ^ name in
                         let got = (handle ent slot).bh_put (Sdk_binary.bytes ?type_:(get_str rb "media") bytes) in
                         check "entity" (got == ent);
@@ -477,7 +518,7 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
  * a scripted fetch with two logical origins: a download follows bare of
  * every credential, an upload is refused, and the Location's query never
  * reaches a diagnostic. *)
-let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
+let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string list =
   let secret = "ORIGIN-SECRET-w2e3r4t5" and capability = "CAPSIG-q1w2e3r4t5" in
   let api = "http://127.0.0.1:1" and other = "http://localhost:2" in
   let refused = ref 0 and followed = ref 0 and leaked = ref 0 in
@@ -524,19 +565,21 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
     check "a credential reached another origin" (!leaked = 0) in
   let config = Sdk_config.make_config () in
   let entities = getp config "entity" in
-  let out = ref [] in
+  let out = ref [] and reads = ref false and writes = ref false in
   List.iter (fun ename ->
       List.iter (fun opname ->
           let pts = match getp (getp (getp (getp entities ename) "op") opname) "points" with List r -> !r | _ -> [] in
           List.iter (fun point ->
               let rs = getp point "response" and rb = getp point "body" in
-              let read = opname = "load" && getp rs "kind" = Str "raw" && getp rs "binary" = Bool true in
-              let write = opname <> "load" && getp rb "kind" = Str "raw" && getp rb "binary" = Bool true in
+              let read = opname = "load" && slot_of ename opname point in
+              let write = opname <> "load" && slot_of ename opname point in
               let slot = action point in
               let handle cl = match Sdk_client.entity cl ename Noval with
                 | Some ent -> at_params ent point; ent.e_binary slot
                 | None -> raise (Check "entity") in
               let label = ename ^ " slot \"" ^ Option.value slot ~default:"" ^ "\": " in
+              if read then reads := true;
+              if write then writes := true;
               if read then begin
                 out := !out @ [(label ^ "a download follows to another origin, bare", fun () ->
                     seen := [];
@@ -568,9 +611,10 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
                     incr refused)]) pts)
         ["load"; "update"; "patch"; "create"])
     (List.filter (fun e -> not (session_entity e)) (List.sort compare (keysof entities)));
-  (!out, fun () ->
+  (!out, (fun () ->
       Printf.printf "binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n%!"
-        !refused !followed !leaked)
+        !refused !followed !leaked),
+   (if !reads then [] else ["no read slot to follow"]) @ (if !writes then [] else ["no write slot to refuse"]))
 
 
 (* The core read, the binary feature off: a file is a 200's body, as stored,
@@ -656,7 +700,9 @@ let () =
   let base = "http://127.0.0.1:" ^ string_of_int port in
   let client () = Sdk_client.make (jo [("base", Str base); ("auth", Null);
                                            ("system", jo [("fetch", fetch port)])]) in
-  let (origins, origins_line) = origins_cases () in
+  let (origins, origins_line, origins_lack) = origins_cases () in
+  if origins <> [] && origins_lack <> [] then
+    print_endline ("binary: origins has " ^ String.concat " and " origins_lack);
   let all = cases client @ file_cases base port @ core_cases () @ origins in
   let ran = ref 0 and failed = ref 0 in
   if all = [] then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
@@ -670,6 +716,9 @@ let () =
         print_endline ("FAIL " ^ name ^ " :: " ^
                        (match e with Check m -> m | e -> Printexc.to_string e))) all;
   if origins <> [] then origins_line ()
-  else print_endline "binary: origins skipped, this SDK declares no binary slot";
+  else begin
+    print_endline "binary: origins skipped, this SDK declares no binary slot";
+    print_endline "binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)"
+  end;
   Printf.printf "codec: ran %d case(s), %d failed\n%!" !ran !failed;
   exit (if all = [] || !failed > 0 then 1 else 0)

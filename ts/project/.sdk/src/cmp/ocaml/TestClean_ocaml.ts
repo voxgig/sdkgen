@@ -784,9 +784,13 @@ let binary_slots () : slot list =
                 match slot_way op point with
                 | None -> None
                 | Some way ->
-                  let params = match getp (getp point "args") "params" with
-                    | List ps -> List.filter_map (fun p -> match getp p "name" with Str n -> Some n | _ -> None) !ps
+                  (* Each path parameter, and each field the point's selector requires. *)
+                  let named l = match l with
+                    | List ps -> List.filter_map (fun p -> match p with
+                        | Str n -> Some n | _ -> (match getp p "name" with Str n -> Some n | _ -> None)) !ps
                     | _ -> [] in
+                  let params = List.sort_uniq compare
+                      (named (getp (getp point "args") "params") @ named (getp (getp point "select") "exist")) in
                   let name = match getp (getp point "select") "$action" with Str a -> a | _ -> "" in
                   Some { sl_entity = entname; sl_name = name; sl_way = way; sl_params = params;
                          sl_media = getp (getp point (if way = "read" then "response" else "body")) "media" })
@@ -883,7 +887,10 @@ let no_slot = "no slot of this SDK moves bytes; nothing to sweep"
 let () =
   test "clean.no_capability_url_leaves_the_sdk" (fun () ->
       match binary_slots () with
-      | [] -> Printf.printf "SKIP clean.no_capability_url_leaves_the_sdk: %s\\n%!" no_slot
+      | [] ->
+        print_endline "clean: capability skipped, this SDK declares no binary slot";
+        print_endline "clean: capability swept 0 surface(s), 0 leak(s)";
+        Printf.printf "SKIP clean.no_capability_url_leaves_the_sdk: %s\\n%!" no_slot
       | slots ->
       let sinks : sinks = ref [] in
       let hops = ref [] and errors = ref [] in
