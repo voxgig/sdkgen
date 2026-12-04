@@ -43,9 +43,9 @@ type ModelFeature = NameCases & {
   title?: string
   version?: string
   // Transport role (station design §8.4): 'base' replaces the transport
-  // slot (only `test`), 'wrap' wraps it, 'none' is hook-only. Schema
-  // default is 'none'; configDefinition carries it into the embedded
-  // config beside the feature's `config.options`.
+  // slot (only `test`), 'wrap' wraps it, 'sign' wraps the base innermost,
+  // 'none' is hook-only. Schema default is 'none'; configDefinition carries
+  // it into the embedded config beside the feature's `config.options`.
   transport?: string
   hook?: Record<string, ModelHook>
   deps?: Record<string, Record<string, ModelDep>>

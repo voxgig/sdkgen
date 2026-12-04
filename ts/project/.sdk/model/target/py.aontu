@@ -12,8 +12,10 @@ main: kit: target: py: {
 
   # Applicability (docs/design/feature-tags.md). A vendored sekreto port
   # lives in this target's feature container (tm/py/pkg/feature/secrets/),
-  # so a feature that resolves secrets through sekreto can apply here.
-  provides: { sekreto: true, schema: true }
+  # so a feature that resolves secrets through sekreto can apply here; `sign`:
+  # it carries the hmac signer.
+  provides: { sekreto: true, schema: true, sign: true }
+  sign: digest: ['sha256', 'sha512']
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner (test/runner.py is

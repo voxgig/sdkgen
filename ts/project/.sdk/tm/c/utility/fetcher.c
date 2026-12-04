@@ -175,8 +175,15 @@ static voxgig_value* follow_redirects(Context* ctx, const char* fullurl,
     same_text(method, "HEAD")) && !(NULL != redirect && 0 == strcmp(redirect, "manual"));
   char* url = (char*)malloc(strlen(fullurl) + 1);
   strcpy(url, fullurl);
+  int resign = 0;
   for (int hops = 0;; hops++) {
     *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    Fetcher* signer = ctx->client->signer;
+    if (NULL == *err && resign && NULL != signer) {
+      fetchdef = signer->fn(signer, ctx, url, fetchdef, err);
+    }
     voxgig_value* res = NULL != *err ? NULL : http_fetch(ctx, url, fetchdef, err);
     const char* location = NULL == res ? NULL : get_str(getp(res, "headers"), "location");
     int64_t status = NULL == res ? -1 : to_int(getp(res, "status"));
@@ -187,7 +194,8 @@ static voxgig_value* follow_redirects(Context* ctx, const char* fullurl,
       free(url);
       return res;
     }
-    if (!same_origin(url, next)) {
+    resign = same_origin(url, next);
+    if (!resign) {
       voxgig_value* body = getp(fetchdef, "body");
       if (!v_is_noval(body) && !v_is_null(body)) {
         free(next);

@@ -106,7 +106,19 @@ defmodule ProjectName do
       end
     end)
 
-    Enum.each(S.getprop(client, "features"), fn fe -> Utility.feature_init(rootctx, fe) end)
+    # A signer wraps the base transport wherever it sits in the order: it
+    # inits after the last base feature and before every wrapping one.
+    role = fn fe -> S.getpath(config, "feature.#{S.getprop(fe, "name")}.transport") end
+    {signers, others} = Enum.split_with(Enum.to_list(S.getprop(client, "features")), &(role.(&1) == "sign"))
+
+    at =
+      case others |> Enum.with_index() |> Enum.filter(fn {fe, _} -> role.(fe) == "base" end) |> List.last() do
+        nil -> 0
+        {_, i} -> i + 1
+      end
+
+    {inner, outer} = Enum.split(others, at)
+    Enum.each(inner ++ signers ++ outer, fn fe -> Utility.feature_init(rootctx, fe) end)
     Utility.feature_hook(rootctx, "PostConstruct")
 
     client

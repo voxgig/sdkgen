@@ -49,7 +49,9 @@ function formatLuaValue(val: any, indent: number = 0): string {
     return 'nil'
   }
   if (typeof val === 'string') {
-    return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    // A Lua quoted string cannot hold a line break.
+    return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`
   }
   if (typeof val === 'number') {
     return String(val)

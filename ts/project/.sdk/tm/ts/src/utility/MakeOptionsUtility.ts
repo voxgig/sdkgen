@@ -20,6 +20,8 @@ function makeOptions(ctx: Context) {
 
   let config = ctx.config || {}
   let cfgopts = config.options || {}
+  const sdkname = config?.main?.name || 'SDK'
+  const given = options || {}
 
   // The registry exists BEFORE validation, so rejecting a mistyped credential
   // is clean too. An absent block is left out, or merge would erase the defaults.
@@ -48,6 +50,12 @@ function makeOptions(ctx: Context) {
   const fdefaults = featureDefaults(struct, config.feature, opts.feature)
   if (fdefaults !== opts.feature) {
     opts = { ...opts, feature: fdefaults }
+  }
+
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  const scheme = authScheme(ctx, cleanctx, config, given, sdkname)
+  if (null != scheme?.auth) {
+    cfgopts = { ...cfgopts, auth: scheme.auth }
   }
 
   const customUtils = opts.utility || {}
@@ -81,8 +89,6 @@ function makeOptions(ctx: Context) {
 
   const testmode = true === opts.test.active ||
     true === (opts.feature && opts.feature.test && opts.feature.test.active)
-  const sdkname = config?.main?.name || 'SDK'
-  const given = options || {}
 
   // A server named by the caller gives the base URL, unless the caller gave
   // one, and its own variables' defaults.
@@ -131,9 +137,10 @@ function makeOptions(ctx: Context) {
       unknown + "': the SDK generates " + (0 === generated.length ? 'none' : generated.join(', '))))
   }
 
-  // Refused without the credential the API's scheme needs, unless auth is off,
+  // Refused without the credential the scheme needs, unless auth is off,
   // the client is in test mode, or the secrets feature supplies it later.
-  const credential: string[] = Array.isArray(config.credential) ? config.credential : []
+  const credential: string[] = Array.isArray(scheme?.credential) ? scheme.credential :
+    Array.isArray(config.credential) ? config.credential : []
   const missing = credential.filter((name: string) =>
     'string' !== typeof opts[name] || '' === opts[name])
   if (0 < missing.length && !authSuppressed && !testmode &&
@@ -142,6 +149,16 @@ function makeOptions(ctx: Context) {
       ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
       (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
       'needing no credential, pass auth: null'))
+  }
+
+  if (null != scheme && !authSuppressed) {
+    opts.auth.scheme = scheme.name
+    if ('hmac' === scheme.kind && !testmode && true !== opts.feature?.hmac?.active) {
+      throw clean(cleanctx, ctx.error('hmac_inactive', sdkname + ": the auth scheme '" +
+        scheme.name + "' signs every request, and the hmac feature that signs " +
+        (generated.includes('hmac') ? 'is not active: set feature.hmac.active, or' :
+          'is not in this SDK:') + ' choose another scheme with auth.scheme'))
+    }
   }
 
   // Names an explicit array order leaves out follow it test-first, then sorted,
@@ -160,7 +177,10 @@ function makeOptions(ctx: Context) {
     featureorder = featureorder.concat(names)
   }
 
-  opts.__derived__ = { featureorder }
+  opts.__derived__ = {
+    featureorder, testmode,
+    scheme: null == scheme || authSuppressed ? undefined : struct.clone(scheme),
+  }
 
   // Beside the options, not in them: options() hands them to callers.
   ctx.cleancfg = cleancfg
@@ -169,6 +189,51 @@ function makeOptions(ctx: Context) {
   cleanAddSensitive(cleanctx, settings(opts))
 
   return opts
+}
+
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+function authScheme(ctx: Context, cleanctx: any, config: any, given: any, sdkname: string): any {
+  const schemes: any[] = Array.isArray(config.schemes) ? config.schemes : []
+  if (null === given.auth || 0 === schemes.length) {
+    return undefined
+  }
+
+  const servers: any[] = Array.isArray(config.servers) ? config.servers : []
+  const server = 'string' === typeof given.server ?
+    servers.find((s: any) => given.server === s.name) :
+    'string' !== typeof given.base || '' === given.base ? servers[0] : undefined
+  const asked = given.auth?.scheme
+  const name = 'string' === typeof asked && '' !== asked ? asked : server?.scheme
+  if (null == name || '' === name) {
+    return schemes[0]
+  }
+
+  // A declared name, else a kind exactly one scheme has.
+  const kinded = schemes.filter((s: any) => name === s.kind)
+  const found = schemes.find((s: any) => name === s.name) ??
+    (1 === kinded.length ? kinded[0] : undefined)
+  const names = schemes.map((s: any) => s.name).filter((n: string) => '' !== n)
+  if (null == found && 1 < kinded.length) {
+    throw clean(cleanctx, ctx.error('scheme_ambiguous', sdkname + ": the API declares " +
+      kinded.length + " '" + name + "' schemes: name one of " +
+      kinded.map((s: any) => s.name).join(', ')))
+  }
+  if (null == found) {
+    throw clean(cleanctx, ctx.error('scheme_unknown', sdkname + ": no auth scheme is named '" +
+      name + "': the API declares " + (0 === names.length ? 'none' : names.join(', '))))
+  }
+
+  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+  const where = (s: any) => s?.auth?.in || 'header'
+  if ('hmac' !== found.kind && where(found) !== where({ auth: config.options?.auth })) {
+    throw clean(cleanctx, ctx.error('scheme_placement', sdkname + ": the auth scheme '" + name +
+      "' sends its credential in the " + where(found) + ', and this client places one in the ' +
+      where({ auth: config.options?.auth })))
+  }
+
+  return found
 }
 
 

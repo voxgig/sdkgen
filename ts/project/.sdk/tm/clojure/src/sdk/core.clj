@@ -2164,6 +2164,50 @@
                 (.put ^java.util.Map out fname merged)))))
         (.put ^java.util.Map opts "feature" out)))))
 
+;; The caller's scheme, else the named server's, else the default server's
+;; where the caller gave no base, else the primary.
+(defn- auth-scheme [ctx cleanctx config given sdkname]
+  (let [maps (fn [v] (if (vs/islist v) (filterv vs/ismap (vec v)) []))
+        schemes (maps (vs/getprop config "schemes"))]
+    (when-not (or (empty? schemes)
+                  (and (vs/ismap given) (.containsKey ^java.util.Map given "auth")
+                       (nil? (.get ^java.util.Map given "auth"))))
+      (let [refuse (fn [code msg]
+                     (sdk-throw (ctx-error ctx code (u-clean cleanctx (str sdkname ": " msg)))))
+            servers (maps (vs/getprop config "servers"))
+            gs (vs/getprop given "server")
+            gb (vs/getprop given "base")
+            server (cond (string? gs) (first (filter #(= gs (vs/getprop % "name")) servers))
+                         (not (and (string? gb) (seq gb))) (first servers))
+            asked (let [a (vs/getprop given "auth")] (when (vs/ismap a) (vs/getprop a "scheme")))
+            sname (if (and (string? asked) (seq asked)) asked (when server (vs/getprop server "scheme")))]
+        (if-not (and (string? sname) (seq sname))
+          (first schemes)
+          ;; A declared name, else a kind exactly one scheme has.
+          (let [kinded (filterv #(= sname (vs/getprop % "kind")) schemes)
+                found (or (first (filter #(= sname (vs/getprop % "name")) schemes))
+                          (when (= 1 (count kinded)) (first kinded)))
+                names (filterv #(and (string? %) (seq %)) (map #(vs/getprop % "name") schemes))
+                ;; PrepareAuth places a credential where the primary scheme does, and nowhere else.
+                where (fn [auth] (let [w (when (vs/ismap auth) (vs/getprop auth "in"))]
+                                   (if (and (string? w) (seq w)) w "header")))
+                primary (where (vs/getpath config "options.auth"))]
+            (when (and (nil? found) (< 1 (count kinded)))
+              (refuse "scheme_ambiguous"
+                      (str "the API declares " (count kinded) " '" sname "' schemes: name one of "
+                           (str/join ", " (map #(vs/getprop % "name") kinded)))))
+            (when (nil? found)
+              (refuse "scheme_unknown"
+                      (str "no auth scheme is named '" sname "': the API declares "
+                           (if (seq names) (str/join ", " names) "none"))))
+            (when (and (not= "hmac" (vs/getprop found "kind"))
+                       (not= primary (where (vs/getprop found "auth"))))
+              (refuse "scheme_placement"
+                      (str "the auth scheme '" sname "' sends its credential in the "
+                           (where (vs/getprop found "auth")) ", and this client places one in the "
+                           primary)))
+            found))))))
+
 ;; [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
 (defn- optional-entry? [spec]
   (let [cnt (vs/getelem spec 1)
@@ -2283,6 +2327,14 @@
           _ (doseq [raw (concat (splitvalues (vs/getpath cfgopts "clean.values"))
                                 (splitvalues (vs/getpath opts0 "clean.values")))]
               (u-clean-add cleanctx raw))
+          sdkname (let [n (vs/getpath config "main.name")]
+                    (if (and (string? n) (seq n)) n "SDK"))
+          ;; The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+          scheme (auth-scheme ctx cleanctx config options sdkname)
+          scheme-auth (when scheme (vs/getprop scheme "auth"))
+          cfgopts (if (vs/ismap scheme-auth)
+                    (doto ^java.util.Map (vs/clone cfgopts) (.put "auth" scheme-auth))
+                    cfgopts)
           sys-fetch (vs/getpath opts0 "system.fetch")
           ;; Cloned: merge writes through the nested maps of what it reads.
           merged (vs/merge (vs/jt (vs/jm) (vs/clone cfgopts) opts0))
@@ -2294,8 +2346,6 @@
           _ (when auth-suppressed (.put ^java.util.Map opts "auth" nil))
           testmode (or (true? (vs/getpath opts "test.active"))
                        (true? (vs/getpath opts "feature.test.active")))
-          sdkname (let [n (vs/getpath config "main.name")]
-                    (if (and (string? n) (seq n)) n "SDK"))
           ;; A server named by the caller gives the base URL, unless the caller
           ;; gave one, and its own variables' defaults.
           wanted (vs/getprop options "server")
@@ -2362,10 +2412,11 @@
                                       (str sdkname ": no feature is named '" unknown
                                            "': the SDK generates "
                                            (if (seq generated) (str/join ", " generated) "none")))))))
-          ;; Refused without the credential the API's scheme needs, unless auth
-          ;; is off, the client is in test mode, or the secrets feature supplies
-          ;; it later.
-          missing (let [cred (vs/getprop config "credential")]
+          ;; Refused without the credential the scheme needs, unless auth is
+          ;; off, the client is in test mode, or the secrets feature supplies it
+          ;; later.
+          missing (let [cred (or (when scheme (vs/getprop scheme "credential"))
+                                 (vs/getprop config "credential"))]
                     (vec (filter (fn [cname]
                                    (and (string? cname)
                                         (let [v (vs/getprop opts cname)]
@@ -2379,7 +2430,22 @@
                                          (str/join " and " missing) " option"
                                          (if (> (count missing) 1) "s" "")
                                          ", or, for a client that calls only endpoints needing"
-                                         " no credential, pass {\"auth\" nil}")))))]
+                                         " no credential, pass {\"auth\" nil}")))))
+          _ (when (and scheme (not auth-suppressed))
+              (let [optauth (vs/getprop opts "auth")]
+                (when (vs/ismap optauth)
+                  (.put ^java.util.Map optauth "scheme" (vs/getprop scheme "name"))))
+              (when (and (= "hmac" (vs/getprop scheme "kind")) (not testmode)
+                         (not (true? (vs/getpath opts "feature.hmac.active"))))
+                (let [cfgf (vs/getprop config "feature")
+                      carried (and (vs/ismap cfgf) (some? (vs/getprop cfgf "hmac")))]
+                  (sdk-throw (ctx-error ctx "hmac_inactive"
+                               (u-clean cleanctx
+                                        (str sdkname ": the auth scheme '" (vs/getprop scheme "name")
+                                             "' signs every request, and the hmac feature that signs "
+                                             (if carried "is not active: set feature.hmac.active, or"
+                                                 "is not in this SDK:")
+                                             " choose another scheme with auth.scheme")))))))]
       (when sys-fetch
         (when (not (vs/ismap (vs/getprop opts "system"))) (.put ^java.util.Map opts "system" (vs/jm)))
         (.put ^java.util.Map (vs/getprop opts "system") "fetch" sys-fetch))
@@ -2397,6 +2463,9 @@
               (doseq [n names] (when (not= n "test") (.add ^java.util.List order n)))
               order)
             derived (vs/jm "featureorder" feature-order)]
+        (.put ^java.util.Map derived "testmode" testmode)
+        (when (and scheme (not auth-suppressed))
+          (.put ^java.util.Map derived "scheme" (vs/clone scheme)))
         (.put ^java.util.Map opts "__derived__" derived)
         ;; Beside the options, not in them: options-map hands them to callers.
         (oset! ctx :cleancfg cleancfg)
@@ -2635,21 +2704,28 @@
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
-;; the 3xx is the answer.
+;; the 3xx is the answer. A signature covers one request, so a same-origin hop
+;; is signed afresh; a cross-origin hop has already lost the signature with
+;; the credentials.
 (defn- follow-redirects [ctx fullurl fetchdef trust]
   (let [manual (= "manual" (vs/getprop fetchdef "redirect"))
-        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})]
+        ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
+        signer (some-> (oget ctx :client) :signer deref)]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
       (let [[res err :as answer] (default-http-fetch url fdef trust)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
                                           (next-hop ctx url fdef res))
-            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
+            refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
+            signed (when (and hop (nil? refused) signer
+                              (= (origin-of (URI/create next-url)) (origin-of (URI/create url))))
+                     (signer ctx next-url next-def))]
         (cond
           (nil? hop) answer
           refused [nil refused]
-          :else (recur next-url next-def (inc hops)))))))
+          (vector? signed) signed
+          :else (recur next-url (or signed next-def) (inc hops)))))))
 
 (defn u-fetcher [ctx fullurl fetchdef]
   (let [client (oget ctx :client)]

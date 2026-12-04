@@ -45,7 +45,7 @@ private class BinaryBody(val live: List<Any>, val type: String?, val sized: Bool
 // cleanAdd for as long as the client lives (features register later).
 class CleanConfig(
   val active: Boolean,
-  val keys: List<String>,
+  val keys: MutableList<String>,
   val values: MutableList<String>,
   val mask: String,
   val hint: Int,
@@ -61,8 +61,8 @@ private fun normkey(key: Any?): String {
 
 private val SPLIT_RE = Regex("\\s*,\\s*")
 
-private fun splitkeys(keys: Any?): List<String> {
-  return (keys?.toString() ?: "").split(SPLIT_RE).map { normkey(it) }.filter { "" != it }
+private fun splitkeys(keys: Any?): MutableList<String> {
+  return (keys?.toString() ?: "").split(SPLIT_RE).map { normkey(it) }.filter { "" != it }.toMutableList()
 }
 
 fun splitvalues(values: Any?): List<String> {

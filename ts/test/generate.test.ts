@@ -1930,10 +1930,26 @@ main: kit: feature: station: {
   }
 
 
-  for (const [target, file] of [
+  // The targets whose config a component assembles rather than embeds as
+  // data; with L1_DATA, every SDK target. A block built from a feature's
+  // options alone loses the transport role the client orders a signer by,
+  // which only a suite with a signer and a wrapper notices.
+  const ASSEMBLED_CONFIG: [string, RegExp][] = [
     ['java', /Config\.java$/],
     ['kotlin', /Config\.kt$/],
-  ] as [string, RegExp][]) {
+    ['scala', /Config\.scala$/],
+    ['swift', /Config\.swift$/],
+    ['perl', /config\.pm$/],
+    // Anchored on core/: the vendored secrets plugin ships a config.cpp of its own.
+    ['cpp', /core\/config\.hpp$/],
+  ]
+
+  test('every SDK target\'s config is checked for the feature transport role', () => {
+    deepStrictEqual(
+      [...L1_DATA.map(([t]) => t), ...ASSEMBLED_CONFIG.map(([t]) => t)].sort(), sdkTargets())
+  })
+
+  for (const [target, file] of ASSEMBLED_CONFIG) {
     test(target + ': the assembled config JSON carries the transport role', async () => {
       const out = await generate([target])
       const config = filesFor(out, target).find(([n]) => file.test(n))
@@ -6031,9 +6047,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: feature.mk lists the modules OUT of dependency order (ocamlc cannot reorder):\n' + mk)
     ok(!/(gcpsecrets|azuresecrets|aws|onepassword|doppler|infisical|secretspec)\.ml/.test(mk!),
       'ocaml: an inactive group reached feature.mk:\n' + mk)
-    ok(/^FEATURE_INC = -I \+unix /m.test(mk!) && /^FEATURE_LIB = unix\.cma$/m.test(mk!),
+    ok(/^FEATURE_INC \+= -I \+unix /m.test(mk!) &&
+      /^FEATURE_LIB := \$\(filter-out unix\.cma,\$\(FEATURE_LIB\)\) unix\.cma$/m.test(mk!),
       'ocaml: feature.mk must link unix.cma for the dotenv/file built-ins')
-    ok(/^FEATURE_TESTS = test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
+    ok(/^FEATURE_TESTS \+= test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
       'ocaml: feature.mk does not list the gated suite')
     ok(/plugin groups: vault\)/.test(mk!) &&
       /^FEATURE_LINK = -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&

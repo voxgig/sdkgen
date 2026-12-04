@@ -9,7 +9,8 @@ main: kit: target: java: {
 
   codec: tier: 'encoded'
 
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, sign: true }
+  sign: digest: ['sha256', 'sha512']
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner class

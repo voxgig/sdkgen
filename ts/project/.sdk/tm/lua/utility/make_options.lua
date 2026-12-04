@@ -3,6 +3,7 @@
 local vs = require("utility.struct.struct")
 local schema = require("schema")
 local cleanmod = require("utility.clean")
+local sign_digest = require("utility.sign_digest")
 
 -- See the call site in make_options for why this exists.
 local function densify_lists(v, seen)
@@ -214,6 +215,69 @@ local function given_optspec(optspec, merged)
 end
 
 
+local function text(v, key)
+  local found = type(v) == "table" and v[key] or nil
+  return type(found) == "string" and found or ""
+end
+
+local function place(auth)
+  local where = text(auth, "in")
+  return where == "" and "header" or where
+end
+
+-- The caller's scheme, else the named server's, else the default server's
+-- where the caller gave no base, else the primary.
+local function auth_scheme(config, given, suppressed, refuse)
+  local schemes = type(config.schemes) == "table" and config.schemes or {}
+  if suppressed or #schemes == 0 then
+    return nil
+  end
+
+  local servers = type(config.servers) == "table" and config.servers or {}
+  local server = nil
+  if type(given.server) == "string" then
+    for _, s in ipairs(servers) do
+      if server == nil and text(s, "name") == given.server then server = s end
+    end
+  elseif text(given, "base") == "" then
+    server = servers[1]
+  end
+  local name = text(given.auth, "scheme")
+  if name == "" and server ~= nil then name = text(server, "scheme") end
+  if name == "" then
+    return schemes[1]
+  end
+
+  -- A declared name, else a kind exactly one scheme has.
+  local found, kinded = nil, {}
+  for _, s in ipairs(schemes) do
+    if found == nil and text(s, "name") == name then found = s end
+    if text(s, "kind") == name then table.insert(kinded, s) end
+  end
+  if found == nil and #kinded == 1 then found = kinded[1] end
+  if found == nil then
+    local names = {}
+    for _, s in ipairs(#kinded > 1 and kinded or schemes) do
+      if text(s, "name") ~= "" then table.insert(names, text(s, "name")) end
+    end
+    if #kinded > 1 then
+      refuse("scheme_ambiguous", "the API declares " .. #kinded .. " '" .. name ..
+        "' schemes: name one of " .. table.concat(names, ", "))
+    end
+    refuse("scheme_unknown", "no auth scheme is named '" .. name .. "': the API declares " ..
+      (#names == 0 and "none" or table.concat(names, ", ")))
+  end
+
+  -- prepare_auth places a credential where the primary scheme does, and nowhere else.
+  local own = place(found.auth)
+  local primary = place(vs.getpath(config, "options.auth"))
+  if text(found, "kind") ~= "hmac" and own ~= primary then
+    refuse("scheme_placement", "the auth scheme '" .. name .. "' sends its credential in the " ..
+      own .. ", and this client places one in the " .. primary)
+  end
+  return found
+end
+
 local function make_options_util(ctx)
   local options = ctx.options or {}
 
@@ -331,6 +395,24 @@ local function make_options_util(ctx)
   -- RESULT, never to the spec.
   local optspec = schema.OPTSPEC
 
+  local sdkname = vs.getpath(config, "main.name")
+  if type(sdkname) ~= "string" or sdkname == "" then
+    sdkname = "SDK"
+  end
+  local function refuse(code, why)
+    error(cleanmod.clean(cleanctx, ctx:make_error(code, sdkname .. ": " .. why)), 0)
+  end
+
+  -- The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  local scheme = auth_scheme(config, type(options) == "table" and options or {},
+    auth_suppressed, refuse)
+  if scheme ~= nil and type(scheme.auth) == "table" then
+    local schemed = {}
+    for k, v in pairs(cfgopts) do schemed[k] = v end
+    schemed.auth = vs.clone(scheme.auth)
+    cfgopts = schemed
+  end
+
   -- Preserve system.fetch before merge/validate.
   local sys_fetch = vs.getpath(opts, "system.fetch")
 
@@ -408,10 +490,6 @@ local function make_options_util(ctx)
 
   local testmode = vs.getpath(opts, "test.active") == true
     or vs.getpath(opts, "feature.test.active") == true
-  local sdkname = vs.getpath(config, "main.name")
-  if type(sdkname) ~= "string" or sdkname == "" then
-    sdkname = "SDK"
-  end
 
   -- A server named by the caller gives the base URL, unless the caller gave
   -- one, and its own variables' defaults.
@@ -498,11 +576,13 @@ local function make_options_util(ctx)
     end
   end
 
-  -- Refused without the credential the API's scheme needs, unless auth is
-  -- off, the client is in test mode, or the secrets feature supplies it later.
+  -- Refused without the credential the scheme needs, unless auth is off, the
+  -- client is in test mode, or the secrets feature supplies it later.
   local missing = {}
-  if type(config["credential"]) == "table" then
-    for _, name in ipairs(config["credential"]) do
+  local credential = scheme ~= nil and type(scheme.credential) == "table"
+    and scheme.credential or config["credential"]
+  if type(credential) == "table" then
+    for _, name in ipairs(credential) do
       local val = opts[name]
       if type(val) ~= "string" or val == "" then
         table.insert(missing, name)
@@ -515,6 +595,27 @@ local function make_options_util(ctx)
       sdkname .. ": the API requires a credential: set the " .. table.concat(missing, " and ") ..
       " option" .. (#missing > 1 and "s" or "") .. ", or, for a client that calls only " ..
       "endpoints needing no credential, pass auth = false")), 0)
+  end
+
+  -- A signing scheme is refused outside test mode without the feature that
+  -- signs, and where it needs a digest the signer does not carry.
+  if scheme ~= nil then
+    local name = text(scheme, "name")
+    if type(opts.auth) == "table" then opts.auth.scheme = name end
+    if text(scheme, "kind") == "hmac" and not testmode then
+      if vs.getpath(opts, "feature.hmac.active") ~= true then
+        refuse("hmac_inactive", "the auth scheme '" .. name .. "' signs every request, and " ..
+          "the hmac feature that signs " ..
+          (type(vs.getpath(config, "feature.hmac")) == "table"
+            and "is not active: set feature.hmac.active, or" or "is not in this SDK:") ..
+          " choose another scheme with auth.scheme")
+      end
+      local digest = sign_digest.uncarried(scheme)
+      if digest ~= nil then
+        error(cleanmod.clean(cleanctx, ctx:make_error("hmac_digest",
+          sign_digest.refusal(sdkname, name, digest))), 0)
+      end
+    end
   end
 
   -- Restore system.fetch.
@@ -597,7 +698,8 @@ local function make_options_util(ctx)
   cleanmod.clean_add_sensitive(cleanctx,
     secret_scan(opts, { clean = true, extend = true, __derived__ = true }))
 
-  opts["__derived__"] = { featureorder = featureorder }
+  opts["__derived__"] = { featureorder = featureorder, testmode = testmode,
+    scheme = scheme ~= nil and vs.clone(scheme) or nil }
 
   -- Beside the options, not in them: options_map hands them to callers.
   ctx.cleancfg = cleancfg

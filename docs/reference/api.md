@@ -248,6 +248,21 @@ that reads facts from a model `generate()` did not prepare, such as docgen
 running alone over `sdk.json`, applies both in that order. Applying it to a
 prepared model changes nothing.
 
+### `unsignedDigests(model) → UnsignedDigest[]`
+
+List each digest a declared signing scheme needs that an active target's
+signer lacks, as `{ target, scheme, digest }`. A target declares the digests
+its signer carries in its model, as `sign: digest: [...]` beside
+`provides: sign`; one that declares none is left out. The generated client of
+a listed target refuses that scheme at construction with `hmac_digest`,
+naming the digest.
+
+### `warnUnsignedDigests(model, log) → UnsignedDigest[]`
+
+Report what `unsignedDigests(model)` finds as one warning on `log`, naming
+each target and the digest it lacks, and return the list. `generate()` calls
+it once per run, after the fact pass.
+
 ### `sourceString(lang, text) → string`
 
 The inside of a double-quoted string literal in the language `lang` that

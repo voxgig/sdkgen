@@ -66,6 +66,8 @@ public class FeatureCorpusTest {
     }
   }
 
+  private static final Op DIRECT = new Op("direct", null, null);
+
   private static Map<String, Object> corpus() {
     return RunnerSupport.loadTestSpec();
   }
@@ -79,10 +81,11 @@ public class FeatureCorpusTest {
    * `json` supplier and `body` as the raw string. A script that only set
    * `body` would look like an empty result, which reads as a feature defect
    * rather than a mis-shaped script. Each URL it is sent is kept in `sent`;
-   * a `cut` response is one whose body stops before its end.
+   * its headers and body in `got`; a `cut` response is one whose body stops
+   * before its end.
    */
   private static Utility.FetcherFn scriptedFetcher(Object resRaw, List<String> sent,
-      List<Long> sentAt) {
+      List<Long> sentAt, List<Map<String, Object>> got) {
     List<Object> res = resRaw instanceof List ? (List<Object>) resRaw : List.of();
     int[] n = {-1};
     return (ctx, fullurl, fetchdef) -> {
@@ -91,6 +94,10 @@ public class FeatureCorpusTest {
         at = ++n[0];
         sent.add(fullurl);
         sentAt.add(System.nanoTime() / 1_000_000);
+        Map<String, Object> seen = new LinkedHashMap<>();
+        seen.put("headers", fetchdef.get("headers") instanceof Map ? fetchdef.get("headers") : Map.of());
+        seen.put("body", fetchdef.get("body"));
+        got.add(seen);
       }
       Map<String, Object> spec = new LinkedHashMap<>();
       if (!res.isEmpty()) {
@@ -159,13 +166,13 @@ public class FeatureCorpusTest {
    * would shadow the script.
    */
   private static ProjectNameSDK buildClient(Map<String, Object> kase) {
-    return buildClient(kase, new ArrayList<>(), new ArrayList<>());
+    return buildClient(kase, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
   }
 
   private static ProjectNameSDK buildClient(Map<String, Object> kase, List<String> sent,
-      List<Long> sentAt) {
+      List<Long> sentAt, List<Map<String, Object>> got) {
     Map<String, Object> utility = new LinkedHashMap<>();
-    utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt));
+    utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
 
     // "test" is the OPTION, not the `test` FEATURE: it says "this client is
     // not live", so a REQUIRED OpenAPI server variable resolves to a
@@ -175,6 +182,11 @@ public class FeatureCorpusTest {
     Map<String, Object> testopt = new LinkedHashMap<>();
     testopt.put("active", true);
     opts.put("test", testopt);
+    // A case's `options` are client options beside its features: a
+    // credential, a seam, even `test` itself.
+    if (kase.get("options") instanceof Map) {
+      opts.putAll((Map<String, Object>) kase.get("options"));
+    }
     opts.put("utility", utility);
     if (kase.get("feature") != null) {
       opts.put("feature", kase.get("feature"));
@@ -448,6 +460,7 @@ public class FeatureCorpusTest {
     String want = String.valueOf(kase.get("refused"));
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("feature", sinks(kase.get("feature"), new ArrayList<>()));
+    opts.put("options", kase.get("options"));
     try {
       buildClient(opts);
     }
@@ -479,11 +492,29 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * Each request a case expects, in order: its path, and its whole query. A
-   * path is compared without its leading slash, which an SDK with no base
-   * omits.
+   * #HMAC: a declared scheme that signs; where the case carries `format`,
+   * one that signs with exactly that compiled format.
    */
-  private static void checkSent(List<String> sent, Object expectRaw, String label) {
+  private static Map<String, Object> signingScheme(ProjectNameSDK client, Object format) {
+    Object schemes = client.getRootCtx().config.get("schemes");
+    for (Object s : schemes instanceof List ? (List<Object>) schemes : List.of()) {
+      Map<String, Object> scheme = (Map<String, Object>) s;
+      if ("hmac".equals(scheme.get("kind"))
+          && (null == format || java.util.Objects.equals(format, scheme.get("hmac")))) {
+        return scheme;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Each request a case expects, in order: its path, its whole query, the
+   * headers it names, matched in any case and null where one must be
+   * absent, and its body as the text sent. A path is compared without its
+   * leading slash, which an SDK with no base omits.
+   */
+  private static void checkSent(List<String> sent, List<Map<String, Object>> got,
+      Object expectRaw, String label) {
     List<Object> expect = (List<Object>) expectRaw;
     assertEquals(expect.size(), sent.size(), label + ": requests sent: " + String.join(" | ", sent));
     for (int i = 0; i < expect.size(); i++) {
@@ -511,6 +542,21 @@ public class FeatureCorpusTest {
         }
         assertEquals(new TreeMap<>((Map<String, Object>) want.get("query")), query,
             label + ": request " + i + " query");
+      }
+      Object wantHeaders = want.get("headers");
+      for (Map.Entry<String, Object> h : wantHeaders instanceof Map
+          ? ((Map<String, Object>) wantHeaders).entrySet() : Map.<String, Object>of().entrySet()) {
+        Object have = null;
+        for (Map.Entry<String, Object> g
+            : ((Map<String, Object>) got.get(i).get("headers")).entrySet()) {
+          if (g.getKey().equalsIgnoreCase(h.getKey())) {
+            have = g.getValue();
+          }
+        }
+        assertEquals(h.getValue(), have, label + ": request " + i + " header " + h.getKey());
+      }
+      if (want.get("body") != null) {
+        assertEquals(want.get("body"), got.get(i).get("body"), label + ": request " + i + " body");
       }
     }
   }
@@ -551,6 +597,17 @@ public class FeatureCorpusTest {
 
   private static Object stepCall(ProjectNameSDK client, Op op, Map<String, Object> step,
       Map<String, Object> ctrl) throws Exception {
+    // A `direct` step is a raw request, which fails unless it answers 2xx.
+    if (step.get("direct") instanceof Map) {
+      Map<String, Object> fetchargs = new LinkedHashMap<>((Map<String, Object>) step.get("direct"));
+      fetchargs.put("ctrl", ctrl);
+      Map<String, Object> res = client.direct(fetchargs);
+      if (!Boolean.TRUE.equals(res.get("ok"))) {
+        throw res.get("err") instanceof RuntimeException ? (RuntimeException) res.get("err")
+            : new IllegalStateException("direct: " + res.get("status"));
+      }
+      return res;
+    }
     Map<String, Object> args = step.get("args") instanceof Map
         ? (Map<String, Object>) step.get("args") : new LinkedHashMap<>();
     if (Boolean.TRUE.equals(step.get("stream"))) {
@@ -865,6 +922,7 @@ public class FeatureCorpusTest {
         }
       }
 
+      ProjectNameSDK probe = buildClient(Map.of());
       int ran = 0;
       for (Object rawCase : cases) {
         String rawName = rawCase instanceof Map
@@ -891,6 +949,9 @@ public class FeatureCorpusTest {
         optional.put("#ACTNAME", action);
         optional.put("#ALT", alt);
         optional.put("#ACCEPT", alt);
+        Object format = rawCase instanceof Map ? ((Map<String, Object>) rawCase).get("format") : null;
+        Map<String, Object> signing = signingScheme(probe, format);
+        optional.put("#HMAC", signing);
         String lacking = null;
         for (Map.Entry<String, Object> tok : optional.entrySet()) {
           if (null == tok.getValue()
@@ -935,6 +996,9 @@ public class FeatureCorpusTest {
           tokens.put("#ALT", ((Op) alt[0]).key);
           tokens.put("#ACCEPT", (String) alt[1]);
         }
+        if (null != signing) {
+          tokens.put("#HMAC", (String) signing.get("name"));
+        }
         Map<String, Object> kase = (Map<String, Object>) resolve(rawCase, tokens);
         String label = String.valueOf(kase.get("name"));
         ran++;
@@ -948,9 +1012,10 @@ public class FeatureCorpusTest {
 
           List<String> sent = java.util.Collections.synchronizedList(new ArrayList<>());
           List<Long> sentAt = java.util.Collections.synchronizedList(new ArrayList<>());
+          List<Map<String, Object>> got = java.util.Collections.synchronizedList(new ArrayList<>());
           List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
           kase.put("feature", sinks(kase.get("feature"), sunk));
-          ProjectNameSDK client = buildClient(kase, sent, sentAt);
+          ProjectNameSDK client = buildClient(kase, sent, sentAt, got);
 
           // A case-level ctrl is one control object every step shares.
           Map<String, Object> shared = kase.get("ctrl") instanceof Map
@@ -959,7 +1024,7 @@ public class FeatureCorpusTest {
               ? (List<Object>) kase.get("op") : List.of();
           for (Object stepRaw : steps) {
             Map<String, Object> step = (Map<String, Object>) stepRaw;
-            Op op = byKey.get(step.get("op"));
+            Op op = step.get("direct") instanceof Map ? DIRECT : byKey.get(step.get("op"));
             assertNotNull(op, label + ": no operation " + step.get("op"));
             Map<String, Object> ctrl = step.get("ctrl") instanceof Map
                 ? new LinkedHashMap<>((Map<String, Object>) step.get("ctrl"))
@@ -995,7 +1060,7 @@ public class FeatureCorpusTest {
           }
 
           if (kase.get("sent") != null) {
-            checkSent(new ArrayList<>(sent), kase.get("sent"), label);
+            checkSent(new ArrayList<>(sent), new ArrayList<>(got), kase.get("sent"), label);
           }
           if (kase.get("sink") != null) {
             subset(new ArrayList<>(sunk), kase.get("sink"), label + ": sink");
