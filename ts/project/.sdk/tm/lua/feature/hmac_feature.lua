@@ -219,6 +219,13 @@ function HmacFeature:init(ctx, options)
     end
     return inner(fctx, fullurl, signed)
   end
+
+  -- The base transport asks it to sign each redirect hop it follows itself.
+  if type(client) == "table" then
+    client._signer = function(sctx, url, fetchdef)
+      return hmac_self:_sign(sctx, url, fetchdef)
+    end
+  end
 end
 
 

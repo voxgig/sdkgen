@@ -2,6 +2,8 @@
 // runtime skip, so a skip is a printed reason.
 
 using System.Collections;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -39,19 +41,7 @@ public class HmacFeatureTest
         "timestamp=\"1664932648\", " +
         "response=\"71defdfbb5d3835c147534dd8f8d35cf17980f63d51984e73254b7641d227882\"";
 
-    // The vendor's format as the generator compiles it.
-    private static readonly string VendorFormat = Canon(new Dictionary<string, object?>
-    {
-        ["header"] = "authorization",
-        ["value"] = new List<object?> { "Hmac id=\"", "id", "\", nonce=\"", "nonce", "\", timestamp=\"",
-            "timestamp", "\", response=\"", "signature", "\"" },
-        ["sign"] = new List<object?> { "", "method", " ", "path", "\n", "nonce", "\n", "timestamp", "\n\n",
-            "bodyhash", "" },
-        ["digest"] = "sha256", ["decode"] = "utf8", ["output"] = "hex",
-        ["body"] = new Dictionary<string, object?> { ["digest"] = "sha256", ["output"] = "hex" },
-        ["nonce"] = new Dictionary<string, object?> { ["bytes"] = 32, ["output"] = "hex" },
-        ["time"] = "unix", ["path"] = "path",
-    });
+    private static readonly string VendorFormat = Canon(VendorFormatMap());
 
     private const string Rfc4231Key = "Jefe";
     private const string Rfc4231Data = "what do ya want for nothing?";
@@ -172,15 +162,120 @@ public class HmacFeatureTest
 
     private static string Signature(Sent req) => req.Headers.GetValueOrDefault(SignHeader)?.ToString() ?? "";
 
+    // The client signing with the format given in place of its API's.
+    private static ProjectNameSDK SigningAs(ProjectNameSDK sdk, Dictionary<string, object?> format)
+    {
+        HmacOf(sdk).Format = format;
+        return sdk;
+    }
+
+    // The vendor's format, with the entries given in place of its own.
+    private static Dictionary<string, object?> VendorWith(string key, object? value)
+    {
+        var format = VendorFormatMap();
+        format[key] = value;
+        return format;
+    }
+
+    // The vendor's format as the generator compiles it.
+    private static Dictionary<string, object?> VendorFormatMap() => new()
+    {
+        ["header"] = "authorization",
+        ["value"] = new List<object?> { "Hmac id=\"", "id", "\", nonce=\"", "nonce", "\", timestamp=\"",
+            "timestamp", "\", response=\"", "signature", "\"" },
+        ["sign"] = new List<object?> { "", "method", " ", "path", "\n", "nonce", "\n", "timestamp", "\n\n",
+            "bodyhash", "" },
+        ["digest"] = "sha256", ["decode"] = "utf8", ["output"] = "hex",
+        ["body"] = new Dictionary<string, object?> { ["digest"] = "sha256", ["output"] = "hex" },
+        ["nonce"] = new Dictionary<string, object?> { ["bytes"] = 32, ["output"] = "hex" },
+        ["time"] = "unix", ["path"] = "path",
+    };
+
+    // A local server recording each request, answering each through the handler given.
+    private sealed class Server : IDisposable
+    {
+        public readonly List<Sent> Seen = new();
+        public readonly string Base;
+        private readonly HttpListener _http = new();
+
+        public Server(Action<HttpListenerContext> answer)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            Base = "http://127.0.0.1:" + port;
+            _http.Prefixes.Add(Base + "/");
+            _http.Start();
+            _ = Task.Run(() =>
+            {
+                while (_http.IsListening)
+                {
+                    HttpListenerContext ex;
+                    try
+                    {
+                        ex = _http.GetContext();
+                    }
+                    catch (Exception)
+                    {
+                        return;
+                    }
+                    var headers = new Dictionary<string, object?>();
+                    foreach (var name in ex.Request.Headers.AllKeys)
+                    {
+                        if (null != name)
+                        {
+                            headers[name.ToLowerInvariant()] = ex.Request.Headers[name];
+                        }
+                    }
+                    using var reader = new StreamReader(ex.Request.InputStream, Encoding.UTF8);
+                    lock (Seen)
+                    {
+                        Seen.Add(new Sent(Base + ex.Request.RawUrl, ex.Request.HttpMethod, headers,
+                            reader.ReadToEnd()));
+                    }
+                    answer(ex);
+                    ex.Response.Close();
+                }
+            });
+        }
+
+        // A live client of this server, signing in the vendor's format.
+        public ProjectNameSDK Client() => SigningAs(new ProjectNameSDK(new Dictionary<string, object?>
+        {
+            ["test"] = new Dictionary<string, object?> { ["active"] = false },
+            ["apikey"] = Apikey, ["secret"] = Secret,
+            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
+            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
+            ["feature"] = HmacOn(),
+        }), VendorFormatMap());
+
+        public static void Ok(HttpListenerContext ex)
+        {
+            var body = Encoding.UTF8.GetBytes("{\"id\":\"i1\"}");
+            ex.Response.StatusCode = 200;
+            ex.Response.ContentType = "application/json";
+            ex.Response.OutputStream.Write(body, 0, body.Length);
+        }
+
+        public void Dispose()
+        {
+            _http.Stop();
+            _http.Close();
+        }
+    }
+
+    private static string Verify(Sent req) => Verify(req, Secret);
+
     // What System.Security.Cryptography signs for a request the transport received, in the vendor's format.
-    private static string Verify(Sent req)
+    private static string Verify(Sent req, string secret)
     {
         var m = Regex.Match(req.Headers["authorization"]?.ToString() ?? "",
             "nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"");
         var body = Encoding.UTF8.GetBytes(req.Body as string ?? "");
         var signed = req.Method + " " + new Uri(req.Url).AbsolutePath + "\n" + m.Groups[1].Value + "\n" +
             m.Groups[2].Value + "\n\n" + Hex(SHA256.HashData(body));
-        Assert.Equal(Hex(HMACSHA256.HashData(Encoding.UTF8.GetBytes(Secret), Encoding.UTF8.GetBytes(signed))),
+        Assert.Equal(Hex(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(signed))),
             m.Groups[3].Value);
         return m.Groups[1].Value;
     }
@@ -293,6 +388,84 @@ public class HmacFeatureTest
             Assert.Equal(expected, Hex(HmacFeature.Hmac(digest, Encoding.UTF8.GetBytes(Rfc4231Key),
                 Encoding.UTF8.GetBytes(Rfc4231Data))));
         }
+    }
+
+    [Fact]
+    public void ARedirectOnTheSameOriginIsSignedAfreshForItsOwnPath()
+    {
+        if (NoScheme()) return;
+        using var server = new Server(ex =>
+        {
+            if ("/first" == ex.Request.Url!.AbsolutePath)
+            {
+                ex.Response.StatusCode = 307;
+                ex.Response.RedirectLocation = "/second";
+            }
+            else
+            {
+                Server.Ok(ex);
+            }
+        });
+        var sdk = server.Client();
+        var res = sdk.Direct(new Dictionary<string, object?> { ["method"] = "GET", ["path"] = "/first" });
+        Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+        Assert.Equal(new[] { "/first", "/second" }, server.Seen.Select(r => new Uri(r.Url).AbsolutePath).ToArray());
+        Assert.NotEqual(Verify(server.Seen[0]), Verify(server.Seen[1]));
+        Assert.Equal((2, 0), Counts(sdk));
+    }
+
+    // The transport sends a string as StringContent typed application/json in
+    // UTF-8, so that is the type signed.
+    [Fact]
+    public void AnUntypedBodyIsSignedWithTheTypeItIsSentWith()
+    {
+        if (NoScheme()) return;
+        using var server = new Server(Server.Ok);
+        var sdk = SigningAs(server.Client(), VendorWith("sign", new List<object?>
+            { "", "method", " ", "path", "\n", "contenttype", "\n", "nonce", "\n", "timestamp", "" }));
+        // The request reaches the signer untyped, whatever this SDK's default headers say.
+        var utility = sdk.GetRootCtx().Utility!;
+        var signing = utility.Fetcher;
+        utility.Fetcher = (ctx, url, fetchdef) =>
+        {
+            var headers = new Dictionary<string, object?>(
+                fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?> ?? new());
+            foreach (var key in headers.Keys.Where(k => "content-type" == k.ToLowerInvariant()).ToList())
+            {
+                headers.Remove(key);
+            }
+            return signing(ctx, url, new Dictionary<string, object?>(fetchdef) { ["headers"] = headers });
+        };
+        var res = sdk.Direct(new Dictionary<string, object?>
+            { ["method"] = "POST", ["path"] = ReqPath, ["body"] = PostedBody });
+        Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+        var sent = server.Seen[0];
+        Assert.Equal(PostedBody, sent.Body);
+        var type = sent.Headers.GetValueOrDefault("content-type")?.ToString();
+        Assert.Equal("application/json; charset=utf-8", type);
+        var m = Regex.Match(sent.Headers["authorization"]?.ToString() ?? "",
+            "nonce=\"([^\"]*)\", timestamp=\"([^\"]*)\", response=\"([^\"]*)\"");
+        var signed = "POST " + ReqPath + "\n" + type + "\n" + m.Groups[1].Value + "\n" + m.Groups[2].Value;
+        Assert.Equal(Hex(HMACSHA256.HashData(Encoding.UTF8.GetBytes(Secret), Encoding.UTF8.GetBytes(signed))),
+            m.Groups[3].Value);
+    }
+
+    [Fact]
+    public void AHexKeySignsAsTheBytesItSpells()
+    {
+        if (NoScheme()) return;
+        var headers = new List<string?>();
+        foreach (var (secret, decode) in new[] { (Rfc4231Key, "utf8"), ("4a656665", "hex") })
+        {
+            var (sdk, sent) = Client(secret: secret);
+            SigningAs(sdk, VendorWith("decode", decode));
+            var res = Direct(sdk, "GET");
+            Assert.True(true.Equals(res.GetValueOrDefault("ok")), res.GetValueOrDefault("err")?.ToString());
+            Assert.Equal((1, 0), Counts(sdk));
+            Verify(sent[0], Rfc4231Key);
+            headers.Add(sent[0].Headers["authorization"]?.ToString());
+        }
+        Assert.Equal(headers[0], headers[1]);
     }
 
     [Fact]

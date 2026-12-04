@@ -16,7 +16,8 @@ namespace ProjectNameSdk.Feature;
 public class HmacFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
-    private Dictionary<string, object?>? _format;
+    // Public, so a suite can sign as another format.
+    public Dictionary<string, object?>? Format;
 
     // Activity tracking (mirrors the ts client._hmac record).
     public int Signed;
@@ -41,14 +42,14 @@ public class HmacFeature : BaseFeature
             return;
         }
 
-        _format = SigningFormat(ctx.Options);
-        if (null == _format)
+        Format = SigningFormat(ctx.Options);
+        if (null == Format)
         {
             return;
         }
 
         // The signature's header is masked by its name, as a credential header is.
-        var header = Str(_format, "header");
+        var header = Str(Format, "header");
         var cfg = ctx.CleanCfg;
         if (null != cfg && !ctx.Utility!.CleanSecret(ctx, header, ""))
         {
@@ -57,11 +58,17 @@ public class HmacFeature : BaseFeature
 
         var inner = ctx.Utility!.Fetcher;
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) => inner(ctx2, url, Sign(ctx2, url, fetchdef));
+
+        // The base transport asks it to sign each redirect hop it follows itself.
+        if (null != _client)
+        {
+            _client.Signer = Sign;
+        }
     }
 
     private Dictionary<string, object?> Sign(Context ctx, string url, Dictionary<string, object?> fetchdef)
     {
-        var format = _format!;
+        var format = Format!;
         var options = ctx.Options ?? new Dictionary<string, object?>();
         var testmode = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "testmode")) is bool tm && tm;
 
@@ -89,6 +96,11 @@ public class HmacFeature : BaseFeature
         {
             throw Refuse(ctx, "hmac_body", "the hmac scheme hashes the body it signs, and a " +
                 kind + " body cannot be hashed without buffering it");
+        }
+
+        if (signParts.Contains("contenttype") || valueParts.Contains("contenttype"))
+        {
+            fetchdef = WithBodyType(fetchdef);
         }
 
         var seam = testmode ? StructUtils.GetProp(options, "system") : null;
@@ -225,6 +237,22 @@ public class HmacFeature : BaseFeature
 
     public static byte[] Hmac(string name, byte[] key, byte[] data) =>
         "sha512" == name ? HMACSHA512.HashData(key, data) : HMACSHA256.HashData(key, data);
+
+    // The type the base transport gives a body sent without one: a string goes
+    // as StringContent typed application/json in UTF-8; bytes and a stream untyped.
+    private static Dictionary<string, object?> WithBodyType(Dictionary<string, object?> fetchdef)
+    {
+        if (StructUtils.GetProp(fetchdef, "body") is not string body || "" == body ||
+            "" != HeaderValue(StructUtils.GetProp(fetchdef, "headers"), "content-type"))
+        {
+            return fetchdef;
+        }
+        return new Dictionary<string, object?>(fetchdef)
+        {
+            ["headers"] = WithHeader(StructUtils.GetProp(fetchdef, "headers"), "content-type",
+                "application/json; charset=utf-8"),
+        };
+    }
 
     private static string HeaderValue(object? headers, string name)
     {

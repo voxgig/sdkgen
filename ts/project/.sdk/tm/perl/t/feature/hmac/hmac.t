@@ -97,16 +97,89 @@ sub client {
   return ($sdk, \@sent);
 }
 
+# The client signing with the format given in place of its API's.
+sub signing_as {
+  my ($sdk, $format) = @_;
+  $_->{format} = $format for grep { 'hmac' eq $_->{name} } @{ $sdk->{features} };
+  return $sdk;
+}
+
+sub signed_parts {
+  my ($req) = @_;
+  return $req->{headers}{authorization} =~ /nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/;
+}
+
 # What Digest::SHA signs for a request the transport received, in the vendor's format.
 sub verify {
-  my ($req) = @_;
-  my ($nonce, $timestamp, $response) =
-    $req->{headers}{authorization} =~ /nonce="([^"]*)", timestamp="([^"]*)", response="([^"]*)"/;
+  my ($req, $secret) = @_;
+  my ($nonce, $timestamp, $response) = signed_parts($req);
   my ($path) = $req->{url} =~ m{^(?:[a-z]+://[^/]*)?([^?#]*)}i;
   my $signed = "$req->{method} $path\n$nonce\n$timestamp\n\n"
     . Digest::SHA::sha256_hex($req->{body} // '');
-  is($response, Digest::SHA::hmac_sha256_hex($signed, $VENDOR{secret}), 'the signature verifies');
+  is($response, Digest::SHA::hmac_sha256_hex($signed, $secret // $VENDOR{secret}), 'the signature verifies');
   return $nonce;
+}
+
+# A local server in a child process: /first answers 307 to /second, anything
+# else 200. $run is handed the base URL; each request seen is returned.
+sub serving {
+  my ($requests, $run) = @_;
+  require IO::Socket::INET;
+  require POSIX;
+  my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1)
+    or die "no listener: $!";
+  pipe(my $seen_r, my $seen_w) or die "no pipe: $!";
+  my $pid = fork();
+  die "no fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    close $seen_r;
+    $seen_w->autoflush(1);
+    my @records;
+    for (1 .. $requests) {
+      my $sock = $server->accept or last;
+      my ($method, $path) = split / /, (<$sock> // '');
+      my %headers;
+      while (defined(my $line = <$sock>)) {
+        last if $line =~ /\A\r?\n\z/;
+        $headers{ lc $1 } = $2 if $line =~ /\A([^:]+):\s*(.*?)\r?\n\z/;
+      }
+      my $body = '';
+      read($sock, $body, $headers{'content-length'}) if $headers{'content-length'};
+      push @records, $JSON->encode({ method => $method, path => $path, headers => \%headers,
+        body => $body });
+      my $reply = '{"id":"i1"}';
+      print {$sock} '/first' eq $path
+        ? "HTTP/1.1 307 X\r\nLocation: /second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        : "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . length($reply)
+          . "\r\nConnection: close\r\n\r\n$reply";
+      close $sock;
+    }
+    # Written once every request is answered: perl's Windows pipe holds 512
+    # bytes, and a record written before the answer blocks the child until
+    # the parent reads, which it does only when $run returns.
+    print {$seen_w} "$_\n" for @records;
+    close $seen_w;
+    # Windows forks a thread, where _exit ends the whole test process.
+    $^O eq 'MSWin32' ? exit(0) : POSIX::_exit(0);
+  }
+  close $seen_w;
+  my $base = 'http://127.0.0.1:' . $server->sockport;
+  close $server;
+  $run->($base);
+  my @seen = map { my $req = $JSON->decode($_); $req->{url} = $base . $req->{path}; $req } <$seen_r>;
+  waitpid($pid, 0);
+  return @seen;
+}
+
+sub live_client {
+  my ($base) = @_;
+  return ProjectNameSDK->new({
+    test => { active => 0 },
+    apikey => $VENDOR{apikey}, secret => $VENDOR{secret},
+    base => $base, prefix => '', suffix => '',
+    auth => { scheme => $SCHEME->{name} },
+    feature => { hmac => { active => 1 } },
+  });
 }
 
 # The first operation, of those named, that completes against a plain 200:
@@ -159,11 +232,53 @@ subtest 'a POST hashes its body exactly as sent' => sub {
   is($sent->[0]{headers}{authorization}, $POSTED{header});
 };
 
+subtest 'an untyped body is signed with the type it is sent with' => sub {
+  plan skip_all => $NO_SCHEME if $NO_SCHEME;
+  my @seen = serving(1, sub {
+    my ($base) = @_;
+    my $sdk = signing_as(live_client($base), { %$VENDOR_FORMAT,
+      sign => ['', 'method', ' ', 'path', "\n", 'contenttype', "\n", 'nonce', "\n", 'timestamp', ''] });
+    # The request reaches the signer untyped, whatever this SDK's default headers say.
+    my $utility = $sdk->{_utility};
+    my $signing = $utility->{fetcher};
+    $utility->{fetcher} = sub {
+      my ($ctx, $url, $fetchdef) = @_;
+      my $headers = $fetchdef->{headers} || {};
+      return $signing->($ctx, $url, { %$fetchdef,
+        headers => { map { ($_ => $headers->{$_}) } grep { 'content-type' ne lc } keys %$headers } });
+    };
+    my $res = $sdk->direct({ method => 'POST', path => '/typed', body => $POSTED{body} });
+    ok($res->{ok}, 'answered') or diag($res->{err});
+  });
+  is(scalar(@seen), 1, 'one request');
+  my $type = $seen[0]{headers}{'content-type'} // '';
+  is($type, 'application/octet-stream', 'the type HTTP::Tiny sends');
+  my ($nonce, $timestamp, $response) = signed_parts($seen[0]);
+  is($response, Digest::SHA::hmac_sha256_hex("POST /typed\n$type\n$nonce\n$timestamp", $VENDOR{secret}),
+    'the type sent is the type signed');
+};
+
 subtest 'the signing primitive meets RFC 4231 test case 2' => sub {
   for my $digest (qw(sha256 sha512)) {
     my $mac = ProjectNameHmacFeature::hmac($digest, $RFC4231_2{key}, $RFC4231_2{data});
     is(unpack('H*', $mac), $RFC4231_2{$digest}, $digest);
   }
+};
+
+subtest 'a hex key signs as the bytes it spells' => sub {
+  plan skip_all => $NO_SCHEME if $NO_SCHEME;
+  my @headers;
+  for my $case ([$RFC4231_2{key}, 'utf8'], ['4a656665', 'hex']) {
+    my ($secret, $decode) = @$case;
+    my ($sdk, $sent) = client(secret => $secret);
+    signing_as($sdk, { %$VENDOR_FORMAT, decode => $decode });
+    my $res = $sdk->direct({ method => 'GET', path => $VENDOR{path} });
+    ok($res->{ok}, 'answered') or diag($res->{err});
+    is_deeply($sdk->{_hmac}, { signed => 1, refused => 0 }, $decode);
+    verify($sent->[0], $RFC4231_2{key});
+    push @headers, $sent->[0]{headers}{authorization};
+  }
+  is($headers[0], $headers[1], 'one signature for both spellings');
 };
 
 subtest 'a retry is signed afresh wherever hmac is activated' => sub {
@@ -181,6 +296,20 @@ subtest 'a retry is signed afresh wherever hmac is activated' => sub {
     isnt(verify($sent->[0]), verify($sent->[1]), 'one nonce per attempt') unless $NO_VENDOR;
     is_deeply($sdk->{_hmac}, { signed => 2, refused => 0 });
   }
+};
+
+subtest 'a redirect on the same origin is signed afresh for its own path' => sub {
+  plan skip_all => $NO_SCHEME if $NO_SCHEME;
+  my $sdk;
+  my @seen = serving(2, sub {
+    my ($base) = @_;
+    $sdk = signing_as(live_client($base), $VENDOR_FORMAT);
+    my $res = $sdk->direct({ method => 'GET', path => '/first' });
+    ok($res->{ok}, 'answered') or diag($res->{err});
+  });
+  is_deeply([map { $_->{path} } @seen], ['/first', '/second'], 'both hops sent');
+  isnt(verify($seen[0]), verify($seen[1]), 'one nonce per hop');
+  is_deeply($sdk->{_hmac}, { signed => 2, refused => 0 });
 };
 
 subtest 'a retried write keeps its idempotency key and is signed afresh' => sub {
