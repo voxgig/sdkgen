@@ -15478,7 +15478,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     target: 'cpp',
     needs: 'make and a C++17 compiler',
     prepare: (sdkroot) => {
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
       return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
     },
     command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
@@ -16632,7 +16632,7 @@ const BINARY_LANES: BinaryLane[] = [
     core: /^utility\/binary\.(hpp|cpp)$/,
     prepare: (sdkroot) => {
       const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(),
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(),
         suite ? 'test/feature/binary/binary_test.out' : 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
     },
@@ -16643,7 +16643,7 @@ const BINARY_LANES: BinaryLane[] = [
       const cls = /class (\w+) : public SdkClient/.exec(header)?.[1] ?? 'SdkClient'
       Fs.writeFileSync(Path.join(sdkroot, 'test', 'off_probe.cpp'),
         CPP_BINARY_OFF_PROBE.replace('CLIENTCLASS', cls))
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
       return built.ok ? run(Path.join(sdkroot, 'test', 'off_probe.out'), [], sdkroot) : built
     },
   },
