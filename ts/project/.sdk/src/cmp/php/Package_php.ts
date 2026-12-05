@@ -4,6 +4,7 @@ import {
   File,
   cmp,
   collectDeps,
+  optionalDeps,
   pkgDescription,
   keywords,
   repoInfo, packageName,
@@ -34,7 +35,6 @@ const Package = cmp(async function Package(props: any) {
   const { repoUrl, issuesUrl } = repoInfo(model)
   const kw = keywords(model).map((k) => `"${k}"`).join(', ')
 
-  // Generate composer.json
   File({ name: 'composer.json' }, () => {
     Content(`{
   "name": "${packageName(model, target.name)}",
@@ -60,11 +60,18 @@ const Package = cmp(async function Package(props: any) {
     "${d.name}": "^${v}"`)
     }
 
+    // Composer never resolves a suggestion, whose value is free text.
+    const suggest = optionalDeps(model, target.name, target.deps)
+      .map((d) => `
+    "${d.name}": ${JSON.stringify('^' + d.version + ', for the ' + d.owner + ' feature')}`)
+
     Content(`
   },
   "require-dev": {
     "phpunit/phpunit": "^11.0"
-  },
+  },${0 < suggest.length ? `
+  "suggest": {${suggest.join(',')}
+  },` : ''}
   "autoload": {
     "files": ["${model.const.Name.toLowerCase()}_sdk.php"],
     "classmap": ["core/", "entity/", "feature/", "types/", "utility/", "config.php", "schema.php", "features.php"]

@@ -22,8 +22,11 @@ The npm install comes first because `package add` resolves from
 `.sdk/node_modules` and deliberately does not fetch (only
 `package update` shells out to npm). The add installs the declared
 station feature — no separate `add-feature` step — and the next
-generate emits the per-target adapter plus the station library
-dependency in each generated manifest.
+generate emits the per-target adapter and names the station library in
+each generated manifest. Where the feature model marks that dependency
+optional, installing the SDK does not install station: the application
+installs it when it binds the SDK. The station section of each generated
+README says which, and how.
 
 The feature is present but **off by default**
 (`feature.station.active: false` in the generated config); a project
@@ -76,8 +79,9 @@ what it imports, so the Go station library has no loader, and it
 ignores a `package` key with a warning event. A blank import of the SDK,
 `import _ "<module>"`, runs its `init()`, which registers the factory,
 and that one line is the bootstrap. A PHP SDK needs no `package` key
-either: Composer loads its entry file, which registers the factory,
-after the station library the SDK depends on.
+either: Composer loads its entry file, which registers the factory. When
+that file runs before the station library's own, the factory waits in a
+list the library registers from when it loads.
 
 The C#, Swift, Lua, Elixir, and Dart station libraries have no
 declarative front door: no `sdk()`, `provide()`, or `check()`. A C# or
