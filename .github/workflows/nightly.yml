@@ -1,8 +1,10 @@
 # build.yml's runners lack the toolchains for py, lua, zig, elixir, ocaml,
-# scala and clojure, so ts/test/generatedcompile.test.ts skips their lanes on
-# every push. This installs them and runs the same suite once a night, which
-# is where those lanes run, with the lanes that run each generated SDK's whole
-# suite in a full project (SDKGEN_WHOLE_SUITES), too slow for every push.
+# scala and clojure, and build.yml has no macOS runner, so
+# ts/test/generatedcompile.test.ts skips their lanes and the swift lanes on
+# every push. This installs them and runs the same suite once a night, on
+# ubuntu and macOS, which is where those lanes run, with the lanes that run
+# each generated SDK's whole suite in a full project (SDKGEN_WHOLE_SUITES),
+# too slow for every push.
 
 name: nightly
 
@@ -10,6 +12,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Run the macOS jobs too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +35,10 @@ jobs:
         # MSVC's on PATH, and the rust lanes then fail to link.
         os: [ubuntu-latest, macos-latest]
         node-version: [24.x]
+        # Every voxgig repository shares a small pool of macOS runners, so
+        # macOS runs only on the schedule, or on a dispatch that sets macos.
+        exclude:
+          - os: ${{ (github.event_name == 'schedule' || inputs.macos) && 'none' || 'macos-latest' }}
 
     runs-on: ${{ matrix.os }}
 
@@ -71,6 +82,12 @@ jobs:
           -r ../.github/zig-requirements.txt
         python -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
 
+    # c's secrets suite links libcurl and OpenSSL, and skips without their
+    # headers; the luasec rock below builds against OpenSSL's.
+    - name: libcurl and OpenSSL headers
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+
     - name: Lua
       uses: leafo/gh-actions-lua@6919171ccf181b826f44b9bca76307b577217377 # v13
       with:
@@ -78,20 +95,21 @@ jobs:
     - name: LuaRocks
       uses: leafo/gh-actions-luarocks@35d062def313a7699a0d513e996bcf4352f05389 # v6
     # The lanes run `lua5.4`, the name Debian and Homebrew install. LuaSocket
-    # is the lua SDK's transport: its redirect tests are pending without it.
-    - name: busted, dkjson, luasocket and lua5.4
+    # is the lua SDK's transport and LuaSec its https: the redirect tests are
+    # pending without the first, and the tls lanes skip without the second.
+    # LuaRocks reads no CPATH, so on macOS it is told where OpenSSL is.
+    - name: busted, dkjson, luasocket, luasec and lua5.4
       shell: bash
       run: |
         luarocks install busted
         luarocks install dkjson
         luarocks install luasocket
+        if [ "$RUNNER_OS" = macOS ]; then
+          luarocks install luasec OPENSSL_DIR="$(brew --prefix openssl@3)"
+        else
+          luarocks install luasec
+        fi
         ln -sf lua "$(dirname "$(command -v lua)")/lua5.4"
-
-    # c's secrets suite links libcurl and OpenSSL, and skips without their
-    # headers.
-    - name: libcurl and OpenSSL headers
-      if: runner.os == 'Linux'
-      run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
 
     # setup-beam has no macOS build.
     - name: Elixir

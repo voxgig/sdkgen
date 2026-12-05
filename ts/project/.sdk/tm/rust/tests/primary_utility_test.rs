@@ -13,8 +13,8 @@ use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, to_map, vfn};
 use RUSTCRATE::utility::voxgigstruct as vs;
 use RUSTCRATE::{
     bytes_value, new as new_sdk, test_sdk, BaseFeature, BinarySource, Context, CtxSpec, Feature,
-    FeatureRef, Operation, ProjectNameError, ProjectNameSDK, SdkResult, Sources, Spec, Utility,
-    Value,
+    FeatureRef, Operation, ParamDef, ProjectNameError, ProjectNameSDK, SdkResult, Sources, Spec,
+    Utility, Value,
 };
 
 const PENDING_SECTIONS: &[&str] = &[
@@ -1085,7 +1085,11 @@ fn primary_param_basic() {
             }
         };
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        let paramdef = args[1].clone();
+        // The corpus names the parameter; param takes its record.
+        let paramdef = match &args[1] {
+            Value::Str(name) => ParamDef { name: name.clone(), ..ParamDef::default() },
+            other => ParamDef::from_value(other),
+        };
 
         let result = utility.param(&ctx, &paramdef);
 

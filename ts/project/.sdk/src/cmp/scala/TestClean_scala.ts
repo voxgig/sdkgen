@@ -331,6 +331,22 @@ object SdkCleanTestMain {
         "clean harness: the client could not be constructed, so nothing was swept: " + e.getMessage, e)
     }
 
+  // A signing scheme places no credential in the request: its signature is
+  // written on the transport's own copy, which no diagnostic reads.
+  private lazy val signs: Boolean = {
+    val opts = new LinkedHashMap[String, Object]()
+    opts.put("apikey", CANARY_APIKEY)
+    opts.put("secret", CANARY_SECRET)
+    val sdk = construct(opts)
+    val name = Struct.getpath(sdk.optionsMap(), java.util.List.of("auth", "scheme"))
+    val schemes = sdk.getRootCtx().config.get("schemes") match {
+      case l: JList[_] => l.toArray.toList
+      case _ => Nil
+    }
+    schemes.exists(s => name != null && name == Struct.getprop(s, "name") &&
+      "hmac" == Struct.getprop(s, "kind"))
+  }
+
   // Every diagnostic feature this SDK ships, each with a capturing sink.
   private def diagnostics(sinks: ArrayList[Sink]): JMap[String, Object] = {
     def capture(name: String): Consumer[Object] = (rec: Object) => collect(sinks, name, rec)
@@ -663,7 +679,7 @@ object SdkCleanTestMain {
         rep.eqI("clean.404-status", 404, nf.status)
         val specm = Helpers.toMapAny(nf.spec)
         val spec = if (specm == null) new LinkedHashMap[String, Object]() else specm
-        if (!AUTH_SUPPRESSED) {
+        if (!AUTH_SUPPRESSED && !signs) {
           if ("query" == AUTH_WHERE) {
             rep.eq("clean.query-masked", MASK, header(spec.get("query"), AUTH_NAME))
           } else if ("cookie" == AUTH_WHERE) {
@@ -717,7 +733,7 @@ object SdkCleanTestMain {
     rep.check("clean.off.shows-canary", leaked.nonEmpty,
       "with clean off, nothing showed the canary: the sweep is blind")
 
-    if (!AUTH_SUPPRESSED) err match {
+    if (!AUTH_SUPPRESSED && !signs) err match {
       case e: SdkError =>
         val text = Struct.jsonify(plain(e.spec))
         rep.check("clean.off.raw-spec",
@@ -1082,6 +1098,8 @@ object SdkCleanTestMain {
     val feature = diagnostics(sinks)
     feature.put("binary", om("active" -> B(false),
       "hosts" -> (if (listed) SdkTestSupport.jl(CAP_HOST) else SdkTestSupport.jl())))
+    // Live, a signing scheme is refused without its feature.
+    if (signs) feature.put("hmac", om("active" -> B(true)))
     val clean = new LinkedHashMap[String, Object]()
     clean.put("values", CANARY_VALUE)
     if (cleanopts != null) clean.putAll(cleanopts)

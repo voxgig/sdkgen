@@ -17,6 +17,7 @@ import (
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // The `body.<key>` form of an op's response transform: the mock wraps its
@@ -216,7 +217,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			return respond(200, nil, nil), nil
 		} else if op.Name == "create" {
 			_ = self.buildArgs(ctx, op, ctx.Reqdata)
-			id := ctx.Utility.Param(ctx, "id")
+			id := utility.ParamValue(ctx, ctx.Point, "id")
 			if id == nil {
 				id = fmt.Sprintf("%04x%04x%04x%04x",
 					rand.Intn(0x10000), rand.Intn(0x10000),
@@ -424,7 +425,7 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			!vs.IsEmpty(vs.Select(reqdFromQuery, key))
 
 		if isId || isReqd {
-			v := ctx.Utility.Param(ctx, key)
+			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 
 			qor := []any{map[string]any{key: v}}
@@ -610,7 +611,8 @@ func tagged(stored *storedSlot) *storedSlot {
 }
 
 // The whole request body as bytes, copied: the caller keeps its own buffer.
-func bodyBytes(body any) ([]byte, error) {
+// Not bodyBytes: hmac_feature.go shares the package.
+func requestBytes(body any) ([]byte, error) {
 	switch b := body.(type) {
 	case nil:
 		return []byte{}, nil
@@ -734,7 +736,7 @@ func (f *TestFeature) slotRecord(ctx *core.Context, op *core.Operation, entmap m
 	args := map[string]any{}
 	for _, part := range parts {
 		if m := pathParamPart.FindStringSubmatch(fmt.Sprint(part)); nil != m {
-			args[m[1]] = ctx.Utility.Param(ctx, m[1])
+			args[m[1]] = utility.ParamValue(ctx, ctx.Point, m[1])
 		}
 	}
 	if 0 == len(args) {
@@ -766,7 +768,7 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 	f.slotsMu.Unlock()
 
 	if "write" == way {
-		data, err := bodyBytes(fetchdef["body"])
+		data, err := requestBytes(fetchdef["body"])
 		if nil != err {
 			return respond(400, nil, map[string]any{"statusText": "Bad Request"})
 		}
@@ -832,7 +834,7 @@ var partTypeRe = regexp.MustCompile(`(?im)^content-type:\s*([^\r\n]*)$`)
 func (f *TestFeature) partsAnswer(ctx *core.Context, entity string, id any, fetchdef map[string]any,
 	answer map[string]any) map[string]any {
 	binary := binaryFields(ctx.Point)
-	data, err := bodyBytes(fetchdef["body"])
+	data, err := requestBytes(fetchdef["body"])
 	m := boundaryRe.FindStringSubmatch(core.HeaderValue(fetchdef["headers"], "content-type"))
 	if nil != err || nil == m {
 		return map[string]any{"status": 400, "statusText": "Bad Request", "headers": map[string]any{}}

@@ -15,18 +15,14 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# A ParamDef is one entry of a point's args.params, a hash ref:
+#   { name => Str, orig => Str, type => Str, kind => Str, reqd => Bool,
+#     example => Any (optional) }
+# (ProjectNameContext $ctx, ParamDef $paramdef) -> Any
 $REGISTRY{param} = sub {
   my ($ctx, $paramdef) = @_;
 
-  my $pt = Voxgig::Struct::typify($paramdef);
-  my $key;
-  if (($pt & Voxgig::Struct::T_string()) > 0) {
-    $key = $paramdef;
-  }
-  else {
-    my $k = ProjectNameHelpers::gp($paramdef, 'name');
-    $key = (defined $k && !ref $k) ? $k : '';
-  }
+  my $key = $paramdef->{name};
 
   my $akey = _param_alias($ctx->{point}, $key);
   if ($ctx->{spec} && '' ne $akey &&
@@ -49,6 +45,7 @@ sub _param_alias {
 
 # The value the call or its entity gives a point's parameter, under its name
 # or the point's alias for it, else the client's default for a declared one.
+# (ProjectNameContext $ctx, HashRef|undef $point, Str $key) -> Any
 sub param_value {
   my ($ctx, $point, $key) = @_;
   my $akey = _param_alias($point, $key);
@@ -79,6 +76,7 @@ sub param_value {
 
 # The client's params option for a parameter, under the model's name for it,
 # else the API's.
+# (ProjectNameContext $ctx, Str $name, Str|undef $orig) -> Any
 sub param_default {
   my ($ctx, $name, $orig) = @_;
   my $params = ProjectNameHelpers::gp($ctx->{options}, 'params');
@@ -95,6 +93,7 @@ my $model_names_memo;
 
 # The model's names for each name the API gives a path parameter, sorted, from
 # every point the config declares. Derived once per config.
+# (HashRef $config) -> HashRef[ArrayRef[Str]]
 sub model_names {
   my ($config) = @_;
   return $model_names_memo->[1]
@@ -126,6 +125,7 @@ sub model_names {
 # The client's params option for a placeholder of a direct call's path, which
 # has no point to name its parameter: under the first model name the API's
 # name stands for, in sorted order, that the option holds, else the API's.
+# (ProjectNameContext $ctx, Str $name) -> Any
 sub direct_default {
   my ($ctx, $name) = @_;
   for my $model (@{ model_names($ctx->{config})->{$name} || [] }) {
@@ -137,6 +137,7 @@ sub direct_default {
 
 # A direct call's path parameters: the call's own, and the client's params
 # option for each other placeholder its path names.
+# (ProjectNameContext $ctx, Str $path, HashRef|undef $params) -> HashRef
 sub direct_params {
   my ($ctx, $path, $params) = @_;
   my $out = { %{ $params || {} } };
@@ -154,6 +155,7 @@ sub direct_params {
 # the name it travels under and the value this call passes in its match or
 # else its data. Unlike a path parameter, the entity's stored match and data
 # never supply one.
+# (ProjectNameContext $ctx, Str $kind) -> ArrayRef[[Str $name, Str $wire, Any $val]]
 sub call_args {
   my ($ctx, $kind) = @_;
   my $defs = $ctx->{point} ? ProjectNameHelpers::gpath($ctx->{point}, "args.$kind") : undef;

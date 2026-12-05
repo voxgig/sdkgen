@@ -172,7 +172,11 @@ describe('PrimaryUtility', async () => {
 
 
   test('findparam-basic', async () => {
-    await runset(spec.param.basic, utility.param)
+    // The corpus names the parameter; param takes its record.
+    await runset(spec.param.basic, (ctx, name) => {
+      const paramdef = 'string' === typeof name ? { name } : name
+      return utility.param(ctx, paramdef)
+    })
   })
 
 

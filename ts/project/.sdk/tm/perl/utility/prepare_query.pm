@@ -16,6 +16,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{prepare_query} = sub {
   my ($ctx) = @_;
   my $point = $ctx->{point};

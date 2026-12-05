@@ -19,6 +19,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> (ProjectNameResponse|undef, ProjectNameError|undef)
 $REGISTRY{make_request} = sub {
   my ($ctx) = @_;
   my $preset = $ctx->{out}{request};

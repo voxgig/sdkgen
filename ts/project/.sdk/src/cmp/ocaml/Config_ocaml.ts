@@ -287,6 +287,11 @@ let make_feature (name : string) : feature =
 `)
     }
 
+    if (null != (feature as any).hmac) {
+      Content(`  | "hmac" -> Hmac_feature.make ()
+`)
+    }
+
     if (null != secrets) {
       Content(`  | "secrets" -> Secrets_feature.make ~plugins:(feature_plugins "secrets")${secrets.tls ? ' ~transport:secrets_transport' : ''} ()
 `)

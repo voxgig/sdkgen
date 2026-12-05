@@ -26,6 +26,9 @@ local function plan_body(ctx, plan, fetchdef)
   end
 end
 
+---@param ctx ProjectNameContext
+---@return table?
+---@return ProjectNameError?
 local function make_fetch_def_util(ctx)
   local spec = ctx.spec
   if spec == nil then

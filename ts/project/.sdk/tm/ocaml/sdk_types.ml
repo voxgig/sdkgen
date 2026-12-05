@@ -83,6 +83,16 @@ type sdk_error = {
 
 exception Sdk_error_exc of sdk_error
 
+(* One entry of a point's [args.params], as the model declares it. *)
+type param_def = {
+  pd_name : string;
+  pd_orig : string;
+  pd_type : string;
+  pd_kind : string;
+  pd_reqd : bool;
+  pd_example : value option;
+}
+
 (* Refuses a request body or a response body by its code; the pipeline stage
  * that called the codec turns it into the operation's error. *)
 exception Body_error of sdk_error
@@ -261,7 +271,7 @@ and utility = {
   mutable u_make_point : ctx -> (value * sdk_error option);
   mutable u_make_spec : ctx -> (spec option * sdk_error option);
   mutable u_make_url : ctx -> (string * sdk_error option);
-  mutable u_param : ctx -> value -> value;
+  mutable u_param : ctx -> param_def -> value;
   mutable u_prepare_auth : ctx -> (spec option * sdk_error option);
   mutable u_prepare_body : ctx -> value;
   mutable u_prepare_headers : ctx -> value;
@@ -313,6 +323,8 @@ and sdk_client = {
   mutable cl_track : value;
   (* The active binary feature, which a binary handle delegates to. *)
   mutable cl_binary : binary_api option;
+  (* The hmac feature's signer, for a redirect hop the SDK follows itself. *)
+  mutable cl_signer : (ctx -> string -> value -> (value, sdk_error) Stdlib.result) option;
 }
 
 and entity_obj = {

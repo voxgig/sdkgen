@@ -320,6 +320,16 @@ def _construct(opts):
             + str(e)) from e
 
 
+# A signing scheme places no credential in the request: its signature is
+# written on the transport's own copy, which no diagnostic reads.
+def _signs():
+    options = _construct({"apikey": CANARY["apikey"], "secret": CANARY["secret"]}).options
+    return "hmac" == ((options.get("__derived__") or {}).get("scheme") or {}).get("kind")
+
+
+SIGNS = _signs()
+
+
 # Every diagnostic feature this SDK ships, each with a capturing sink.
 def _diagnostics(sinks):
     def capture(name):
@@ -628,6 +638,9 @@ def _scripted(far, slot, hops):
 def _capability_sdk(sinks, listed, cleanopts=None):
     feature = _diagnostics(sinks)
     feature["binary"] = {"active": False, "hosts": [CAP_HOST] if listed else []}
+    # Live, a signing scheme is refused without its feature.
+    if SIGNS:
+        feature["hmac"] = {"active": True}
     clean = {"values": CANARY["value"]}
     clean.update(cleanopts or {})
     return ${Name}SDK({
@@ -900,7 +913,7 @@ class TestClean:
         assert notfound is not None, "the 404 scenario must raise"
         assert notfound.status == 404
         spec = notfound.spec or {}
-        if not AUTH["suppressed"]:
+        if not AUTH["suppressed"] and not SIGNS:
             if "query" == AUTH["where"]:
                 assert _header(spec.get("query"), AUTH["name"]) == MASK
             elif "cookie" == AUTH["where"]:
@@ -941,7 +954,7 @@ class TestClean:
         leaked = [name for name, text in sinks if 0 < len(_leaks(text))]
         assert 0 < len(leaked), "with clean off, nothing showed the canary: the sweep is blind"
 
-        if not AUTH["suppressed"]:
+        if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
             assert CANARY["apikey"] in text or \\
                 _b64(CANARY["apikey"] + ":" + CANARY["secret"]) in text, \\

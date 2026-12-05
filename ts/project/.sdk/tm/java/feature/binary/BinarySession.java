@@ -22,7 +22,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.feature.BinaryFeature;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -335,8 +335,8 @@ public final class BinarySession {
     origins(ctx, state);
 
     BinarySourceBase src = source instanceof BinarySourceBase ? (BinarySourceBase) source
-        : Sources.isBytes(source) || source instanceof String
-            ? new BinarySource(Sources.toBytes(source), null, null) : null;
+        : Binary.isBytes(source) || source instanceof String
+            ? new BinarySource(Binary.toBytes(source), null, null) : null;
     if (src == null) {
       throw ctx.makeError("binary_source_refused", "send() takes bytes, a String or a source "
           + "built by client.binary.");

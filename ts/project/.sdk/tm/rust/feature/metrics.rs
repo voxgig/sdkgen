@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{getp, jo, op_file_key, setp, to_int};
+use crate::core::helpers::{getp, jo, setp, to_int};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
+use crate::utility::op_key::op_file_key;
 use crate::utility::voxgigstruct::Value;
 
 const METRICS_START_KEY: &str = "metrics_start";

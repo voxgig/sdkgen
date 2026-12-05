@@ -1,6 +1,9 @@
 # ProjectName SDK utility: feature_init
 require_relative 'struct/voxgig_struct'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @param f [ProjectNameBaseFeature]
+  # @return [void]
   FeatureInit = ->(ctx, f) {
     fname = f.get_name
     fopts = {}

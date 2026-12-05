@@ -600,6 +600,19 @@ struct Point {
 
 Point* point_new(voxgig_value* altmap);
 
+// One entry of a point's `args.params`, as the model declares it. The strings
+// and the example are borrowed from the tree it was read from.
+typedef struct ParamDef {
+  const char* name;
+  const char* orig;
+  const char* type;
+  const char* kind;
+  bool reqd;
+  voxgig_value* example;  // NULL when the model gives none
+} ParamDef;
+
+ParamDef param_def_from_value(voxgig_value* pd);
+
 // ===========================================================================
 // Spec (mirrors core/spec.rs)
 // ===========================================================================
@@ -942,6 +955,9 @@ struct ProjectNameSDK {
   Context* rootctx;
   // The active binary feature's answers, else NULL.
   BinaryApi* binary;
+  // A signing feature's signer, which the base transport asks to sign each
+  // redirect hop it follows itself; NULL where none is installed.
+  Fetcher* signer;
 };
 
 // Feature-list mutation (used by feature_add).
@@ -1014,6 +1030,9 @@ void feature_init_util(Context* ctx, Feature* f);
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err);
 Context* make_context_util(CtxSpec spec, Context* basectx);
 voxgig_value* make_options_util(Context* ctx, PNError** err);
+// The first digest a signing scheme needs that this SDK cannot compute, or NULL.
+const char* make_options_uncarried_digest(voxgig_value* scheme);
+char* make_options_digest_refusal(const char* sdkname, const char* scheme, const char* digest);
 Response* make_request_util(Context* ctx, PNError** err);
 Response* make_response_util(Context* ctx, PNError** err);
 SdkResult* make_result_util(Context* ctx, PNError** err);
@@ -1039,7 +1058,7 @@ void op_keys_free(OpKeys* keys);
 char* op_file_key(Context* ctx);
 Spec* make_spec_util(Context* ctx, PNError** err);
 char* make_url_util(Context* ctx, PNError** err); // malloc'd
-voxgig_value* param_util(Context* ctx, voxgig_value* paramdef);
+voxgig_value* param_util(Context* ctx, const ParamDef* paramdef);
 voxgig_value* param_value(Context* ctx, voxgig_value* point, const char* key);
 voxgig_value* param_default(Context* ctx, const char* name, const char* orig); // orig may be NULL
 voxgig_value* direct_params(Context* ctx, const char* path, voxgig_value* params);

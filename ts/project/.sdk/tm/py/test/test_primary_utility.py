@@ -19,6 +19,7 @@
 import base64
 import hashlib
 import http.server
+import importlib.util
 import os
 import subprocess
 import sys
@@ -45,14 +46,13 @@ TEST_JSON_FILE = '../SDKREL/.sdk/test/test.json'
 
 
 # The client options of each transport: the default, and the opt-in
-# requests transport where requests is installed.
+# requests transport where requests is installed. Only a missing requests
+# skips it: the SDK's own module failing to import fails the suite.
 def _transports():
     out = [{}]
-    try:
+    if importlib.util.find_spec("requests") is not None:
         from projectname_sdk.utility.requests_fetch import requests_fetch
         out.append({"system": {"fetch": requests_fetch}})
-    except ImportError:
-        pass
     return out
 
 
@@ -990,7 +990,9 @@ class TestPrimaryUtility:
         runsection('operator', subject)
 
     def test_param_basic(self):
-        runsection('param', lambda ctx, name=None: utility.param(ctx, name))
+        # The corpus names the parameter; param takes its record.
+        runsection('param', lambda ctx, name=None: utility.param(
+            ctx, {"name": name} if isinstance(name, str) else name))
 
     def test_prepare_auth_basic(self):
         # Read from the config, never from a probe: a probe that finds no

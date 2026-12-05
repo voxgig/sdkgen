@@ -400,6 +400,25 @@ function configOptions(model: any): any {
 }
 
 
+// A scheme the client can choose: the credentials it needs, and the auth
+// options it sets beneath the caller's. The primary's are the config's own.
+function configScheme(scheme: any, primary: any): any {
+  const out: any = { name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential] }
+  if ('hmac' === scheme.kind) {
+    out.hmac = scheme.hmac
+  }
+  else {
+    out.auth = scheme.primary && null != primary ? { ...primary } : {
+      prefix: scheme.prefix,
+      ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
+      in: scheme.in,
+      name: scheme.name,
+    }
+  }
+  return out
+}
+
+
 function configDefinition(model: any, targetname?: string): { def: any, json: string } {
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
@@ -465,11 +484,16 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       def.servers = servers.map((s: any) => ({
         name: s.name, url: s.url,
         ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
+        ...('' === s.scheme ? {} : { scheme: s.scheme }),
       }))
     }
-    const credential = fact(kit, 'auth').credential
-    if (0 < credential.length) {
-      def.credential = [...credential]
+    const auth = fact(kit, 'auth')
+    if (0 < auth.credential.length) {
+      def.credential = [...auth.credential]
+    }
+    const schemes = fact(kit, 'schemes')
+    if (!auth.suppressed && schemes.some((s: any) => '' !== s.scheme)) {
+      def.schemes = schemes.map((s: any) => configScheme(s, options.auth))
     }
   }
 

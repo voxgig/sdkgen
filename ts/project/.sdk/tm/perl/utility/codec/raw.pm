@@ -18,6 +18,7 @@ package ProjectNameUtilities;
 
 my $CHUNK = 65536;
 
+# (ProjectNameContext $ctx) -> Int
 sub max_buffer {
   my ($ctx) = @_;
   return numeric_option(ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
@@ -43,6 +44,7 @@ sub _close_body {
 # declared length as well, and a failed read of it is the SDK's. A body is a
 # string, a filehandle, or a coderef answering the next chunk and undef at
 # the end. Answers (bytes, undef) or (undef, error).
+# (ProjectNameContext $ctx, ProjectNameResponse|undef $response, Int $max, Str $code, Bool $file) -> (Str|undef, ProjectNameError|undef)
 sub read_bounded {
   my ($ctx, $response, $max, $code, $file) = @_;
   my $body = defined $response->{stream} ? $response->{stream} : $response->{body};
@@ -92,6 +94,7 @@ sub read_bounded {
 # A raw success body: text into the record under `$body`, and as the result's
 # text; bytes only into a binary handle's read, never into the record. Answers
 # an error, else undef.
+# (ProjectNameContext $ctx) -> ProjectNameError|undef
 sub read_raw {
   my ($ctx) = @_;
   my $response = $ctx->{response};

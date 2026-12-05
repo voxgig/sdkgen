@@ -37,6 +37,7 @@ my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to 
 
 # The transfer record a request carries: the fetch definition's mark, else
 # the call's own.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> HashRef|undef
 sub transfer_of {
   my ($ctx, $fetchdef) = @_;
   for my $t ((ref $fetchdef eq 'HASH' ? $fetchdef->{transfer} : undef),
@@ -56,12 +57,14 @@ sub _binary_options {
 # A numeric option: a whole number within 2^53 - 1, at least `$min`;
 # anything else takes the default, never "no limit". Perl reads a string of
 # digits as the number it spells.
+# (Any $value, Any $fallback, Any $min) -> Int|Any
 sub numeric_option {
   my ($value, $fallback, $min) = @_;
   return safe_digits($value) && ($min // 0) <= $value ? 0 + $value : $fallback;
 }
 
 # Zero switches a limit off.
+# (ProjectNameContext $ctx) -> HashRef
 sub transfer_limits {
   my ($ctx) = @_;
   my $opts = _binary_options($ctx);
@@ -71,6 +74,7 @@ sub transfer_limits {
 
 # `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
 # first <= last < total; undef for anything else.
+# (Str|undef $header) -> HashRef|undef
 sub content_range {
   my ($header) = @_;
   my $text = defined $header ? "$header" : '';
@@ -84,6 +88,7 @@ sub content_range {
 
 # A 206's range is the one asked for: `{ start, length }` from its start to
 # its end, or the file's end; `{ last }` the file's last bytes, all of them.
+# (Any $asked, Any $answered) -> Bool
 sub range_answered {
   my ($asked, $answered) = @_;
   return 0 unless ref $asked eq 'HASH' && ref $answered eq 'HASH';
@@ -100,6 +105,7 @@ sub range_answered {
 
 # A failure while a body was read, as the SDK's own: one it already coded
 # stands; anything else is a truncated transfer, the cause kept unseen.
+# (ProjectNameContext $ctx, Any $err, Int $count, Int|undef $total) -> ProjectNameError
 sub body_failure {
   my ($ctx, $err, $count, $total) = @_;
   my $code = Scalar::Util::blessed($err) && $err->can('code') ? ($err->code // '') : '';
@@ -110,6 +116,7 @@ sub body_failure {
   return $failed;
 }
 
+# (Str $type) -> Str
 sub essence {
   my ($type) = @_;
   my ($e) = split /;/, (defined $type ? "$type" : '');
@@ -119,6 +126,7 @@ sub essence {
 }
 
 # The codings an answer lists, '' where it lists none but identity.
+# (HashRef $headers) -> Str
 sub content_coding {
   my ($headers) = @_;
   return join ', ', grep { '' ne $_ && 'identity' ne $_ }
@@ -126,6 +134,7 @@ sub content_coding {
 }
 
 # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+# (HashRef|undef $point, Any $answered) -> Bool
 sub declared_type {
   my ($point, $answered) = @_;
   return 0 if '' eq $answered;
@@ -142,6 +151,7 @@ sub declared_type {
 
 # What a file answer must be before a byte of it is taken: uncoded where
 # `identity` holds, and of a type the operation declares. Its essence.
+# (ProjectNameContext $ctx, HashRef $headers, Bool $identity) -> Str
 sub answered_file {
   my ($ctx, $headers, $identity) = @_;
   my $coding = content_coding($headers);
@@ -158,6 +168,7 @@ sub answered_file {
 
 # A body's count against its declared length: past it as it arrives, short
 # of it at the end.
+# (ProjectNameContext $ctx, Int $count, Int|undef $length, Bool $ended) -> ProjectNameError|undef
 sub length_failure {
   my ($ctx, $count, $length, $ended) = @_;
   return undef unless defined $length;
@@ -168,6 +179,7 @@ sub length_failure {
   return undef;
 }
 
+# (ProjectNameContext $ctx) -> ArrayRef[Str]
 sub transfer_hosts {
   my ($ctx) = @_;
   my $hosts = _binary_options($ctx)->{hosts};
@@ -176,6 +188,7 @@ sub transfer_hosts {
     grep { defined $_ && !ref $_ && '' ne $_ } @$hosts;
 }
 
+# (HashRef|undef $transfer, HashRef $fetchdef) -> Bool
 sub is_upload {
   my ($transfer, $fetchdef) = @_;
   return 1 if ref $transfer eq 'HASH' && 'write' eq ($transfer->{direction} // '');
@@ -183,6 +196,7 @@ sub is_upload {
 }
 
 # The bytes a transfer moved, for a record of it; never the bytes themselves.
+# (ProjectNameContext $ctx) -> HashRef|undef
 sub transfer_moved {
   my ($ctx) = @_;
   my $transfer = transfer_of($ctx);
@@ -207,6 +221,7 @@ sub transfer_moved {
 }
 
 # A URL's parts: scheme, host (with any port), host name, port, path, query.
+# (Str $url) -> HashRef|undef
 sub parse_url {
   my ($url) = @_;
   my ($scheme, $host, $path, $query) =
@@ -235,6 +250,7 @@ sub _unescape {
 
 # A capability URL on another origin is a secret from the moment it is
 # seen: the whole of it, and what its query carries.
+# (ProjectNameContext $ctx, Str $url) -> undef
 sub register_capability {
   my ($ctx, $url) = @_;
   my $add = ref $ctx && $ctx->{utility} ? $ctx->{utility}{clean_add} : undef;
@@ -258,6 +274,7 @@ sub register_capability {
 # A Location an answer gives on another origin than the request's names a
 # resource there, such as an upload session: a capability from the moment
 # the answer arrives.
+# (ProjectNameContext $ctx, Str $requested, ProjectNameResponse $response) -> undef
 sub register_location {
   my ($ctx, $requested, $response) = @_;
   my $location = ref $response eq 'HASH' ? header_value($response->{headers}, 'location') : '';
@@ -276,6 +293,7 @@ sub _loopback {
 }
 
 # Why a file transfer may not take a redirect hop, or undef.
+# (ProjectNameContext $ctx, HashRef|undef $transfer, HashRef $fetchdef, Any $fromurl, Any $tourl) -> Str|undef
 sub hop_refusal {
   my ($ctx, $transfer, $fetchdef, $fromurl, $tourl) = @_;
   my $from = parse_url($fromurl);
@@ -294,6 +312,7 @@ sub hop_refusal {
   return undef;
 }
 
+# (ProjectNameContext $ctx, Int $status, Str $why) -> ProjectNameError
 sub redirect_refused {
   my ($ctx, $status, $why) = @_;
   return $ctx->make_error('binary_redirect_refused', 'The file transfer was answered by a '
@@ -302,6 +321,7 @@ sub redirect_refused {
 
 # A method whose request may be sent again with the same effect, or one the
 # idempotency feature keyed.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
 sub idempotent {
   my ($ctx, $fetchdef) = @_;
   my $method = uc($fetchdef->{method} // 'GET');
@@ -311,6 +331,7 @@ sub idempotent {
   return (grep { $name eq lc $_ } keys %{ $fetchdef->{headers} || {} }) ? 1 : 0;
 }
 
+# (Any $body) -> Bool
 sub is_stream_body {
   my ($body) = @_;
   return 0 unless ref $body;
@@ -321,6 +342,7 @@ sub is_stream_body {
 # The body for another attempt: a stream only from its reopen, never a stream
 # read twice and never one buffered to make it re-sendable. Answers
 # (body, spent).
+# (HashRef $fetchdef) -> HashRef
 sub resend_body {
   my ($fetchdef) = @_;
   return ($fetchdef->{body}, 0) unless is_stream_body($fetchdef->{body});
@@ -335,6 +357,7 @@ my @BODY_FAULTS = qw(cut stall corrupt);
 # applies to the next `times` answers (default 1) to a file transfer that
 # have a 2xx status and a body; any other answer passes untouched and leaves
 # the count as it was.
+# (HashRef $spec, CodeRef $sleep) -> CodeRef
 sub body_faults {
   my ($spec, $sleep) = @_;
   $spec = undef unless ref $spec eq 'HASH';
@@ -408,6 +431,7 @@ sub _faulty_body {
   };
 }
 
+# (ProjectNameContext $ctx, Str $kind, Int $ms) -> ProjectNameError
 sub timeout_error {
   my ($ctx, $kind, $ms) = @_;
   my $err = $ctx->make_error('timeout', 'File transfer ' . ('connect' eq $kind
@@ -423,6 +447,7 @@ sub timeout_error {
 # included. Perl's transports are synchronous, so each limit is an alarm
 # around the blocking call, which it interrupts; the idle limit runs while a
 # read of the body is waiting, not while the caller holds the reader.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send) -> (HashRef|undef, Any)
 sub timed_transfer {
   my ($ctx, $fetchdef, $send) = @_;
   my ($connect, $idle) = transfer_limits($ctx);
@@ -499,6 +524,7 @@ sub timed_transfer {
 # socket wait it ends is the limit's own error. A fetch that ignores
 # `limits` is held to neither, an upload's connect is held to its idle
 # limit, and a download's idle limit is no finer than the reader's poll.
+# (ProjectNameContext $ctx, HashRef $fetchdef, CodeRef $send, Any $connect, Any $idle) -> (HashRef|undef, Any)
 sub socket_timed_transfer {
   my ($ctx, $fetchdef, $send, $connect, $idle) = @_;
   my $phase = 'connect';

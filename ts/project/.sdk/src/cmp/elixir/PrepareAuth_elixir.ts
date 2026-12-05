@@ -24,6 +24,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
 
   Folder({ name: elixirApp(model, target) }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
@@ -32,7 +34,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         active: !authFact.suppressed,
         where: authFact.in,
         name: authFact.name,
-        basic: authFact.basic,
+        basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
+        signed: schemes.some((s: any) => 'hmac' === s.kind),
         // Read so the resolution is visible at generation time even though
         // the emitted code takes the prefix from options at runtime.
         prefix: authFact.prefix,
@@ -48,6 +51,7 @@ type AuthSpec = {
   where: string
   name: string
   basic: boolean
+  signed: boolean
   prefix: string
 }
 
@@ -74,6 +78,7 @@ defmodule ${spec.Name}.PrepareAuth do
   # credential to place. The function stays in the pipeline because
   # make_spec calls it unconditionally and Utility registers it
   # unconditionally.
+  @spec prepare_auth_impl(${spec.Name}.Utility.vmap()) :: ${spec.Name}.Utility.pair(${spec.Name}.Utility.vmap())
   def prepare_auth_impl(ctx) do
     spec = S.getprop(ctx, "spec")
 
@@ -119,7 +124,8 @@ end
       ? `apply_cookie(headers, ${name}, nil)`
       : `S.delprop(headers, ${name})`
 
-  const preamble = `  def prepare_auth_impl(ctx) do
+  const preamble = `  @spec prepare_auth_impl(${spec.Name}.Utility.vmap()) :: ${spec.Name}.Utility.pair(${spec.Name}.Utility.vmap())
+  def prepare_auth_impl(ctx) do
     spec = S.getprop(ctx, "spec")
 
     if spec == nil do
@@ -132,8 +138,11 @@ ${header ? `
       # declares sends that value, under the declared or the run-time name.
       own = own_header?(ctx, options)
 ` : ''}
-      # Public APIs that need no auth omit the options.auth block entirely.
-      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil do
+      # Public APIs that need no auth omit the options.auth block entirely,
+      # and a signing scheme's credential is the signature the hmac feature
+      # writes on each attempt.
+      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil${spec.signed
+        ? ' or\n           "hmac" == S.getpath(options, "__derived__.scheme.kind")' : ''} do
         ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
         {spec, nil}
       else
@@ -238,7 +247,7 @@ function helpers(spec: AuthSpec): string {
 `
 
   const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
-  # ${spec.Name}.Utility's own private opts_map/1. The secrets feature
+  # ${spec.Name}.Helpers.opts_map/1. The secrets feature
   # never writes these options: it holds the credential it resolves or
   # buys, and its transport wrapper writes that into the request's
   # credential header after prepare_auth has run.

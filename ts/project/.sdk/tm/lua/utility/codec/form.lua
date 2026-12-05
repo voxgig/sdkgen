@@ -10,6 +10,8 @@ local M = {}
 
 -- application/x-www-form-urlencoded byte serialisation: alphanumerics and
 -- `*-._` as they are, a space as `+`, every other byte as %HH.
+---@param bytes string
+---@return string
 function M.form_escape(bytes)
   return (string.gsub(bytes, "[^A-Za-z0-9%*%-%._]", function(c)
     if c == " " then
@@ -31,6 +33,11 @@ end
 
 
 -- Answers ({ type, body }, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param data any
+---@param lifted table
+---@return { type: string, body: string }?
+---@return ProjectNameError?
 function M.encode_form(ctx, data, lifted)
   local body = vs.getprop(ctx.point, "body")
   local pairs_out = {}

@@ -3,6 +3,8 @@ require_relative 'media'
 require_relative 'binary'
 require_relative '../core/result'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   MakeFetchDef = ->(ctx) {
     spec = ctx.spec
     return nil, ctx.make_error("fetchdef_no_spec", "Expected context spec property to be defined.") unless spec
@@ -43,6 +45,10 @@ module ProjectNameUtilities
 
   # A body streamed from its sources: sized where every part is, and opened
   # again for another attempt only where every source can be read again.
+  # @param ctx [ProjectNameContext]
+  # @param plan [ProjectNameBodyPlan]
+  # @param fetchdef [Hash]
+  # @return [void]
   def self.plan_body(ctx, plan, fetchdef)
     fetchdef["body"] = plan.open(ctx)
     size = plan.size

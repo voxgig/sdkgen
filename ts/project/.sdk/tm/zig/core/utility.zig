@@ -36,6 +36,7 @@ const SdkResult = result_mod.SdkResult;
 const OutVal = types.OutVal;
 const Feature = types.Feature;
 const Fetcher = types.Fetcher;
+const ParamDef = types.ParamDef;
 const E = err.E;
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
@@ -170,7 +171,7 @@ pub const Utility = struct {
         _ = self;
         return make_url_util(ctx);
     }
-    pub fn param(self: *Utility, ctx: *Context, paramdef: Value) Value {
+    pub fn param(self: *Utility, ctx: *Context, paramdef: ParamDef) Value {
         _ = self;
         return param_util(ctx, paramdef);
     }
@@ -927,9 +928,13 @@ pub fn make_options_util(ctx: *Context) E!Value {
     var opts = h.clone(options);
 
     const config = ctx.config;
-    const cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {
+    var cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {
         .object => h.to_map(h.getp(config, "options")),
         else => h.omap(),
+    };
+    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
+        .string => |s| if (0 < s.len) s else "SDK",
+        else => "SDK",
     };
 
     // The secret registry exists BEFORE validation, fed from the raw input, so
@@ -945,6 +950,16 @@ pub fn make_options_util(ctx: *Context) E!Value {
     clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{"clean"}));
     for (clean_splitvalues(h.getp(cfgclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
     for (clean_splitvalues(h.getp(rawclean, "values"))) |raw| clean_add_cfg(cleancfg, raw);
+
+    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    const scheme = try auth_scheme(ctx, cleancfg, config, options, sdkname);
+    if (scheme) |sc| {
+        const scheme_auth = h.getp(sc, "auth");
+        if (scheme_auth == .object) {
+            cfgopts = h.clone(cfgopts);
+            h.setp(cfgopts, "auth", h.clone(scheme_auth));
+        }
+    }
 
     if (auth_suppressed) h.del_prop(opts, h.vstr("auth"));
 
@@ -1010,10 +1025,6 @@ pub fn make_options_util(ctx: *Context) E!Value {
     const testmode =
         is_true(h.getpath(&.{ "test", "active" }, opts)) or
         is_true(h.getpath(&.{ "feature", "test", "active" }, opts));
-    const sdkname: []const u8 = switch (h.getpath(&.{ "main", "name" }, config)) {
-        .string => |s| if (0 < s.len) s else "SDK",
-        else => "SDK",
-    };
 
     // A server named by the caller gives the base URL, unless the caller gave
     // one, and its own variables' defaults.
@@ -1154,14 +1165,15 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    // Refused without the credential the API's scheme needs, unless auth is
-    // off, the client is in test mode, or the secrets feature supplies it later.
+    // Refused without the credential the scheme needs, unless auth is off,
+    // the client is in test mode, or the secrets feature supplies it later.
     if (!auth_suppressed and !testmode and
         !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
     {
         var missing: std.ArrayList(u8) = .empty;
         var count: usize = 0;
-        switch (h.getp(config, "credential")) {
+        const credential = if (scheme) |sc| h.getp(sc, "credential") else h.getp(config, "credential");
+        switch (if (credential == .array) credential else h.getp(config, "credential")) {
             .array => |l| {
                 for (l.data.items) |item| {
                     if (item != .string) continue;
@@ -1185,6 +1197,29 @@ pub fn make_options_util(ctx: *Context) E!Value {
                     "client that calls only endpoints needing no credential, pass .auth = null",
                 .{ sdkname, missing.items, plural },
             )));
+        }
+    }
+
+    if (scheme) |sc| {
+        if (!auth_suppressed) {
+            const authv = h.getp(opts, "auth");
+            if (authv == .object) h.setp(authv, "scheme", h.getp(sc, "name"));
+            const signs = switch (h.getp(sc, "kind")) {
+                .string => |k| std.mem.eql(u8, k, "hmac"),
+                else => false,
+            };
+            if (signs and !testmode and !is_true(h.getpath(&.{ "feature", "hmac", "active" }, opts))) {
+                const name = h.scalar_str(h.getp(sc, "name"));
+                const why: []const u8 = if (h.getp(h.getp(config, "feature"), "hmac") == .object)
+                    "is not active: set feature.hmac.active, or"
+                else
+                    "is not in this SDK:";
+                return ctx.fail("hmac_inactive", clean_string(clean_view(cleancfg), fmt(
+                    "{s}: the auth scheme '{s}' signs every request, and the hmac feature " ++
+                        "that signs {s} choose another scheme with auth.scheme",
+                    .{ sdkname, name, why },
+                )));
+            }
         }
     }
 
@@ -1237,9 +1272,14 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    h.setp(opts, "__derived__", h.jo(&.{
+    const derived = h.jo(&.{
         .{ "featureorder", feature_order },
-    }));
+        .{ "testmode", h.vbool(testmode) },
+    });
+    if (scheme) |sc| {
+        if (!auth_suppressed) h.setp(derived, "scheme", h.clone(sc));
+    }
+    h.setp(opts, "__derived__", derived);
 
     // Beside the options, not in them: options_map hands them to callers.
     ctx.cleancfg = cleancfg;
@@ -1248,6 +1288,101 @@ pub fn make_options_util(ctx: *Context) E!Value {
     clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{ "clean", "__derived__" }));
 
     return opts;
+}
+
+// The caller's scheme, else the named server's, else the default server's
+// where the caller gave no base, else the primary.
+fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkname: []const u8) E!?Value {
+    const schemes = h.getp(config, "schemes");
+    if (schemes != .array or 0 == schemes.array.data.items.len) return null;
+    const given_auth: ?Value = if (given == .object) given.object.get("auth") else null;
+    if (given_auth) |a| {
+        if (a == .null) return null;
+    }
+
+    var server: Value = h.vnull();
+    const servers = h.getp(config, "servers");
+    const given_server = h.getp(given, "server");
+    const given_base = h.getp(given, "base");
+    if (servers == .array) {
+        if (given_server == .string) {
+            for (servers.array.data.items) |sv| {
+                const sn = h.getp(sv, "name");
+                if (sn == .string and std.mem.eql(u8, sn.string, given_server.string)) {
+                    server = sv;
+                    break;
+                }
+            }
+        } else if (given_base != .string or 0 == given_base.string.len) {
+            if (0 < servers.array.data.items.len) server = servers.array.data.items[0];
+        }
+    }
+
+    const asked = h.getpath(&.{ "auth", "scheme" }, given);
+    const named = h.getp(server, "scheme");
+    const name: []const u8 = if (asked == .string and 0 < asked.string.len)
+        asked.string
+    else if (named == .string)
+        named.string
+    else
+        "";
+    if (0 == name.len) return schemes.array.data.items[0];
+
+    // A declared name, else a kind exactly one scheme has.
+    var found: ?Value = null;
+    var kinded: std.ArrayList(Value) = .empty;
+    var names: std.ArrayList(u8) = .empty;
+    for (schemes.array.data.items) |sc| {
+        const sn = h.getp(sc, "name");
+        const kind = h.getp(sc, "kind");
+        if (null == found and sn == .string and std.mem.eql(u8, sn.string, name)) found = sc;
+        if (kind == .string and std.mem.eql(u8, kind.string, name)) kinded.append(h.A(), sc) catch {};
+        if (sn == .string and 0 < sn.string.len) {
+            if (0 < names.items.len) names.appendSlice(h.A(), ", ") catch {};
+            names.appendSlice(h.A(), sn.string) catch {};
+        }
+    }
+    if (null == found and 1 == kinded.items.len) found = kinded.items[0];
+    if (null == found and 1 < kinded.items.len) {
+        var choices: std.ArrayList(u8) = .empty;
+        for (kinded.items) |sc| {
+            if (0 < choices.items.len) choices.appendSlice(h.A(), ", ") catch {};
+            choices.appendSlice(h.A(), h.scalar_str(h.getp(sc, "name"))) catch {};
+        }
+        return ctx.fail("scheme_ambiguous", clean_string(clean_view(cleancfg), fmt(
+            "{s}: the API declares {d} '{s}' schemes: name one of {s}",
+            .{ sdkname, kinded.items.len, name, choices.items },
+        )));
+    }
+    const sc = found orelse {
+        const declared: []const u8 = if (0 == names.items.len) "none" else names.items;
+        return ctx.fail("scheme_unknown", clean_string(clean_view(cleancfg), fmt(
+            "{s}: no auth scheme is named '{s}': the API declares {s}",
+            .{ sdkname, name, declared },
+        )));
+    };
+
+    // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+    const placed = scheme_where(h.getp(sc, "auth"));
+    const primary = scheme_where(h.getpath(&.{ "options", "auth" }, config));
+    const signs = switch (h.getp(sc, "kind")) {
+        .string => |k| std.mem.eql(u8, k, "hmac"),
+        else => false,
+    };
+    if (!signs and !std.mem.eql(u8, placed, primary)) {
+        return ctx.fail("scheme_placement", clean_string(clean_view(cleancfg), fmt(
+            "{s}: the auth scheme '{s}' sends its credential in the {s}, " ++
+                "and this client places one in the {s}",
+            .{ sdkname, name, placed, primary },
+        )));
+    }
+
+    return sc;
+}
+
+fn scheme_where(auth: Value) []const u8 {
+    const in = h.getp(auth, "in");
+    return if (in == .string and 0 < in.string.len) in.string else "header";
 }
 
 // ============================================================================
@@ -1965,16 +2100,8 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
 // param / prepare_* / result_* / transform_*
 // ============================================================================
 
-pub fn param_util(ctx: *Context, paramdef: Value) Value {
-    const pt = h.typify(paramdef);
-
-    const key: []const u8 = if (0 != ((@as(i64, vs.T_string)) & pt))
-        (switch (paramdef) {
-            .string => |s| s,
-            else => "",
-        })
-    else
-        (h.get_str(paramdef, "name") orelse "");
+pub fn param_util(ctx: *Context, paramdef: ParamDef) Value {
+    const key = paramdef.name;
 
     const akey = param_alias(ctx.point, key);
     if (akey.len != 0 and h.is_noval(h.getp(ctx.reqmatch, key)) and h.is_noval(h.getp(ctx.mtch, key))) {
@@ -2493,15 +2620,11 @@ pub fn prepare_params_util(ctx: *Context) Value {
 
     const out = h.omap();
     if (params == .array) {
-        for (params.array.data.items) |pd| {
+        for (params.array.data.items) |pv| {
+            if (pv != .object) continue;
+            const pd = ParamDef.from_value(pv);
             const val = param_util(ctx, pd);
-            if (!h.is_noval(val)) {
-                if (pd == .object) {
-                    if (h.get_str(pd, "name")) |name| {
-                        if (name.len != 0) h.setp(out, name, val);
-                    }
-                }
-            }
+            if (!h.is_noval(val) and pd.name.len != 0) h.setp(out, pd.name, val);
         }
     }
     return out;
@@ -3292,6 +3415,11 @@ fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Valu
                 if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
                 url = f.next;
                 def = nextdef;
+                // A signature covers one request, so a same-origin hop is
+                // signed afresh; a cross-origin hop has lost it with the
+                // credentials.
+                const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
+                if (!f.cross and signer != null) def = try signer.?.invoke(ctx, url, def);
                 hops += 1;
             },
         }

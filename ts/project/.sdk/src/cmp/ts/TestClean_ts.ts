@@ -226,6 +226,15 @@ function construct(opts: any): any {
 }
 
 
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+const SIGNS = (() => {
+  const sdk = construct({ apikey: CANARY.apikey, secret: CANARY.secret })
+  const name = sdk.options().auth?.scheme
+  return 'hmac' === (sdk._rootctx.config.schemes || []).find((s: any) => name === s.name)?.kind
+})()
+
+
 // Every diagnostic feature this SDK ships, on, each with a capturing sink.
 function diagnostics(sinks: Sink[]): any {
   const capture = (name: string) => (rec: any) => { sinks.push(...forms(name, rec)) }
@@ -512,6 +521,8 @@ async function withFetch(far: Far, slot: Slot, hops: string[], fn: () => Promise
 function capabilitySdk(sinks: Sink[], listed: boolean, cleanopts?: any): any {
   const feature: any = diagnostics(sinks)
   feature.binary = { active: false, hosts: listed ? [CAP_HOST] : [] }
+  // Live, a signing scheme is refused without its feature.
+  if (SIGNS) feature.hmac = { active: true }
   const opts: any = {
     base: 'https://api.example.test',
     apikey: CANARY.apikey,
@@ -685,7 +696,7 @@ describe('clean', () => {
     const notfound = errors['notfound/throw']
     ok(null != notfound, 'the 404 scenario must throw')
     equal(notfound.status, 404)
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed && !SIGNS) {
       const spec = notfound.spec || {}
       if ('query' === AUTH.where) {
         equal(header(spec.query, AUTH.name), MASK)
@@ -738,7 +749,7 @@ describe('clean', () => {
     const leaked = sinks.filter((s) => 0 < leaks(s.text).length)
     ok(0 < leaked.length, 'with clean off, nothing showed the canary: the sweep is blind')
 
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed && !SIGNS) {
       const text = JSON.stringify(err.spec)
       ok(text.includes(CANARY.apikey) ||
         text.includes(Buffer.from(CANARY.apikey + ':' + CANARY.secret).toString('base64')),

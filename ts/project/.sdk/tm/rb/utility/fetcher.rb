@@ -13,6 +13,9 @@ require_relative 'transfer'
 class ProjectNameResponseStream
   class Cancelled < StandardError; end
 
+  # @param fiber [Fiber]
+  # @param idle [Integer]
+  # @return [void]
   def initialize(fiber, idle = 0)
     @fiber = fiber
     @idle = idle
@@ -20,6 +23,8 @@ class ProjectNameResponseStream
   end
 
   # Once a limit has expired the stream refuses to read again.
+  # @yieldparam chunk [String]
+  # @return [void]
   def each
     until @done
       kind, chunk = @fiber.resume(:next)
@@ -38,6 +43,7 @@ class ProjectNameResponseStream
   end
 
   # Releases the connection without reading the rest.
+  # @return [void]
   def close
     return if @done
     @done = true
@@ -46,10 +52,12 @@ class ProjectNameResponseStream
     nil
   end
 
+  # @return [Hash]
   def to_h
     { "binary$" => "stream" }
   end
 
+  # @return [String]
   def inspect
     "ResponseStream"
   end
@@ -63,6 +71,11 @@ module ProjectNameUtilities
   HTTP_POOL_LOCK = Mutex.new
   HTTP_POOL_IDLE_MAX = 4
 
+  # @param key [Array]
+  # @param uri [URI::Generic]
+  # @param proxy [String, nil]
+  # @param trust [Array, nil]
+  # @return [Net::HTTP]
   def self.http_checkout(key, uri, proxy, trust = nil)
     http = HTTP_POOL_LOCK.synchronize { HTTP_POOL[key].pop }
     return http if http && http.started?
@@ -80,6 +93,8 @@ module ProjectNameUtilities
 
   # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
   # the authority. Empty is unset; nil for neither.
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Array, nil), Array(nil, String)]
   def self.tls_trust(ctx)
     options = ctx.client.options_map
     fingerprint = ProjectNameStruct.getpath(options, "tls.fingerprint")
@@ -99,6 +114,10 @@ module ProjectNameUtilities
   # and its dates and name are still checked; a ca is the only authority.
   CHAIN_UNTRUSTED = [2, 18, 19, 20, 21, 27].freeze
 
+  # @param http [Net::HTTP]
+  # @param host [String]
+  # @param trust [Array, nil]
+  # @return [void]
   def self.apply_trust(http, host, trust)
     pin, ca = trust
     http.verify_mode = OpenSSL::SSL::VERIFY_PEER
@@ -119,6 +138,9 @@ module ProjectNameUtilities
     end
   end
 
+  # @param key [Array]
+  # @param http [Net::HTTP]
+  # @return [void]
   def self.http_checkin(key, http)
     kept = HTTP_POOL_LOCK.synchronize do
       HTTP_POOL[key].size < HTTP_POOL_IDLE_MAX && HTTP_POOL[key].push(http)
@@ -128,6 +150,8 @@ module ProjectNameUtilities
     nil
   end
 
+  # @param http [Net::HTTP]
+  # @return [void]
   def self.http_discard(http)
     http.finish if http.started?
   rescue IOError
@@ -137,6 +161,9 @@ module ProjectNameUtilities
   # A compressed body, decoded here rather than by Net::HTTP: its inflater
   # stops at the end of the first gzip member and silently drops the rest of a
   # body sent as several, and it cannot read a raw deflate stream either.
+  # @param body [String, nil]
+  # @param encoding [String, nil]
+  # @return [String, nil]
   def self.decode_body(body, encoding)
     return body if body.nil? || body.empty?
     case encoding
@@ -175,6 +202,10 @@ module ProjectNameUtilities
 
   # A GET-only live run refuses any other method before it is sent. The error
   # names the path alone: the query can carry a credential.
+  # @param ctx [ProjectNameContext]
+  # @param fullurl [String]
+  # @param method [String]
+  # @return [ProjectNameError, nil]
   def self.getonly_refusal(ctx, fullurl, method)
     method = method.to_s.upcase
     method = "GET" if method.empty?
@@ -190,6 +221,8 @@ module ProjectNameUtilities
   REDIRECT_MAX = 5
   CREDENTIAL_HEADERS = %w[authorization cookie proxy-authorization].freeze
 
+  # @param url [String]
+  # @return [Array]
   def self.redirect_origin(url)
     uri = URI.parse(url)
     [uri.scheme, uri.host, uri.port]
@@ -197,6 +230,10 @@ module ProjectNameUtilities
 
   # What another origin is not sent: the names every client drops, and
   # whatever the SDK holds as a secret, by its name or by its value.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param value [Object]
+  # @return [Boolean]
   def self.credential?(ctx, name, value)
     return true if CREDENTIAL_HEADERS.include?(name.to_s.downcase)
     secret = ctx.utility.respond_to?(:clean_secret) ? ctx.utility.clean_secret : nil
@@ -206,17 +243,24 @@ module ProjectNameUtilities
   FILE_REDIRECT = [301, 302, 307, 308].freeze
 
   # A request whose body was built from a binary source.
+  # @param ctx [ProjectNameContext]
+  # @return [Boolean]
   def self.carries_file?(ctx)
     sources = ctx.respond_to?(:sources) ? ctx.sources : nil
     sources.is_a?(Hash) && !sources.empty?
   end
 
   # A transfer, or a request that carries a file.
+  # @param ctx [ProjectNameContext]
+  # @param fetchdef [Hash]
+  # @return [Boolean]
   def self.governed?(ctx, fetchdef)
     !transfer_of(ctx, fetchdef).nil? || carries_file?(ctx)
   end
 
   # A body that is not read is let go.
+  # @param res [Hash, nil]
+  # @return [void]
   def self.release_body(res)
     return unless res.is_a?(Hash)
     body = res["stream"].nil? ? res["body"] : res["stream"]
@@ -225,6 +269,8 @@ module ProjectNameUtilities
     nil
   end
 
+  # @param url [String]
+  # @return [Array]
   def self.origin_of(url)
     redirect_origin(url)
   rescue URI::Error, ArgumentError
@@ -238,8 +284,15 @@ module ProjectNameUtilities
   # A file transfer, or a request that carries a file, decides each hop for
   # itself, whatever its method and whatever fetch sends it: a supplied
   # fetch is asked not to follow, and one that followed anyway is refused.
+  # @param ctx [ProjectNameContext]
+  # @param fetch [#call]
+  # @param fullurl [String]
+  # @param fetchdef [Hash]
+  # @return [Array(Hash, nil), Array(nil, Object)]
   def self.follow_redirects(ctx, fetch, fullurl, fetchdef)
     governed = governed?(ctx, fetchdef)
+    client = ctx.respond_to?(:client) ? ctx.client : nil
+    signer = client.nil? ? nil : client.instance_variable_get(:@_signer)
     url = fullurl
     fdef = governed ? fetchdef.merge("redirect" => "manual") : fetchdef
     hops = 0
@@ -313,6 +366,16 @@ module ProjectNameUtilities
       refused = getonly_refusal(ctx, nxt, nextdef["method"])
       return nil, refused if refused
 
+      # A signature covers one request, so a same-origin hop is signed afresh;
+      # a cross-origin hop has already lost it with the credentials.
+      unless cross || signer.nil?
+        nextdef, refused = signer.call(ctx, nxt, nextdef)
+        if refused
+          release_body(res)
+          return nil, refused
+        end
+      end
+
       release_body(res)
       url = nxt
       fdef = nextdef
@@ -322,11 +385,15 @@ module ProjectNameUtilities
 
   # A download of a binary transfer is answered as a stream: its headers
   # first, its body read as the caller takes it.
+  # @param fetchdef [Hash]
+  # @return [Boolean]
   def self.streamed_read?(fetchdef)
     transfer = fetchdef["transfer"]
     transfer.is_a?(Hash) && transfer["direction"] == "read"
   end
 
+  # @param resp [Net::HTTPResponse]
+  # @return [Hash]
   def self.response_headers(resp)
     out = {}
     resp.each_header { |k, v| out[k.downcase] = v }
@@ -337,6 +404,14 @@ module ProjectNameUtilities
   # request runs in a Fiber that hands out its headers, then one chunk per
   # resume. A connection of its own is closed when the body ends or is
   # cancelled. A redirect or an error status is read whole, as before.
+  # @param uri [URI::Generic]
+  # @param proxy [String, nil]
+  # @param request [Net::HTTPRequest]
+  # @param limits [Array, nil]
+  # @param streamed [Boolean]
+  # @param trust [Hash, nil]
+  # @param signal [Object, nil]
+  # @return [Array(Hash, nil), Array(nil, Object)]
   def self.stream_fetch(uri, proxy, request, limits = nil, streamed = true, trust = nil, signal = nil)
     connect = limits.nil? ? 0 : limits["connect"]
     idle = limits.nil? ? 0 : limits["idle"]
@@ -454,6 +529,11 @@ module ProjectNameUtilities
   # A supplied fetch is timed from outside: connect until it answers, idle
   # between the chunks of the response stream it returns. Ruby cannot see
   # inside it, so the limits are Timeout's, which interrupts the call.
+  # @param fetch [#call]
+  # @param fullurl [String]
+  # @param fetchdef [Hash]
+  # @param limits [Array]
+  # @return [Array(Hash, nil), Array(nil, Object)]
   def self.timed_system_fetch(fetch, fullurl, fetchdef, limits)
     connect = limits["connect"].to_f
     idle = limits["idle"].to_f

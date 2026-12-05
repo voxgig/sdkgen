@@ -2,6 +2,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { RAW_BODY, headerValue, isStream, readStream } = require('../../utility/MediaUtility')
 const { bodyFaults } = require('../../utility/TransferUtility')
+const { paramValue } = require('../../utility/ParamUtility')
 
 
 const S_NOT_FOUND = 'Not found'
@@ -321,7 +322,6 @@ class TestFeature extends BaseFeature {
 
     function testFetcher(ctx, _fullurl, _fetchdef) {
       const struct = ctx.utility.struct
-      const param = ctx.utility.param
 
       const getprop = struct.getprop
       const clone = struct.clone
@@ -456,7 +456,7 @@ class TestFeature extends BaseFeature {
       }
       else if ('create' === op.name) {
         const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata))
-        let id = param(ctx, 'id')
+        let id = paramValue(ctx, ctx.point, 'id')
         if (null == id) {
           id = mintId()
         }
@@ -608,7 +608,7 @@ class TestFeature extends BaseFeature {
     }
     const args = {}
     for (const name of names) {
-      args[name] = ctx.utility.param(ctx, name)
+      args[name] = paramValue(ctx, ctx.point, name)
     }
     const found = struct.select(entmap, this.buildArgs(ctx, op, args))
     const ent = struct.getelem(found, 0)
@@ -731,7 +731,6 @@ class TestFeature extends BaseFeature {
 
   buildArgs(ctx, op, args) {
     const struct = ctx.utility.struct
-    const param = ctx.utility.param
 
     const getprop = struct.getprop
     const keysof = struct.keysof
@@ -811,7 +810,7 @@ class TestFeature extends BaseFeature {
 
     for (let k of names) {
       if ('id' === k || !isempty(select(reqd, k))) {
-        const v = param(ctx, k)
+        const v = paramValue(ctx, ctx.point, k)
         const ka = getprop(op.alias, k)
 
         let qor = [{ [k]: v }]

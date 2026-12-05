@@ -227,7 +227,7 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
                    !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
 
     if (is_id || is_reqd) {
-      voxgig_value* v = param_util(ctx, v_str(key));
+      voxgig_value* v = param_value(ctx, ctx->point, key);
       voxgig_value* ka = getp(op->alias, key);
 
       voxgig_value* qor = clist(1, cmap(1, key, v));
@@ -689,7 +689,7 @@ static voxgig_value* slot_record(Context* ctx, voxgig_value* entmap) {
       size_t n = strlen(part);
       if (n < 3 || '{' != part[0] || '}' != part[n - 1]) continue;
       char* name = dup_n(part + 1, n - 2);
-      setp(args, name, param_util(ctx, v_str(name)));
+      setp(args, name, param_value(ctx, ctx->point, name));
       free(name);
       any = true;
     }
@@ -955,7 +955,7 @@ static voxgig_value* test_fetch(TestState* ts, Context* ctx, const char* fullurl
 
   if (strcmp(opname, "create") == 0) {
     (void)build_args(ctx, ctx->reqdata);
-    voxgig_value* id = param_util(ctx, v_str("id"));
+    voxgig_value* id = param_value(ctx, ctx->point, "id");
     if (v_is_noval(id) || v_is_null(id)) {
       int64_t r0 = rand_int(0x10000);
       int64_t r1 = rand_int(0x10000);

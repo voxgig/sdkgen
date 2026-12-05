@@ -4,12 +4,22 @@ const { isBytes, toBytes } = require('../BinaryUtility')
 const { RAW_BODY, headerInteger, isStream } = require('../MediaUtility')
 const { answeredFile, bodyFailure, lengthFailure, numericOption } = require('../TransferUtility')
 
+/** @typedef {InstanceType<typeof import('../../types').Context>} Context */
 
+
+/**
+ * @param {Context} ctx
+ * @returns {number}
+ */
 function maxBuffer(ctx) {
   return numericOption(ctx.options?.maxBuffer, numericOption(OPTSPEC?.maxBuffer, 16777216))
 }
 
 
+/**
+ * @param {any} body
+ * @returns {Promise<void>}
+ */
 async function cancel(body) {
   try {
     await body?.cancel?.()
@@ -18,6 +28,13 @@ async function cancel(body) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {string} code
+ * @param {number} max
+ * @param {number} [declared]
+ * @returns {Error}
+ */
 function tooLarge(ctx, code, max, declared) {
   return ctx.error(code, 'response: body ' + (null == declared ? 'is longer than' :
     'of ' + declared + ' bytes exceeds') + ' maxBuffer (' + max + ' bytes)')
@@ -27,6 +44,14 @@ function tooLarge(ctx, code, max, declared) {
 // The whole body, refused past the bound: by its declared length before a
 // byte is read, else by the count as it arrives. A file is held to its
 // declared length as well, and a failed read of it is the SDK's.
+/**
+ * @param {Context} ctx
+ * @param {any} response
+ * @param {number} max
+ * @param {string} code
+ * @param {boolean} [file]
+ * @returns {Promise<Uint8Array>}
+ */
 async function readBounded(ctx, response, max, code, file = false) {
   const body = response?.body
   const stated = headerInteger(response?.headers, 'content-length')
@@ -37,9 +62,12 @@ async function readBounded(ctx, response, max, code, file = false) {
     throw tooLarge(ctx, code, max, null === stated ? undefined : declared)
   }
 
+  /** @type {Uint8Array[]} */
   const chunks = []
   let count = 0
+  /** @type {Error | undefined} */
   let refused = undefined
+  /** @param {any} chunk */
   const take = async (chunk) => {
     const bytes = 'string' === typeof chunk || isBytes(chunk) ? toBytes(chunk) :
       toBytes(String(chunk))
@@ -75,6 +103,15 @@ async function readBounded(ctx, response, max, code, file = false) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {any} body
+ * @param {any} response
+ * @param {(chunk: any) => Promise<void>} take
+ * @param {number} max
+ * @param {string} code
+ * @returns {Promise<void>}
+ */
 async function readAll(ctx, body, response, take, max, code) {
   if ('undefined' !== typeof ReadableStream && body instanceof ReadableStream) {
     const reader = body.getReader()
@@ -117,6 +154,10 @@ async function readAll(ctx, body, response, take, max, code) {
 
 // A raw success body: text into the record under `$body`, and as the result's
 // text; bytes only into a binary handle's read, never into the record.
+/**
+ * @param {Context} ctx
+ * @returns {Promise<void>}
+ */
 async function readRaw(ctx) {
   const response = ctx.response
   const result = ctx.result

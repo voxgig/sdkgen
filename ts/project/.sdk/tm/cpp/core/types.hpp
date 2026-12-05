@@ -873,6 +873,33 @@ public:
   }
 };
 
+// One entry of a point's `args.params`, as the model declares it.
+struct ParamDef {
+  std::string name;
+  std::string orig;
+  std::string type;
+  std::string kind;
+  bool reqd = false;
+  std::optional<Value> example;
+
+  static ParamDef fromValue(const Value& pd) {
+    ParamDef def;
+    Value v = getp(pd, "name");
+    if (v.is_string()) def.name = v.as_string();
+    v = getp(pd, "orig");
+    if (v.is_string()) def.orig = v.as_string();
+    v = getp(pd, "type");
+    if (v.is_string()) def.type = v.as_string();
+    v = getp(pd, "kind");
+    if (v.is_string()) def.kind = v.as_string();
+    v = getp(pd, "reqd");
+    if (v.is_bool()) def.reqd = v.as_bool();
+    v = getp(pd, "example");
+    if (!v.is_undef()) def.example = v;
+    return def;
+  }
+};
+
 // ---- Entity contract --------------------------------------------------
 
 class Entity {
@@ -1050,7 +1077,7 @@ public:
   std::function<Value(CtxPtr)> makePoint;
   std::function<SpecPtr(CtxPtr)> makeSpec;
   std::function<std::string(CtxPtr)> makeUrl;
-  std::function<Value(CtxPtr, const Value&)> param;
+  std::function<Value(CtxPtr, const ParamDef&)> param;
   std::function<SpecPtr(CtxPtr)> prepareAuth;
   std::function<Value(CtxPtr)> prepareBody;
   std::function<Value(CtxPtr)> prepareHeaders;
@@ -1169,6 +1196,9 @@ public:
   CtxPtr rootctx;
   // The active binary feature's answers, else null.
   std::shared_ptr<BinaryApi> binary;
+  // A signing feature's signer, which the hop rule asks to sign each redirect
+  // hop it follows; empty where none is installed.
+  std::function<Value(CtxPtr, const std::string&, const Value&)> signer;
 
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
@@ -1593,8 +1623,25 @@ inline SdkClient::SdkClient(const Value& options_) {
   // representable as struct Values; extension via options is not wired for
   // the C++ target, matching the "no extend list in Value" constraint).
 
-  // Initialize features.
-  std::vector<FeaturePtr> snapshot = features;
+  // A signer wraps the base transport wherever it sits in the order: it
+  // inits after the last base feature and before every wrapping one.
+  auto role = [this](const FeaturePtr& f) {
+    Value r = Struct::getpath(rootctx->config, {"feature", f->getName(), "transport"});
+    return r.is_string() ? r.as_string() : std::string();
+  };
+  std::vector<FeaturePtr> snapshot;
+  std::vector<FeaturePtr> signers;
+  size_t at = 0;
+  for (auto& f : features) {
+    std::string r = role(f);
+    if ("sign" == r) {
+      signers.push_back(f);
+      continue;
+    }
+    snapshot.push_back(f);
+    if ("base" == r) at = snapshot.size();
+  }
+  snapshot.insert(snapshot.begin() + static_cast<std::ptrdiff_t>(at), signers.begin(), signers.end());
   for (auto& f : snapshot) {
     utility->featureInit(rootctx, f);
   }

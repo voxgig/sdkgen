@@ -460,6 +460,18 @@ public class CleanTest
         }
     }
 
+    // A signing scheme places no credential in the request: its signature is
+    // written on the transport's own copy, which no diagnostic reads.
+    private static readonly Lazy<bool> Signs = new(() =>
+    {
+        var sdk = Construct(new Dictionary<string, object?> { ["apikey"] = CanaryApikey, ["secret"] = CanarySecret });
+        var name = StructUtils.GetPath(sdk.OptionsMap(), StructUtils.Jt("auth", "scheme"));
+        var schemes = StructUtils.GetProp(sdk.GetRootCtx().Config, "schemes") as System.Collections.IList;
+        return "hmac".Equals(schemes?.Cast<object?>()
+            .FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name"))) is { } scheme
+            ? StructUtils.GetProp(scheme, "kind") : null);
+    });
+
     // Every diagnostic feature this SDK ships, on, each with a capturing sink.
     private static Dictionary<string, object?> Diagnostics(List<Sink> sinks)
     {
@@ -909,7 +921,7 @@ ${candidateLines}
         var notfound = Assert.IsType<${Name}Error>(notfoundErr);
         Assert.Equal(404, notfound.Status);
         var spec = notfound.SpecVal as Dictionary<string, object?> ?? new Dictionary<string, object?>();
-        if (!AuthSuppressed)
+        if (!AuthSuppressed && !Signs.Value)
         {
             if ("query" == AuthWhere)
             {
@@ -964,7 +976,7 @@ ${candidateLines}
         var leaked = sinks.Where(s => 0 < Leaks(s.Text).Count).ToList();
         Assert.True(0 < leaked.Count, "with clean off, nothing showed the canary: the sweep is blind");
 
-        if (!AuthSuppressed)
+        if (!AuthSuppressed && !Signs.Value)
         {
             var text = Render((err as ${Name}Error)?.SpecVal);
             Assert.True(text.Contains(CanaryApikey) ||
@@ -1432,6 +1444,11 @@ ${candidateLines}
             ["active"] = false,
             ["hosts"] = listed ? new List<object?> { CapHost } : new List<object?>(),
         };
+        // Live, a signing scheme is refused without its feature.
+        if (Signs.Value)
+        {
+            feature["hmac"] = new Dictionary<string, object?> { ["active"] = true };
+        }
         var clean = new Dictionary<string, object?> { ["values"] = CanaryValue };
         foreach (var kv in cleanopts ?? new Dictionary<string, object?>())
         {

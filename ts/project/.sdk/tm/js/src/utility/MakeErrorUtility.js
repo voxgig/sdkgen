@@ -4,6 +4,13 @@ const { Result } = require('../Result')
 const { clean, setMessage } = require('./CleanUtility')
 const { clone, delprop } = require('./StructUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
+/**
+ * @param {Context} ctx
+ * @param {any} [err]
+ * @returns {any}
+ */
 function makeError(ctx, err) {
 
   ctx = ctx || {}

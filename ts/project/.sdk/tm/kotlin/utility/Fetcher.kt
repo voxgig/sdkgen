@@ -331,8 +331,17 @@ internal fun followRedirects(
     }
 
     release(res)
+
+    // A signature covers one request, so a same-origin hop is signed afresh;
+    // a cross-origin hop has already lost the signature with the credentials.
+    // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    val signer = ctx?.client?.signer
+    val signed = if (ctx == null || cross || signer == null ||
+      getOnlyRefusal(next.toString(), nextdef["method"].toString()) != null) nextdef
+      else signer(ctx, next.toString(), nextdef)
+
     url = next.toString()
-    def = nextdef
+    def = signed
     hops++
   }
 }

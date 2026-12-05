@@ -60,3 +60,38 @@ type FetcherFunc func(ctx *Context, fullurl string, fetchdef map[string]any) (an
 //
 // Deprecated: use ProjectNameEntityBase.
 type ProjectNameEntity = ProjectNameEntityBase
+
+// ParamDef is one entry of a point's args.params, as the model declares it.
+type ParamDef struct {
+	Name    string
+	Orig    string
+	Type    string
+	Kind    string
+	Reqd    bool
+	Example any
+}
+
+func ToParamDef(v any) *ParamDef {
+	m := ToMapAny(v)
+	if m == nil {
+		return nil
+	}
+	pd := &ParamDef{Example: m["example"]}
+	pd.Name, _ = m["name"].(string)
+	pd.Orig, _ = m["orig"].(string)
+	pd.Type, _ = m["type"].(string)
+	pd.Kind, _ = m["kind"].(string)
+	pd.Reqd, _ = m["reqd"].(bool)
+	return pd
+}
+
+func ParamDefs(point map[string]any) []*ParamDef {
+	list, _ := ToMapAny(point["args"])["params"].([]any)
+	out := make([]*ParamDef, 0, len(list))
+	for _, entry := range list {
+		if pd := ToParamDef(entry); pd != nil {
+			out = append(out, pd)
+		}
+	}
+	return out
+}

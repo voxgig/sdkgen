@@ -159,6 +159,8 @@ end
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
+---@param bytes string
+---@return string
 function M.base64(bytes)
   local out = {}
   for at = 1, #bytes, 3 do
@@ -173,6 +175,8 @@ function M.base64(bytes)
 end
 
 
+---@param algorithm string
+---@return table
 function M.new_hash(algorithm)
   if algorithm == "sha-512" then
     return hash(H512, 128, block512, ">i8", ">I16")
@@ -182,6 +186,8 @@ end
 
 
 -- The raw SHA-256 of a whole string.
+---@param text string
+---@return string
 function M.sha256(text)
   local h = M.new_hash("sha-256")
   h.update(text)

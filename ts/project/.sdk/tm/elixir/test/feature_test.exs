@@ -1754,6 +1754,7 @@ defmodule ProjectName.FeatureTest do
       S.jm(["client", h.client, "utility", h.utility, "out", S.jm([]), "point", point,
         "op", S.jm(["name", opname, "entity", "doc", "alias", nil]), "entity", S.jm(["_name", "doc"]),
         "spec", S.jm(["params", S.jm(["id", Keyword.get(opts, :id, "d1")])]),
+        "reqmatch", S.jm(["id", Keyword.get(opts, :id, "d1")]),
         "ctrl", S.jm(["explain", explain])])
 
     fd = S.jm(["method", if(way == "read", do: "GET", else: "PUT"), "headers", H.deep(headers),

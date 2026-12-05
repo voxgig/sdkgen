@@ -43,11 +43,13 @@ FEATURE_TEST_SRCS :=
 FEATURE_LIBS :=
 -include $(wildcard feature/*/kinds.mk)
 
-LIB_SRCS := $(wildcard utility/*.cpp) $(FEATURE_SRCS)
+# A feature whose payload is one level down (feature/<name>/*.cpp) is built
+# whenever its source is present; `target add` trims it with the feature.
+LIB_SRCS := $(sort $(wildcard utility/*.cpp feature/*/*.cpp) $(FEATURE_SRCS))
 LIB_OBJS := $(LIB_SRCS:.cpp=.o)
 LDLIBS := $(FEATURE_LIBS)
 
-TEST_SRCS := $(wildcard test/*.cpp) $(FEATURE_TEST_SRCS)
+TEST_SRCS := $(sort $(wildcard test/*.cpp test/feature/*/*.cpp) $(FEATURE_TEST_SRCS))
 TEST_BINS := $(TEST_SRCS:.cpp=.out)
 TEST_OBJS := $(TEST_SRCS:.cpp=.o)
 
@@ -112,11 +114,6 @@ FORCE:
 %.o: %.cpp $(SDK_HDRS) $(FLAGS_STAMP) $(FLAGS_CHANGED)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# A payload object includes the runtime headers too (a feature's kinds.cpp
-# wires its plugins), so it is rebuilt when they change.
-$(FEATURE_OBJS): $(SDK_HDRS)
-
-libsdkfeature.a: $(FEATURE_OBJS)
 # `ar r` REPLACES a member by basename on an archive it finds and KEEPS every
 # other one, so a stale member from a removed source would outlive it; one
 # cold `ar rcs` keeps exactly the current members (upstream sekreto's own

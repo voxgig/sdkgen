@@ -18,7 +18,7 @@ final class PrepareBody {
 
   static Object prepareBody(Context ctx) {
     if ("data".equals(ctx.op.input)) {
-      Sources.liftSources(ctx);
+      Binary.liftSources(ctx);
 
       if (Media.isRawRequest(ctx.point)) {
         Object raw = ctx.sources.get(Media.RAW_BODY);

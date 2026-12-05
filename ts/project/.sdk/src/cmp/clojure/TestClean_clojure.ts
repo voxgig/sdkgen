@@ -265,6 +265,16 @@ function render(model: any, entity: any[], auth: {
          "extend" (apply vs/jt (capture-feature sinks) extra)
          "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd)))))
 
+;; A signing scheme places no credential in the request: its signature is
+;; written on the transport's own copy, which no diagnostic reads.
+(def ^:private SIGNS
+  (delay
+    (let [sdk (construct (vs/jm "apikey" (:apikey CANARY) "secret" (:secret CANARY)))
+          sname (vs/getpath (core/client-options-map sdk) "auth.scheme")
+          schemes (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "schemes")]
+      (boolean (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind")))
+                     (if (vs/islist schemes) (filter vs/ismap (vec schemes)) []))))))
+
 (defn- make-sdk [scenario sinks cleanopts & extra]
   (construct (sdk-opts scenario sinks cleanopts extra)))
 
@@ -471,8 +481,11 @@ ${candidates(entity)}
   (let [feature (diagnostics sinks)]
     (.put ^java.util.Map feature "binary"
           (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
+    ;; Live, a signing scheme is refused without its feature.
+    (when @SIGNS (.put ^java.util.Map feature "hmac" (vs/jm "active" true)))
     (api/make-sdk (vs/jm "base" "https://api.example.test"
                          "apikey" (:apikey CANARY)
+                         "secret" (:secret CANARY)
                          "feature" feature
                          "extend" (vs/jt (capture-feature sinks))
                          "clean" (clean-opts cleanopts)
@@ -618,7 +631,7 @@ ${candidates(entity)}
             (t/is-some sdkerr "the 404 error is an SDK error")
             (t/is-eq (vs/getprop (:result sdkerr) "status") 404 "status 404")
             (let [spec (:spec sdkerr)]
-              (when-not (:suppressed AUTH)
+              (when-not (or (:suppressed AUTH) @SIGNS)
                 (cond
                   (= "query" (:where AUTH))
                   (t/is-eq (header (vs/getprop spec "query") (:name AUTH)) MASK "query credential masked")
@@ -659,7 +672,7 @@ ${candidates(entity)}
           (t/is-eq (ex-message explained) (ex-message err) "with clean off, explain lost the error")
           (t/is-true (some (fn [s] (seq (leaks (:text s)))) @sinks)
                      "with clean off, nothing showed the canary: the sweep is blind")
-          (when-not (:suppressed AUTH)
+          (when-not (or (:suppressed AUTH) @SIGNS)
             (let [text (pr-str (:spec (core/ex->sdk err)))]
               (t/is-true (or (str/includes? text (:apikey CANARY))
                              (str/includes? text (b64 (str (:apikey CANARY) ":" (:secret CANARY)))))

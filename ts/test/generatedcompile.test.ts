@@ -14,6 +14,7 @@ import { memfs } from 'memfs'
 
 import { SdkGen } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
+import { shippedProvides } from '../dist/helpers/applicability'
 
 
 const PKG = Path.resolve(__dirname, '..')
@@ -34,6 +35,9 @@ import {
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import {
+  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
+} from './hmacvectors'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
@@ -2108,18 +2112,8 @@ describe('auth null', () => {
       }
     }
 
-    // The native build: the generated Makefile compiles the helper
-    // because a plugin group is active. A machine with lua but no C
-    // compiler or OpenSSL headers skips rather than fails - that is an
-    // environment gap, not a generator defect - but a compiler that IS
-    // here and fails is a defect.
-    const built = run(make, ['build'], sdkroot)
-    if (!built.ok &&
-      /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
-      return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
-        tail(built.out, 10))
-    }
-    ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+    const unbuilt = luaNativeUnbuilt(sdkroot)
+    if (null != unbuilt) return t.skip(unbuilt)
     ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
@@ -3525,7 +3519,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
 ]
 
 
@@ -3578,6 +3572,20 @@ const CORPUS_CASES_INERT: Record<string, string[]> = { log: ['audit'] }
 function casesInertLine(name: string, lacking: string[]): RegExp {
   return new RegExp('feature\\.' + name + ': inert \\(every case needs a feature this SDK ' +
     'does not generate: ' + lacking.join(', ') + '\\)')
+}
+
+// The signer applies only to a target providing `sign`: there the API signs
+// with the vendor's scheme, and elsewhere the hmac section is inert.
+function signs(target: string): boolean {
+  return shippedProvides(target).includes('sign')
+}
+
+function corpusModel(target: string): string {
+  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' : '')
+}
+
+function corpusInert(target: string): string[] {
+  return signs(target) ? CORPUS_INERT : [...CORPUS_INERT, 'hmac']
 }
 
 // A case that composes a feature the SDK lacks is skipped, by name, while the
@@ -3692,6 +3700,18 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
   strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
+}
+
+
+// The lines of a failed run that say what failed, then its tail. A runner
+// prints its verdicts on stdout, which run() puts before stderr, so a
+// compiler's warnings and a log feature's lines can fill the whole tail.
+function failureExcerpt(out: string, lines = 40): string {
+  const said = out.split(/\r?\n/)
+    .filter((l) => /^(hmac: |\s*FAIL\b|SKIP |not ok|SOME TESTS FAILED)|FAILED|Exception|[Ee]rror[: ]/.test(l) &&
+      !/\[warn\]|warning:/.test(l))
+    .slice(0, lines)
+  return (0 < said.length ? said.join('\n') + '\n...\n' : '') + tail(out, lines)
 }
 
 
@@ -5535,7 +5555,8 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
   // one of these frameworks. Each runner prints how many cases it ran,
   // in the same wording, precisely so this can read it - once per
   // section, so a section that silently skips still fails.
-  for (const name of CORPUS_INERT) {
+  const inert = corpusInert(lane.target)
+  for (const name of inert) {
     ok(inertLine(name).test(ran.out),
       'the ' + lane.target + ' corpus runner did not say that ' +
       'feature.' + name + ' is inert:\n' + tail(ran.out))
@@ -5547,10 +5568,10 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' is inert, every case composing ' + lacking.join(', ') + ':\n' + tail(ran.out))
   }
 
-  const inert = (name: string) => CORPUS_INERT.includes(name) || null != CORPUS_CASES_INERT[name]
+  const skipped = (name: string) => inert.includes(name) || null != CORPUS_CASES_INERT[name]
 
   for (const name of Object.keys(CORPUS_FIXTURE.feature)) {
-    if (inert(name)) continue
+    if (skipped(name)) continue
     const counted = ran.out.match(ranLine(name))
     ok(null != counted,
       'the ' + lane.target + ' corpus runner did not report running ' +
@@ -5564,7 +5585,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
 
   // Every case runs but the one composing a feature no lane generates.
   for (const [name, section] of Object.entries(CORPUS_FIXTURE.feature)) {
-    if (inert(name)) continue
+    if (skipped(name)) continue
     const cases = section.basic.set
     const counted = ran.out.match(ranLine(name))!
     t.diagnostic(lane.target + ': ' + counted[0])
@@ -5602,7 +5623,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, CORPUS_MODEL, CORPUS_FEATURES)
+          lane.target, sdkroot, corpusModel(lane.target), CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -5616,7 +5637,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       const lane = CORPUS_LANES.find((l) => 'ts' === l.target)!
       const away = Path.join(tmp, 'away')
       const sdkroot = Path.join(away, 'ts')
-      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, CORPUS_MODEL)
+      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, corpusModel('ts'))
 
       writeCorpus(Path.join(away, 'project'))
       return runCorpus(t, lane, sdkroot, files)
@@ -5795,6 +5816,430 @@ const BINARY_CASES: any[] = [
 ]
 
 
+// The shipped hmac suite, in an SDK whose API signs as the vendor's example
+// does and which carries every feature the suite composes. Node's runner
+// passes a skipped test, so every test must run.
+const HMAC_SUITE_FEATURES = [
+  'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
+]
+
+const HMAC_SUITE_TESTS = 11
+
+type HmacSuiteLane = {
+  target: string,
+  needs: string,
+  // A suite that has gained tests its ports have yet to follow.
+  tests?: number,
+  // A build step, for targets that have one.
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  // How many tests passed and how many skipped, from the runner's own tally.
+  tally: (out: string) => { passed: number, skipped: number } | null,
+}
+
+function tapTally(out: string) {
+  const passed = /^# pass (\d+)$/m.exec(out)
+  const skipped = /^# skipped (\d+)$/m.exec(out)
+  return null == passed || null == skipped ? null
+    : { passed: Number(passed[1]), skipped: Number(skipped[1]) }
+}
+
+function nodeSuite(suite: string) {
+  return () => ({ bin: process.execPath, args: ['--test', '--test-reporter=tap', suite],
+    env: nestedTestEnv() })
+}
+
+const HMAC_SUITE_LANES: HmacSuiteLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    tests: 14,
+    prepare: (sdkroot) => {
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: (sdkroot) => Fs.existsSync(TSC)
+      ? nodeSuite(Path.join('dist-test', 'feature', 'hmac', 'Hmac.test.js'))() : null,
+    tally: tapTally,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    tests: 14,
+    command: nodeSuite(Path.join('test', 'feature', 'hmac', 'Hmac.test.js')),
+    tally: tapTally,
+  },
+  {
+    target: 'go',
+    needs: 'go',
+    tests: 14,
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null
+        : { bin: go, args: ['test', './test/feature/hmac/', '-v', '-count=1'] }
+    },
+    tally: (out) => ({
+      passed: (out.match(/^--- PASS: TestHmac/mg) || []).length,
+      skipped: (out.match(/^--- SKIP: /mg) || []).length,
+    }),
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    tests: 14,
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q'],
+        env: pythonEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) passed(?:, (\d+) skipped)? in /m.exec(out)
+      return null == line ? null : { passed: Number(line[1]), skipped: Number(line[2] || 0) }
+    },
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    tests: 14,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: ['-Ilib', '-Itest',
+        Path.join('test', 'feature', 'hmac', 'hmac_feature_test.rb')], env: rubyEnv() }
+    },
+    tally: (out) => {
+      const line = /^(\d+) runs, \d+ assertions, 0 failures, 0 errors, (\d+) skips$/m.exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (PHPUNIT, phpunit on the path, or composer)',
+    tests: 14,
+    command: () => phpunitViaComposer([Path.join('test', 'feature', 'hmac', 'HmacTest.php')]),
+    tally: (out) => {
+      const ok = /^OK \((\d+) tests?, /m.exec(out)
+      const some = /^Tests: (\d+), Assertions: \d+(?:, [^\n]*?)?(?:, Skipped: (\d+))?\.$/m.exec(out)
+      return null != ok ? { passed: Number(ok[1]), skipped: 0 }
+        : null == some ? null
+        : { passed: Number(some[1]) - Number(some[2] || 0), skipped: Number(some[2] || 0) }
+    },
+  },
+  {
+    target: 'perl',
+    needs: 'perl with Test::More',
+    tests: 14,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null
+        : { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'hmac', 'hmac.t')] }
+    },
+    tally: (out) => !/^1\.\.\d+$/m.test(out) ? null : {
+      passed: (out.match(/^ok \d+ - /mg) || []).length,
+      skipped: (out.match(/^ok \d+ # skip/mg) || []).length,
+    },
+  },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    tests: 14,
+    command: () => maven(['-Dtest=HmacFeatureTest']),
+    tally: (out) => {
+      const line = /Tests run: (\d+), Failures: 0, Errors: 0, Skipped: (\d+), .* in [\w.]*\.HmacFeatureTest$/m
+        .exec(out)
+      return null == line ? null
+        : { passed: Number(line[1]) - Number(line[2]), skipped: Number(line[2]) }
+    },
+  },
+]
+
+// A suite that prints its own count of cases, and of checks failed.
+// A suite with no run-time skip prints one, so a SKIP line fails the count,
+// except the one the c suite prints on Windows, where its local server's
+// POSIX sockets do not exist: that case is the platform's to skip.
+const PLATFORM_SKIP = /^SKIP hmac: this platform has no POSIX sockets for a local server$/mg
+
+function platformSkips(out: string): number {
+  return 'win32' === process.platform ? (out.match(PLATFORM_SKIP) ?? []).length : 0
+}
+
+function printedSkip(out: string): boolean {
+  return (out.match(/^SKIP hmac:.*$/mg) ?? []).length > platformSkips(out)
+}
+
+function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number | null {
+  const ran = out.match(/^hmac: ran (\d+) case\(s\)$/m)
+  return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
+}
+
+describe('the shipped hmac suite runs against a generated SDK', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmac-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_SUITE_LANES) {
+    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const command = lane.command(sdkroot)
+      if (null == command) return t.skip('needs ' + lane.needs)
+      await generateTo(lane.target, sdkroot,
+        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
+      if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
+      const failed = lane.prepare?.(sdkroot)
+      ok(null == failed, lane.target + ': ' + failed)
+      const ran = run(command.bin, command.args, sdkroot, command.env)
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
+      const counted = lane.tally(ran.out)
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
+      ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
+        tail(ran.out))
+    })
+  }
+})
+
+
+// The same suite in each port that has no node runner: built and run by the
+// target's own toolchain, every test counted, none skipped.
+const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
+  {
+    target: 'kotlin',
+    runner: 'test/feature/hmac/HmacTest.kt',
+    tests: 14,
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.HmacTest'),
+    passed: (out) => counted(out,
+      /<testsuite name="[^"]*\.HmacTest" tests="(\d+)" skipped="0" failures="0" errors="0"/),
+    report: (sdkroot) => junitReport(sdkroot, 'HmacTest'),
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/hmac/HmacFeatureTest.cs',
+    tests: 14,
+    needs: 'dotnet',
+    prepare: (sdkroot) => CLEAN_LANES.find((l) => 'csharp' === l.target)!.prepare!(sdkroot),
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~.HmacFeatureTest.',
+          'test'],
+      }
+    },
+    // xunit 2 has no runtime skip: a skipped test passes, having printed why.
+    passed: (out) => /^\s*SKIP \w+: /m.test(out) ? null
+      : counted(out, /^Total tests: (\d+)\r?\n\s+Passed: \1\r?\n\s+Total time/m),
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/hmac/HmacTestMain.scala',
+    tests: 14,
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'HmacTestMain'] }
+    },
+    passed: (out) => counted(out, /^hmac: passed (\d+) of \1, skipped 0, failed 0$/m),
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/hmac.clj',
+    tests: 14,
+    needs: 'the clojure CLI (`clojure`)',
+    // The runner has no entry point for one suite, so it runs the SDK's own
+    // suites and counts this one's checks.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    passed: (out) => /^SDK: PASS \d+ {2}FAIL 0$/m.test(out) && !/^SKIP hmac: /m.test(out)
+      ? counted(out, /^feature\.hmac: ran (\d+) check\(s\)$/m) : null,
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/hmac/hmac_test.exs',
+    needs: 'elixir + mix',
+    tests: 14,
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'hmac', 'hmac_test.exs')]),
+    // Either of ExUnit's epilogues, with nothing skipped or excluded after it.
+    passed: (out) => {
+      const m = out.match(/^(?:(\d+) tests?, 0 failures|Result: (\d+) passed)\b(.*)$/m)
+      return null == m || /skipped|excluded|invalid|failed/.test(m[3]) || /^SKIP hmac: /m.test(out)
+        ? null : Number(m[1] ?? m[2])
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/hmac/hmac_test.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    tests: 13,
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-hmac', '--summary', 'all'] }
+        : null
+    },
+    // Either spelling of zig's tally, with nothing skipped, failed or crashed.
+    passed: (out) => {
+      const m = out.match(/(\d+)\/(\d+) tests passed((?: \([^)]*\))?(?:; \d+ skipped)?)/)
+      return null == m || m[1] !== m[2] || /skipped|failed|crashed|timed out/.test(m[3]) ||
+        /^ {2}SKIP hmac: /m.test(out) ? null : Number(m[1])
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/hmac/main.rs',
+    needs: 'cargo',
+    tests: 14,
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null
+        : { bin: cargo, args: ['test', '--test', 'hmac_feature', '--', '--nocapture'] }
+    },
+    passed: (out) => {
+      const res = out.match(/test result: ok\. (\d+) passed; 0 failed; 0 ignored/)
+      return null == res || printedSkip(out) ? null : Number(res[1])
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/hmac/hmac_test.c',
+    needs: 'make and a C compiler',
+    tests: 14,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + secretsCC(), 'tests/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == secretsCC() ? null
+      : { bin: Path.join('tests', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: ranCases,
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/hmac/hmac_test.cpp',
+    needs: 'make and a C++ compiler',
+    tests: 13,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature/hmac/hmac_test.out'],
+        sdkroot)
+      return built.ok ? null : 'the generated hmac suite does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature', 'hmac', 'hmac_test.out'), args: [] },
+    passed: (out) => ranCases(out, /^hmac: \d+ tests, \d+ checks, 0 failures$/m),
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/hmac/t_hmac.ml',
+    needs: 'make and ocamlc',
+    tests: 13,
+    command: () => {
+      const make = toolchain('make')
+      return null == make || null == toolchain('ocamlc') ? null
+        : { bin: make, args: ['OCAMLC=' + toolchain('ocamlc'), 'test-sdk'] }
+    },
+    passed: (out) => ranCases(out, /^SDK PASS \d+ {2}FAIL 0$/m),
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/hmac/hmac_feature_test.lua',
+    needs: 'lua5.4 with busted, dkjson and luasocket',
+    tests: 14,
+    command: () => {
+      const lua = toolchain('lua5.4')
+      const busted = toolchain('busted')
+      return null == lua || null == busted || !probeOk(lua, ['-e', 'require "dkjson"; require "socket"']) ? null
+        : { bin: busted, args: ['--no-auto-insulate', '-p', '_test', 'test/feature/hmac'] }
+    },
+    passed: (out) => ranCases(out, /\d+ successes? \/ 0 failures? \/ 0 errors? \/ 0 pending/),
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
+    needs: 'swift',
+    tests: 14,
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', 'HmacFeatureTest'] }
+    },
+    passed: (out) => {
+      const res = [...out.matchAll(/Executed (\d+) tests?, with (.*)$/gm)].pop()
+      return null == res || /skipped/.test(res[2]) || !/^0 failures/.test(res[2])
+        ? null : Number(res[1])
+    },
+  },
+]
+
+describe('the shipped hmac suite runs in each port', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-hmacport-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of HMAC_PORT_LANES) {
+    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
+      ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+        'expected ' + lane.runner)
+
+      const cmd = lane.command(files[lane.runner])
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      const gap = UNUSABLE.find((re) => re.test(ran.out))
+      if (null != gap && !ran.ok) {
+        return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+          tail(ran.out))
+      }
+
+      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
+      const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+        (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+      const tests = lane.tests ?? HMAC_SUITE_TESTS
+      strictEqual(lane.passed(seen), tests,
+        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+      const skipped = platformSkips(seen)
+      t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+        (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
+    })
+  }
+})
+
+
 // The py transport through a CONNECT proxy, plain and over TLS: the
 // generated test answers both with local listeners, under both transports.
 describe('py: the default transport through a CONNECT proxy', () => {
@@ -5821,6 +6266,18 @@ describe('py: the default transport through a CONNECT proxy', () => {
       'py: the CONNECT proxy test did not run:\n' + tail(res.out))
   })
 })
+
+
+// A client with the vendor example's credentials; and one at its host, signing
+// at its time with its nonce.
+const HMAC_KEYED = {
+  apikey: PAYCONEX_GET.apikey, secret: PAYCONEX_GET.secret, auth: { scheme: '#HMAC' },
+}
+
+const HMAC_VENDOR = {
+  ...HMAC_KEYED, base: PAYCONEX_GET.base, prefix: '', suffix: '',
+  system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
+}
 
 
 // A corpus in the shape create-sdkgen compiles: one section per shipped
@@ -6485,6 +6942,78 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             feature: [{ name: 'rbac', active: true, rules: { '#OP1': 'never' }, permissions: [] }],
             op: [{ op: '#OP1', args: { $action: 'zz' }, err: 'rbac_denied' }],
             out: { denied: 1 },
+          },
+        ],
+      },
+    },
+    // `#HMAC` is the scheme that signs, and a case carrying `format` runs only
+    // where that scheme signs with exactly it.
+    hmac: {
+      basic: {
+        set: [
+          {
+            name: 'nothing is signed where the client chose no scheme',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: null },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a test client without its credentials is sent unsigned',
+            feature: [{ name: 'hmac', active: true }],
+            options: { auth: { scheme: '#HMAC' } },
+            op: [{ op: '#OP1' }],
+            out: { signed: 0, refused: 0 },
+          },
+          {
+            name: 'a GET is signed as the vendor example is',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'GET', path: PAYCONEX_GET.path } }],
+            sent: [{ path: PAYCONEX_GET.path, headers: { authorization: PAYCONEX_GET.header } }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a POST is signed over the hash of the body as sent',
+            feature: [{ name: 'hmac', active: true }],
+            format: PAYCONEX_FORMAT,
+            options: HMAC_VENDOR,
+            op: [{ direct: { method: 'POST', path: PAYCONEX_GET.path, body: PAYCONEX_POST.body } }],
+            sent: [{
+              path: PAYCONEX_GET.path, body: PAYCONEX_POST.body,
+              headers: { authorization: PAYCONEX_POST.header },
+            }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'each attempt is signed inside the retry that wraps it',
+            feature: [{ name: 'hmac', active: true }, { name: 'retry', active: true, minDelay: 1, maxDelay: 1 }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'activated after retry, the signer still signs each attempt',
+            feature: [{ name: 'retry', active: true, minDelay: 1, maxDelay: 1 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            res: [{ status: 503 }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { signed: 2, refused: 0 },
+          },
+          {
+            name: 'a response the cache serves is never signed',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }, { name: 'hmac', active: true }],
+            options: HMAC_KEYED,
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { signed: 1, refused: 0 },
+          },
+          {
+            name: 'a live client of a signing scheme is refused without the feature',
+            feature: [{ name: 'hmac', active: false }],
+            options: { ...HMAC_KEYED, test: { active: false } },
+            refused: 'signs every request',
           },
         ],
       },
@@ -7662,8 +8191,10 @@ main: kit: flow: BasicScanFlow: {
 
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
-const CLEAN_MODELS: { name: string, server: string, extra: string, features?: string[],
-  mixed?: boolean }[] = [
+const CLEAN_MODELS: {
+  name: string, server: string, extra: string, features?: string[],
+  mixed?: boolean, only?: (target: string) => boolean,
+}[] = [
   {
     name: 'header',
     server: 'no server variable',
@@ -7699,6 +8230,14 @@ main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }
 `,
     features: ['test'],
+  },
+  // A primary scheme that signs places no credential in the request.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme',
+    extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
   },
 ]
 
@@ -8156,7 +8695,7 @@ describe('the canary sweep runs from a generated SDK', () => {
   })
 
   for (const lane of CLEAN_LANES) {
-    for (const auth of CLEAN_MODELS) {
+    for (const auth of CLEAN_MODELS.filter((m) => null == m.only || m.only(lane.target))) {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {
@@ -9644,6 +10183,8 @@ type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
+  // A suite that has gained tests other ports have yet to follow.
+  tests?: number,
   prepare?: (sdkroot: string) => string | null,
   // The suite's source, for the names a filter selects it by.
   command: (suite: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
@@ -12978,6 +13519,15 @@ const PROBE_LANES: ProbeLane[] = [
     seam: () => !probeOk(mediaLua()!, ['-e', 'require "socket.http"']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.lua', probe.source.lua)
+      // The secrets feature sends through a compiled helper the generated
+      // Makefile builds, so an SDK carrying the feature is built first.
+      const native = Path.join(sdkroot, 'feature', 'secrets', 'native')
+      const make = toolchain('make')
+      if (null != make && Fs.existsSync(native + '.mk') &&
+        !Fs.existsSync(Path.join(native, 'sekreto-net'))) {
+        const built = run(make, ['build'], sdkroot)
+        if (!built.ok) return built
+      }
       return run(mediaLua()!, [probe.name + '_probe.lua'], sdkroot, env)
     },
   },
@@ -13142,6 +13692,25 @@ function mediaLua(): string | null {
 }
 
 
+// The native build: the generated Makefile compiles the sekreto helper where
+// a plugin group is active, and a provider that reaches the network runs it.
+// A machine with no C compiler or OpenSSL headers is an environment gap and
+// skips; a compiler that is here and fails is a defect.
+function luaNativeUnbuilt(sdkroot: string): string | null {
+  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  const make = toolchain('make')
+  if (null == make) return 'lua: no make here to build the sekreto helper'
+  const built = run(make, ['build'], sdkroot)
+  if (!built.ok &&
+    /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+    return 'lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+      tail(built.out, 10)
+  }
+  ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+  return null
+}
+
+
 function mediaPython(): string | null {
   return toolchain('python3') || toolchain('python')
 }
@@ -13244,6 +13813,8 @@ const TLS_UNPINNED: Record<string, string> = {
 
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
+  lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
+    ? null : 'lua: luasocket and luasec are not both installed here',
   perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
     ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
   // The Makefile binds OpenSSL where the compiler finds its headers (macos
@@ -13332,19 +13903,23 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: lua's needs luasocket, c's and
-// the vendored client cpp and ocaml fall back to POSIX sockets, and that
-// client the OpenSSL headers.
+// cannot supply: lua's needs luasocket and its compiled secrets helper (make,
+// a C compiler, the OpenSSL headers); c's and the vendored client cpp and
+// ocaml fall back to POSIX sockets, and that client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
   if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
     return 'the default transport needs POSIX sockets, which windows lacks'
   }
   if ('lua' === target) {
     const lua = mediaLua()
-    return null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])
-      ? 'needs lua with luasocket to send the exchange' : null
+    if (null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])) {
+      return 'needs lua with luasocket to send the exchange'
+    }
+    if (null == toolchain('make') || null == authProbeCc()) {
+      return 'needs make and a C compiler to build the secrets transport helper'
+    }
   }
-  if ('cpp' === target || 'ocaml' === target) {
+  if ('cpp' === target || 'ocaml' === target || 'lua' === target) {
     const cc = 'cpp' === target ? cleanCxx() : authProbeCc()
     if (null == cc) return null
     const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ssl-'))
@@ -13352,7 +13927,9 @@ function liveExchangeUnready(target: string): string | null {
       const probe = Path.join(dir, 'cpp' === target ? 'ssl.cpp' : 'ssl.c')
       Fs.writeFileSync(probe, '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
       const hdr = run(cc, ['-fsyntax-only', probe], dir)
-      return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
+      return hdr.ok ? null : 'lua' === target
+        ? 'the secrets transport helper needs the OpenSSL development headers'
+        : 'the vendored client needs the OpenSSL development headers'
     }
     finally {
       removeTree(dir)
@@ -13960,6 +14537,10 @@ describe('probes driven through a generated SDK', () => {
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
           const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          // The vault login is sekreto's own request, which lua's runs through
+          // the compiled helper.
+          const unbuilt = 'lua' === lane.target ? luaNativeUnbuilt(sdkroot) : null
+          if (null != unbuilt) return t.skip(unbuilt)
           const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
@@ -14364,6 +14945,169 @@ const CODEC_LANES: CodecLane[] = [
 ]
 
 
+// The js utilities' JSDoc, checked by tsc. The vendored struct port and the
+// non-utility sources tsc reaches through a require are not held to it.
+const CHECKJS_LINE = /^checkjs: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const CHECKJS_VENDORED = ['src/utility/StructUtility.js']
+
+const CHECKJS_PROBE = 'src/utility/CheckProbe.js'
+
+const CHECKJS_MODELS: [string, string | undefined][] = [
+  ['auth off', undefined],
+  ...AUTH_MODELS.filter((m) => ['cookie', 'header', 'query'].includes(m.name))
+    .map((m): [string, string] => ['auth ' + m.name, m.extra]),
+  ['body codecs', CODEC_MODEL],
+]
+
+
+function checkJs(sdkroot: string): { line: string, errors: string[], probed: boolean } {
+  const files = listFiles(Path.join(sdkroot, 'src', 'utility'), '.js')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !CHECKJS_VENDORED.includes(file))
+    .sort()
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  Fs.writeFileSync(Path.join(sdkroot, CHECKJS_PROBE),
+    "/** @typedef {InstanceType<typeof import('../types').Context>} Context */\n" +
+    '/**\n * @param {Context} ctx\n * @returns {string}\n */\n' +
+    'function probe(ctx) {\n  return ctx.nosuchfield\n}\n\nmodule.exports = { probe }\n')
+
+  const ran = run(process.execPath, [TSC, '--allowJs', '--checkJs', '--noEmit', '--strict',
+    '--target', 'es2022', '--module', 'commonjs', '--types', 'node', ...files, CHECKJS_PROBE],
+  sdkroot)
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^src\/.*\(\d+,\d+\): error TS\d+/.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + '(')))
+  const probed = diagnostics.some((line) =>
+    line.startsWith(CHECKJS_PROBE + '(') && line.includes("'nosuchfield'"))
+
+  return { line: 'checkjs: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the js utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-checkjs-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra] of CHECKJS_MODELS) {
+    test('js: ' + name + ': the utilities pass tsc --checkJs', async () => {
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('js', sdkroot, extra)
+      linkDeps(sdkroot)
+
+      const checked = checkJs(sdkroot)
+      console.log(checked.line)
+
+      ok(checked.probed, 'js: tsc did not report the probe; the check ran on nothing')
+      const line = checked.line.match(CHECKJS_LINE)
+      ok(null != line && 0 < Number(line[1]), 'js: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'js: the utilities fail tsc --checkJs:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
+// The py utilities' type hints, checked by mypy in strict mode. The vendored
+// struct port is skipped, and the modules mypy reaches through an import are
+// checked without reporting, as the js lane reaches the non-utility sources.
+const MYPY_LINE = /^mypy: (\d+) utility file\(s\), (\d+) error\(s\)$/m
+
+const MYPY_PROBE = 'check_probe.py'
+
+const MYPY_MODELS: [string, string | undefined, string[] | undefined][] = [
+  ...CHECKJS_MODELS.map(([name, extra]): [string, string | undefined, undefined] => [name, extra, undefined]),
+  ['auth basic', BASIC_TEMPLATED, undefined],
+  ['secrets', undefined, ['test', 'secrets']],
+  ['hmac', PAYCONEX_MODEL, ['test', 'hmac']],
+]
+
+
+function mypyCommand(): { bin: string, args: string[] } | null {
+  const mypy = toolchain('mypy')
+  if (null != mypy) return { bin: mypy, args: [] }
+  const py = toolchain('python3') || toolchain('python')
+  if (null != py && probeOk(py, ['-m', 'mypy', '--version'])) return { bin: py, args: ['-m', 'mypy'] }
+  return null
+}
+
+
+function mypyCheck(sdkroot: string, mypy: { bin: string, args: string[] }):
+  { line: string, errors: string[], probed: boolean } {
+  const pkg = Fs.readdirSync(sdkroot).find((name) =>
+    name.endsWith('_sdk') && Fs.existsSync(Path.join(sdkroot, name, 'utility')))!
+  const context = Fs.readFileSync(Path.join(sdkroot, pkg, 'core', 'context.py'), 'utf8')
+  const ctxclass = context.match(/^class (\w+Context)\b/m)![1]
+
+  const files = listFiles(Path.join(sdkroot, pkg, 'utility'), '.py')
+    .map((file) => Path.relative(sdkroot, file).split(Path.sep).join('/'))
+    .filter((file) => !file.includes('/voxgig_struct/'))
+    .sort()
+
+  Fs.writeFileSync(Path.join(sdkroot, 'mypy.ini'),
+    '[mypy]\nstrict = True\nfollow_imports = silent\n\n' +
+    '[mypy-' + pkg + '.utility.voxgig_struct.*]\nfollow_imports = skip\n')
+
+  // A utility that misreads its context must be reported, or the lane checked nothing.
+  const probe = pkg + '/utility/' + MYPY_PROBE
+  Fs.writeFileSync(Path.join(sdkroot, probe),
+    'from __future__ import annotations\n\n' +
+    'from ' + pkg + '.core.context import ' + ctxclass + '\n\n\n' +
+    'def probe(ctx: ' + ctxclass + ') -> str:\n    return ctx.nosuchfield\n')
+
+  const ran = run(mypy.bin, [...mypy.args, '--config-file', 'mypy.ini', '--no-error-summary',
+    ...files, probe], sdkroot, pythonEnv())
+
+  const diagnostics = ran.out.split(/\r?\n/).filter((line) => /^[\w/]+\.py:\d+: error: /.test(line))
+  const errors = diagnostics.filter((line) => files.some((file) => line.startsWith(file + ':')))
+  const probed = diagnostics.some((line) => line.startsWith(probe + ':') && line.includes('"nosuchfield"'))
+
+  return { line: 'mypy: ' + files.length + ' utility file(s), ' + errors.length + ' error(s)', errors, probed }
+}
+
+
+describe('the py utilities type-check from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-mypy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const [name, extra, features] of MYPY_MODELS) {
+    test('py: ' + name + ': the utilities pass mypy --strict', async (t) => {
+      const mypy = mypyCommand()
+      if (null == mypy) return t.skip('mypy is not installed')
+
+      const sdkroot = Path.join(tmp, name.replace(/\W+/g, '-'))
+      await generateTo('py', sdkroot, extra, features)
+
+      const checked = mypyCheck(sdkroot, mypy)
+      console.log(checked.line)
+
+      ok(checked.probed, 'py: mypy did not report the probe; the check ran on nothing')
+      const line = checked.line.match(MYPY_LINE)
+      ok(null != line && 0 < Number(line[1]), 'py: no utility was checked: ' + checked.line)
+      strictEqual(Number(line![2]), 0, 'py: the utilities fail mypy --strict:\n' +
+        checked.errors.slice(0, 60).join('\n'))
+    })
+  }
+})
+
+
 describe('the body codecs run from a generated SDK', () => {
 
   let tmp = ''
@@ -14735,7 +15479,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     target: 'cpp',
     needs: 'make and a C++17 compiler',
     prepare: (sdkroot) => {
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
       return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
     },
     command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
@@ -15822,6 +16566,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'java',
     runner: 'test/feature/binary/BinaryTest.java',
     needs: 'java and maven',
+    core: /^utility\/Binary\.java$/,
     prepare: (sdkroot) => {
       const classes = Path.join(sdkroot, 'zz-classes')
       Fs.mkdirSync(classes, { recursive: true })
@@ -15847,6 +16592,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'kotlin',
     runner: 'test/feature/binary/BinaryTest.kt',
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    core: /^utility\/Binary\.kt$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('gradle')!, ['--console=plain', 'compileTestKotlin'], sdkroot)
       return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
@@ -15889,7 +16635,7 @@ const BINARY_LANES: BinaryLane[] = [
     core: /^utility\/binary\.(hpp|cpp)$/,
     prepare: (sdkroot) => {
       const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(),
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(),
         suite ? 'test/feature/binary/binary_test.out' : 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
     },
@@ -15900,7 +16646,7 @@ const BINARY_LANES: BinaryLane[] = [
       const cls = /class (\w+) : public SdkClient/.exec(header)?.[1] ?? 'SdkClient'
       Fs.writeFileSync(Path.join(sdkroot, 'test', 'off_probe.cpp'),
         CPP_BINARY_OFF_PROBE.replace('CLIENTCLASS', cls))
-      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
       return built.ok ? run(Path.join(sdkroot, 'test', 'off_probe.out'), [], sdkroot) : built
     },
   },

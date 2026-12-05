@@ -255,7 +255,16 @@ func followRedirect(ctx *core.Context, fetchdef map[string]any) func(req *http.R
 			}
 		}
 
-		return GetOnlyRefusal(req.URL.String(), req.Method)
+		if refused := GetOnlyRefusal(req.URL.String(), req.Method); nil != refused {
+			return refused
+		}
+
+		// A signature covers one request, so a same-origin hop is signed afresh;
+		// a hop once the chain has left has already lost the signature.
+		if left || nil == ctx || nil == ctx.Client || nil == ctx.Client.Signer {
+			return nil
+		}
+		return signHop(ctx, req)
 	}
 }
 
@@ -293,6 +302,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		def[k] = v
 	}
 	def["redirect"] = "manual"
+	left := false
 
 	for hops := 0; ; hops++ {
 		got, err := fetch(current, def)
@@ -410,6 +420,17 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			return nil, refused
 		}
 
+		// As followRedirect: a hop is signed afresh while the chain is on its first origin.
+		left = left || cross
+		if !left && nil != ctx.Client && nil != ctx.Client.Signer {
+			signed, serr := ctx.Client.Signer(ctx, next.String(), nextdef)
+			if nil != serr {
+				cancelBody(res)
+				return nil, serr
+			}
+			nextdef = signed
+		}
+
 		cancelBody(res)
 		current = next.String()
 		def = nextdef
@@ -434,6 +455,35 @@ func resendBody(def map[string]any) (any, bool) {
 		return reopen(), false
 	}
 	return nil, true
+}
+
+// The hop as a fetch definition, signed, and its headers set from the result.
+func signHop(ctx *core.Context, req *http.Request) error {
+	headers := map[string]any{}
+	for name, values := range req.Header {
+		headers[name] = strings.Join(values, ", ")
+	}
+	hopdef := map[string]any{"method": req.Method, "headers": headers}
+	if nil != req.Body && http.NoBody != req.Body {
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if nil != err {
+			return err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		hopdef["body"] = string(body)
+	}
+
+	signed, err := ctx.Client.Signer(ctx, req.URL.String(), hopdef)
+	if nil != err {
+		return err
+	}
+	for name, value := range core.ToMapAny(signed["headers"]) {
+		if text, ok := value.(string); ok {
+			req.Header.Set(name, text)
+		}
+	}
+	return nil
 }
 
 const getOnlyEnv = "VOXGIG_GETONLY_GUARD"

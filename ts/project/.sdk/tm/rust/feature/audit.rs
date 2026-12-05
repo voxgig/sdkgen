@@ -2,9 +2,10 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{getp, op_action, setp};
+use crate::core::helpers::{getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
+use crate::utility::op_key::op_action;
 use crate::utility::voxgigstruct::Value;
 
 const AUDIT_SEEN_KEY: &str = "audit_seen";

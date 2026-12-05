@@ -49,7 +49,7 @@
  * nothing and answers with a deterministic fake token.
  *
  * THE EXCHANGE TRANSPORT. This SDK's core bundles no HTTP client
- * (sdk_runtime.ml fetch_no_transport). The token purchase therefore rides
+ * (sdk_fetcher.ml fetch_no_transport). The token purchase therefore rides
  * `options.system.fetch` - the RAW platform seam below every wrapper, so no
  * recursion and no routing through the test mock - or, when the generated
  * config activated a plugin group that needs a transport, the vendored
@@ -578,6 +578,8 @@ let make ?(plugins : Defs.definition list = [])
       if f.f_active then begin
         let c = cc ctx in
         client := Some c;
+        (* The hmac feature signs with what this feature holds, without naming it. *)
+        setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
         let declared_auth = getpath_s ctx.c_config "options.auth" in
         declared := (match declared_auth with Map _ -> true | _ -> false);
         basic := (match getp declared_auth "basic" with Bool b -> b | _ -> false);

@@ -1,10 +1,26 @@
 # ProjectName SDK spec
 
 from __future__ import annotations
+from typing import Any
 
 
 class ProjectNameSpec:
-    def __init__(self, specmap=None):
+    parts: list[Any]
+    headers: dict[str, Any]
+    alias: dict[str, Any]
+    base: str
+    prefix: str
+    suffix: str
+    params: dict[str, Any]
+    query: dict[str, Any]
+    step: str
+    method: str | None
+    body: Any
+    url: str
+    path: str
+    authquery: list[str]
+
+    def __init__(self, specmap: dict[str, Any] | None = None) -> None:
         if specmap is None:
             specmap = {}
 

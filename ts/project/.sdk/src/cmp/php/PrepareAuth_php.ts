@@ -17,6 +17,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
+  const schemes = fact(model.main[KIT], 'schemes')
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
@@ -25,7 +26,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         active: !authFact.suppressed,
         where: authFact.in,
         name: authFact.name,
-        basic: authFact.basic,
+        basic: authFact.basic || schemes.some((s: any) => 'basic' === s.kind),
+        signed: schemes.some((s: any) => 'hmac' === s.kind),
         prefix: authFact.prefix,
       }))
     })
@@ -39,6 +41,7 @@ type AuthSpec = {
   where: string,
   name: string,
   basic: boolean,
+  signed: boolean,
   prefix: string,
 }
 
@@ -59,6 +62,10 @@ declare(strict_types=1);
 // calls prepare_auth unconditionally.
 class ${Name}PrepareAuth
 {
+    /**
+     * @param ${Name}Context $ctx
+     * @return array{0: ?${Name}Spec, 1: ?${Name}Error}
+     */
     public static function call(${Name}Context $ctx): array
     {
         $spec = $ctx->spec;
@@ -77,6 +84,10 @@ class ${Name}PrepareAuth
   return head + `${'cookie' === spec.where ? "require_once __DIR__ . '/PrepareHeaders.php';\n\n" : ''}${'header' === spec.where ? "require_once __DIR__ . '/Param.php';\n\n" : ''}class ${Name}PrepareAuth
 {
 ${constants(spec)}${authName(spec)}${cookieHelper(spec)}
+    /**
+     * @param ${Name}Context $ctx
+     * @return array{0: ?${Name}Spec, 1: ?${Name}Error}
+     */
     public static function call(${Name}Context $ctx): array
     {
         $spec = $ctx->spec;
@@ -91,7 +102,7 @@ ${ownHeader(spec)}
         if (!isset($options['auth']) || $options['auth'] === null) {
 ${clear(spec.where, 'self::' + credConst(spec.where))}            return [$spec, null];
         }
-
+${signedBlock(spec)}
         $name = self::authName($options);
 
         // A credential left under the declared name would travel beside the renamed one.
@@ -128,6 +139,16 @@ function ownHeader(spec: AuthSpec): string {
                 ($ctx->utility->clean_add)($ctx, \\Voxgig\\Struct\\Struct::stringify($val));
             }
             return [$spec, null];
+        }
+`
+}
+
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(spec: AuthSpec): string {
+  return !spec.signed ? '' : `
+        if ('hmac' === \\Voxgig\\Struct\\Struct::getpath($options, '__derived__.scheme.kind')) {
+${clear(spec.where, 'self::' + credConst(spec.where))}            return [$spec, null];
         }
 `
 }

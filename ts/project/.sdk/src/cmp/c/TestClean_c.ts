@@ -470,6 +470,23 @@ static voxgig_value* offline(voxgig_value* opts) {
   return opts;
 }
 
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+static bool signs(void) {
+  ${Name}SDK* sdk = ${ident}_sdk_new(offline(cmap(2,
+    "apikey", v_str(CANARY_APIKEY), "secret", v_str(CANARY_SECRET))), NULL);
+  voxgig_value* opts = sdk_options_map(sdk);
+  voxgig_value* name = getpath2(opts, "auth", "scheme");
+  voxgig_value* schemes = getp(shared_config(), "schemes");
+  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
+  for (size_t i = 0; NULL != sl && i < sl->len; i++) {
+    if (voxgig_is_string(name) && v_str_eq(getp(sl->items[i], "name"), voxgig_as_string(name))) {
+      return v_str_eq(getp(sl->items[i], "kind"), "hmac");
+    }
+  }
+  return false;
+}
+
 // The diagnostic features, each with a capturing sink.
 static voxgig_value* diagnostics(void) {
   voxgig_value* feature = v_map();
@@ -984,7 +1001,7 @@ ${capability}int main(void) {
   if (notfound) {
     CHECK_INT_EQ(to_int(getp(notfound->result, "status")), 404, "the 404 error carries its status");
     voxgig_value* headers = getp(notfound->spec, "headers");
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !signs()) {
       if (0 == strcmp(AUTH_WHERE, "query")) {
         CHECK_STR_EQ(header(getp(notfound->spec, "query"), AUTH_NAME), MASK, "the query credential is masked");
       } else if (0 == strcmp(AUTH_WHERE, "cookie")) {
@@ -1026,7 +1043,7 @@ ${capability}int main(void) {
     if (leaks(SINKS[i].text, found, sizeof(found))) shown++;
   }
   CHECK(0 < shown, "with clean off, nothing showed the canary: the sweep is blind");
-  if (rawerr && !AUTH_SUPPRESSED) {
+  if (rawerr && !AUTH_SUPPRESSED && !signs()) {
     char* text = voxgig_jsonify(rawerr->spec, NULL);
     char pair[256];
     snprintf(pair, sizeof(pair), "%s:%s", CANARY_APIKEY, CANARY_SECRET);
@@ -1302,6 +1319,7 @@ static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
   setp(feature, "binary", cmap(2,
     "active", v_bool(false),
     "hosts", listed ? clist(1, v_str(CAP_HOST)) : v_list()));
+  if (signs()) setp(feature, "hmac", cmap(1, "active", v_bool(true)));
   PNError* err = NULL;
   ${Name}SDK* sdk = ${ident}_sdk_new(cmap(6,
     "base", v_str("https://api.example.test"),

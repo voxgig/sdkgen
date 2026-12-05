@@ -428,6 +428,15 @@ func cleanHarness(t *testing.T) {
 	}
 }
 
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+var cleanSigns = func() bool {
+	options := cleanNew(map[string]any{
+		"apikey": cleanCanary["apikey"], "secret": cleanCanary["secret"],
+	}).OptionsMap()
+	return "hmac" == core.ToMapAny(core.ToMapAny(options["__derived__"])["scheme"])["kind"]
+}()
+
 func cleanMakeSdk(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[string]any,
 	extra ...any) *sdk.${Name}SDK {
 	return cleanNew(cleanOptions(scenario, sinks, cleanopts, extra...))
@@ -1003,7 +1012,7 @@ func TestCleanSweep(t *testing.T) {
 		t.Fatalf("expected status 404 on the error, got %v", result["status"])
 	}
 	spec, _ := notfound.Spec.(map[string]any)
-	if !cleanAuth.suppressed {
+	if !cleanAuth.suppressed && !cleanSigns {
 		switch cleanAuth.where {
 		case "query":
 			if got := cleanHeader(spec["query"], cleanAuth.name); got != cleanMask {
@@ -1076,7 +1085,7 @@ func TestCleanSensitivity(t *testing.T) {
 		t.Fatal("with clean off, nothing showed the canary: the sweep is blind")
 	}
 
-	if !cleanAuth.suppressed {
+	if !cleanAuth.suppressed && !cleanSigns {
 		sdkerr, _ := err.(*sdk.${Name}Error)
 		if sdkerr == nil {
 			t.Fatalf("expected the SDK error, got %v", err)
@@ -1541,6 +1550,10 @@ func cleanCapabilitySdk(sinks *[]cleanSink, listed bool, cleanopts map[string]an
 		hosts = append(hosts, cleanCapHost)
 	}
 	opts["feature"].(map[string]any)["binary"] = map[string]any{"active": false, "hosts": hosts}
+	// Live, a signing scheme is refused without its feature.
+	if cleanSigns {
+		opts["feature"].(map[string]any)["hmac"] = map[string]any{"active": true}
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			panic(cleanHarnessError{r})

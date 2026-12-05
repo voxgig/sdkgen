@@ -234,6 +234,15 @@ let construct (opts : value) : sdk_client =
     failwith ("clean harness: the client could not be constructed, so nothing was swept: "
               ^ Printexc.to_string e)
 
+(* A signing scheme places no credential in the request: its signature is
+ * written on the transport's own copy, which no diagnostic reads. *)
+let signs () : bool =
+  let c = construct (jo [("apikey", Str (canary_of "apikey")); ("secret", Str (canary_of "secret"))]) in
+  let name = getpath_s c.cl_options "auth.scheme" in
+  match getp (Sdk_config.make_config ()) "schemes" with
+  | List r -> List.exists (fun s -> getp s "kind" = Str "hmac" && veq (getp s "name") name) !r
+  | _ -> false
+
 (* Every diagnostic feature this SDK ships, on, each with a capturing sink. *)
 let diagnostics (sinks : sinks) : value =
   let capture name = vfunc1 (fun record -> value_forms sinks name record; Noval) in
@@ -520,7 +529,7 @@ let () =
         | _ -> failwith "the 404 scenario must throw an SDK error" in
       check_vnum "status 404" (getp notfound.err_result "status") 404.;
       let spec = notfound.err_spec in
-      if not auth_suppressed then begin
+      if not auth_suppressed && not (signs ()) then begin
         if auth_where = "query" then
           check_vstr "query credential masked" (header (getp spec "query") auth_name) mask
         else if auth_where = "cookie" then
@@ -560,7 +569,7 @@ let () =
         (msg_of explained = msg_of err);
       match err with
       | Some (Sdk_error_exc e) ->
-        if not auth_suppressed then begin
+        if not auth_suppressed && not (signs ()) then begin
           let text = jsonify e.err_spec in
           check "the raw spec should carry the credential when clean is off"
             (substr_contains text (canary_of "apikey")
@@ -849,6 +858,7 @@ let capability_sdk ?(cleanopts = []) (sinks : sinks) (listed : bool) (fetch : va
   let feature = diagnostics sinks in
   setp feature "binary" (jo [("active", Bool false);
                              ("hosts", ja (if listed then [Str cap_host] else []))]);
+  if signs () then setp feature "hmac" (jo [("active", Bool true)]);
   let clean = jo [("values", Str (canary_of "value"))] in
   List.iter (fun (k, v) -> setp clean k v) cleanopts;
   let client = Sdk_client.make (jo [

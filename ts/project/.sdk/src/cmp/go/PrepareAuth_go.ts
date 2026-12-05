@@ -29,11 +29,13 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
-      Content(render({ gomodule, active, where, name, prefix, basic }))
+      Content(render({ gomodule, active, where, name, prefix, basic, signed }))
     })
   })
 })
@@ -46,6 +48,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -123,7 +126,7 @@ ${'header' !== spec.where ? '' : `
 		${clear(spec.where, 'credName')}
 		return spec, nil
 	}
-
+${signedBlock(spec.signed, spec.where)}
 	name := authName(options)
 
 	// A credential left under the declared name would travel beside the renamed one.
@@ -206,6 +209,17 @@ ${stdImports(body)}	vs "${spec.gomodule}/utility/struct"
 
 // Go rejects an unused import, and which of these the body calls varies by placement.
 const STD_IMPORTS = ['encoding/base64', 'strings']
+
+// The hmac feature writes a signing scheme's credential on each attempt.
+function signedBlock(signed: boolean, where: string): string {
+  return !signed ? '' : `
+	if "hmac" == vs.GetPath(options, []any{"__derived__", "scheme", "kind"}) {
+		${clear(where, 'credName')}
+		return spec, nil
+	}
+`
+}
+
 
 function stdImports(body: string): string {
   return STD_IMPORTS

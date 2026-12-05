@@ -32,8 +32,9 @@ Two rules, and they pull in opposite directions on purpose:
 So state what the CODE requires and cite what enforces it, rather than what
 some past run found. `ts/package.json` declares `engines.node: >=24`; the
 operating systems and Node versions the suite is run on live in
-`.github/workflows/build.yml`, and the toolchains whose lanes run only
-nightly in `.github/workflows/nightly.yml`; and the Vale release the prose gate measures
+`.github/workflows/build.yml`, except macOS, which runs only in
+`.github/workflows/nightly.yml` beside the toolchains whose lanes run only
+nightly; and the Vale release the prose gate measures
 against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
 `Makefile` reads out of that file rather than restating, so `make
 vale-install` fetches exactly what CI ran. Read those rather than copying
@@ -443,7 +444,15 @@ Rules:
   `#FAILSINK` for one that fails on every call: the runner passes a function
   that keeps what it is called with, and the case's `sink` lists those values.
   A case with `refused` builds no client: construction must fail with an error
-  naming that text, and no step runs. A section that runs but defers part
+  naming that text, and no step runs. A case's `options` are client options
+  set beside its features: a credential, a seam such as `system.now`, or
+  `test` itself. A step with `direct` sends that raw request through
+  `client.direct()` and fails unless it answers 2xx. An expected request may
+  name `headers`, matched in any case and `null` where one must be absent,
+  and its `body` as the text sent. `#HMAC` is the name of a declared scheme
+  that signs, or, with the case's `format`, of one that signs with exactly
+  that compiled format; a case using it skips, by name, on an SDK with none.
+  A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.
@@ -1034,8 +1043,8 @@ emitted broken source reached the fleet unchallenged.
   entity, since a quick start shows the first. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
-  pass. The lanes run where the toolchain is: csharp's and swift's on the
-  push runners, the rest in the nightly.
+  pass. The lanes run where the toolchain is: csharp's on the push runners,
+  swift's and the rest in the nightly, whose macOS runner has swift.
 - **A project decision belongs in the MODEL, never in a forked component.**
   `target add` merges updates into `.sdk/src/cmp/**`, `.sdk/tm/**` AND
   `.sdk/model/target/<t>.aontu`, and overwrites them in a project set to
@@ -1258,7 +1267,10 @@ project's own model, whose `config.options` the constructor starts from):
   — see [how-to/simulate-network](./docs/how-to/simulate-network.md)).
 - **Enterprise:** `retry`, `timeout`, `ratelimit`, `cache`,
   `idempotency`, `paging`, `streaming`, `proxy`, `telemetry`, `metrics`,
-  `debug`, `audit`, `clienttrack`, `rbac`.
+  `debug`, `audit`, `clienttrack`, `rbac`, `cost`, `secrets` (resolves the
+  credential through a provider chain and exchanges tokens), `validate`
+  (checks a payload against the model's field types) and `hmac` (signs each
+  request with the scheme the API declares).
 - **Test support:** `netsim` (wraps any transport to inject network
   conditions; composes with `retry`/`timeout` etc.).
 
@@ -1272,7 +1284,9 @@ telemetry, debug, audit, clienttrack, paging, streaming). `cost` does BOTH
 — it wraps the transport to price each HTTP attempt and hooks
 PrePoint/PreDone to enforce a budget and attribute spend to one operation —
 so never infer a feature's transport role from an empty `hook` block; the
-role is DECLARED in the feature model. Behaviour is
+role is DECLARED in the feature model. `hmac` wraps the transport in the
+`sign` role, which always sits innermost, next to the base transport, so it
+signs each attempt as every other feature has shaped it. Behaviour is
 covered by `ts/test/feature.test.ts`, which drives the **real template
 source** through a simulated pipeline+network offline (see
 `ts/test/featureharness.ts`); `ts/test/featuremodel.test.ts` guards
@@ -1385,7 +1399,8 @@ workflow's own `npm run build` and `npm test`, on the toolchains the
 `ubuntu-latest` runner has; a lane whose toolchain is missing there skips
 visibly. The FULL run, every target's toolchain installed, is
 `.github/workflows/nightly.yml`: once a day, and on demand with
-`gh workflow run nightly.yml --ref main`. Dispatch it beside a release that
+`gh workflow run nightly.yml --ref main`, which runs macOS only with
+`-f macos=true`. Dispatch it beside a release that
 touches targets the publish runner cannot build, and read it before the next
 one. The local `make all` takes over an hour where every toolchain is
 present, and a release does not wait for it.

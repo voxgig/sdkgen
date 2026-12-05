@@ -1,6 +1,7 @@
 #include "prepare_body.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,14 @@ Value prepareBody(CtxPtr ctx) {
     liftSources(ctx);
     if (isRawRequest(ctx->point)) {
       const BinarySource* src = liftedSource(ctx, RAW_BODY);
+      // A stream or file source makes the body a plan.
+      if (nullptr != src && src->reader && ctx->spec) {
+        auto plan = std::make_shared<BodyPlan>();
+        plan->type = src->type;
+        plan->addSource(*src);
+        ctx->spec->plan = plan;
+        return Value::undef();
+      }
       return nullptr != src ? Value(src->data) : rawBody(ctx->lifted);
     }
     Value body = ctx->utility->transformRequest(ctx);

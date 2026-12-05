@@ -1,11 +1,16 @@
 # ProjectName SDK utility: make_fetch_def
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
+
 from projectname_sdk.core.binary_source import BodyPlan
 from projectname_sdk.utility.media import request_body
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def make_fetch_def_util(ctx):
+
+def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Exception | None]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("fetchdef_no_spec",
@@ -23,7 +28,7 @@ def make_fetch_def_util(ctx):
 
     spec.url = url
 
-    fetchdef = {
+    fetchdef: dict[str, Any] = {
         "url": url,
         "method": spec.method,
         "headers": spec.headers,
@@ -57,13 +62,14 @@ def make_fetch_def_util(ctx):
 
 # A body streamed from its sources: sized where every part is, and opened
 # again for another attempt only where every source can be read again.
-def _plan_body(ctx, plan, fetchdef):
+def _plan_body(ctx: ProjectNameContext, plan: BodyPlan, fetchdef: dict[str, Any]) -> None:
     fetchdef["body"] = plan.open(ctx)
     headers = {k: v for k, v in (fetchdef.get("headers") or {}).items()
                if "content-length" != str(k).lower()}
     if plan.size is not None:
         headers["content-length"] = str(plan.size)
     fetchdef["headers"] = headers
-    ctx.spec.headers = headers
+    if ctx.spec is not None:
+        ctx.spec.headers = headers
     if plan.replayable:
         fetchdef["reopen"] = lambda: plan.open(ctx)

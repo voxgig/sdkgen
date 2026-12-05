@@ -587,9 +587,9 @@ describe('codec: core opens no file', () => {
 
   test('no java or kotlin core source, lift or codec reaches the filesystem', () => {
     const files: [string, string[]][] = [
-      ['java', ['core/BinarySources', 'core/BinarySource', 'utility/Sources', 'utility/PrepareBody',
+      ['java', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
         'utility/MakePoint']],
-      ['kotlin', ['core/BinarySources', 'core/BinarySource', 'utility/Sources', 'utility/Prepare',
+      ['kotlin', ['core/BinarySources', 'core/BinarySource', 'utility/Binary', 'utility/PrepareBody',
         'utility/MakePoint']],
     ]
     for (const [lang, rels] of files) {

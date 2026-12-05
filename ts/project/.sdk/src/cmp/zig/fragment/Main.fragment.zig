@@ -49,6 +49,9 @@ pub const ProjectNameSDK = struct {
     // The active binary feature, set by its init: an uppercase letter, so no
     // entity accessor can be spelled this way.
     binaryExt: ?*const binary.BinaryExt = null,
+    // The hmac feature's signer, set by its init, for a redirect hop the SDK
+    // follows itself.
+    hopSigner: ?types.Fetcher = null,
 
     pub fn new(options: Value) NewResult {
         return new_with(options, &.{});
@@ -153,9 +156,21 @@ pub const ProjectNameSDK = struct {
             if (!present and extActive(feature_opts, f)) sdk.sdkUtility.feature_add(rootctx, f);
         }
 
-        // Initialize features.
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
         var snap: std.ArrayList(Feature) = .empty;
-        for (sdk.features.items) |f| snap.append(h.A(), f) catch {};
+        var signers: std.ArrayList(Feature) = .empty;
+        var at: usize = 0;
+        for (sdk.features.items) |f| {
+            const role = h.getpath(&.{ "feature", f.name(), "transport" }, cfg);
+            if (role == .string and std.mem.eql(u8, role.string, "sign")) {
+                signers.append(h.A(), f) catch {};
+                continue;
+            }
+            snap.append(h.A(), f) catch {};
+            if (role == .string and std.mem.eql(u8, role.string, "base")) at = snap.items.len;
+        }
+        snap.insertSlice(h.A(), at, signers.items) catch {};
         for (snap.items) |f| sdk.sdkUtility.feature_init(rootctx, f);
 
         sdk.sdkUtility.feature_hook(rootctx, "PostConstruct");

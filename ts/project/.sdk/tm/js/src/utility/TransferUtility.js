@@ -1,5 +1,8 @@
 const { headerValue, isStream } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {{ first: number, last: number, total?: number }} ContentRange */
+
 
 // A file transfer is bounded by connect and idle time, never by a deadline on
 // the whole exchange.
@@ -17,11 +20,20 @@ const TIMED = new WeakSet()
 
 // The transfer record a request carries: the fetch definition's mark, else
 // the call's own.
+/**
+ * @param {Context | undefined} ctx
+ * @param {Record<string, any>} [fetchdef]
+ * @returns {Record<string, any> | undefined}
+ */
 function transferOf(ctx, fetchdef) {
   return fetchdef?.transfer ?? ctx?.transfer ?? ctx?.ctrl?.transfer
 }
 
 
+/**
+ * @param {Context | undefined} ctx
+ * @returns {Record<string, any>}
+ */
 function binaryOptions(ctx) {
   const options = ctx?.options ?? ctx?.client?.options?.()
   return options?.feature?.binary ?? {}
@@ -30,6 +42,12 @@ function binaryOptions(ctx) {
 
 // A numeric option: a whole number within a safe integer, at least `min`;
 // anything else, a string included, takes the default and never "no limit".
+/**
+ * @param {any} value
+ * @param {number} fallback
+ * @param {number} [min]
+ * @returns {number}
+ */
 function numericOption(value, fallback, min = 0) {
   return 'number' === typeof value && Number.isSafeInteger(value) && min <= value ? value : fallback
 }
@@ -37,6 +55,10 @@ function numericOption(value, fallback, min = 0) {
 
 // `bytes <first>-<last>/<total or *>`, digits only and within a safe integer,
 // first <= last < total; undefined for anything else.
+/**
+ * @param {any} header
+ * @returns {ContentRange | undefined}
+ */
 function contentRange(header) {
   const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(String(header ?? '').trim())
   if (null == m) {
@@ -54,8 +76,12 @@ function contentRange(header) {
 
 // A 206's range is the one asked for: `{ start, length }` from its start to
 // its end, or the file's end; `{ last }` the file's last bytes, all of them.
-function rangeAnswered(asked, answered
-) {
+/**
+ * @param {{ start: number, length: number, last?: undefined } | { last: number } | undefined} asked
+ * @param {ContentRange | undefined} answered
+ * @returns {boolean}
+ */
+function rangeAnswered(asked, answered) {
   if (null == asked || null == answered) {
     return false
   }
@@ -71,6 +97,13 @@ function rangeAnswered(asked, answered
 
 // A failure while a body was read, as the SDK's own: one it already coded
 // stands; anything else is a truncated transfer, the cause kept unseen.
+/**
+ * @param {Context} ctx
+ * @param {any} err
+ * @param {number} count
+ * @param {number} [total]
+ * @returns {Error}
+ */
 function bodyFailure(ctx, err, count, total) {
   const code = String(err?.code ?? '')
   if (null != err?.sdk && (code.startsWith('binary_') || 'timeout' === code ||
@@ -84,12 +117,20 @@ function bodyFailure(ctx, err, count, total) {
 }
 
 
+/**
+ * @param {any} type
+ * @returns {string}
+ */
 function essence(type) {
   return String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
 }
 
 
 // The codings an answer lists, '' where it lists none but identity.
+/**
+ * @param {any} headers
+ * @returns {string}
+ */
 function contentCoding(headers) {
   return headerValue(headers, 'content-encoding').split(',').map((c) => c.trim().toLowerCase())
     .filter((c) => '' !== c && 'identity' !== c).join(', ')
@@ -97,10 +138,15 @@ function contentCoding(headers) {
 
 
 // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+/**
+ * @param {Record<string, any> | undefined} point
+ * @param {string} answered
+ * @returns {boolean}
+ */
 function declaredType(point, answered) {
   const res = point?.response
   const declared = [res?.media, ...(Array.isArray(res?.alternatives) ?
-    res.alternatives.map((alt) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
+    res.alternatives.map((/** @type {any} */ alt) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
   return '' !== answered && declared.some((media) => media === answered || '*/*' === media ||
     (media.endsWith('/*') && answered.startsWith(media.slice(0, -1))))
 }
@@ -108,6 +154,12 @@ function declaredType(point, answered) {
 
 // What a file answer must be before a byte of it is taken: uncoded where
 // `identity` holds, and of a type the operation declares. Its essence.
+/**
+ * @param {Context} ctx
+ * @param {any} headers
+ * @param {boolean} identity
+ * @returns {string}
+ */
 function answeredFile(ctx, headers, identity) {
   const coding = contentCoding(headers)
   if ('' !== coding && identity) {
@@ -126,6 +178,13 @@ function answeredFile(ctx, headers, identity) {
 
 // A body's count against its declared length: past it as it arrives, short
 // of it at the end.
+/**
+ * @param {Context} ctx
+ * @param {number} count
+ * @param {number | undefined} length
+ * @param {boolean} ended
+ * @returns {Error | undefined}
+ */
 function lengthFailure(ctx, count, length, ended) {
   if (null == length) {
     return undefined
@@ -143,6 +202,10 @@ function lengthFailure(ctx, count, length, ended) {
 
 
 // Zero switches a limit off.
+/**
+ * @param {Context | undefined} ctx
+ * @returns {{ connect: number, idle: number }}
+ */
 function transferLimits(ctx) {
   const opts = binaryOptions(ctx)
   return {
@@ -152,6 +215,10 @@ function transferLimits(ctx) {
 }
 
 
+/**
+ * @param {Context | undefined} ctx
+ * @returns {string[]}
+ */
 function transferHosts(ctx) {
   const hosts = binaryOptions(ctx).hosts
   return Array.isArray(hosts) ?
@@ -160,6 +227,11 @@ function transferHosts(ctx) {
 }
 
 
+/**
+ * @param {Record<string, any> | undefined} transfer
+ * @param {Record<string, any>} [fetchdef]
+ * @returns {boolean}
+ */
 function isUpload(transfer, fetchdef) {
   return 'write' === transfer?.direction || null != fetchdef?.body
 }
@@ -167,6 +239,10 @@ function isUpload(transfer, fetchdef) {
 
 // The bytes a transfer moved, for a record of it; never the bytes themselves.
 // A stream handed to the caller is read after the record: it has no count.
+/**
+ * @param {Context} ctx
+ * @returns {Record<string, any> | undefined}
+ */
 function transferMoved(ctx) {
   const transfer = transferOf(ctx)
   if (null == transfer || 'object' !== typeof transfer) {
@@ -189,6 +265,11 @@ function transferMoved(ctx) {
 
 // A capability URL on another origin is a secret from the moment it is
 // seen: the whole of it, and what its query carries.
+/**
+ * @param {Context} ctx
+ * @param {URL} url
+ * @returns {void}
+ */
 function registerCapability(ctx, url) {
   const add = ctx?.utility?.cleanAdd
   if ('function' !== typeof add) {
@@ -198,7 +279,7 @@ function registerCapability(ctx, url) {
   add(ctx, url.host + url.pathname + url.search)
   if ('' !== url.search) {
     add(ctx, url.search.slice(1))
-    url.searchParams.forEach((value) => add(ctx, value))
+    url.searchParams.forEach((/** @type {string} */ value) => add(ctx, value))
   }
 }
 
@@ -206,6 +287,12 @@ function registerCapability(ctx, url) {
 // A Location an answer gives on another origin than the request's names a
 // resource there, such as an upload session: a capability from the moment
 // the answer arrives.
+/**
+ * @param {Context} ctx
+ * @param {any} requested
+ * @param {any} response
+ * @returns {void}
+ */
 function registerLocation(ctx, requested, response) {
   const headers = response?.headers
   const location = 'function' === typeof headers?.get ? headers.get('location') :
@@ -224,12 +311,24 @@ function registerLocation(ctx, requested, response) {
 }
 
 
+/**
+ * @param {URL} url
+ * @returns {boolean}
+ */
 function loopback(url) {
   return LOOPBACK.includes(url.hostname.toLowerCase())
 }
 
 
 // Why a file transfer may not take a redirect hop, or undefined.
+/**
+ * @param {Context} ctx
+ * @param {Record<string, any> | undefined} transfer
+ * @param {Record<string, any>} fetchdef
+ * @param {URL} from
+ * @param {URL} to
+ * @returns {string | undefined}
+ */
 function hopRefusal(ctx, transfer, fetchdef, from, to) {
   if ('http:' !== to.protocol && 'https:' !== to.protocol) {
     return 'it leaves http and https'
@@ -255,6 +354,12 @@ function hopRefusal(ctx, transfer, fetchdef, from, to) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {number} status
+ * @param {string} why
+ * @returns {Error}
+ */
 function redirectRefused(ctx, status, why) {
   return ctx.error('binary_redirect_refused', 'The file transfer was answered by a redirect (' +
     status + ') that it does not follow: ' + why + '.')
@@ -263,6 +368,11 @@ function redirectRefused(ctx, status, why) {
 
 // A method whose request may be sent again with the same effect, or one the
 // idempotency feature keyed.
+/**
+ * @param {Context | undefined} ctx
+ * @param {Record<string, any>} [fetchdef]
+ * @returns {boolean}
+ */
 function idempotent(ctx, fetchdef) {
   const method = String(fetchdef?.method || 'GET').toUpperCase()
   if (IDEMPOTENT.includes(method)) {
@@ -275,6 +385,10 @@ function idempotent(ctx, fetchdef) {
 
 // The body for another attempt: a stream only from its reopen, never a stream
 // read twice and never one buffered to make it re-sendable.
+/**
+ * @param {Record<string, any>} fetchdef
+ * @returns {{ body?: any, spent: boolean }}
+ */
 function resendBody(fetchdef) {
   if (!isStream(fetchdef?.body)) {
     return { body: fetchdef?.body, spent: false }
@@ -286,7 +400,14 @@ function resendBody(fetchdef) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {'connect' | 'idle'} kind
+ * @param {number} ms
+ * @returns {Error}
+ */
 function timeoutError(ctx, kind, ms) {
+  /** @type {any} */
   const err = ctx.error('timeout', 'File transfer ' + ('connect' === kind ?
     'did not start within its connect timeout' : 'moved no byte within its idle timeout') +
     ' of ' + ms + 'ms')
@@ -296,6 +417,11 @@ function timeoutError(ctx, kind, ms) {
 
 
 // A body no read has started: a stream cancelled, an iterator returned.
+/**
+ * @param {any} source
+ * @param {any} [reason]
+ * @returns {any}
+ */
 function letGo(source, reason) {
   return 'function' === typeof source?.cancel ? source.cancel(reason) : source?.return?.()
 }
@@ -303,8 +429,19 @@ function letGo(source, reason) {
 
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
 // `waiting` brackets each read, where only a pending read is timed.
+/**
+ * @param {any} source
+ * @param {() => void} moved
+ * @param {Promise<any>} lapse
+ * @param {() => Error | undefined} stopped
+ * @param {() => void} [done]
+ * @param {(pending: boolean) => void} [waiting]
+ * @returns {ReadableStream<Uint8Array>}
+ */
 function ticking(source, moved, lapse, stopped, done, waiting) {
+  /** @type {any} */
   let reader
+  /** @type {any} */
   let iterator
   return new ReadableStream({
     async pull(controller) {
@@ -352,12 +489,16 @@ function ticking(source, moved, lapse, stopped, done, waiting) {
 // sent and while a read of the response body waits on the network, never
 // while the reader has not asked for more. Each expiry aborts the exchange
 // and fails it with `timeout`.
-async function timedTransfer(
-  ctx, fetchdef, send
-) {
+/**
+ * @param {Context} ctx
+ * @param {Record<string, any>} fetchdef
+ * @param {(def: Record<string, any>) => Promise<any>} send
+ * @returns {Promise<any>}
+ */
+async function timedTransfer(ctx, fetchdef, send) {
   const { connect, idle } = transferLimits(ctx)
   if (TIMED.has(fetchdef) || (0 >= connect && 0 >= idle) ||
-    'function' !== typeof (globalThis ).AbortController) {
+    'function' !== typeof globalThis.AbortController) {
     return send(fetchdef)
   }
 
@@ -368,20 +509,24 @@ async function timedTransfer(
     caller.aborted ? follow() : caller.addEventListener('abort', follow, { once: true })
   }
 
+  /** @type {any} */
   let timer
+  /** @type {Error | undefined} */
   let expired
+  /** @type {(err: Error) => void} */
   let fail = () => undefined
   const lapse = new Promise((_resolve, reject) => { fail = reject })
   lapse.catch(() => undefined)
 
-  const arm = (kind) => {
+  const arm = (/** @type {'connect' | 'idle'} */ kind) => {
     clearTimeout(timer)
     const ms = 'connect' === kind ? connect : idle
     if (null == expired && 0 < ms) {
       timer = setTimeout(() => {
-        expired = timeoutError(ctx, kind, ms)
-        controller.abort(expired)
-        fail(expired)
+        const lapsed = timeoutError(ctx, kind, ms)
+        expired = lapsed
+        controller.abort(lapsed)
+        fail(lapsed)
       }, ms)
       timer?.unref?.()
     }
@@ -393,6 +538,7 @@ async function timedTransfer(
     caller?.removeEventListener?.('abort', follow)
   }
 
+  /** @type {Record<string, any>} */
   const def = { ...fetchdef, signal: controller.signal }
   if (isStream(def.body)) {
     def.body = ticking(def.body, moved, lapse, stopped)
@@ -432,7 +578,7 @@ async function timedTransfer(
   }
 
   const body = ticking(raw, moved, lapse, stopped, settle,
-    (pending) => pending ? arm('idle') : clearTimeout(timer))
+    (/** @type {boolean} */ pending) => pending ? arm('idle') : clearTimeout(timer))
   if ('undefined' !== typeof Response && res instanceof Response) {
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
   }
@@ -445,6 +591,11 @@ async function timedTransfer(
 // applies to the next `times` answers (default 1) to a file transfer that
 // have a 2xx status and a body of bytes or a stream; any other answer passes
 // untouched and leaves the count as it was.
+/**
+ * @param {Record<string, any> | undefined} spec
+ * @param {(ms: number) => Promise<void>} sleep
+ * @returns {(ctx: Context, res: any, fetchdef: Record<string, any>) => any}
+ */
 function bodyFaults(spec, sleep) {
   const left = new Map()
   for (const kind of ['cut', 'stall', 'corrupt']) {
@@ -452,18 +603,19 @@ function bodyFaults(spec, sleep) {
     left.set(kind, null == fault ? 0 : numericOption(fault.times, 1))
   }
 
-  return (ctx, res, fetchdef) => {
+  return (/** @type {Context} */ ctx, /** @type {any} */ res, /** @type {Record<string, any>} */ fetchdef) => {
     const raw = res?.stream ?? res?.body
     const bodied = isStream(raw) || raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
     if (null == spec || null == transferOf(ctx, fetchdef) || res instanceof Error || !bodied ||
       !(200 <= res.status && res.status < 300)) {
       return res
     }
+    /** @type {Record<string, any>} */
     const apply = {}
     for (const [kind, n] of left) {
       if (0 < n) {
         left.set(kind, n - 1)
-        apply[kind] = spec[kind]
+        apply[kind] = spec?.[kind]
       }
     }
     if (0 === Object.keys(apply).length) {
@@ -478,6 +630,13 @@ function bodyFaults(spec, sleep) {
 }
 
 
+/**
+ * @param {Context} ctx
+ * @param {any} raw
+ * @param {Record<string, any>} apply
+ * @param {(ms: number) => Promise<void>} sleep
+ * @returns {ReadableStream<Uint8Array>}
+ */
 function faultyBody(ctx, raw, apply, sleep) {
   const cut = null == apply.cut ? undefined : numericOption(apply.cut.after, 0)
   const stall = null == apply.stall ? undefined : numericOption(apply.stall.after, 0)

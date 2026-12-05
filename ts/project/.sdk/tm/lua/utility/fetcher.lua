@@ -554,12 +554,23 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
   end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
+  local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
+  local resign = false
   local url = fullurl
   local hops = 0
   while true do
     local refused = getonly_refusal(url, fetchdef["method"])
     if refused then
       return nil, refused
+    end
+    -- A signature covers one request, so a same-origin hop is signed afresh;
+    -- a cross-origin hop has already lost it with the credentials.
+    if resign then
+      local signed, serr = signer(ctx, url, fetchdef)
+      if serr ~= nil then
+        return nil, serr
+      end
+      fetchdef = signed
     end
     local res, err = send_once(url, fetchdef, trust)
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
@@ -572,7 +583,9 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       return res, err
     end
     release(res)
-    if origin(nexturl) ~= origin(url) then
+    local crosses = origin(nexturl) ~= origin(url)
+    resign = not crosses and type(signer) == "function"
+    if crosses then
       if fetchdef["body"] ~= nil then
         return res, err
       end
@@ -598,6 +611,12 @@ end
 -- The hop rule of a governed request, around any fetch: the transport is
 -- asked not to follow, and a redirect it followed anyway is refused. A
 -- request that carries a file never resolves on a redirect it leaves.
+---@param ctx ProjectNameContext
+---@param fetch fun(url: string, def: table): table?, any
+---@param fullurl string
+---@param fetchdef table
+---@return table?
+---@return any
 local function follow_redirects(ctx, fetch, fullurl, fetchdef)
   local url = fullurl
   local def = {}
@@ -693,6 +712,18 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
       return nil, refused
     end
 
+    -- As in default_http_fetch: a same-origin hop is signed afresh.
+    local signer = type(ctx) == "table" and type(ctx.client) == "table" and ctx.client._signer or nil
+    if not cross and type(signer) == "function" then
+      local signed, serr = signer(ctx, nexturl, nextdef)
+      if serr ~= nil then
+        release(res)
+        return nil, serr
+      end
+      nextdef = signed
+      transfer.carry_limits(def, nextdef)
+    end
+
     release(res)
     url = nexturl
     def = nextdef
@@ -701,6 +732,11 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
 end
 
 
+---@param ctx ProjectNameContext
+---@param fullurl string
+---@param fetchdef table
+---@return table?
+---@return ProjectNameError?
 local function fetcher_util(ctx, fullurl, fetchdef)
   if ctx.client.mode ~= "live" then
     return nil, ctx:make_error("fetch_mode_block",

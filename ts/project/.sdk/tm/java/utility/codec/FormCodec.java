@@ -9,7 +9,7 @@ import java.util.Map;
 import JAVAPACKAGE.core.BinarySource;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The application/x-www-form-urlencoded encoder. */
@@ -42,12 +42,12 @@ public final class FormCodec {
 
   private static byte[] formValue(Context ctx, String name, Object value) {
     Object content = value instanceof BinarySource ? ((BinarySource) value).data : value;
-    if (Sources.isStream(content) || content instanceof BinarySourceBase) {
+    if (Binary.isStream(content) || content instanceof BinarySourceBase) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name
           + "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.");
     }
-    return Sources.isBytes(content) ? Sources.toBytes(content)
-        : Sources.itemText(content).getBytes(StandardCharsets.UTF_8);
+    return Binary.isBytes(content) ? Binary.toBytes(content)
+        : Binary.itemText(content).getBytes(StandardCharsets.UTF_8);
   }
 
   public static Map<String, Object> encodeForm(Context ctx, Object data,
@@ -55,7 +55,7 @@ public final class FormCodec {
     Object body = Struct.getprop(ctx.point, "body");
     List<String> pairs = new ArrayList<>();
 
-    for (Sources.Item item : Sources.bodyItems(body, data, lifted)) {
+    for (Binary.Item item : Binary.bodyItems(body, data, lifted)) {
       byte[] value = formValue(ctx, item.name(), item.value());
       pairs.add(formEscape(item.name().getBytes(StandardCharsets.UTF_8)) + "="
           + formEscape(value));

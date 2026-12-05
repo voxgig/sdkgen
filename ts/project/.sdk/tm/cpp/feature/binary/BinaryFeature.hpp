@@ -12,6 +12,7 @@
 #include <string>
 
 #include "../../core/types.hpp"
+#include "../../utility/transfer.hpp"
 
 namespace sdk {
 

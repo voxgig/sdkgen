@@ -2,7 +2,6 @@ package SCALAPACKAGE.utility
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.Objects
-import scala.jdk.CollectionConverters._
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -119,7 +118,7 @@ object MakePoint {
             case text: String =>
               text match {
                 case PathParam(name) =>
-                  if (Param.value(ctx, point, name) == null) missing += name
+                  if (Param.paramValue(ctx, point, name) == null) missing += name
                 case _ =>
               }
             case _ =>
@@ -415,6 +414,19 @@ object MakeOptions {
       }
     }
 
+    val sdkname = Struct.getpath(config, java.util.List.of("main", "name")) match {
+      case s: String if s.nonEmpty => s
+      case _ => "SDK"
+    }
+
+    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    val scheme = authScheme(ctx, cleancfg, config, options, sdkname)
+    val schemeAuth = if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))
+    if (schemeAuth != null) {
+      cfgopts = new LinkedHashMap[String, Object](cfgopts)
+      cfgopts.put("auth", schemeAuth)
+    }
+
     var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
 
     if (authSuppressed) opts.remove("auth")
@@ -479,7 +491,7 @@ object MakeOptions {
 
     // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, givenOptspec(optspec, merged))
+      try Struct.validate(merged, optspec)
       catch {
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
@@ -500,10 +512,6 @@ object MakeOptions {
     val testmode =
       java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("test", "active")) ||
         java.lang.Boolean.TRUE == Struct.getpath(opts, java.util.List.of("feature", "test", "active"))
-    val sdkname = Struct.getpath(config, java.util.List.of("main", "name")) match {
-      case s: String if s.nonEmpty => s
-      case _ => "SDK"
-    }
     val refuse = (code: String, msg: String) =>
       new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
 
@@ -594,10 +602,13 @@ object MakeOptions {
       }
     }
 
-    // Refused without the credential the API's scheme needs, unless auth is
-    // off, the client is in test mode, or the secrets feature supplies it later.
+    // Refused without the credential the scheme needs, unless auth is off,
+    // the client is in test mode, or the secrets feature supplies it later.
+    val credential =
+      if (scheme != null && scheme.get("credential") != null) scheme.get("credential")
+      else config.get("credential")
     val missing = new ArrayList[String]()
-    config.get("credential") match {
+    credential match {
       case list: JList[_] =>
         val it = list.iterator()
         while (it.hasNext) {
@@ -618,6 +629,20 @@ object MakeOptions {
         String.join(" and ", missing) + " option" + (if (missing.size > 1) "s" else "") +
         ", or, for a client that calls only endpoints needing no credential, pass " +
         "options.put(\"auth\", null)")
+    }
+
+    if (scheme != null && !authSuppressed) {
+      val optauth = Helpers.toMapAny(opts.get("auth"))
+      if (optauth != null) optauth.put("scheme", scheme.get("name"))
+      if ("hmac" == scheme.get("kind") && !testmode &&
+          java.lang.Boolean.TRUE != Struct.getpath(opts, java.util.List.of("feature", "hmac", "active"))) {
+        val cfgFeature = Helpers.toMapAny(config.get("feature"))
+        val carried = cfgFeature != null && cfgFeature.containsKey("hmac")
+        throw refuse("hmac_inactive", sdkname + ": the auth scheme '" + scheme.get("name") +
+          "' signs every request, and the hmac feature that signs " +
+          (if (carried) "is not active: set feature.hmac.active, or" else "is not in this SDK:") +
+          " choose another scheme with auth.scheme")
+      }
     }
 
     // Resolve the feature add-order: an explicit list order (above) wins, and
@@ -648,6 +673,8 @@ object MakeOptions {
 
     val derived = new LinkedHashMap[String, Object]()
     derived.put("featureorder", featureorder)
+    derived.put("testmode", java.lang.Boolean.valueOf(testmode))
+    if (scheme != null && !authSuppressed) derived.put("scheme", Struct.clone(scheme))
     opts.put("__derived__", derived)
 
     // Beside the options, not in them: optionsMap hands them to callers.
@@ -659,47 +686,61 @@ object MakeOptions {
     opts
   }
 
-  // The spec less the optional entries the options leave out, one per set:
-  // validating their alternatives is the bulk of a client's construction.
-  private val givenOptspecs =
-    new java.util.concurrent.ConcurrentHashMap[(List[String], List[String]), JMap[String, Object]]()
-
-  private def givenOptspec(optspec: JMap[String, Object], opts: Object): JMap[String, Object] = {
-    val top = unusedOptional(optspec, opts)
-    val named = unusedOptional(optspec.get("feature"), Struct.getprop(opts, "feature", null))
-    if (top.isEmpty && named.isEmpty) optspec
-    else givenOptspecs.computeIfAbsent((top, named), _ => {
-      val spec = Struct.clone(optspec).asInstanceOf[JMap[String, Object]]
-      top.foreach(spec.remove(_))
-      spec.get("feature") match {
-        case feature: JMap[_, _] => named.foreach(feature.remove(_))
-        case _ =>
-      }
-      spec
-    })
-  }
-
-  // An absent value gives no keys. A map spec left with no named key validates
-  // as open, unless its `$CHILD` names every given key anyway.
-  private def unusedOptional(spec: Object, values: Object): List[String] =
-    (spec, if (values == null) new LinkedHashMap[String, Object]() else values) match {
-      case (smap: JMap[_, _], gmap: JMap[_, _]) =>
-        val keys = Struct.keysof(smap).asScala.toList.filterNot(_.contains("$"))
-        val drop = keys.filter(key =>
-          !gmap.containsKey(key) && optionalEntry(smap.get(key).asInstanceOf[Object]))
-        if (keys.exists(key => !drop.contains(key)) || Struct.haskey(smap, "`$CHILD`")) drop
-        else Nil
+  // The caller's scheme, else the named server's, else the default server's
+  // where the caller gave no base, else the primary.
+  private def authScheme(ctx: Context, cleancfg: CleanConfig, config: JMap[String, Object],
+      passed: JMap[String, Object], sdkname: String): JMap[String, Object] = {
+    def maps(v: Object): List[JMap[String, Object]] = v match {
+      case l: JList[_] => l.toArray.toList.map(Helpers.toMapAny).filter(_ != null)
       case _ => Nil
     }
+    def str(m: Object, key: String): String = Helpers.toMapAny(m) match {
+      case null => null
+      case mm => mm.get(key) match { case s: String => s; case _ => null }
+    }
+    val schemes = maps(config.get("schemes"))
+    if ((passed.containsKey("auth") && null == passed.get("auth")) || schemes.isEmpty) return null
+    val refuse = (code: String, msg: String) =>
+      new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
 
-  // [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
-  private def optionalEntry(spec: Object): Boolean = {
-    val count = Struct.getelem(spec, 1, null)
-    val least = Struct.getprop(count, "min", null)
-    Struct.islist(spec) && "`$NOF`" == Struct.getelem(spec, 0, null) &&
-      "`$NIL`" == Struct.getelem(spec, -1, null) &&
-      (count match { case cmap: JMap[_, _] => 1 == cmap.size; case _ => false }) &&
-      (least match { case n: Number => 1.0 == n.doubleValue; case _ => false })
+    val servers = maps(config.get("servers"))
+    val server = passed.get("server") match {
+      case gs: String => servers.find(s => gs == s.get("name")).orNull
+      case _ => passed.get("base") match {
+        case gb: String if gb.nonEmpty => null
+        case _ => servers.headOption.orNull
+      }
+    }
+    val asked = str(passed.get("auth"), "scheme")
+    val name = if (asked != null && asked.nonEmpty) asked else str(server, "scheme")
+    if (name == null || name.isEmpty) return schemes.head
+
+    // A declared name, else a kind exactly one scheme has.
+    val kinded = schemes.filter(s => name == s.get("kind"))
+    val found = schemes.find(s => name == s.get("name"))
+      .orElse(if (1 == kinded.size) Some(kinded.head) else None).orNull
+    val names = schemes.map(s => str(s, "name")).filter(n => n != null && n.nonEmpty)
+    if (found == null && 1 < kinded.size) {
+      throw refuse("scheme_ambiguous", sdkname + ": the API declares " + kinded.size + " '" + name +
+        "' schemes: name one of " + kinded.map(s => String.valueOf(s.get("name"))).mkString(", "))
+    }
+    if (found == null) {
+      throw refuse("scheme_unknown", sdkname + ": no auth scheme is named '" + name +
+        "': the API declares " + (if (names.isEmpty) "none" else names.mkString(", ")))
+    }
+
+    // PrepareAuth places a credential where the primary scheme does, and nowhere else.
+    def where(auth: Object): String = str(auth, "in") match {
+      case w: String if w.nonEmpty => w
+      case _ => "header"
+    }
+    val primary = where(Struct.getpath(config, java.util.List.of("options", "auth")))
+    if ("hmac" != found.get("kind") && where(found.get("auth")) != primary) {
+      throw refuse("scheme_placement", sdkname + ": the auth scheme '" + name +
+        "' sends its credential in the " + where(found.get("auth")) +
+        ", and this client places one in the " + primary)
+    }
+    found
   }
 
   // The model's options for a feature sit beneath the caller's, key by key: a

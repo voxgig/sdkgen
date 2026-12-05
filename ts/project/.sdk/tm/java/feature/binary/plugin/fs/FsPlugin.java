@@ -311,7 +311,7 @@ public final class FsPlugin implements BinaryFeature.Files {
   // The start of every partial of a destination: its base cut so that the
   // partial's name, 23 bytes longer, stays within 255.
   static String partPrefix(Path file) {
-    return "." + JAVAPACKAGE.utility.Sources.cutUtf8(file.getFileName().toString(), 232) + ".";
+    return "." + JAVAPACKAGE.utility.Binary.cutUtf8(file.getFileName().toString(), 232) + ".";
   }
 
   private static final java.util.regex.Pattern PART_TAIL =

@@ -257,12 +257,15 @@ end
 
 
 
-// The servers a caller names, and the options a client is refused without.
+// The servers a caller names, the options a client is refused without, and
+// the schemes it may choose among.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `    servers = ${templateSafe('lua', formatLuaTable(configDef.servers, 2))},\n`) +
     (null == configDef.credential ? '' :
-      `    credential = ${formatLuaTable(configDef.credential, 2)},\n`)
+      `    credential = ${formatLuaTable(configDef.credential, 2)},\n`) +
+    (null == configDef.schemes ? '' :
+      `    schemes = ${templateSafe('lua', formatLuaTable(configDef.schemes, 2))},\n`)
 }
 
 

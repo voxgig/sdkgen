@@ -6,6 +6,9 @@ local GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
 
 -- A GET-only live run refuses any other method before it is sent. The error
 -- names the path alone: the query can carry a credential.
+---@param fullurl string
+---@param method string
+---@return ProjectNameError?
 local function getonly_refusal(fullurl, method)
   method = string.upper(tostring(method or ""))
   if method == "" then

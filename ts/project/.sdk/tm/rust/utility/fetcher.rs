@@ -275,6 +275,42 @@ fn redirect_target(agent: &ureq::Agent, url: &str, location: &str) -> Option<(St
     Some((to.to_string(), cross))
 }
 
+// The hop as a fetch definition, signed by the client's signer where a
+// signing feature installed one, and the headers it is then sent with.
+fn sign_hop(
+    ctx: &Rc<Context>,
+    fetchdef: &Value,
+    with_body: bool,
+    next: &str,
+    method: &str,
+    headers: Vec<(String, String)>,
+) -> Result<Vec<(String, String)>, ProjectNameError> {
+    let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+    let Some(signer) = signer else {
+        return Ok(headers);
+    };
+    let nextdef = Value::empty_map();
+    if let Value::Map(m) = fetchdef {
+        for (k, v) in m.borrow().iter().filter(|(k, _)| with_body || "body" != k.as_str()) {
+            setp(&nextdef, k, v.clone());
+        }
+    }
+    let sent = Value::empty_map();
+    for (name, value) in &headers {
+        setp(&sent, name, Value::str(value));
+    }
+    setp(&nextdef, "method", Value::str(method));
+    setp(&nextdef, "headers", sent);
+    Ok(match getp(&signer(ctx, next, &nextdef)?, "headers") {
+        Value::Map(m) => m.borrow().iter().filter_map(|(k, v)| match v {
+            Value::Str(s) => Some((k.clone(), s.clone())),
+            _ => None,
+        }).collect(),
+        _ => headers,
+    })
+}
+
+
 // Default live transport: ureq (blocking, minimal). A redirect is followed
 // here: another origin is sent no credential, no hop carries the body, each
 // hop passes the GET-only guard, and past REDIRECT_MAX hops the 3xx is the
@@ -394,6 +430,9 @@ fn default_http_fetch(
                     if let Some(refused) = getonly_refusal(&next, &next_method) {
                         return Err(refused);
                     }
+                    if !cross {
+                        headers = sign_hop(ctx, fetchdef, !toget, &next, &next_method, headers)?;
+                    }
                     url = next;
                     method = next_method;
                     hops += 1;
@@ -428,6 +467,12 @@ fn default_http_fetch(
         }
         if let Some(refused) = getonly_refusal(&next, &next_method) {
             return Err(refused);
+        }
+
+        // A signature covers one request, so a same-origin hop is signed afresh;
+        // a cross-origin hop has already lost the signature with the credentials.
+        if !cross {
+            headers = sign_hop(ctx, fetchdef, false, &next, &next_method, headers)?;
         }
 
         url = next;
@@ -758,6 +803,13 @@ fn supplied_hops(
                 if let Some(refused) = getonly_refusal(&next, &next_method) {
                     return Err(refused);
                 }
+                // A signature covers one request, so a same-origin hop is signed afresh;
+                // a cross-origin hop has already lost the signature with the credentials.
+                let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+                let nextdef = match (cross, signer) {
+                    (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
+                    _ => nextdef,
+                };
                 url = next;
                 def = nextdef;
                 hops += 1;

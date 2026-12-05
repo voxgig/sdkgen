@@ -2314,7 +2314,7 @@ let test_feature () : feature =
         let is_reqd = not (isempty (select reqd_params (Str key)))
                       || not (isempty (select reqd_query (Str key))) in
         if is_id || is_reqd then begin
-          let v = (cu ctx).u_param ctx (Str key) in
+          let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
           let qor = ref [jo [(key, v)]] in
           (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
@@ -2367,7 +2367,7 @@ let test_feature () : feature =
     match path_params fctx.c_point with
     | [] -> Noval
     | names ->
-      let args = jo (List.map (fun n -> (n, (cu fctx).u_param fctx (Str n))) names) in
+      let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
       let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
@@ -2492,7 +2492,7 @@ let test_feature () : feature =
          respond fctx 200 Noval None
        | "create" ->
          ignore (build_args fctx op fctx.c_reqdata);
-         let eid = let v = (cu fctx).u_param fctx (Str "id") in if is_nullish v then Str (random_id16 ()) else v in
+         let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let ent = clone fctx.c_reqdata in
          (match ent with
           | Map _ ->
@@ -2567,7 +2567,8 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
   let utility = new_utility () in
   register utility;
   let client = { cl_mode = "live"; cl_features = []; cl_options = Noval;
-                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None } in
+                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
+                 cl_signer = None } in
   let rootopts = if is_noval options then empty_map () else options in
   let rootctx = utility.u_make_context
       { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;
@@ -2593,7 +2594,16 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
          | _ -> ())
       | _ -> ())
     feature_order;
-  List.iter (fun ftr -> utility.u_feature_init rootctx ftr) client.cl_features;
+  (* A signer wraps the base transport wherever it sits in the order: it
+     inits after the last base feature and before every wrapping one. *)
+  let role ftr =
+    match getpath_s config ("feature." ^ ftr.f_name ^ ".transport") with Str r -> r | _ -> "" in
+  let signers, rest = List.partition (fun ftr -> role ftr = "sign") client.cl_features in
+  let at = snd (List.fold_left (fun (i, at) ftr ->
+      (i + 1, if role ftr = "base" then i + 1 else at)) (0, 0) rest) in
+  let before = List.filteri (fun i _ -> i < at) rest in
+  let after = List.filteri (fun i _ -> i >= at) rest in
+  List.iter (fun ftr -> utility.u_feature_init rootctx ftr) (before @ signers @ after);
   utility.u_feature_hook rootctx "PostConstruct";
   client
 

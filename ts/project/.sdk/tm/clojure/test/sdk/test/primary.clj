@@ -251,7 +251,8 @@
                                            (vs/jm "op" (neutral op)))))
         (runset "makeError" sdk         (fn [c _ err] (first ((u :make-error) c err))))
         (runset "operator" sdk          (fn [_ m _2] (neutral (core/make-operation m))))
-        (runset "param" sdk             (fn [c _ pd] ((u :param) c pd)))
+        ;; The corpus names the parameter; param takes its record.
+        (runset "param" sdk             (fn [c _ pd] ((u :param) c (if (string? pd) {:name pd} (core/param-def pd)))))
 
         (let [np @npass nf (count @fails)]
           (doseq [[nm msg] @fails] (println "PRIMARY-FAIL" nm "-" msg))

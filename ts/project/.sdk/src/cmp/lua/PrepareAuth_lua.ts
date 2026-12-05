@@ -20,7 +20,10 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const active = !authFact.suppressed
   const where = authFact.in
   const prefix = authFact.prefix
-  const basic = authFact.basic
+  // A scheme the caller may choose instead of the primary needs its branch too.
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   const cred = authFact.name
   const name = 'header' === where ? cred.toLowerCase() : cred
@@ -34,6 +37,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         name,
         prefix,
         basic,
+        signed,
       }))
     })
   })
@@ -42,7 +46,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 function render(spec: {
   project: string, active: boolean, where: string,
-  name: string, prefix: string, basic: boolean
+  name: string, prefix: string, basic: boolean, signed: boolean
 }): string {
   const head = `-- ${spec.project} SDK utility: prepare_auth\n`
 
@@ -51,6 +55,9 @@ function render(spec: {
 -- This SDK is configured with authentication off, so there is no credential
 -- to place. The function stays in the pipeline because make_spec calls it
 -- unconditionally.
+---@param ctx ${spec.project}Context
+---@return ${spec.project}Spec?
+---@return ${spec.project}Error?
 local function prepare_auth_util(ctx)
   local spec = ctx.spec
   if spec == nil then
@@ -98,6 +105,9 @@ local function auth_name(options)
   return ${CRED}
 end
 ` + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
+---@param ctx ${spec.project}Context
+---@return ${spec.project}Spec?
+---@return ${spec.project}Error?
 local function prepare_auth_util(ctx)
   local spec = ctx.spec
   if spec == nil then
@@ -128,7 +138,13 @@ ${'header' !== where ? '' : `
 ${clear(where, CRED, 4)}
     return spec, nil
   end
-
+${!spec.signed ? '' : `
+  -- A signing scheme places no credential: the hmac feature signs each attempt.
+  if vs.getpath(options, "__derived__.scheme.kind") == "hmac" then
+${clear(where, CRED, 4)}
+    return spec, nil
+  end
+`}
   local name = auth_name(options)
 
   -- A credential left under the declared name would travel beside the renamed one.

@@ -407,6 +407,54 @@ describe('ReadmeStation', () => {
     const out = await renderStation(stationModel({ active: true }, true, target), target.ts2)
     match(out, /### Imperative: `connect\(\)`/)
   })
+
+  // Whether installing the SDK brings the station library, and where an
+  // application gets it when it does not.
+  test('the README says how the station library is installed', async () => {
+    const LIB: Record<string, string> = {
+      ts: '@voxgig/station', js: '@voxgig/station-js', go: 'github.com/voxgig/station/go',
+      py: 'voxgig-station', rb: 'voxgig_station', php: 'voxgig/station',
+      elixir: 'voxgig_station', csharp: 'Voxgig.Station',
+    }
+    const render = async (name: string, optional: boolean, deps: boolean = true) => {
+      const target = { [name]: { name } }
+      const dep = { active: true, version: '0.5.0', kind: 'prod', optional }
+      const station = { active: true, deps: deps ? { [name]: { [LIB[name]]: dep } } : {} }
+      return renderStation(stationModel(station, true, target), target[name])
+    }
+    const COPY = /carries its own copy of the station library/
+    const REQUIRED = /The station library is a dependency of this SDK: `([^`]+)`\./
+    const NPM = /optional peer dependency, so an application that binds the SDK installs\s+it too, with `npm install ([^`]+)`\./
+    const CHECKOUT = /installs it from a checkout of\s+\[voxgig\/station\]\(https:\/\/github\.com\/voxgig\/station\), whose `(\w+)\/`/
+
+    for (const name of ['ts', 'js']) {
+      strictEqual((await render(name, true)).match(NPM)?.[1], LIB[name], name)
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    const DIR: Record<string, string> = { py: 'python', rb: 'ruby', php: 'php', elixir: 'elixir' }
+    for (const [name, dir] of Object.entries(DIR)) {
+      const out = await render(name, true)
+      strictEqual(out.match(CHECKOUT)?.[1], dir, name)
+      ok(!REQUIRED.test(out) && !NPM.test(out), name)
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    for (const name of ['go', 'csharp']) {
+      strictEqual((await render(name, false)).match(REQUIRED)?.[1], LIB[name], name)
+    }
+    const OTHER = /Installing this SDK does not install the station library,\s+`([^`]+)`: an application/
+    const go = await render('go', true)
+    strictEqual(go.match(OTHER)?.[1], LIB.go)
+    ok(![REQUIRED, NPM, CHECKOUT].some((re) => re.test(go)), go)
+    for (const name of ['perl', 'lua', 'c', 'cpp']) {
+      const out = await render(name, false, false)
+      match(out, COPY, name)
+      ok(!REQUIRED.test(out), name)
+    }
+
+    const none = await render('csharp', false, false)
+    match(none, /## Use with Station/)
+    ok(![COPY, REQUIRED, NPM, CHECKOUT].some((re) => re.test(none)), none)
+  })
 })
 
 

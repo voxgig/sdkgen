@@ -31,7 +31,9 @@
         client (with-meta
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
-                  :root-ctx (atom nil) :utility utility}
+                  :root-ctx (atom nil) :utility utility
+                  ;; Signs a redirect hop the transport follows; set by a signing feature.
+                  :signer (atom nil)}
                  {:type ::client})
         rootctx (core/make-context
                  (vs/jm "client" client "utility" utility "config" cfg "options" options "shared" (vs/jm)) nil)
@@ -61,9 +63,16 @@
         (doseq [f (vec extend-val)]
           (when (instance? clojure.lang.Atom f)
             ((core/uget rootctx :feature-add) rootctx f)))))
-    ;; Initialise features (init only fires for active ones).
-    (doseq [f (deref (:features client))]
-      ((core/uget rootctx :feature-init) rootctx f))
+    ;; Initialise features (init only fires for active ones). A signer wraps
+    ;; the base transport wherever it sits in the order: it inits after the
+    ;; last base feature and before every wrapping one.
+    (let [role (fn [f] (vs/getpath cfg (vs/jt "feature" (core/feature-get-name f) "transport")))
+          all (vec (deref (:features client)))
+          signers (filterv #(= "sign" (role %)) all)
+          others (filterv #(not= "sign" (role %)) all)
+          at (inc (or (last (keep-indexed #(when (= "base" (role %2)) %1) others)) -1))]
+      (doseq [f (concat (subvec others 0 at) signers (subvec others at))]
+        ((core/uget rootctx :feature-init) rootctx f)))
     ((core/uget rootctx :feature-hook) rootctx "PostConstruct")
     client))
 

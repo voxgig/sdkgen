@@ -8,7 +8,9 @@ main: kit: target: zig: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, schema: true, binary: true }
+  # `sign`: it carries the hmac signer.
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
+  sign: digest: ['sha256', 'sha512']
 
   codec: tier: 'resumable'
 

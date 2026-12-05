@@ -299,6 +299,20 @@ defmodule ${Name}.CleanTest do
               __STACKTRACE__
   end
 
+  # A signing scheme places no credential in the request: its signature is
+  # written on the transport's own copy, which no diagnostic reads.
+  defp signs? do
+    sdk = construct(S.jm(["apikey", @canary.apikey, "secret", @canary.secret]))
+    name = S.getpath(${Name}.options_map(sdk), "auth.scheme")
+    schemes = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "config"), "schemes")
+
+    name != nil and S.islist(schemes) and
+      Enum.any?(0..(max(S.size(schemes), 1) - 1), fn i ->
+        sc = S.getelem(schemes, i)
+        S.ismap(sc) and S.getprop(sc, "name") == name and S.getprop(sc, "kind") == "hmac"
+      end)
+  end
+
   # Every diagnostic feature this SDK ships, switched on with a capturing sink.
   defp diagnostics(sinks) do
     capture = fn name -> fn rec -> add(sinks, data_forms(name, rec)) end end
@@ -645,7 +659,7 @@ ${candidates(Name, entity, model)}
     assert ${Name}.Error.status(notfound) == 404
     spec = notfound.spec
 
-    unless @auth.suppressed do
+    unless @auth.suppressed or signs?() do
       case @auth.where do
         "query" ->
           assert header(S.getprop(spec, "query"), @auth.name) == @mask
@@ -687,7 +701,7 @@ ${candidates(Name, entity, model)}
     assert Enum.any?(sink_list(sinks), fn s -> leaks(s.text) != [] end),
            "with clean off, nothing showed the canary: the sweep is blind"
 
-    unless @auth.suppressed do
+    unless @auth.suppressed or signs?() do
       text = S.jsonify(err.spec)
 
       assert String.contains?(text, @canary.apikey) or
@@ -1050,6 +1064,8 @@ ${candidates(Name, entity, model)}
   defp capability_sdk(sinks, listed, fetch, cleanopts \\\\ []) do
     feature = diagnostics(sinks)
     S.setprop(feature, "binary", S.jm(["active", false, "hosts", S.jt(if(listed, do: [@cap_host], else: []))]))
+    # Live, a signing scheme is refused without its feature.
+    if signs?(), do: S.setprop(feature, "hmac", S.jm(["active", true]))
     clean = S.jm(["values", @canary.value])
     Enum.each(cleanopts, fn {k, v} -> S.setprop(clean, k, v) end)
 
@@ -1057,6 +1073,7 @@ ${candidates(Name, entity, model)}
       S.jm([
         "base", "https://api.example.test",
         "apikey", @canary.apikey,
+        "secret", @canary.secret,
         "feature", feature,
         "extend", S.jt([capture_feature(sinks)]),
         "clean", clean,

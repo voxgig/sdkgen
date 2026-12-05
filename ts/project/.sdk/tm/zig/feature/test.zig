@@ -8,6 +8,7 @@ const vs = @import("voxgig-struct");
 const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
+const utilmod = @import("../core/utility.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
 pub const store = @import("test/store.zig");
@@ -295,7 +296,7 @@ fn build_args(ctx: *Context, args: Value) Value {
             !h.is_empty(vs.select(h.A(), reqd_query, h.vstr(key)) catch h.olist());
 
         if (is_id or is_reqd) {
-            const v = ctx.util().param(ctx, h.vstr(key));
+            const v = utilmod.param_value(ctx, ctx.point, key);
             const ka = h.getp(op.alias, key);
 
             const qor = h.ja(&.{h.jo(&.{.{ key, v }})});
@@ -347,7 +348,7 @@ fn slotRecord(ctx: *Context, entmap: Value) Value {
     const names = store.pathParams(ctx.point);
     if (0 == names.len) return h.vnull();
     const args = h.omap();
-    for (names) |name| h.setp(args, name, ctx.util().param(ctx, h.vstr(name)));
+    for (names) |name| h.setp(args, name, utilmod.param_value(ctx, ctx.point, name));
     const found = vs.select(h.A(), entmap, build_args(ctx, args)) catch h.olist();
     const ent = h.get_elem(found, h.vnum(0), h.vnull());
     if (ent != .object) return h.vnull();
@@ -427,7 +428,7 @@ fn test_fetch(entity: Value, bs: *store.ByteStore, ctx: *Context, _: []const u8,
         return respond(ctx, 200, h.vnull(), &.{});
     } else if (std.mem.eql(u8, op.name, "create")) {
         _ = build_args(ctx, ctx.reqdata);
-        var id = ctx.util().param(ctx, h.vstr("id"));
+        var id = utilmod.param_value(ctx, ctx.point, "id");
         if (h.is_noval(id)) {
             id = h.vstr(std.fmt.allocPrint(h.A(), "{x:0>4}{x:0>4}{x:0>4}{x:0>4}", .{
                 @as(u64, @intCast(h.rand_int(0x10000))),

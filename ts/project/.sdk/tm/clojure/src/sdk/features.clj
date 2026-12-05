@@ -303,7 +303,7 @@
                     (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))]
     (when (seq names)
       (let [args (vs/jm)]
-        (doseq [n names] (.put ^java.util.Map args n ((core/uget fctx :param) fctx n)))
+        (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
         (let [ent (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0)]
           (when ent (vs/delprop ent "$KEY"))
           ent)))))
@@ -496,7 +496,7 @@
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
-                               (let [id (or ((core/uget fctx :param) fctx "id")
+                               (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
                                             (format "%04x%04x%04x%04x" (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000)))
                                      ent (vs/clone (core/oget fctx :reqdata))]
                                  (if (vs/ismap ent)
@@ -569,7 +569,7 @@
             is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
                         (not (vs/isempty (vs/select reqd-query key))))]
         (when (or is-id is-reqd)
-          (let [v ((core/uget ctx :param) ctx key)
+          (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
                 qor (vs/jt (vs/jm key v))]
@@ -2246,6 +2246,188 @@
                          err))))))))
     fa))
 
+;; ---------------------------------------------------------------------------
+;; hmac
+;; ---------------------------------------------------------------------------
+
+;; The chosen scheme's format; none where the client authenticates some other way.
+(defn hmac-signing-format [options]
+  (let [scheme (vs/getpath options "__derived__.scheme")]
+    (when (and (some? (mget options "auth")) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
+      (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
+
+(defn- hmac-header-value [headers name]
+  (or (some (fn [[k v]] (when (= name (str/lower-case (str k))) (if (nil? v) "" (str v))))
+            (when (instance? java.util.Map headers) (seq headers)))
+      ""))
+
+;; The bytes the transport sends, or the kind of a body it would have to buffer.
+(defn hmac-body-bytes [ctx fetchdef]
+  (let [body (mget fetchdef "body")
+        spec (core/oget ctx :spec)]
+    (cond
+      (or (instance? java.io.InputStream body)
+          (and (instance? clojure.lang.IDeref spec) (instance? java.io.InputStream (:body @spec))))
+      "stream"
+      (or (= "multipart" (vs/getpath (core/oget ctx :point) "body.kind"))
+          (str/starts-with? (str/lower-case (hmac-header-value (mget fetchdef "headers") "content-type"))
+                            "multipart/"))
+      "multipart"
+      (nil? body) (byte-array 0)
+      (bytes? body) body
+      :else (.getBytes (str body) "UTF-8"))))
+
+(defn hmac-key-bytes [^String secret decode]
+  (case decode
+    "hex" (when (re-matches #"(?:[0-9a-fA-F]{2})+" secret)
+            (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 secret))))
+    "base64" (try (.decode (java.util.Base64/getDecoder) secret)
+                  (catch IllegalArgumentException _ nil))
+    (.getBytes secret "UTF-8")))
+
+(defn hmac-fill [parts values]
+  (apply str (map-indexed (fn [i part] (if (even? i) (str part) (get values (str part) ""))) parts)))
+
+(defn hmac-encode [^bytes bs output]
+  (case output
+    "hex" (apply str (map #(format "%02x" (bit-and % 0xff)) bs))
+    "base64url" (.encodeToString (.withoutPadding (java.util.Base64/getUrlEncoder)) bs)
+    (.encodeToString (java.util.Base64/getEncoder) bs)))
+
+;; toISOString's form: milliseconds always shown.
+(def ^:private hmac-iso
+  (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+             java.time.ZoneOffset/UTC))
+
+(defn hmac-stamp [ms time]
+  (case time
+    "unixms" (str (long ms))
+    "iso" (.format ^java.time.format.DateTimeFormatter hmac-iso (java.time.Instant/ofEpochMilli (long ms)))
+    (str (Math/floorDiv (long ms) 1000))))
+
+(defn hmac-digest [name ^bytes data]
+  (.digest (java.security.MessageDigest/getInstance (if (= "sha512" name) "SHA-512" "SHA-256")) data))
+
+(defn hmac-mac [name ^bytes key ^bytes data]
+  (let [algorithm (if (= "sha512" name) "HmacSHA512" "HmacSHA256")
+        mac (javax.crypto.Mac/getInstance algorithm)]
+    (.init mac (javax.crypto.spec.SecretKeySpec. key algorithm))
+    (.doFinal mac data)))
+
+(def ^:private hmac-random (java.security.SecureRandom.))
+
+;; The URL's host, its port shown only where it is not the scheme's default.
+(defn- hmac-host [^java.net.URI at]
+  (let [h (.getHost at) port (.getPort at) scheme (.getScheme at)]
+    (cond (nil? h) ""
+          (or (= -1 port) (and (= "http" scheme) (= 80 port)) (and (= "https" scheme) (= 443 port))) h
+          :else (str h ":" port))))
+
+;; A copy, so the signature never lands in the spec a later attempt starts from.
+(defn- hmac-with-header [headers name value]
+  (let [out (vs/jm)]
+    (when (instance? java.util.Map headers)
+      (doseq [[k v] headers]
+        (when (not= name (str/lower-case (str k))) (.put ^java.util.Map out (str k) v))))
+    (.put ^java.util.Map out name value)
+    out))
+
+;; Each attempt that reaches the base transport is signed afresh, with a new
+;; nonce and timestamp, so a retry is never a replay; a response that never
+;; reaches the transport is never signed.
+(defn hmac-feature []
+  (let [fa (new-feature "hmac" false "0.0.1")
+        refuse (fn [ctx code why]
+                 (swap! fa update :refused inc)
+                 [nil (core/ctx-error ctx code why)])
+        ;; The secrets feature, where this SDK carries it, holds what it resolved or bought.
+        held (fn []
+               (some (fn [f] (when (and (= "secrets" (:name @f)) (true? (:active @f)))
+                               (let [c (:cred @f)] (when (string? c) c))))
+                     (some-> (:client @fa) core/client-features deref)))
+        sign
+        (fn [ctx url fetchdef inner]
+          (let [fmt (:format @fa)
+                options (or (core/oget ctx :options) (vs/jm))
+                testmode (true? (vs/getpath options "__derived__.testmode"))
+                h (held)
+                id (if (and (string? h) (seq h)) h (let [k (mget options "apikey")] (if (string? k) k "")))
+                secret (let [s (mget options "secret")] (if (string? s) s ""))
+                sign-parts (vec (mget fmt "sign"))
+                value-parts (vec (mget fmt "value"))
+                hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
+            (if (or (= "" id) (= "" secret))
+              (if testmode
+                (inner ctx url fetchdef)
+                (refuse ctx "hmac_credential"
+                        (str "the hmac scheme signs with the apikey and secret options, and "
+                             (if (not= "" id) "secret" "apikey") " is not set")))
+              (let [key (hmac-key-bytes secret (mget fmt "decode"))
+                    body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
+                (cond
+                  (nil? key) (refuse ctx "hmac_secret" (str "the secret option is not " (mget fmt "decode")))
+                  (string? body) (refuse ctx "hmac_body"
+                                         (str "the hmac scheme hashes the body it signs, and a " body
+                                              " body cannot be hashed without buffering it"))
+                  :else
+                  (let [seam (when testmode (mget options "system"))
+                        nonce (mget fmt "nonce")
+                        body-format (mget fmt "body")
+                        at (java.net.URI. url)
+                        path (or (.getRawPath at) "")
+                        query (or (.getRawQuery at) "")
+                        seam-nonce (mget seam "nonce")
+                        seam-now (mget seam "now")
+                        values {"method" (str/upper-case (let [m (mget fetchdef "method")] (if (string? m) m "GET")))
+                                "path" (str path (when (and (= "path+query" (mget fmt "path")) (not= "" query))
+                                                   (str "?" query)))
+                                "query" query
+                                "host" (hmac-host at)
+                                "contenttype" (hmac-header-value (mget fetchdef "headers") "content-type")
+                                "nonce" (if (string? seam-nonce) seam-nonce
+                                            (let [bs (byte-array (long (mget nonce "bytes")))]
+                                              (.nextBytes ^java.security.SecureRandom hmac-random bs)
+                                              (hmac-encode bs (mget nonce "output"))))
+                                "timestamp" (hmac-stamp (if (number? seam-now) (long (* 1000 (double seam-now)))
+                                                            (System/currentTimeMillis))
+                                                        (mget fmt "time"))
+                                "bodyhash" (if hashed
+                                             (hmac-encode (hmac-digest (mget body-format "digest") body)
+                                                          (mget body-format "output"))
+                                             "")
+                                "id" id}
+                        values (assoc values "signature"
+                                      (hmac-encode (hmac-mac (mget fmt "digest") key
+                                                             (.getBytes ^String (hmac-fill sign-parts values) "UTF-8"))
+                                                   (mget fmt "output")))
+                        out (vs/jm)]
+                    (swap! fa update :signed inc)
+                    (.putAll ^java.util.Map out fetchdef)
+                    (.put ^java.util.Map out "headers"
+                          (hmac-with-header (mget fetchdef "headers") (str (mget fmt "header"))
+                                            (hmac-fill value-parts values)))
+                    (inner ctx url out)))))))]
+    (swap! fa assoc :signed 0 :refused 0 :format nil
+           "init" (fn [ctx options]
+                    (swap! fa assoc :client (core/oget ctx :client)
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options))
+                    (when (active? fa)
+                      (when-let [fmt (hmac-signing-format (core/oget ctx :options))]
+                        (swap! fa assoc :format fmt)
+                        ;; The signature's header is masked by its name, as a credential header is.
+                        (let [header (str (mget fmt "header"))
+                              cfg (core/oget ctx :cleancfg)]
+                          (when (and (instance? java.util.Map cfg)
+                                     (not (core/ucall ctx :clean-secret header "")))
+                            (.add ^java.util.List (mget cfg "keys")
+                                  (str/lower-case (str/replace header #"[-_]" "")))))
+                        (wrap-fetcher! ctx (fn [fctx url fd inner] (sign fctx url fd inner)))
+                        ;; The base transport asks it to sign each redirect hop it follows itself:
+                        ;; the signed definition, or the refusal's [nil err].
+                        (some-> (core/oget ctx :client) :signer
+                                (reset! (fn [fctx url fd] (sign fctx url fd (fn [_ _ out] out)))))))))
+    fa))
+
 ;; Every feature is compiled in, since this target cannot be trimmed;
 ;; make-options refuses to activate one the config does not carry.
 (defn make-feature [name]
@@ -2270,6 +2452,7 @@
     "validate" (validate-feature)
     "netsim" (netsim-feature)
     "cost" (cost-feature)
+    "hmac" (hmac-feature)
     (if-let [ctor (get config/feature-extra name)]
       (ctor)
       (base-feature))))

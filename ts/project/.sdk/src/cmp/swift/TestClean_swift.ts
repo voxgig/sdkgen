@@ -422,6 +422,17 @@ final class ${Name}CleanTest: XCTestCase {
     return out
   }
 
+  // A signing scheme places no credential in the request: its signature is
+  // written on the transport's own copy, which no diagnostic reads.
+  static func signs() -> Bool {
+    let sdk = ${Name}SDK(offline(vm(("apikey", .string(canaryApikey)),
+                                     ("secret", .string(canarySecret)))))
+    let name = gpath(sdk.optionsMap(), "auth", "scheme")
+    return (gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []).contains {
+      name == gp($0, "name") && "hmac" == gp($0, "kind").asString
+    }
+  }
+
   static func makeSdk(
     _ scenario: Scenario, _ box: SinkBox, _ cleanopts: VMap? = nil, _ extra: [BaseFeature] = [],
     auth: VMap? = nil
@@ -752,7 +763,7 @@ ${candidateLines}
     }
     XCTAssertEqual(notfound.status, 404)
     let spec = notfound.specVal
-    if !authSuppressed {
+    if !authSuppressed && !${Name}CleanTest.signs() {
       if "query" == authWhere {
         XCTAssertEqual(header(gp(spec, "query"), authName), .string(mask))
       } else if "cookie" == authWhere {
@@ -800,7 +811,7 @@ ${candidateLines}
     let leaked = box.sinks.filter { !leaks($0.text).isEmpty }
     XCTAssertTrue(!leaked.isEmpty, "with clean off, nothing showed the canary: the sweep is blind")
 
-    if !authSuppressed, let e = err as? ${Name}Error {
+    if !authSuppressed, !${Name}CleanTest.signs(), let e = err as? ${Name}Error {
       let text = render(e.specVal)
       XCTAssertTrue(text.contains(canaryApikey) || text.contains(base64(canaryApikey + ":" + canarySecret)),
         "the raw spec should carry the credential when clean is off")

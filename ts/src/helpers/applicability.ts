@@ -101,6 +101,7 @@ const TAGS = [
   'schema',
 
   'binary',
+  'sign',
 ]
 
 

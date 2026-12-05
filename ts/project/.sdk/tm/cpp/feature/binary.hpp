@@ -21,6 +21,7 @@
 #include "../core/types.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 #include "binary/BinaryFeature.hpp"
 #include "binary/BinarySession.hpp"
 
@@ -371,7 +372,7 @@ public:
     BinaryInfo info;
     info.status = ctx->result->status;
     info.size = t->count;
-    std::string etag = headerValue(ctx->result->headers, "etag");
+    std::string etag = util::headerValue(ctx->result->headers, "etag");
     if (!etag.empty()) info.etag = etag;
     t->status = info.status;
     t->info = info;
@@ -517,9 +518,9 @@ private:
     }
     info.type = util::answeredFile(ctx, headers, on("identity"));
     bool encoded = !util::contentCoding(headers).empty();
-    std::string etag = headerValue(headers, "etag");
+    std::string etag = util::headerValue(headers, "etag");
     if (!etag.empty()) info.etag = etag;
-    info.name = dispositionName(headerValue(headers, "content-disposition"));
+    info.name = dispositionName(util::headerValue(headers, "content-disposition"));
 
     int64_t declared = -1;
     if (!encoded && util::HeaderInt::Unfit == util::headerInteger(headers, "content-length", declared)) {
@@ -530,7 +531,7 @@ private:
 
     if (206 == response->status) {
       std::optional<util::ContentRange> answered =
-        util::contentRange(util::trimmed(headerValue(headers, "content-range")));
+        util::contentRange(util::trimmed(util::headerValue(headers, "content-range")));
       if (!answered || !util::rangeAnswered(t, *answered)) {
         if (t.resumeFrom) {
           throw ctx->makeError("binary_resume_invalid", "The resume token does not fit this "
@@ -562,8 +563,8 @@ private:
         " bytes exceeds maxBuffer (" + std::to_string(max) + " bytes)");
     }
 
-    std::optional<Offered> offered = offeredDigest(headerValue(headers, "content-digest"));
-    if (!offered && 206 != response->status) offered = offeredDigest(headerValue(headers, "repr-digest"));
+    std::optional<Offered> offered = offeredDigest(util::headerValue(headers, "content-digest"));
+    if (!offered && 206 != response->status) offered = offeredDigest(util::headerValue(headers, "repr-digest"));
     // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
     // reaches the SDK decoded: neither can be compared.
     std::optional<Offered> digest = encoded ? std::nullopt : offered;

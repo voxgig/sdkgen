@@ -19,6 +19,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext|undef $ctx, Any $err) -> Any
 $REGISTRY{make_error} = sub {
   my ($ctx, $err) = @_;
   if (!defined $ctx) {

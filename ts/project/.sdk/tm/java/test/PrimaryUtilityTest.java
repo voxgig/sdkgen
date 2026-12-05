@@ -35,6 +35,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.Result;
 import JAVAPACKAGE.core.SdkError;
@@ -1021,7 +1022,8 @@ public class PrimaryUtilityTest {
       }
 
       Context ctx = OmniResolver.omniCtx(args[0], client(), utility());
-      Object paramdef = args[1];
+      // The corpus names the parameter; param takes its record.
+      ParamDef paramdef = args[1] instanceof String name ? new ParamDef(name) : ParamDef.of(args[1]);
 
       Object result = utility().param.apply(ctx, paramdef);
 

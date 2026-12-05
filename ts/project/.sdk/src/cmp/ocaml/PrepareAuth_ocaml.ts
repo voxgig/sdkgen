@@ -29,12 +29,14 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const prefix = authFact.prefix
 
-  const basic = authFact.basic
+  const schemes = fact(model.main[KIT], 'schemes')
+  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const active = !authFact.suppressed
 
   File({ name: 'sdk_prepare_auth.' + target.ext }, () => {
     Content(render({
-      project: model.const.Name, active, where, name, prefix, basic,
+      project: model.const.Name, active, where, name, prefix, basic, signed,
     }))
   })
 })
@@ -47,6 +49,7 @@ type AuthSpec = {
   name: string
   prefix: string
   basic: boolean
+  signed: boolean
 }
 
 
@@ -155,7 +158,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
      | Noval | Null -> ignore (delprop headers (Str cred_name)); (Some spec, None)
-     | _ ->
+${signedArm(spec, 'ignore (delprop headers (Str cred_name))')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop headers (Str cred_name));
@@ -195,7 +198,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
      | Noval | Null -> ignore (delprop query (Str cred_name)); (Some spec, None)
-     | _ ->
+${signedArm(spec, 'ignore (delprop query (Str cred_name))')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop query (Str cred_name));
@@ -240,7 +243,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
      (* \`auth: null\` is the documented suppression, and a public API that
       * needs no auth omits the block entirely. Both land here. *)
      | Noval | Null -> cookie_set headers cred_name None; (Some spec, None)
-     | _ ->
+${signedArm(spec, 'cookie_set headers cred_name None')}     | _ ->
        let name = auth_name options in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then cookie_set headers cred_name None;
@@ -268,6 +271,14 @@ let auth_name (options : value) : string =
   match getpath_s options "auth.name" with
   | Str s when s <> "" -> ${header ? 'String.lowercase_ascii s' : 's'}
   | _ -> cred_name
+`
+}
+
+
+// A signing scheme places no credential: the hmac feature signs each attempt.
+function signedArm(spec: AuthSpec, clear: string): string {
+  return !spec.signed ? '' : `     | _ when (match getpath_s options "__derived__.scheme.kind" with
+         | Str "hmac" -> true | _ -> false) -> ${clear}; (Some spec, None)
 `
 }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 import math
+from typing import Any, Iterator, TypeGuard
 
 
 # What every source answers: its size when known, whether it can be read
@@ -11,7 +12,10 @@ import math
 class BinarySourceBase:
     kind = "bytes"
 
-    def __init__(self, opts=None):
+    name: str | None
+    type: str | None
+
+    def __init__(self, opts: Any = None) -> None:
         opts = opts if isinstance(opts, dict) else {}
         name = opts.get("name")
         self.name = name if isinstance(name, str) else None
@@ -19,35 +23,35 @@ class BinarySourceBase:
         self.type = mtype if isinstance(mtype, str) and "" != mtype else None
 
     @property
-    def size(self):
+    def size(self) -> int | None:
         return None
 
     @property
-    def replayable(self):
+    def replayable(self) -> bool:
         return True
 
     # A source that is not replayable and has been read.
     @property
-    def spent(self):
+    def spent(self) -> bool:
         return False
 
     # A fresh iterator of the content's chunks, for one attempt.
-    def open(self, ctx):
+    def open(self, ctx: Any) -> Iterator[Any]:
         return self.open_at(ctx, 0)
 
     # The same, from a byte offset of the content.
-    def open_at(self, ctx, offset):
+    def open_at(self, ctx: Any, offset: int) -> Iterator[Any]:
         raise NotImplementedError
 
-    def to_json(self):
-        desc = {"binary$": self.kind}
+    def to_json(self) -> dict[str, Any]:
+        desc: dict[str, Any] = {"binary$": self.kind}
         if self.size is not None:
             desc["size"] = self.size
         if self.type is not None:
             desc["type"] = self.type
         return desc
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return type(self).__name__ + "(" + json.dumps(self.to_json()) + ")"
 
 
@@ -56,36 +60,38 @@ class BinarySourceBase:
 class BinarySource(BinarySourceBase):
     kind = "bytes"
 
-    def __init__(self, data, opts=None):
+    data: Any
+
+    def __init__(self, data: Any, opts: Any = None) -> None:
         super().__init__(opts)
         self.data = data
 
     @property
-    def size(self):
+    def size(self) -> int:
         return len(self.data)
 
-    def open_at(self, ctx, offset):
+    def open_at(self, ctx: Any, offset: int) -> Iterator[Any]:
         return iter([bytes(self.data[offset:])])
 
 
-def is_bytes(value):
+def is_bytes(value: Any) -> bool:
     return isinstance(value, (bytes, bytearray, memoryview))
 
 
-def is_stream(value):
+def is_stream(value: Any) -> bool:
     return not isinstance(value, type) and callable(getattr(value, "read", None))
 
 
-def is_source(value):
+def is_source(value: Any) -> TypeGuard[BinarySourceBase]:
     return isinstance(value, BinarySourceBase)
 
 
 # A source read from memory: core sends its bytes as they are.
-def in_memory(value):
+def in_memory(value: Any) -> TypeGuard[BinarySource]:
     return isinstance(value, BinarySource)
 
 
-def to_bytes(value):
+def to_bytes(value: Any) -> bytes:
     if isinstance(value, bytes):
         return value
     if isinstance(value, (bytearray, memoryview)):
@@ -99,13 +105,14 @@ _MAXDEPTH = 32
 
 
 # The path of the first source in a value, or None.
-def _source_at(value, path, depth, seen):
+def _source_at(value: Any, path: str, depth: int, seen: frozenset[int]) -> str | None:
     if value is None or _MAXDEPTH <= depth or id(value) in seen:
         return None
     if is_source(value):
         return path
     if is_bytes(value) or is_stream(value) or isinstance(value, str):
         return None
+    entries: list[tuple[str, Any]]
     if isinstance(value, dict):
         entries = [(str(k), v) for k, v in value.items()]
     elif isinstance(value, (list, tuple)):
@@ -121,13 +128,13 @@ def _source_at(value, path, depth, seen):
 
 
 # The dotted path of the first source anywhere in a value, or None.
-def source_at(value):
+def source_at(value: Any) -> str | None:
     return _source_at(value, "", 0, frozenset())
 
 
 # The one source core builds: bytes, or a string's UTF-8.
 class BinaryMaker:
-    def bytes(self, data, opts=None):
+    def bytes(self, data: Any, opts: Any = None) -> BinarySource:
         return BinarySource(to_bytes(data), opts)
 
 
@@ -137,10 +144,10 @@ binary = BinaryMaker()
 # A client's source constructors. Those beyond bytes belong to a plugin of
 # the binary feature, reached through the client while it is active.
 class ClientBinary(BinaryMaker):
-    def __init__(self, client):
+    def __init__(self, client: Any) -> None:
         self._client = client
 
-    def _make(self, plugin, kind, value, opts):
+    def _make(self, plugin: str, kind: str, value: Any, opts: Any) -> Any:
         feature = getattr(self._client, "_binary", None)
         source = feature.source(kind) if feature is not None else None
         ctx = self._client.get_root_ctx()
@@ -150,42 +157,42 @@ class ClientBinary(BinaryMaker):
                                  ", which this SDK does not have active.")
         return source(ctx, value, opts)
 
-    def stream(self, stream, opts=None):
+    def stream(self, stream: Any, opts: Any = None) -> Any:
         return self._make("stream plugin", "stream", stream, opts)
 
-    def path(self, path, opts=None):
+    def path(self, path: Any, opts: Any = None) -> Any:
         return self._make("fs plugin", "path", path, opts)
 
 
 # A body that streams from its sources, read part by part per attempt. Only
 # a source of the binary feature's plugins makes one.
 class BodyPlan:
-    def __init__(self, parts, mtype=None):
+    def __init__(self, parts: list[Any], mtype: str | None = None) -> None:
         self.parts = parts
         self.type = mtype
         # What a source raised while the transport read it.
-        self.failure = None
-        self._bodies = []
+        self.failure: BaseException | None = None
+        self._bodies: list[PlanBody] = []
 
     @property
-    def size(self):
+    def size(self) -> int | None:
         total = 0
         for part in self.parts:
-            n = part.size if is_source(part) else len(part)
+            n: int | None = part.size if is_source(part) else len(part)
             if n is None:
                 return None
             total += n
         return total
 
     @property
-    def replayable(self):
+    def replayable(self) -> bool:
         return all(part.replayable for part in self.parts if is_source(part))
 
     @property
-    def spent(self):
+    def spent(self) -> bool:
         return any(part.spent for part in self.parts if is_source(part))
 
-    def open(self, ctx):
+    def open(self, ctx: Any) -> PlanBody:
         transfer = getattr(ctx, "transfer", None)
         if isinstance(transfer, dict):
             transfer["attempt"] = transfer.get("attempt", 0) + 1
@@ -197,7 +204,7 @@ class BodyPlan:
 
     # Once a request ends, every body opened for it is closed, and a source
     # no body reached is let go: a caller's stream is closed, read or not.
-    def release(self):
+    def release(self) -> None:
         bodies, self._bodies = self._bodies, []
         for body in bodies:
             body.close()
@@ -206,15 +213,15 @@ class BodyPlan:
             if is_source(part) and callable(release):
                 release()
 
-    def to_json(self):
-        desc = {"binary$": "stream"}
+    def to_json(self) -> dict[str, Any]:
+        desc: dict[str, Any] = {"binary$": "stream"}
         if self.size is not None:
             desc["size"] = self.size
         if self.type is not None:
             desc["type"] = self.type
         return desc
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "BodyPlan(" + json.dumps(self.to_json()) + ")"
 
 
@@ -222,14 +229,14 @@ class BodyPlan:
 # counted into the transfer, and a source's failure is kept for the
 # transport to report.
 class PlanBody:
-    def __init__(self, plan, ctx, transfer):
+    def __init__(self, plan: BodyPlan, ctx: Any, transfer: Any) -> None:
         self._plan = plan
         self._ctx = ctx
         self._transfer = transfer
         self._chunks = self._walk()
         self._pending = b""
 
-    def _walk(self):
+    def _walk(self) -> Iterator[bytes]:
         for part in self._plan.parts:
             if is_source(part):
                 for chunk in part.open(self._ctx):
@@ -237,7 +244,7 @@ class PlanBody:
             elif 0 < len(part):
                 yield bytes(part)
 
-    def _next(self):
+    def _next(self) -> bytes | None:
         try:
             chunk = next(self._chunks)
         except StopIteration:
@@ -252,7 +259,7 @@ class PlanBody:
                 tick(False)
         return chunk
 
-    def read(self, size=-1):
+    def read(self, size: int | None = -1) -> bytes:
         while not self._pending:
             chunk = self._next()
             if chunk is None:
@@ -264,36 +271,36 @@ class PlanBody:
             out, self._pending = self._pending[:size], self._pending[size:]
         return out
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bytes]:
         while True:
             chunk = self.read()
             if not chunk:
                 return
             yield chunk
 
-    def close(self):
+    def close(self) -> None:
         try:
-            self._chunks.close()
+            self._chunks.close()  # type: ignore[attr-defined]
         except Exception:
             pass
 
-    def to_json(self):
+    def to_json(self) -> dict[str, Any]:
         return self._plan.to_json()
 
 
 # The same body, with a length a transport reads to send it unchunked.
 class SizedPlanBody(PlanBody):
-    def __init__(self, body, size):
+    def __init__(self, body: PlanBody, size: int) -> None:
         self.__dict__.update(body.__dict__)
         self._size = size
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self._size
 
 
 # The shortest text that reads back as the number, with an exponent only
 # where JavaScript would write one.
-def _number_text(f):
+def _number_text(f: float) -> str:
     if math.isnan(f) or math.isinf(f):
         return json.dumps(None)
     if f.is_integer() and abs(f) < 1e21:
@@ -307,7 +314,7 @@ def _number_text(f):
 
 
 # A plain value as the text of a form pair or a multipart part.
-def item_text(value):
+def item_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, bool):
@@ -323,7 +330,7 @@ def item_text(value):
 # model declares, in its order, then any other key of the data, in code point
 # order. A list repeats its field per item, or is one value joined by the
 # field's `join`; an absent or None value sends nothing.
-def body_items(body, data, lifted):
+def body_items(body: Any, data: Any, lifted: Any) -> list[dict[str, Any]]:
     fields = body.get("fields") if isinstance(body, dict) else None
     fields = [f for f in (fields if isinstance(fields, list) else [])
               if isinstance(f, dict) and isinstance(f.get("name"), str)]
@@ -331,13 +338,13 @@ def body_items(body, data, lifted):
     plain = data if isinstance(data, dict) else {}
     lifted = lifted if isinstance(lifted, dict) else {}
 
-    names = []
+    names: list[str] = []
     for name in declared:
         if (name in plain or name in lifted) and name not in names:
             names.append(name)
     names += sorted(k for k in plain if k not in declared)
 
-    items = []
+    items: list[dict[str, Any]] = []
     for name in names:
         field = next((f for f in fields if f["name"] == name), {"name": name})
         value = lifted[name] if name in lifted else plain.get(name)

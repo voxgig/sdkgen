@@ -9,6 +9,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx, Str $name) -> undef
 $REGISTRY{feature_hook} = sub {
   my ($ctx, $name) = @_;
   return unless $ctx->{client};

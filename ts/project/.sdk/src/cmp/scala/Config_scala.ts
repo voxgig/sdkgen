@@ -63,9 +63,10 @@ const Config = cmp(async function Config(props: any) {
     Object.keys(featurePlugins).sort().map((fname: string) =>
       `    case "${fname}" => List(${featurePlugins[fname].join(', ')})\n`).join('')
 
+  // configDefinition's def, not f.config: it carries each feature's transport role.
   const featureConfig: Record<string, any> = {}
   each(feature, (f: any) => {
-    featureConfig[f.name] = cleanModel(f.config || {})
+    featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
 
   const optionsEntity: Record<string, any> = {}
@@ -88,7 +89,7 @@ const Config = cmp(async function Config(props: any) {
 
   const entityConfig = configDef.entity
 
-  // The servers a caller names, and the options a client is refused without.
+  // The servers a caller names, the options it needs, and its auth schemes.
   const config = {
     main: { name: model.const.Name },
     feature: featureConfig,
@@ -96,6 +97,7 @@ const Config = cmp(async function Config(props: any) {
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),
+    ...(null == configDef.schemes ? {} : { schemes: configDef.schemes }),
   }
 
   File({ name: 'Config.' + target.ext }, () => {
