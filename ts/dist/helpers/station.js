@@ -14,8 +14,9 @@ function stationLibrary(model, targetName) {
     if (null == deps) {
         return undefined;
     }
-    // Feature deps count only when explicitly active — collectDeps semantics,
-    // so the require target is exactly the set the manifest carries.
+    // Feature deps count only when explicitly active, as collectDeps counts
+    // them. An optional one counts too: the SDK registers with the library
+    // whenever the application has installed it.
     const names = (0, jostraca_1.each)(deps)
         .filter((dep) => true === dep?.active)
         .map((dep) => dep?.key$)

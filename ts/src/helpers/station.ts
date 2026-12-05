@@ -21,8 +21,9 @@ function stationLibrary(model: SdkModel, targetName: string): string | undefined
   const deps = station.deps?.[targetName]
   if (null == deps) { return undefined }
 
-  // Feature deps count only when explicitly active — collectDeps semantics,
-  // so the require target is exactly the set the manifest carries.
+  // Feature deps count only when explicitly active, as collectDeps counts
+  // them. An optional one counts too: the SDK registers with the library
+  // whenever the application has installed it.
   const names = each(deps)
     .filter((dep: any) => true === dep?.active)
     .map((dep: any) => dep?.key$)

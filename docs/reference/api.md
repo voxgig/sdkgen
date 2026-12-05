@@ -315,14 +315,28 @@ own `deps` block, applying the active-flag rules:
 - **feature deps** are included when `dep.active === true` (default off);
 - **target deps** are included when `dep.active !== false` (default on).
 
+A feature dependency that says `optional: true` is left out: the SDK can
+use it and does not require it, so a manifest built from this list does
+not make the SDK's install resolve it.
+
 ```ts
 type DepEntry = {
   name: string
   version: string
   source: 'feature' | 'target'
+  owner: string      // the feature, feature.plugin or target that declared it
+  optional: boolean
   raw: ModelDep      // original dep object (for replace/kind/etc.)
 }
 ```
+
+### `optionalDeps(model, targetName, targetDeps) → DepEntry[]`
+
+The feature dependencies that `collectDeps` leaves out because they say
+`optional: true`, under the same active-flag rules, for a manifest that
+can name a dependency without requiring it: Composer's `suggest`. A name
+that another declaration requires is not optional, and is in
+`collectDeps` instead.
 
 ### `stationLibrary(model, targetName) → string | undefined`
 
@@ -332,9 +346,11 @@ self-registration with [voxgig/station](https://github.com/voxgig/station)
 which imports it outright. Defined only when the model carries an
 **active** `station` feature (installed via
 `package add @voxgig/sdkgen-station`) that declares an **active** dep for
-`targetName` in its `deps.<target>` block — the same entry `collectDeps`
-flows into the generated manifest, so the manifest dependency and the
-emitted require cannot disagree. `undefined` means: emit no registration.
+`targetName` in its `deps.<target>` block — the entry that gives the
+generated manifest its station dependency, so the two cannot name
+different libraries. It counts when it says `optional: true` as well,
+though the manifest then names it without requiring it, or not at all.
+`undefined` means: emit no registration.
 Perl is the exception: its station feature carries the library in its own
 source rather than declaring a dep, so a perl main registers whenever that
 feature applies to the target.

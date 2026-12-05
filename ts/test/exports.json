@@ -244,6 +244,7 @@
     "opTypeName",
     "optionDocs",
     "optionSpec",
+    "optionalDeps",
     "originName",
     "ownPoint",
     "ownPointFirst",
