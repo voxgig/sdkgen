@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Injection.swift)
-// Source: https://github.com/voxgig/struct @ a0b3c17e6a0c0ae09d1dd78567957478925955a6  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/struct 0.3.0 (swift/Sources/VoxgigStruct/Injection.swift)
+// Source: https://github.com/voxgig/struct @ e515988779e8cb0417d3981a3c04b9455bdc386b  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Injection state — passed through every recursive `inject` call as a
 // reference type so command handlers (`transform_*`, `validate_*`,

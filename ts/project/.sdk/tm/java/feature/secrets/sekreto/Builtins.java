@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (java/src/com/voxgig/sekreto/Builtins.java)
-// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (java/src/com/voxgig/sekreto/Builtins.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // THE BUILT-IN PROVIDER KINDS - the same four in every port.
 //

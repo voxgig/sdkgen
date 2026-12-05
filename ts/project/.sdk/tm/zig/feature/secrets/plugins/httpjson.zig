@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (zig/plugins/httpjson.zig)
-// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (zig/plugins/httpjson.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! One JSON round-trip, for the plugins that talk to a vault over HTTP -
 //! and the small helpers every plugin shares: address trimming, the
