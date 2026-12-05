@@ -87,7 +87,7 @@
       (when (and (zero? @ran) (not= :skipped outcome))
         (rec suite false (str "the " fname " feature suite ran no checks"))))))
 
-;; The codec suite ships only with a model whose points need a codec, so it
+;; The codec suite ships only with a model that has a codec or a raw body, so it
 ;; is required by the file that shipped, as the feature suites are.
 (defn- run-codec-suite [rec]
   (when (io/resource "sdk/test/codec_test.clj")
