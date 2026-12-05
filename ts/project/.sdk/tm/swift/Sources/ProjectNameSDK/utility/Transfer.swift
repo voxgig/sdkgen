@@ -586,18 +586,25 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
   }
   let pumped = TimedReader(reader)
   let cancel = gp(res, "cancel").asNative as? () -> Void
+  let lock = NSLock()
+  var released = false
+  let release: () -> Void = {
+    lock.lock()
+    let first = !released
+    released = true
+    lock.unlock()
+    pumped.stop()
+    if first {
+      cancel?()
+    }
+  }
   let timed: () throws -> Data? = {
     do {
       return try pumped.next(watch)
     } catch {
-      pumped.stop()
-      cancel?()
+      release()
       throw error
     }
-  }
-  let release: () -> Void = {
-    pumped.stop()
-    cancel?()
   }
   let out = VMap(res.entries)
   out.entries["stream"] = .nat(timed)

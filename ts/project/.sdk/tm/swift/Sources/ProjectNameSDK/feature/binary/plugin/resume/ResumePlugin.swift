@@ -34,7 +34,15 @@ extension BinaryPlugin {
     private let transfer: VMap
     private let out: PartSink
     private var expect: Expect
-    private var res: Response
+    // An answer the loop leaves behind is let go as it is replaced.
+    private var res: Response {
+      didSet {
+        if oldValue !== res {
+          oldValue.cancel?()
+        }
+        ResumeRun.once(res)
+      }
+    }
     private var etag: String
     private var total: Int64?
     private var digest: (algorithm: String, value: String)?
@@ -56,6 +64,25 @@ extension BinaryPlugin {
       etag = ResumeRun.etagOf(response)
       total = expect.length
       digest = ResumeRun.digestOf(expect)
+      ResumeRun.once(response)
+    }
+
+    // A response's release runs once, whoever asks for it first.
+    private static func once(_ response: Response) {
+      guard let release = response.cancel else {
+        return
+      }
+      let lock = NSLock()
+      var done = false
+      response.cancel = {
+        lock.lock()
+        let first = !done
+        done = true
+        lock.unlock()
+        if first {
+          release()
+        }
+      }
     }
 
     // Only a strong validator names one version of a file.
@@ -206,9 +233,12 @@ extension BinaryPlugin {
       etag = ResumeRun.etagOf(answer)
     }
 
-    // One answer's body appended to the partial: nil when it is whole.
+    // One answer's body appended to the partial: nil when it is whole. The
+    // answer is let go however its body ends, before the rest is asked for.
     private func drain() -> Error? {
-      let next = env.bodyChunks(ctx, res)
+      let answer = res
+      defer { answer.cancel?() }
+      let next = env.bodyChunks(ctx, answer)
       do {
         while let chunk = try next() {
           let after = offset + Int64(chunk.count)

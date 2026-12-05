@@ -1965,6 +1965,133 @@ final class BinaryTest: XCTestCase {
       try check(BinaryTest.read(file) == seed, "the file is not the seed")
       try check(slept.all == [5], "slept \(slept.all)")
     }
+    // Every answer the loop leaves behind is let go once: a cut one before
+    // the rest is asked for, a refused continuation as it fails, an aborted
+    // one where the signal stopped it.
+    add("every answer the loop leaves is let go once, a broken one before the rest is asked for") { _ in
+      let head = 5000
+      var problems: [String] = []
+      func expect(_ ok: Bool, _ what: String) {
+        if !ok {
+          problems.append(what)
+        }
+      }
+      func cut(_ released: Tally) -> Value {
+        return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), nil,
+          broken(full.prefix(head)), { released.add() })
+      }
+      func restOf(_ first: Int, _ body: (() throws -> Data?)?, _ released: Tally,
+        _ over: [(String, String?)] = []) -> Value
+      {
+        guard let res = rest(read, first, over).asMap else {
+          return .noval
+        }
+        if let body = body {
+          res.entries["stream"] = .nat(body)
+        }
+        res.entries["cancel"] = .nat({ released.add() } as () -> Void)
+        return .map(res)
+      }
+
+      let a = Tally()
+      let b = Tally()
+      let c = Tally()
+      var seenAtAsk: [Int] = []
+      let twice = Scripted { _, _, n in
+        if 1 == n {
+          return cut(a)
+        }
+        if 2 == n {
+          seenAtAsk.append(a.value)
+          return restOf(head, broken(full.subdata(in: head..<(2 * head))), b)
+        }
+        seenAtAsk.append(b.value)
+        return restOf(2 * head, nil, c)
+      }
+      let file = tmpdir() + "/r.bin"
+      _ = try handleOf(via(twice), read).h.save(file, nil, nil)
+      try check(BinaryTest.read(file) == full, "the file is not the whole")
+      expect(seenAtAsk == [1, 1], "cut: released before each ask \(seenAtAsk)")
+      expect(a.value == 1 && b.value == 1 && c.value == 1, "cut: released \(a.value), \(b.value), \(c.value)")
+
+      let d = Tally()
+      let e = Tally()
+      let refusedRest = Scripted { _, _, n in
+        return 1 == n ? cut(d) : restOf(head + 1, nil, e)
+      }
+      let err = refused { _ = try handleOf(via(refusedRest), read).h.save(tmpdir() + "/r.bin", nil, nil) }
+      try check(code(err) == "binary_truncated", seenIn(err))
+      expect(d.value == 1 && e.value == 1, "refused: released \(d.value), \(e.value)")
+
+      final class Flag {
+        var on = false
+      }
+      let flag = Flag()
+      let f = Tally()
+      let aborted = Scripted { _, _, _ in
+        var given = false
+        let body: () throws -> Data? = {
+          if given {
+            return full.subdata(in: head..<rsize)
+          }
+          given = true
+          return full.prefix(head)
+        }
+        return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), nil, body,
+          { f.add() })
+      }
+      let signal: () -> Bool = { flag.on }
+      let progress: (VMap) -> Void = { _ in flag.on = true }
+      let stop = refused {
+        _ = try handleOf(via(aborted), read).h.save(tmpdir() + "/r.bin", nil,
+          vm(("signal", .nat(signal)), ("progress", .nat(progress))))
+      }
+      try check(code(stop) == "request_aborted", seenIn(stop))
+      expect(f.value == 1, "aborted: released \(f.value)")
+
+      let g = Tally()
+      let h2 = Tally()
+      var stallSeen: [Int] = []
+      let stalled = Scripted { _, _, n in
+        if 1 == n {
+          var given = false
+          let body: () throws -> Data? = {
+            if given {
+              Thread.sleep(forTimeInterval: 0.8)
+              return full.subdata(in: head..<rsize)
+            }
+            given = true
+            return full.prefix(head)
+          }
+          return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), nil, body,
+            { g.add() })
+        }
+        stallSeen.append(g.value)
+        return restOf(head, nil, h2)
+      }
+      let saved = tmpdir() + "/r.bin"
+      _ = try handleOf(via(stalled, vm(("idle", .int(200)))), read).h.save(saved, nil, nil)
+      try check(BinaryTest.read(saved) == full, "the stalled file is not the whole")
+      expect(stallSeen == [1] && g.value == 1 && h2.value == 1,
+        "stall: at ask \(stallSeen), released \(g.value), \(h2.value)")
+      let s1 = Tally()
+      let s2 = Tally()
+      var shortSeen: [Int] = []
+      let short = Scripted { _, _, n in
+        if 1 == n {
+          return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), full.prefix(head),
+            nil, { s1.add() })
+        }
+        shortSeen.append(s1.value)
+        return restOf(head, nil, s2)
+      }
+      let ended = tmpdir() + "/r.bin"
+      _ = try handleOf(via(short), read).h.save(ended, nil, nil)
+      try check(BinaryTest.read(ended) == full, "the short file is not the whole")
+      expect(shortSeen == [1] && s1.value == 1 && s2.value == 1,
+        "short: at ask \(shortSeen), released \(s1.value), \(s2.value)")
+      try check(problems.isEmpty, problems.joined(separator: "; "))
+    }
     return out
   }
 
