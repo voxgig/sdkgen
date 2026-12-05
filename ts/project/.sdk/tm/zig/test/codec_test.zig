@@ -584,6 +584,8 @@ fn cases() []const Case {
                     c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";
                     out.append(A(), c) catch {};
                 }
+                // The reference's bare-stream case past maxBuffer has no counterpart:
+                // bytes reach an operation only as a BinarySource, never a bare stream.
                 // A session's append is sent through its operation here, as
                 // the reference does; the session's own rules are its driver's.
                 if (eql(rbkind, "raw") and writes) {
