@@ -412,6 +412,8 @@ fn cases() -> Vec<Case> {
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
                 let slot = action(&point).unwrap_or_default();
                 let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
+                // The reference's bare-stream case past maxBuffer has no counterpart:
+                // bytes reach an operation only as a BinarySource, never a bare stream.
                 // A session's append is sent through its operation here, as
                 // the reference does; the session's own rules are its driver's.
                 if "raw" == rbkind && writes {
