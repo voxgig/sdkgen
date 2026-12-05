@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/httpjson.clj)
-;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+;; VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (clojure/plugins/voxgig/sekreto/plugins/httpjson.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; The HTTP-JSON edge every plugin that speaks to a store shares - and
 ;; NOTHING IN THE CORE REACHES IT.
