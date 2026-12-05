@@ -1,5 +1,5 @@
 
-import { Context } from '../types'
+import { Context, Point } from '../types'
 
 
 
@@ -37,7 +37,7 @@ function graphqlBody(ctx: Context): any {
   const struct = utility.struct
   const getprop = struct.getprop
 
-  const point: any = ctx.point
+  const point: Point = ctx.point
   const gql = null == point ? undefined : point.graphql
 
   if (null == gql) {

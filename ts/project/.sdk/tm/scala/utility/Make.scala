@@ -118,7 +118,7 @@ object MakePoint {
             case text: String =>
               text match {
                 case PathParam(name) =>
-                  if (Param.value(ctx, point, name) == null) missing += name
+                  if (Param.paramValue(ctx, point, name) == null) missing += name
                 case _ =>
               }
             case _ =>

@@ -12,9 +12,9 @@ import JAVAPACKAGE.core.SdkClient;
 // order. Dispatch is reflective (like the go donor) so features may define
 // hooks beyond the Feature interface; the Java method name is the hook name
 // with a lower-cased first letter ("PreRequest" -> preRequest).
-final class FeatureHookUtil {
+final class FeatureHook {
 
-  private FeatureHookUtil() {}
+  private FeatureHook() {}
 
   static void featureHook(Context ctx, String name) {
     SdkClient client = ctx.client;

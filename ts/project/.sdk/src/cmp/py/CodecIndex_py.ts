@@ -33,8 +33,11 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
     Folder({ name: 'codec' }, () => {
       File({ name: '__init__.' + target.ext }, () => {
         Content(`# The body codecs this model's points use; generated per model.
-${imports.join('\n')}${0 < imports.length ? '\n\n' : ''}
-CODEC = {
+
+from typing import Any
+${imports.join('\n')}
+
+CODEC: dict[str, Any] = {
 ${entries.join('\n')}${0 < entries.length ? '\n' : ''}}
 `)
       })

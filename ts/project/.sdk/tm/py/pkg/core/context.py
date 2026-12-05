@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import random
+from typing import Any
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.control import ProjectNameControl
@@ -14,7 +15,33 @@ from projectname_sdk.core.helpers import get_ctx_prop, to_map
 
 
 class ProjectNameContext:
-    def __init__(self, ctxmap=None, basectx=None):
+    id: str
+    out: dict[str, Any]
+    unexpected_fired: bool
+    client: Any
+    utility: Any
+    ctrl: ProjectNameControl
+    meta: dict[str, Any]
+    config: dict[str, Any] | None
+    entopts: dict[str, Any] | None
+    options: dict[str, Any] | None
+    cleancfg: dict[str, Any] | None
+    entity: Any
+    shared: dict[str, Any] | None
+    opmap: dict[str, ProjectNameOperation]
+    data: dict[str, Any]
+    reqdata: dict[str, Any]
+    match: dict[str, Any]
+    reqmatch: dict[str, Any]
+    sources: dict[str, Any] | None
+    point: dict[str, Any] | None
+    spec: ProjectNameSpec | None
+    result: ProjectNameResult | None
+    response: ProjectNameResponse | None
+    op: ProjectNameOperation
+
+    def __init__(self, ctxmap: dict[str, Any] | None = None,
+                 basectx: ProjectNameContext | None = None) -> None:
         self.id = "C" + str(random.randint(10000000, 99999999))
         self.out = {}
         # Set by make_error as it fires PreUnexpected, which fires once per
@@ -129,11 +156,9 @@ class ProjectNameContext:
         om = get_ctx_prop(ctxmap, "opmap")
         if isinstance(om, dict):
             self.opmap = om
-        elif basectx is not None:
+        elif basectx is not None and basectx.opmap is not None:
             self.opmap = basectx.opmap
         else:
-            self.opmap = None
-        if self.opmap is None:
             self.opmap = {}
 
         # Data
@@ -189,7 +214,7 @@ class ProjectNameContext:
         opname = get_ctx_prop(ctxmap, "opname") or ""
         self.op = self.resolve_op(opname)
 
-    def resolve_op(self, opname):
+    def resolve_op(self, opname: str) -> ProjectNameOperation:
         # Cache key is `<entity>:<opname>` so two entities with the same op
         # (e.g. both have a "list") get distinct cached Operations. Keying
         # on opname alone caused the first-resolved entity's points to be
@@ -227,12 +252,12 @@ class ProjectNameContext:
         # Every request racing to build this Operation gets the one stored first.
         return self.opmap.setdefault(cache_key, op)
 
-    def make_error(self, code, msg):
+    def make_error(self, code: str, msg: str) -> ProjectNameError:
         return ProjectNameError(code, msg, self)
 
     # The serialised context leaves the pipeline (a logger, an error dump),
     # so it is cleaned; the live fields stay raw for the pipeline's own use.
-    def to_json(self):
+    def to_json(self) -> Any:
         record = {
             "id": self.id,
             "op": self.op,
@@ -244,5 +269,5 @@ class ProjectNameContext:
         clean = getattr(self.utility, "clean", None) if self.utility is not None else None
         return clean(self, record) if callable(clean) else record
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return self.__class__.__name__ + "(" + repr(self.to_json()) + ")"

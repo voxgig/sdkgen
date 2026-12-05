@@ -22,6 +22,8 @@ M.SourceBase = SourceBase
 
 
 -- A source class: its instances share these methods, and the marker.
+---@param kind string
+---@return table
 function M.source_class(kind)
   local class = setmetatable({ binary_source = true, kind = kind }, { __index = SourceBase })
   class.__index = class
@@ -77,6 +79,8 @@ function BinarySource:open_at(_ctx, offset, length)
 end
 
 
+---@param value any
+---@return boolean
 function M.is_source(value)
   local mt = getmetatable(value)
   return type(mt) == "table" and mt.binary_source == true
@@ -84,6 +88,8 @@ end
 
 
 -- A source read from memory: core sends its bytes as they are.
+---@param value any
+---@return boolean
 function M.in_memory(value)
   return getmetatable(value) == BinarySource
 end
@@ -102,6 +108,8 @@ M.binary = { bytes = bytes }
 
 -- A client's source constructors. Those beyond bytes belong to a plugin of
 -- the binary feature, reached through the client while it is active.
+---@param client table
+---@return table
 function M.make_binary(client)
   local function make(plugin, kind, ...)
     local feature = rawget(client, "_binary")
@@ -127,6 +135,9 @@ local BodyPlan = {}
 BodyPlan.__index = BodyPlan
 M.BodyPlan = BodyPlan
 
+---@param parts table
+---@param mtype string?
+---@return table
 function M.plan(parts, mtype)
   -- `failure`: what a source raised while the transport read it, which the
   -- transport reports as its own failure.
@@ -135,6 +146,9 @@ end
 
 -- Text cut to at most `max` bytes of UTF-8, before a lead byte: never inside
 -- a character.
+---@param text string
+---@param max integer
+---@return string
 function M.cut_utf8(text, max)
   if #text <= max then
     return text
@@ -146,6 +160,8 @@ function M.cut_utf8(text, max)
   return string.sub(text, 1, at)
 end
 
+---@param value any
+---@return boolean
 function M.is_plan(value)
   return getmetatable(value) == BodyPlan
 end
@@ -287,6 +303,8 @@ local function source_at(value, path, depth, seen)
 end
 
 
+---@param value any
+---@return string?
 function M.source_in(value)
   return source_at(value, "", 0, {})
 end
@@ -294,6 +312,8 @@ end
 
 -- The data keys whose values are file content: a multipart or form body's
 -- binary fields, and the whole of a raw body.
+---@param point table?
+---@return string[]
 function M.binary_names(point)
   local body = vs.getprop(point, "body")
   local kind = vs.getprop(body, "kind")
@@ -316,6 +336,8 @@ end
 -- Moves the values of binary fields out of the request data, before a hook,
 -- a transform, validation or clean reads it. A source anywhere else is
 -- refused: answers the error, else nil.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.lift_sources(ctx)
   if ctx.sources ~= nil then
     return nil
@@ -354,6 +376,8 @@ end
 
 -- A response the model declares to be bytes is read only through the
 -- entity's binary handle, never into its data.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.bytes_refused(ctx)
   local response = vs.getprop(ctx.point, "response")
   if vs.getprop(response, "kind") ~= "raw" or vs.getprop(response, "binary") ~= true
@@ -375,6 +399,8 @@ end
 
 
 -- A plain value as the text of a form pair or a multipart part.
+---@param value any
+---@return string
 function M.item_text(value)
   local t = type(value)
   if t == "string" then
@@ -397,6 +423,10 @@ end
 -- model declares, in its order, then any other key of the data, in code point
 -- order. An array repeats its field per item, or is one value joined by the
 -- field's `join`; an absent or null value sends nothing.
+---@param body any
+---@param data any
+---@param lifted table
+---@return table[]
 function M.body_items(body, data, lifted)
   local fields = {}
   local declared = {}

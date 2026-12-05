@@ -6,6 +6,8 @@ local unreadable_body = require("utility.unreadable_body")
 -- What an error answer to a file point is read to.
 local ERROR_BODY_MAX = 65536
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResult?
 local function result_body_util(ctx)
   local response = ctx.response
   local result = ctx.result

@@ -19,6 +19,9 @@ local LIMITS = setmetatable({}, { __mode = "k" })
 
 -- The transfer record a request carries: the fetch definition's mark, else
 -- the call's own.
+---@param ctx ProjectNameContext?
+---@param fetchdef table?
+---@return table?
 function M.transfer_of(ctx, fetchdef)
   if type(fetchdef) == "table" and type(fetchdef["transfer"]) == "table" then
     return fetchdef["transfer"]
@@ -44,6 +47,10 @@ end
 
 -- A numeric option: a whole number within 2^53 - 1, at least `min`;
 -- anything else, a string included, takes the default and never "no limit".
+---@param value any
+---@param fallback any
+---@param min integer?
+---@return any
 function M.numeric_option(value, fallback, min)
   local n = math.type(value) == "float" and math.tointeger(value) or value
   if math.type(n) ~= "integer" or n < (min or 0) or n > media.MAX_SAFE then
@@ -54,6 +61,9 @@ end
 
 
 -- Zero switches a limit off.
+---@param ctx ProjectNameContext
+---@return integer connect
+---@return integer idle
 function M.limits(ctx)
   local opts = binary_options(ctx)
   return M.numeric_option(opts.connect, M.CONNECT), M.numeric_option(opts.idle, M.IDLE)
@@ -62,6 +72,8 @@ end
 
 -- `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
 -- first <= last < total; nil for anything else.
+---@param header string?
+---@return table?
 function M.content_range(header)
   local text = string.match(tostring(header or ""), "^%s*(.-)%s*$")
   local first, last, total = string.match(text, "^bytes (%d+)%-(%d+)/(%d+)$")
@@ -83,6 +95,9 @@ end
 
 -- A 206's range is the one asked for: `{ start, length }` from its start to
 -- its end, or the file's end; `{ last }` the file's last bytes, all of them.
+---@param asked table?
+---@param answered table?
+---@return boolean
 function M.range_answered(asked, answered)
   if type(asked) ~= "table" or type(answered) ~= "table" then
     return false
@@ -107,6 +122,11 @@ end
 
 -- A failure while a body was read, as the SDK's own: one it already coded
 -- stands; anything else is a truncated transfer, the cause kept unseen.
+---@param ctx ProjectNameContext
+---@param err any
+---@param count integer
+---@param total integer?
+---@return ProjectNameError
 function M.body_failure(ctx, err, count, total)
   local code = code_of(err)
   if string.match(code, "^binary_") or code == "timeout" or code == "request_aborted" then
@@ -122,6 +142,8 @@ function M.body_failure(ctx, err, count, total)
 end
 
 
+---@param mtype string?
+---@return string
 function M.essence(mtype)
   local e = string.match(tostring(mtype or ""), "^[^;]*") or ""
   return string.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
@@ -129,6 +151,8 @@ end
 
 
 -- The codings an answer lists, "" where it lists none but identity.
+---@param headers table?
+---@return string
 function M.content_coding(headers)
   local out = {}
   for item in string.gmatch(media.header_value(headers, "content-encoding"), "[^,]+") do
@@ -142,6 +166,9 @@ end
 
 
 -- A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+---@param point table?
+---@param answered string
+---@return boolean
 function M.declared_type(point, answered)
   if answered == "" then
     return false
@@ -165,6 +192,11 @@ end
 -- What a file answer must be before a byte of it is taken: uncoded where
 -- `identity` holds, and of a type the operation declares. Its essence, else
 -- nil and the error.
+---@param ctx ProjectNameContext
+---@param headers table?
+---@param identity boolean
+---@return string?
+---@return ProjectNameError?
 function M.answered_file(ctx, headers, identity)
   local coding = M.content_coding(headers)
   if coding ~= "" and identity then
@@ -183,6 +215,11 @@ end
 
 -- A body's count against its declared length: past it as it arrives, short
 -- of it at the end.
+---@param ctx ProjectNameContext
+---@param count integer
+---@param length integer?
+---@param ended boolean
+---@return ProjectNameError?
 function M.length_failure(ctx, count, length, ended)
   if length == nil then
     return nil
@@ -199,6 +236,8 @@ function M.length_failure(ctx, count, length, ended)
 end
 
 
+---@param ctx ProjectNameContext
+---@return string[]
 function M.hosts(ctx)
   local out = {}
   local hosts = binary_options(ctx).hosts
@@ -213,6 +252,9 @@ function M.hosts(ctx)
 end
 
 
+---@param transfer table?
+---@param fetchdef table?
+---@return boolean
 function M.is_upload(transfer, fetchdef)
   if type(transfer) == "table" and transfer.direction == "write" then
     return true
@@ -222,6 +264,8 @@ end
 
 
 -- The bytes a transfer moved, for a record of it; never the bytes themselves.
+---@param ctx ProjectNameContext
+---@return table?
 function M.moved(ctx)
   local transfer = M.transfer_of(ctx)
   if type(transfer) ~= "table" then
@@ -243,6 +287,8 @@ end
 
 
 -- A URL's parts: scheme, host (with any port), host name, port, path, query.
+---@param u string
+---@return table?
 function M.parse_url(u)
   local scheme, rest = string.match(tostring(u), "^([%a][%w+.-]*):(.*)$")
   if scheme == nil then
@@ -279,6 +325,9 @@ M.url_origin = url_origin
 
 -- A reference resolved against the URL it was given by. Dot segments are
 -- kept as given: they never change the origin.
+---@param base string
+---@param ref string
+---@return string?
 function M.resolve_url(base, ref)
   ref = string.gsub(tostring(ref), "%s", "")
   if string.match(ref, "^[%a][%w+.-]*:") then
@@ -309,6 +358,8 @@ end
 
 -- A capability URL on another origin is a secret from the moment it is
 -- seen: the whole of it, and what its query carries.
+---@param ctx ProjectNameContext
+---@param u string
 function M.register_capability(ctx, u)
   local add = type(ctx) == "table" and type(ctx.utility) == "table" and ctx.utility.clean_add or nil
   local parsed = M.parse_url(u)
@@ -334,6 +385,9 @@ end
 -- A Location an answer gives on another origin than the request's names a
 -- resource there, such as an upload session: a capability from the moment
 -- the answer arrives.
+---@param ctx ProjectNameContext
+---@param requested string
+---@param response table?
 function M.register_location(ctx, requested, response)
   local location = media.header_value(type(response) == "table" and response.headers or nil, "location")
   if location == "" then
@@ -348,6 +402,12 @@ end
 
 
 -- Why a file transfer may not take a redirect hop, or nil.
+---@param ctx ProjectNameContext
+---@param transfer table?
+---@param fetchdef table
+---@param fromurl string
+---@param tourl string
+---@return string?
 function M.hop_refusal(ctx, transfer, fetchdef, fromurl, tourl)
   local from, to = M.parse_url(fromurl), M.parse_url(tourl)
   if to == nil or (to.scheme ~= "http" and to.scheme ~= "https") then
@@ -379,6 +439,10 @@ function M.hop_refusal(ctx, transfer, fetchdef, fromurl, tourl)
 end
 
 
+---@param ctx ProjectNameContext
+---@param status integer
+---@param why string
+---@return ProjectNameError
 function M.redirect_refused(ctx, status, why)
   return ctx:make_error("binary_redirect_refused", "The file transfer was answered by a redirect (" ..
     tostring(status) .. ") that it does not follow: " .. why .. ".")
@@ -387,6 +451,9 @@ end
 
 -- A method whose request may be sent again with the same effect, or one the
 -- idempotency feature keyed.
+---@param ctx ProjectNameContext
+---@param fetchdef table
+---@return boolean
 function M.idempotent(ctx, fetchdef)
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
   if IDEMPOTENT[method] then
@@ -403,6 +470,8 @@ function M.idempotent(ctx, fetchdef)
 end
 
 
+---@param body any
+---@return boolean
 function M.is_stream_body(body)
   return type(body) == "function"
 end
@@ -411,6 +480,9 @@ end
 -- The body for another attempt: a stream only from its reopen, never a stream
 -- read twice and never one buffered to make it re-sendable. Answers
 -- (body, spent).
+---@param fetchdef table
+---@return any body
+---@return boolean spent
 function M.resend_body(fetchdef)
   if not M.is_stream_body(fetchdef["body"]) then
     return fetchdef["body"], false
@@ -422,6 +494,10 @@ function M.resend_body(fetchdef)
 end
 
 
+---@param ctx ProjectNameContext
+---@param kind string
+---@param ms integer
+---@return ProjectNameError
 function M.timeout_error(ctx, kind, ms)
   local err = ctx:make_error("timeout", "File transfer " .. (kind == "connect"
     and "did not start within its connect timeout" or "moved no byte within its idle timeout") ..
@@ -432,12 +508,17 @@ end
 
 
 -- The limits the transport applies to a fetch definition, or nil.
+---@param fetchdef table
+---@return table?
 function M.limits_of(fetchdef)
   return LIMITS[fetchdef]
 end
 
 
 -- A copy of a fetch definition keeps the limits it is sent under.
+---@param from table
+---@param to table
+---@return table
 function M.carry_limits(from, to)
   LIMITS[to] = LIMITS[from]
   return to
@@ -449,6 +530,9 @@ end
 -- then the idle limit on every read and write. luasocket bounds each socket
 -- call, so the limits are socket timeouts; the phase a timeout falls in is
 -- kept on the limits for the error.
+---@param create fun(): any, any
+---@param limits table
+---@return fun(): any, any
 function M.timed_create(create, limits)
   local seconds = function(ms) return ms > 0 and ms / 1000 or nil end
   return function()
@@ -506,6 +590,11 @@ end
 -- The default transport reads the limits from the fetch definition and puts
 -- them on its socket; a supplied system.fetch cannot be interrupted, so its
 -- exchange runs unbounded and only its body source is ticked.
+---@param ctx ProjectNameContext
+---@param fetchdef table
+---@param send fun(def: table): table?, any
+---@return table?
+---@return any
 function M.timed_transfer(ctx, fetchdef, send)
   local connect, idle = M.limits(ctx)
   if LIMITS[fetchdef] ~= nil or (connect <= 0 and idle <= 0) then
@@ -642,6 +731,9 @@ end
 -- applies to the next `times` answers (default 1) to a file transfer that
 -- have a 2xx status and a body; any other answer passes untouched and
 -- leaves the count as it was.
+---@param spec table?
+---@param sleep fun(ms: integer)
+---@return fun(ctx: ProjectNameContext, res: table?, fetchdef: table?): table?
 function M.body_faults(spec, sleep)
   spec = type(spec) == "table" and spec or nil
   local left = {}

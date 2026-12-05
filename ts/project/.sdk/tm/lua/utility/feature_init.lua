@@ -2,6 +2,8 @@
 
 local vs = require("utility.struct.struct")
 
+---@param ctx ProjectNameContext
+---@param f table
 local function feature_init_util(ctx, f)
   local fname = f:get_name()
   local fopts = {}

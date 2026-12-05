@@ -10,6 +10,17 @@ import { Result } from './Result'
 import { Spec } from './Spec'
 
 
+// One entry of a point's `args.params`, as the model declares it.
+interface ParamDef {
+  name: string
+  orig: string
+  type: string
+  kind: string
+  reqd: boolean
+  example?: unknown
+}
+
+
 type FeatureOptions = Record<string, any> | {
   active: boolean
 }
@@ -54,4 +65,5 @@ export {
 export type {
   Feature,
   FeatureOptions,
+  ParamDef,
 }

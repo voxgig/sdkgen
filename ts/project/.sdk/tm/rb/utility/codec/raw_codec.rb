@@ -9,17 +9,26 @@ module ProjectNameUtilities
   RAW_DEFAULT_MAX = 16777216
   RAW_CHUNK = 65536
 
+  # @param ctx [ProjectNameContext]
+  # @return [Integer]
   def self.max_buffer(ctx)
     opts = ctx.options.is_a?(Hash) ? ctx.options : {}
     numeric_option(opts["maxBuffer"], numeric_option(ProjectNameSchema::OPTSPEC["maxBuffer"], RAW_DEFAULT_MAX))
   end
 
+  # @param body [Object]
+  # @return [void]
   def self.raw_cancel(body)
     body.close if !body.is_a?(String) && body.respond_to?(:close)
   rescue StandardError
     nil
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param code [String]
+  # @param max [Integer]
+  # @param declared [Integer, nil]
+  # @return [ProjectNameError]
   def self.raw_too_large(ctx, code, max, declared = nil)
     ctx.make_error(code, "response: body " +
       (declared.nil? ? "is longer than" : "of #{declared} bytes exceeds") + " maxBuffer (#{max} bytes)")
@@ -27,6 +36,8 @@ module ProjectNameUtilities
 
   # Each chunk of a body as it arrives: a String is one chunk, an IO is read
   # in pieces, and a list of Strings is its items.
+  # @param body [Object]
+  # @return [Enumerable<String>]
   def self.raw_chunks(body)
     return [body] if body.is_a?(String)
     return body if body.is_a?(ProjectNameResponseStream)
@@ -48,6 +59,12 @@ module ProjectNameUtilities
   # byte is read, else by the count as it arrives. A file is held to its
   # declared length as well, and a failed read of it is the SDK's. Answers
   # bytes or the refusal.
+  # @param ctx [ProjectNameContext]
+  # @param response [ProjectNameResponse]
+  # @param max [Integer]
+  # @param code [String]
+  # @param file [Boolean]
+  # @return [String]
   def self.read_bounded(ctx, response, max, code, file = false)
     body = response.stream.nil? ? response.body : response.stream
     stated = header_integer(response.headers, "content-length")

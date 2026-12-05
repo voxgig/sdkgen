@@ -26,6 +26,8 @@ M.CONTENT_TYPE = "application/json"
 -- caller handles auth or rate limiting identically on both transports.
 -- Servers put the machine-readable code in `extensions.code`; Linear-style
 -- APIs use `extensions.type`.
+---@param gqlerr any
+---@return string
 function M.error_code(gqlerr)
   local ext = vs.getprop(gqlerr, "extensions")
 
@@ -57,6 +59,8 @@ end
 -- like-named argument (`from`), and the input-object variable (empty
 -- `from`) takes the request data as a whole — which is what makes a
 -- generated create/update call look exactly like its REST equivalent.
+---@param ctx ProjectNameContext
+---@return table?
 function M.body(ctx)
   local gql = vs.getprop(ctx.point, "graphql")
   if type(gql) ~= "table" then
@@ -130,6 +134,8 @@ end
 -- Partial data (`data` alongside `errors`) is treated as failure: the REST
 -- surface has no partial-success concept, and silently returning half an
 -- object would be worse than failing.
+---@param ctx ProjectNameContext
+---@return boolean
 function M.errors(ctx)
   local result = ctx.result
   if result == nil or ctx.point == nil then

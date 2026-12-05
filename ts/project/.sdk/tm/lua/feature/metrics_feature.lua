@@ -11,7 +11,7 @@
 -- tests.
 
 local BaseFeature = require("feature.base_feature")
-local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 
 local MetricsFeature = {}
 MetricsFeature.__index = MetricsFeature
@@ -97,7 +97,7 @@ function MetricsFeature:_record(ctx, ok)
 
   local client = self.client
   local m = client._metrics
-  local key = helpers.op_file_key(ctx)
+  local key = op_key.op_file_key(ctx)
 
   local op = m.ops[key]
   if op == nil then

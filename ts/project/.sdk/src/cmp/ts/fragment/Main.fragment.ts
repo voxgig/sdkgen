@@ -133,7 +133,7 @@ class ProjectNameSDK {
   // #SecretsAccessor
 
 
-  async prepare(fetchargs?: any) {
+  async prepare(fetchargs?: any): Promise<any> {
     const utility = this._utility
     const struct = utility.struct
     const clone = struct.clone

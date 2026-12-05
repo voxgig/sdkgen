@@ -1,5 +1,7 @@
 # ProjectName SDK utility: make_response
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(ProjectNameResponse, nil), Array(nil, ProjectNameError)]
   MakeResponse = ->(ctx) {
     return ctx.out["response"], nil if ctx.out["response"]
     utility = ctx.utility

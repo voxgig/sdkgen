@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../core/types.hpp"
+#include "../utility/param.hpp"
 #include "base.hpp"
 #include "options.hpp"
 #include "../utility/sha2.hpp"
@@ -397,7 +398,7 @@ private:
         const std::string& p = part.as_string();
         if (p.size() < 3 || '{' != p.front() || '}' != p.back()) continue;
         std::string name = p.substr(1, p.size() - 2);
-        map_put(args, name, ctx->utility->param(ctx, Value(name)));
+        map_put(args, name, util::paramValue(ctx, ctx->point, name));
         any = true;
       }
     }
@@ -679,7 +680,7 @@ private:
       return respond(ctx, 200, Value(nullptr), Value::undef());
     } else if (op->name == "create") {
       buildArgs(ctx, op, ctx->reqdata);
-      Value id = ctx->utility->param(ctx, Value("id"));
+      Value id = util::paramValue(ctx, ctx->point, "id");
       if (is_nullish(id)) {
         // deterministic-ish 16-hex-digit id
         static unsigned long long s = 0x2545F4914F6CDD1DULL;
@@ -842,7 +843,7 @@ private:
       bool isReqd = !Struct::isempty(selv);
 
       if (isId || isReqd) {
-        Value v = ctx->utility->param(ctx, Value(key));
+        Value v = util::paramValue(ctx, ctx->point, key);
         Value ka = getp(op->alias, key);
 
         Value qor = vlist({vmap({{key, v}})});

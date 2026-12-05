@@ -1,6 +1,11 @@
 
 const { headerValue, isBinaryResponse } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Response>} Response */
+/** @typedef {InstanceType<typeof import('../types').Result>} Result */
+/** @typedef {{ status: number, headers: any, text?: any, sent?: any, failed?: any }} Unreadable */
+
 
 const PREVIEW_LENGTH = 160
 
@@ -8,6 +13,10 @@ const PREVIEW_LENGTH = 160
 const ERROR_BODY_MAX = 65536
 
 
+/**
+ * @param {Context} ctx
+ * @returns {Promise<Result | undefined>}
+ */
 async function resultBody(ctx) {
   const response = ctx.response
   const result = ctx.result
@@ -32,7 +41,7 @@ async function resultBody(ctx) {
         result.body = json
         result.text = await bodyText(response)
       }
-      catch (err) {
+      catch (/** @type {any} */ err) {
         if ('SyntaxError' !== err?.name) {
           if (true === ctx.ctrl?.signal?.aborted) {
             throw err
@@ -57,6 +66,11 @@ async function resultBody(ctx) {
 
 
 // A body's first `max` bytes as text; the rest is never read.
+/**
+ * @param {Response} response
+ * @param {number} max
+ * @returns {Promise<string>}
+ */
 async function boundedText(response, max) {
   const source = response.stream ?? response.body
   const chunks = []
@@ -101,12 +115,21 @@ async function boundedText(response, max) {
 
 
 // A response that has no body: a 204, a 304, or a zero content-length.
+/**
+ * @param {number} status
+ * @param {any} headers
+ * @returns {boolean}
+ */
 function noBody(status, headers) {
   return 204 === status || 304 === status || '0' === headerValue(headers, 'content-length')
 }
 
 
 // The text the body was parsed from, which the response read once.
+/**
+ * @param {Response} response
+ * @returns {Promise<string | undefined>}
+ */
 async function bodyText(response) {
   if ('function' !== typeof response.text) {
     return undefined
@@ -123,6 +146,12 @@ async function bodyText(response) {
 
 // A body that stopped before its end (a dropped connection, a deadline),
 // named by the failure's kind alone: its message can carry a value.
+/**
+ * @param {Context} ctx
+ * @param {Result} result
+ * @param {any} err
+ * @returns {Error}
+ */
 function bodyReadError(ctx, result, err) {
   const kind = [err?.name, err?.code ?? err?.cause?.code]
     .filter((part) => 'string' === typeof part && '' !== part).join(' ')
@@ -138,6 +167,11 @@ function bodyReadError(ctx, result, err) {
 // A body that is not JSON. An HTTP failure keeps its own error, with the
 // response described; otherwise the code tells a wrong content type from
 // malformed JSON.
+/**
+ * @param {Context} ctx
+ * @param {Unreadable} res
+ * @returns {Error}
+ */
 function unreadableBody(ctx, res) {
   const type = headerValue(res.headers, 'content-type')
   // Only text is quoted: bytes are a file's, by the model or by their type.
@@ -159,6 +193,11 @@ function unreadableBody(ctx, res) {
 
 
 // Cleaned whole: a secret the bound would split could leave its prefix.
+/**
+ * @param {Context} ctx
+ * @param {unknown} text
+ * @returns {string}
+ */
 function preview(ctx, text) {
   const flat = ctx.utility.clean(ctx, String(text).replace(/\s+/g, ' ').trim())
   return PREVIEW_LENGTH < flat.length ? flat.slice(0, PREVIEW_LENGTH) + '...' : flat

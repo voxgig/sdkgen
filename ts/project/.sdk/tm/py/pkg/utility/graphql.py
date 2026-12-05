@@ -16,14 +16,18 @@
 #                    never sees them.
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
 # Content type every GraphQL-over-HTTP request uses.
 GRAPHQL_CONTENT_TYPE = "application/json"
 
 
-def graphql_error_code(gqlerr):
+def graphql_error_code(gqlerr: Any) -> str:
     """Map a GraphQL error to the same error codes the HTTP path produces,
     so a caller handles auth or rate limiting identically on both
     transports. Servers put the machine-readable code in
@@ -43,7 +47,7 @@ def graphql_error_code(gqlerr):
     return "request_graphql"
 
 
-def graphql_body_util(ctx):
+def graphql_body_util(ctx: ProjectNameContext) -> dict[str, Any] | None:
     """Build the request body for a GraphQL point.
 
     Variables come from the op's own arguments: a named variable binds to
@@ -69,7 +73,7 @@ def graphql_body_util(ctx):
     if not isinstance(datasrc, dict):
         datasrc = {}
 
-    variables = {}
+    variables: dict[str, Any] = {}
 
     varlist = vs.getprop(gql, "vars")
     if not isinstance(varlist, list):
@@ -105,7 +109,7 @@ def graphql_body_util(ctx):
     }
 
 
-def graphql_errors_util(ctx):
+def graphql_errors_util(ctx: ProjectNameContext) -> bool:
     """Inspect a decoded GraphQL response body and record a failure when
     the server reported one. Returns True when an error was recorded.
 
@@ -135,7 +139,7 @@ def graphql_errors_util(ctx):
 
     # Keep the full error list reachable for diagnostics.
     try:
-        err.graphql = errors
+        setattr(err, "graphql", errors)
     except Exception:
         pass
 

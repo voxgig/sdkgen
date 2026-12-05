@@ -25,7 +25,7 @@ import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
-import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.Transfer;
 
 /**
@@ -1075,7 +1075,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         .matcher(base).find()) {
       base = "_" + base;
     }
-    return Sources.cutUtf8(base, 255);
+    return Binary.cutUtf8(base, 255);
   }
 
   // The parameters after a Content-Disposition type, by lowercased name: each

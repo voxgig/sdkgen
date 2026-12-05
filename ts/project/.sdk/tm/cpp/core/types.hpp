@@ -873,6 +873,33 @@ public:
   }
 };
 
+// One entry of a point's `args.params`, as the model declares it.
+struct ParamDef {
+  std::string name;
+  std::string orig;
+  std::string type;
+  std::string kind;
+  bool reqd = false;
+  std::optional<Value> example;
+
+  static ParamDef fromValue(const Value& pd) {
+    ParamDef def;
+    Value v = getp(pd, "name");
+    if (v.is_string()) def.name = v.as_string();
+    v = getp(pd, "orig");
+    if (v.is_string()) def.orig = v.as_string();
+    v = getp(pd, "type");
+    if (v.is_string()) def.type = v.as_string();
+    v = getp(pd, "kind");
+    if (v.is_string()) def.kind = v.as_string();
+    v = getp(pd, "reqd");
+    if (v.is_bool()) def.reqd = v.as_bool();
+    v = getp(pd, "example");
+    if (!v.is_undef()) def.example = v;
+    return def;
+  }
+};
+
 // ---- Entity contract --------------------------------------------------
 
 class Entity {
@@ -1050,7 +1077,7 @@ public:
   std::function<Value(CtxPtr)> makePoint;
   std::function<SpecPtr(CtxPtr)> makeSpec;
   std::function<std::string(CtxPtr)> makeUrl;
-  std::function<Value(CtxPtr, const Value&)> param;
+  std::function<Value(CtxPtr, const ParamDef&)> param;
   std::function<SpecPtr(CtxPtr)> prepareAuth;
   std::function<Value(CtxPtr)> prepareBody;
   std::function<Value(CtxPtr)> prepareHeaders;

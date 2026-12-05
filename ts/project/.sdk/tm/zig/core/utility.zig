@@ -36,6 +36,7 @@ const SdkResult = result_mod.SdkResult;
 const OutVal = types.OutVal;
 const Feature = types.Feature;
 const Fetcher = types.Fetcher;
+const ParamDef = types.ParamDef;
 const E = err.E;
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
@@ -170,7 +171,7 @@ pub const Utility = struct {
         _ = self;
         return make_url_util(ctx);
     }
-    pub fn param(self: *Utility, ctx: *Context, paramdef: Value) Value {
+    pub fn param(self: *Utility, ctx: *Context, paramdef: ParamDef) Value {
         _ = self;
         return param_util(ctx, paramdef);
     }
@@ -2099,16 +2100,8 @@ pub fn make_result_util(ctx: *Context) E!*SdkResult {
 // param / prepare_* / result_* / transform_*
 // ============================================================================
 
-pub fn param_util(ctx: *Context, paramdef: Value) Value {
-    const pt = h.typify(paramdef);
-
-    const key: []const u8 = if (0 != ((@as(i64, vs.T_string)) & pt))
-        (switch (paramdef) {
-            .string => |s| s,
-            else => "",
-        })
-    else
-        (h.get_str(paramdef, "name") orelse "");
+pub fn param_util(ctx: *Context, paramdef: ParamDef) Value {
+    const key = paramdef.name;
 
     const akey = param_alias(ctx.point, key);
     if (akey.len != 0 and h.is_noval(h.getp(ctx.reqmatch, key)) and h.is_noval(h.getp(ctx.mtch, key))) {
@@ -2627,15 +2620,11 @@ pub fn prepare_params_util(ctx: *Context) Value {
 
     const out = h.omap();
     if (params == .array) {
-        for (params.array.data.items) |pd| {
+        for (params.array.data.items) |pv| {
+            if (pv != .object) continue;
+            const pd = ParamDef.from_value(pv);
             const val = param_util(ctx, pd);
-            if (!h.is_noval(val)) {
-                if (pd == .object) {
-                    if (h.get_str(pd, "name")) |name| {
-                        if (name.len != 0) h.setp(out, name, val);
-                    }
-                }
-            }
+            if (!h.is_noval(val) and pd.name.len != 0) h.setp(out, pd.name, val);
         }
     }
     return out;

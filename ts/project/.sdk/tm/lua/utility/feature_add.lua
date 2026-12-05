@@ -4,6 +4,8 @@
 -- via `_options` ("__before__" / "__after__" / "__replace__"), set by the
 -- caller on `extend` feature instances -- mirrors the ts featureAdd. The
 -- first match wins; with no match the feature is appended.
+---@param ctx ProjectNameContext
+---@param f table
 local function feature_add_util(ctx, f)
   local client = ctx.client
   local features = client.features

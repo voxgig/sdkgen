@@ -303,7 +303,7 @@
                     (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))]
     (when (seq names)
       (let [args (vs/jm)]
-        (doseq [n names] (.put ^java.util.Map args n ((core/uget fctx :param) fctx n)))
+        (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
         (let [ent (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0)]
           (when ent (vs/delprop ent "$KEY"))
           ent)))))
@@ -496,7 +496,7 @@
                              (respond 200 nil nil))
                            (= opn "create")
                            (do (test-build-args fctx op (core/oget fctx :reqdata))
-                               (let [id (or ((core/uget fctx :param) fctx "id")
+                               (let [id (or (core/param-value fctx (core/oget fctx :point) "id")
                                             (format "%04x%04x%04x%04x" (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000) (rand-int 0x10000)))
                                      ent (vs/clone (core/oget fctx :reqdata))]
                                  (if (vs/ismap ent)
@@ -569,7 +569,7 @@
             is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
                         (not (vs/isempty (vs/select reqd-query key))))]
         (when (or is-id is-reqd)
-          (let [v ((core/uget ctx :param) ctx key)
+          (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
                 qor (vs/jt (vs/jm key v))]

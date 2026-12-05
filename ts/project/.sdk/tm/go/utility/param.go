@@ -10,16 +10,8 @@ import (
 	"GOMODULE/core"
 )
 
-func paramUtil(ctx *core.Context, paramdef any) any {
-	pt := vs.Typify(paramdef)
-
-	var key string
-	if 0 < (vs.T_string & pt) {
-		key, _ = paramdef.(string)
-	} else {
-		k := vs.GetProp(paramdef, "name")
-		key, _ = k.(string)
-	}
+func paramUtil(ctx *core.Context, paramdef *core.ParamDef) any {
+	key := paramdef.Name
 
 	akey := paramAlias(ctx.Point, key)
 	if ctx.Spec != nil && akey != "" &&
@@ -27,7 +19,7 @@ func paramUtil(ctx *core.Context, paramdef any) any {
 		ctx.Spec.Alias[akey] = key
 	}
 
-	return paramValue(ctx, ctx.Point, key)
+	return ParamValue(ctx, ctx.Point, key)
 }
 
 // The name a point gives a parameter in the call, if it renames it.
@@ -43,9 +35,9 @@ func paramAlias(point map[string]any, key string) string {
 	return ""
 }
 
-// The value the call or its entity gives a point's parameter, under its name
-// or the point's alias for it, else the client's default for a declared one.
-func paramValue(ctx *core.Context, point map[string]any, key string) any {
+// ParamValue is the value the call or its entity gives a point's parameter,
+// under its name or alias, else the client's default for a declared one.
+func ParamValue(ctx *core.Context, point map[string]any, key string) any {
 	akey := paramAlias(point, key)
 
 	val := vs.GetProp(ctx.Reqmatch, key)
@@ -74,13 +66,10 @@ func paramValue(ctx *core.Context, point map[string]any, key string) any {
 	}
 
 	if val == nil {
-		if pl, ok := vs.GetPath(point, []any{"args", "params"}).([]any); ok {
-			for _, pd := range pl {
-				if name, _ := vs.GetProp(pd, "name").(string); name == key {
-					orig, _ := vs.GetProp(pd, "orig").(string)
-					val = paramDefault(ctx, key, orig)
-					break
-				}
+		for _, pd := range core.ParamDefs(point) {
+			if pd.Name == key {
+				val = paramDefault(ctx, key, pd.Orig)
+				break
 			}
 		}
 	}
@@ -123,15 +112,12 @@ func modelNames(config map[string]any) map[string][]string {
 		for _, op := range core.ToMapAny(vs.GetProp(entity, "op")) {
 			points, _ := vs.GetProp(op, "points").([]any)
 			for _, point := range points {
-				params, _ := vs.GetPath(point, []any{"args", "params"}).([]any)
-				for _, pd := range params {
-					name, _ := vs.GetProp(pd, "name").(string)
-					orig, _ := vs.GetProp(pd, "orig").(string)
-					if name != "" && orig != "" {
-						if found[orig] == nil {
-							found[orig] = map[string]bool{}
+				for _, pd := range core.ParamDefs(core.ToMapAny(point)) {
+					if pd.Name != "" && pd.Orig != "" {
+						if found[pd.Orig] == nil {
+							found[pd.Orig] = map[string]bool{}
 						}
-						found[orig][name] = true
+						found[pd.Orig][pd.Name] = true
 					}
 				}
 			}
@@ -181,8 +167,7 @@ func directParamsUtil(ctx *core.Context, path string, params map[string]any) map
 	return out
 }
 
-// One argument a point declares, with the name it travels under and the
-// value the call passes for it.
+// One declared argument: its name, the name it travels under, and its value.
 type callArg struct {
 	name string
 	wire string

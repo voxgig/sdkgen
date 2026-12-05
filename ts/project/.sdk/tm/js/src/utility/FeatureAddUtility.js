@@ -1,4 +1,11 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {import('../types').Feature} Feature */
 
+/**
+ * @param {Context} ctx
+ * @param {Feature} f
+ * @returns {void}
+ */
 function featureAdd(ctx, f) {
   const client = ctx.client
   const struct = ctx.utility.struct

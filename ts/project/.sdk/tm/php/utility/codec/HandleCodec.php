@@ -20,6 +20,11 @@ class ProjectNameBinaryHandle
     private string $slot;
     private ?array $def;
 
+    /**
+     * @param mixed $entity
+     * @param array<mixed> $slots
+     * @param string|null $slot
+     */
     public function __construct(mixed $entity, array $slots, ?string $slot = null)
     {
         $this->entity = $entity;
@@ -27,12 +32,20 @@ class ProjectNameBinaryHandle
         $this->def = $slots[$this->slot] ?? null;
     }
 
+    /**
+     * @return string
+     */
     public function name(): string
     {
         return $this->slot;
     }
 
     // The whole body, or one range of it, within maxBuffer.
+    /**
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return string
+     */
     public function bytes(?array $opts = null, ?array $ctrl = null): string
     {
         $call = $this->call('read');
@@ -49,6 +62,12 @@ class ProjectNameBinaryHandle
     }
 
     // Sends a source as the slot's body; answers the entity.
+    /**
+     * @param mixed $source
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function put(mixed $source, ?array $opts = null, ?array $ctrl = null): mixed
     {
         $call = $this->call('write');
@@ -65,35 +84,66 @@ class ProjectNameBinaryHandle
 
     // The body as it arrives, at constant memory: an iterable of chunks.
     // A body cut short fails once; only save() resumes.
+    /**
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function stream(?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('stream')->stream($this->call('read'), $opts, $ctrl);
     }
 
+    /**
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function open(?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('open')->stream($this->call('read'), $opts, $ctrl);
     }
 
     // The body copied into a stream resource or a callable; answers the entity.
+    /**
+     * @param mixed $sink
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function pipe(mixed $sink, ?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('pipe')->pipe($this->call('read'), $sink, $opts, $ctrl);
     }
 
     // The body written to the caller's path; answers the entity.
+    /**
+     * @param mixed $path
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function save(mixed $path, ?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('save')->save($this->call('read'), $path, $opts, $ctrl);
     }
 
     // Under the server's name, once made safe; answers the entity.
+    /**
+     * @param mixed $dir
+     * @param array<mixed>|null $opts
+     * @param array<mixed>|null $ctrl
+     * @return mixed
+     */
     public function saveInto(mixed $dir, ?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('saveInto')->saveInto($this->call('read'), $dir, $opts, $ctrl);
     }
 
     // What the server said of the last completed transfer of this slot.
+    /**
+     * @return array<mixed>|null
+     */
     public function info(): ?array
     {
         if (null === $this->def) {
@@ -104,6 +154,9 @@ class ProjectNameBinaryHandle
     }
 
     // The resume token of this slot's last download kept partial, if any.
+    /**
+     * @return array<mixed>|null
+     */
     public function token(): ?array
     {
         if (null === $this->def) {

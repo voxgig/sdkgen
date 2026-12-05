@@ -1,11 +1,13 @@
 
 import { Context } from '../types'
 
+import type { StructUtility } from './StructUtility'
+
 import { callArgs } from './ParamUtility'
 import { mediaHeaders } from './MediaUtility'
 
 
-function prepareHeaders(ctx: Context) {
+function prepareHeaders(ctx: Context): Record<string, any> {
   const struct = ctx.utility.struct
   const clone = struct.clone
   const getprop = struct.getprop
@@ -53,7 +55,7 @@ function prepareHeaders(ctx: Context) {
 
 // The form style of a cookie parameter: a list repeats the name, a map sends
 // its own keys, and every value is percent-encoded.
-function cookiePair(struct: any, wire: string, val: any): string {
+function cookiePair(struct: StructUtility, wire: string, val: any): string {
   const esc = (v: any) => struct.escurl(struct.stringify(v))
   const pairs: string[] = struct.islist(val) ? val.map((item: any) => wire + '=' + esc(item)) :
     struct.ismap(val) ? struct.keysof(val).map((key: string) => struct.escurl(key) + '=' + esc(val[key])) :

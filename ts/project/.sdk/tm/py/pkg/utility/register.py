@@ -1,5 +1,7 @@
 # ProjectName SDK utility registration
 
+from __future__ import annotations
+
 from projectname_sdk.core.utility_type import ProjectNameUtility
 
 from projectname_sdk.utility.clean import clean_util, clean_add_util, clean_secret_util
@@ -35,7 +37,7 @@ from projectname_sdk.utility.transform_response import transform_response_util
 from projectname_sdk.utility.codec import CODEC
 
 
-def register_all(u):
+def register_all(u: ProjectNameUtility) -> None:
     u.clean = clean_util
     u.clean_add = clean_add_util
     u.clean_secret = clean_secret_util

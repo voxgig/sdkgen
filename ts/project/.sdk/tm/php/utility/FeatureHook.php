@@ -5,6 +5,11 @@ declare(strict_types=1);
 
 class ProjectNameFeatureHook
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $name
+     * @return void
+     */
     public static function call(ProjectNameContext $ctx, string $name): void
     {
         if (!$ctx->client) {

@@ -36,26 +36,11 @@ object PrepareMethod {
 object PrepareParams {
   def prepareParams(ctx: Context): JMap[String, Object] = {
     val utility = ctx.utility
-    val point = ctx.point
-
-    var params: JList[Object] = null
-    val argsMap = Helpers.toMapAny(Struct.getprop(point, "args"))
-    if (argsMap != null) {
-      Struct.getprop(argsMap, "params") match { case l: JList[_] => params = l.asInstanceOf[JList[Object]]; case _ => }
-    }
-    if (params == null) params = new ArrayList[Object]()
 
     val out = new LinkedHashMap[String, Object]()
-    val it = params.iterator()
-    while (it.hasNext) {
-      val pd = it.next()
+    for (pd <- ParamDef.list(ctx.point)) {
       val v = utility.param(ctx, pd)
-      if (v != null) {
-        val pdm = Helpers.toMapAny(pd)
-        if (pdm != null) {
-          Struct.getprop(pdm, "name") match { case name: String if name != "" => out.put(name, v); case _ => }
-        }
-      }
+      if (v != null && pd.name != null && pd.name != "") out.put(pd.name, v)
     }
     out
   }

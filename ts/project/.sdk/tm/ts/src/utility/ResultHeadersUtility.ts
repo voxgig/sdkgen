@@ -1,15 +1,15 @@
 
-import { Context } from '../types'
+import { Context, Result } from '../types'
 
 
-function resultHeaders(ctx: Context) {
+function resultHeaders(ctx: Context): Result | undefined {
   const response = ctx.response
   const result = ctx.result
 
   if (result) {
     if (response && response.headers && response.headers.forEach) {
-      const headers: any = {}
-      response.headers.forEach((v: any, k: any) => headers[k] = v)
+      const headers: Record<string, string> = {}
+      response.headers.forEach((v: string, k: string) => headers[k] = v)
       result.headers = headers
     }
     else {

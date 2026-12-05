@@ -8,19 +8,9 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
-    internal static object? ParamUtil(Context ctx, object? paramdef)
+    internal static object? ParamUtil(Context ctx, ParamDef paramdef)
     {
-        var pt = StructUtils.Typify(paramdef);
-
-        string key;
-        if (0 < (T.Str & pt))
-        {
-            key = paramdef as string ?? "";
-        }
-        else
-        {
-            key = StructUtils.GetProp(paramdef, "name") as string ?? "";
-        }
+        var key = paramdef.Name ?? "";
 
         var akey = ParamAlias(ctx.Point, key);
         if (ctx.Spec != null && akey != "" &&
@@ -72,14 +62,13 @@ public static partial class SdkUtility
             val ??= StructUtils.GetProp(ctx.Data, akey);
         }
 
-        if (val == null && point != null &&
-            StructUtils.GetPath(point, StructUtils.Jt("args", "params")) is List<object?> pl)
+        if (val == null)
         {
-            foreach (var pd in pl)
+            foreach (var pd in ParamDef.List(point))
             {
-                if (key == StructUtils.GetProp(pd, "name") as string)
+                if (key == pd.Name)
                 {
-                    val = ParamDefault(ctx, key, StructUtils.GetProp(pd, "orig") as string);
+                    val = ParamDefault(ctx, key, pd.Orig);
                     break;
                 }
             }
@@ -130,11 +119,10 @@ public static partial class SdkUtility
                 var points = StructUtils.GetProp(op, "points") as List<object?>;
                 foreach (var point in points ?? Enumerable.Empty<object?>())
                 {
-                    var pl = StructUtils.GetPath(point, StructUtils.Jt("args", "params")) as List<object?>;
-                    foreach (var pd in pl ?? Enumerable.Empty<object?>())
+                    foreach (var pd in ParamDef.List(Helpers.ToMapAny(point)))
                     {
-                        if (StructUtils.GetProp(pd, "name") is string name && name != "" &&
-                            StructUtils.GetProp(pd, "orig") is string orig && orig != "")
+                        if (pd.Name is string name && name != "" &&
+                            pd.Orig is string orig && orig != "")
                         {
                             if (!found.TryGetValue(orig, out var named))
                             {

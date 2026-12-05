@@ -25,6 +25,8 @@ local function cookie_pair(wire, val)
   return table.concat(pairs_, "; ")
 end
 
+---@param ctx ProjectNameContext
+---@return table<string, any>
 local function prepare_headers_util(ctx)
   local options = ctx.client:options_map()
   local headers = vs.getprop(options, "headers")

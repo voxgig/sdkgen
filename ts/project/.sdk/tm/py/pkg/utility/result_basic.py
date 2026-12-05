@@ -1,7 +1,14 @@
 # ProjectName SDK utility: result_basic
 
+from __future__ import annotations
+from typing import TYPE_CHECKING
 
-def result_basic_util(ctx):
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+    from projectname_sdk.core.result import ProjectNameResult
+
+
+def result_basic_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
     response = ctx.response
     result = ctx.result
 

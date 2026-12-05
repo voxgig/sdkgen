@@ -611,6 +611,12 @@ end
 -- The hop rule of a governed request, around any fetch: the transport is
 -- asked not to follow, and a redirect it followed anyway is refused. A
 -- request that carries a file never resolves on a redirect it leaves.
+---@param ctx ProjectNameContext
+---@param fetch fun(url: string, def: table): table?, any
+---@param fullurl string
+---@param fetchdef table
+---@return table?
+---@return any
 local function follow_redirects(ctx, fetch, fullurl, fetchdef)
   local url = fullurl
   local def = {}
@@ -726,6 +732,11 @@ local function follow_redirects(ctx, fetch, fullurl, fetchdef)
 end
 
 
+---@param ctx ProjectNameContext
+---@param fullurl string
+---@param fetchdef table
+---@return table?
+---@return ProjectNameError?
 local function fetcher_util(ctx, fullurl, fetchdef)
   if ctx.client.mode ~= "live" then
     return nil, ctx:make_error("fetch_mode_block",

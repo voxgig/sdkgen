@@ -4,6 +4,8 @@ require_relative '../core/result'
 require_relative 'binary'
 require_relative 'transfer'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(ProjectNameResponse, nil), Array(nil, ProjectNameError)]
   MakeRequest = ->(ctx) {
     # A PreRequest hook refuses the operation by placing its error here.
     return nil, ctx.out["request"] if ctx.out["request"].is_a?(ProjectNameError)

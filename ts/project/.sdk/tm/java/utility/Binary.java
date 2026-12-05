@@ -18,11 +18,11 @@ import JAVAPACKAGE.utility.struct.Struct;
 // data once the point is known, and laid out as a form or multipart body's
 // items. Nothing here reads a path: a String is content.
 @SuppressWarnings({"unchecked"})
-public final class Sources {
+public final class Binary {
 
   private static final int MAXDEPTH = 32;
 
-  private Sources() {}
+  private Binary() {}
 
   /** One value a form or multipart body carries, in wire order. */
   public record Item(String name, Map<String, Object> field, Object value, boolean binary) {}
@@ -250,7 +250,7 @@ public final class Sources {
         rest.add(key);
       }
     }
-    rest.sort(Sources::compareCodePoints);
+    rest.sort(Binary::compareCodePoints);
     names.addAll(rest);
 
     List<Item> items = new ArrayList<>();

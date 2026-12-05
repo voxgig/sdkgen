@@ -20,7 +20,7 @@ type Utility struct {
 	MakePoint         func(ctx *Context) (map[string]any, error)
 	MakeSpec          func(ctx *Context) (*Spec, error)
 	MakeUrl           func(ctx *Context) (string, error)
-	Param             func(ctx *Context, paramdef any) any
+	Param             func(ctx *Context, paramdef *ParamDef) any
 	PrepareAuth       func(ctx *Context) (*Spec, error)
 	PrepareBody       func(ctx *Context) any
 	PrepareHeaders    func(ctx *Context) map[string]any

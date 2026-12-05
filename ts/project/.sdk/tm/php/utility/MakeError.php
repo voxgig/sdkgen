@@ -9,6 +9,11 @@ require_once __DIR__ . '/../core/Error.php';
 
 class ProjectNameMakeError
 {
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @param mixed $err
+     * @return ProjectNameError|mixed
+     */
     public static function call(?ProjectNameContext $ctx, mixed $err): mixed
     {
         if ($ctx === null) {

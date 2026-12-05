@@ -30,7 +30,7 @@ type Row = {
   call: RegExp
 }
 
-const CLEAN_CALL = /clean\w*\s*\(|\bclean_\w+\s*\(|\bClean\.\w*clean\w*\s*\(|\(:clean\b|:clean\)|\bucall\s+ctx\s+:clean\b|\bu-clean\b|\bu_clean\b|\bcleanUtil\b|clean_util\b|\bclean\b.*\bctx\b/i
+const CLEAN_CALL = /clean\w*\s*\(|\bclean_\w+\s*\(|\bClean\.\w*clean\w*\s*\(|\(:clean\b|:clean\)|\bucall\s+ctx\s+:clean\b|\bu-clean\b|\bu_clean\b|\bcleanUtil\b|clean_util\b|\bclean\b.*\bctx\b|\bclean_explain\s+ctx\b/i
 
 const FIXED: Row[] = [
   { target: 'ts', error: 'ts/src/utility/MakeErrorUtility.ts', done: 'ts/src/utility/DoneUtility.ts',
@@ -80,7 +80,7 @@ const FIXED: Row[] = [
     log: 'swift/Sources/ProjectNameSDK/feature/LogFeature.swift',
     debug: 'swift/Sources/ProjectNameSDK/feature/DebugFeature.swift',
     secrets: 'swift/Sources/ProjectNameSDK/feature/SecretsFeature.swift', call: CLEAN_CALL },
-  { target: 'kotlin', error: 'kotlin/utility/CoreUtil.kt', done: 'kotlin/utility/CoreUtil.kt',
+  { target: 'kotlin', error: 'kotlin/utility/MakeError.kt', done: 'kotlin/utility/Done.kt',
     log: 'kotlin/feature/LogFeature.kt', debug: 'kotlin/feature/DebugFeature.kt',
     secrets: 'kotlin/feature/SecretsFeature.kt', call: CLEAN_CALL },
   { target: 'scala', error: 'scala/utility/Make.scala', done: 'scala/utility/Misc.scala',
@@ -89,10 +89,10 @@ const FIXED: Row[] = [
   { target: 'clojure', error: 'clojure/src/sdk/core.clj', done: 'clojure/src/sdk/core.clj',
     log: 'clojure/src/sdk/features.clj', debug: 'clojure/src/sdk/features.clj',
     secrets: 'clojure/feature/secrets/sdk/feature/secrets.clj', call: CLEAN_CALL },
-  { target: 'elixir', error: 'elixir/lib/projectname/utility.ex', done: 'elixir/lib/projectname/utility.ex',
+  { target: 'elixir', error: 'elixir/lib/projectname/make_error.ex', done: 'elixir/lib/projectname/done.ex',
     log: 'elixir/lib/projectname/feature/log.ex', debug: 'elixir/lib/projectname/feature/debug.ex',
     secrets: 'elixir/lib/projectname/feature/secrets.ex', call: CLEAN_CALL },
-  { target: 'ocaml', error: 'ocaml/sdk_runtime.ml', done: 'ocaml/sdk_runtime.ml',
+  { target: 'ocaml', error: 'ocaml/sdk_make_error.ml', done: 'ocaml/sdk_done.ml',
     log: 'ocaml/sdk_features.ml', debug: 'ocaml/sdk_features.ml',
     secrets: 'ocaml/feature/secrets_feature.ml', call: CLEAN_CALL },
 ]
@@ -192,8 +192,10 @@ describe('the explain record keeps the size of the request body', () => {
 
   // Where it is cleaned, when that is not the done file.
   const EXPLAIN: Record<string, string> = {
+    elixir: 'elixir/lib/projectname/clean.ex',
     java: 'java/utility/Clean.java',
     lua: 'lua/utility/clean_explain.lua',
+    ocaml: 'ocaml/sdk_clean.ml',
   }
 
   for (const row of FIXED) {

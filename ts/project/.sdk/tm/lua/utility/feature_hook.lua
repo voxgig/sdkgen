@@ -1,5 +1,7 @@
 -- ProjectName SDK utility: feature_hook
 
+---@param ctx ProjectNameContext
+---@param name string
 local function feature_hook_util(ctx, name)
   local client = ctx.client
   if client == nil then

@@ -1,5 +1,8 @@
 -- ProjectName SDK utility: done
 
+---@param ctx ProjectNameContext
+---@return any
+---@return ProjectNameError?
 local function done_util(ctx)
   ctx.utility.clean_explain(ctx)
 

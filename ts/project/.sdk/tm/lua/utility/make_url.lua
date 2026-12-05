@@ -2,6 +2,9 @@
 
 local vs = require("utility.struct.struct")
 
+---@param ctx ProjectNameContext
+---@return string
+---@return ProjectNameError?
 local function make_url_util(ctx)
   local spec = ctx.spec
   local result = ctx.result

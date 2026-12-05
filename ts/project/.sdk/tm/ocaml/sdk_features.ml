@@ -2314,7 +2314,7 @@ let test_feature () : feature =
         let is_reqd = not (isempty (select reqd_params (Str key)))
                       || not (isempty (select reqd_query (Str key))) in
         if is_id || is_reqd then begin
-          let v = (cu ctx).u_param ctx (Str key) in
+          let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
           let qor = ref [jo [(key, v)]] in
           (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
@@ -2367,7 +2367,7 @@ let test_feature () : feature =
     match path_params fctx.c_point with
     | [] -> Noval
     | names ->
-      let args = jo (List.map (fun n -> (n, (cu fctx).u_param fctx (Str n))) names) in
+      let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
       let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
@@ -2492,7 +2492,7 @@ let test_feature () : feature =
          respond fctx 200 Noval None
        | "create" ->
          ignore (build_args fctx op fctx.c_reqdata);
-         let eid = let v = (cu fctx).u_param fctx (Str "id") in if is_nullish v then Str (random_id16 ()) else v in
+         let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let ent = clone fctx.c_reqdata in
          (match ent with
           | Map _ ->

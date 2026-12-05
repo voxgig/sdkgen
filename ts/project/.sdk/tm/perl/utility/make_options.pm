@@ -134,6 +134,7 @@ sub optional_entry {
   return defined $min && !ref $min && '1' eq $min ? 1 : 0;
 }
 
+# (ProjectNameContext $ctx) -> HashRef
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{options} || {};

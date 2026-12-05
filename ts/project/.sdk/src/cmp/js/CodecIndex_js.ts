@@ -32,6 +32,7 @@ const CodecIndex = cmp(function CodecIndex(props: any) {
     File({ name: 'index.' + target.ext }, () => {
       Content(`// The body codecs this model's points use; generated per model.
 ${imports.join('\n')}${0 < imports.length ? '\n\n' : ''}
+/** @type {Record<string, any>} */
 const CODEC = {
 ${entries.join('\n')}${0 < entries.length ? '\n' : ''}}
 

@@ -19,7 +19,7 @@ function done(ctx: Context) {
 
 
 // In place: the caller may hold the record, and a stream copies only its ctrl.
-function cleanExplain(ctx: Context) {
+function cleanExplain(ctx: Context): void {
   const explain = ctx.ctrl.explain
   if (null == explain || 'object' !== typeof explain) {
     return
@@ -40,8 +40,8 @@ function cleanExplain(ctx: Context) {
 // The body is serialised here, where clean cannot mask a field by its name,
 // so only its size is kept; explain.spec.body holds the payload. A record
 // cleaned before has no body left, and keeps the size it was given.
-function sentFetchdef(cleaned: any, live: any) {
-  const fetchdef: any = {}
+function sentFetchdef(cleaned: Record<string, any>, live: Record<string, any>): Record<string, any> {
+  const fetchdef: Record<string, any> = {}
   for (const key of ['url', 'method', 'headers']) {
     if (undefined !== cleaned[key]) {
       fetchdef[key] = cleaned[key]

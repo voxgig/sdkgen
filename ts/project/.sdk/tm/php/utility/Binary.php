@@ -14,6 +14,9 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
     public ?string $name = null;
     public ?string $type = null;
 
+    /**
+     * @param array<mixed> $opts
+     */
     public function __construct(array $opts = [])
     {
         if (is_string($opts['name'] ?? null)) {
@@ -26,17 +29,26 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
 
     abstract public function kind(): string;
 
+    /**
+     * @return int|null
+     */
     public function size(): ?int
     {
         return null;
     }
 
+    /**
+     * @return bool
+     */
     public function replayable(): bool
     {
         return false;
     }
 
     // A source that is not replayable and has been read.
+    /**
+     * @return bool
+     */
     public function spent(): bool
     {
         return false;
@@ -47,6 +59,11 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
 
     // Each chunk of the content from an offset, for one attempt: the bytes
     // before it are read and dropped where a source has no better way.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $offset
+     * @return iterable
+     */
     public function openAt(ProjectNameContext $ctx, int $offset): iterable
     {
         $count = 0;
@@ -60,6 +77,9 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
         }
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function jsonSerialize(): array
     {
         $desc = ['binary$' => $this->kind()];
@@ -72,6 +92,9 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
         return $desc;
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function __debugInfo(): array
     {
         return $this->jsonSerialize();
@@ -85,32 +108,54 @@ class ProjectNameBinarySource extends ProjectNameBinarySourceBase
 {
     public string $data;
 
+    /**
+     * @param string $data
+     * @param array<mixed> $opts
+     */
     public function __construct(string $data, array $opts = [])
     {
         parent::__construct($opts);
         $this->data = $data;
     }
 
+    /**
+     * @return string
+     */
     public function kind(): string
     {
         return 'bytes';
     }
 
+    /**
+     * @return int|null
+     */
     public function size(): ?int
     {
         return strlen($this->data);
     }
 
+    /**
+     * @return bool
+     */
     public function replayable(): bool
     {
         return true;
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return iterable
+     */
     public function open(ProjectNameContext $ctx): iterable
     {
         return $this->openAt($ctx, 0);
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $offset
+     * @return iterable
+     */
     public function openAt(ProjectNameContext $ctx, int $offset): iterable
     {
         yield 0 === $offset ? $this->data : substr($this->data, $offset);
@@ -122,6 +167,11 @@ class ProjectNameBinarySource extends ProjectNameBinarySourceBase
 // both strings, and any other value is sent as its text.
 class ProjectNameBinary
 {
+    /**
+     * @param string|resource $data
+     * @param array<string, mixed> $opts
+     * @return ProjectNameBinarySource
+     */
     public static function bytes(mixed $data, array $opts = []): ProjectNameBinarySource
     {
         return new ProjectNameBinarySource(ProjectNameBinaryUtility::toBytes($data), $opts);
@@ -133,20 +183,38 @@ class ProjectNameBinary
 // the binary feature, reached through the client while it is active.
 class ProjectNameBinaryMaker
 {
+    /**
+     * @param mixed $client
+     */
     public function __construct(private mixed $client)
     {
     }
 
+    /**
+     * @param string|resource $data
+     * @param array<string, mixed> $opts
+     * @return ProjectNameBinarySource
+     */
     public function bytes(mixed $data, array $opts = []): ProjectNameBinarySource
     {
         return ProjectNameBinary::bytes($data, $opts);
     }
 
+    /**
+     * @param mixed $stream
+     * @param array<mixed> $opts
+     * @return ProjectNameBinarySourceBase
+     */
     public function stream(mixed $stream, array $opts = []): ProjectNameBinarySourceBase
     {
         return $this->make('stream plugin', 'stream', $stream, $opts);
     }
 
+    /**
+     * @param mixed $path
+     * @param array<mixed> $opts
+     * @return ProjectNameBinarySourceBase
+     */
     public function path(mixed $path, array $opts = []): ProjectNameBinarySourceBase
     {
         return $this->make('fs plugin', 'path', $path, $opts);
@@ -174,10 +242,17 @@ class ProjectNameBodyPlan implements \JsonSerializable
     // reports as its own failure.
     public ?\Throwable $failure = null;
 
+    /**
+     * @param array<mixed> $parts
+     * @param string|null $type
+     */
     public function __construct(public array $parts, public ?string $type = null)
     {
     }
 
+    /**
+     * @return int|null
+     */
     public function size(): ?int
     {
         $size = 0;
@@ -191,6 +266,9 @@ class ProjectNameBodyPlan implements \JsonSerializable
         return $size;
     }
 
+    /**
+     * @return bool
+     */
     public function replayable(): bool
     {
         foreach ($this->parts as $part) {
@@ -201,6 +279,9 @@ class ProjectNameBodyPlan implements \JsonSerializable
         return true;
     }
 
+    /**
+     * @return bool
+     */
     public function spent(): bool
     {
         foreach ($this->parts as $part) {
@@ -213,6 +294,9 @@ class ProjectNameBodyPlan implements \JsonSerializable
 
     // A request that ended before its body was read whole lets its sources
     // go: a caller's stream is closed, a file closed.
+    /**
+     * @return void
+     */
     public function release(): void
     {
         foreach ($this->parts as $part) {
@@ -225,11 +309,18 @@ class ProjectNameBodyPlan implements \JsonSerializable
         }
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ProjectNameBodyReader
+     */
     public function open(ProjectNameContext $ctx): ProjectNameBodyReader
     {
         return new ProjectNameBodyReader($this, $ctx);
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function jsonSerialize(): array
     {
         $desc = ['binary$' => 'stream'];
@@ -242,6 +333,9 @@ class ProjectNameBodyPlan implements \JsonSerializable
         return $desc;
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function __debugInfo(): array
     {
         return $this->jsonSerialize();
@@ -257,6 +351,10 @@ class ProjectNameBodyReader implements \JsonSerializable
     private ?\Iterator $reader = null;
     private string $pending = '';
 
+    /**
+     * @param ProjectNameBodyPlan $plan
+     * @param ProjectNameContext $ctx
+     */
     public function __construct(private ProjectNameBodyPlan $plan, private ProjectNameContext $ctx)
     {
         if (null !== $ctx->transfer) {
@@ -266,6 +364,10 @@ class ProjectNameBodyReader implements \JsonSerializable
     }
 
     // Up to $length bytes, '' at the end.
+    /**
+     * @param int $length
+     * @return string
+     */
     public function read(int $length): string
     {
         while (strlen($this->pending) < $length) {
@@ -280,6 +382,9 @@ class ProjectNameBodyReader implements \JsonSerializable
         return $out;
     }
 
+    /**
+     * @return string
+     */
     public function readAll(): string
     {
         $out = '';
@@ -338,11 +443,17 @@ class ProjectNameBodyReader implements \JsonSerializable
         return $chunk;
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function jsonSerialize(): array
     {
         return $this->plan->jsonSerialize();
     }
 
+    /**
+     * @return array<mixed>
+     */
     public function __debugInfo(): array
     {
         return $this->jsonSerialize();
@@ -355,6 +466,11 @@ class ProjectNameBinaryUtility
     private const MAXDEPTH = 32;
 
     // A string cut to at most `max` bytes of UTF-8, never inside a character.
+    /**
+     * @param string $text
+     * @param int $max
+     * @return string
+     */
     public static function cutUtf8(string $text, int $max): string
     {
         $out = '';
@@ -367,12 +483,20 @@ class ProjectNameBinaryUtility
         return $out;
     }
 
+    /**
+     * @param mixed $value
+     * @return bool
+     */
     public static function isSource(mixed $value): bool
     {
         return $value instanceof ProjectNameBinarySourceBase;
     }
 
     // A caller's cancellation: a callable answering true, checked between chunks.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return void
+     */
     public static function cancelled(ProjectNameContext $ctx): void
     {
         $signal = $ctx->ctrl->signal ?? null;
@@ -381,17 +505,29 @@ class ProjectNameBinaryUtility
         }
     }
 
+    /**
+     * @param mixed $value
+     * @return bool
+     */
     public static function isStream(mixed $value): bool
     {
         return is_resource($value);
     }
 
+    /**
+     * @param mixed $value
+     * @return string
+     */
     public static function toBytes(mixed $value): string
     {
         return is_string($value) ? $value : self::itemText($value);
     }
 
     // The dotted path of the first source anywhere in a value, or null.
+    /**
+     * @param mixed $value
+     * @return string|null
+     */
     public static function sourceIn(mixed $value): ?string
     {
         $seen = [];
@@ -430,6 +566,10 @@ class ProjectNameBinaryUtility
 
     // The data keys whose values are file content: a multipart or form
     // body's binary fields, and the whole of a raw body.
+    /**
+     * @param array<string, mixed>|null $point
+     * @return list<string>
+     */
     public static function binaryNames(mixed $point): array
     {
         $body = \Voxgig\Struct\Struct::getprop($point, 'body');
@@ -453,6 +593,10 @@ class ProjectNameBinaryUtility
     // Moves the values of binary fields out of the request data, before a
     // hook, a transform, validation or clean reads it. A source anywhere
     // else is refused. Answers the refusal, or null.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ?ProjectNameError
+     */
     public static function liftSources(ProjectNameContext $ctx): ?ProjectNameError
     {
         if (null !== $ctx->sources) {
@@ -482,6 +626,10 @@ class ProjectNameBinaryUtility
 
     // A response the model declares to be bytes is read only through the
     // entity's binary handle, never into its data.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return ?ProjectNameError
+     */
     public static function bytesRefused(ProjectNameContext $ctx): ?ProjectNameError
     {
         $response = \Voxgig\Struct\Struct::getprop($ctx->point, 'response');
@@ -497,6 +645,10 @@ class ProjectNameBinaryUtility
     }
 
     // A plain value as the text of a form pair or a multipart part.
+    /**
+     * @param mixed $value
+     * @return string
+     */
     public static function itemText(mixed $value): string
     {
         if (is_string($value)) {
@@ -518,6 +670,12 @@ class ProjectNameBinaryUtility
     // the model declares, in its order, then any other key of the data, in
     // code point order. A list repeats its field per item, or is one value
     // joined by the field's `join`; an absent or null value sends nothing.
+    /**
+     * @param mixed $body
+     * @param mixed $data
+     * @param array<string, mixed> $lifted
+     * @return list<array<string, mixed>>
+     */
     public static function bodyItems(mixed $body, mixed $data, array $lifted): array
     {
         $fields = [];

@@ -10,6 +10,8 @@ local M = {}
 local DEFAULT_MAX = 16777216
 
 
+---@param ctx ProjectNameContext
+---@return integer
 function M.max_buffer(ctx)
   return xfer.numeric_option(vs.getprop(ctx.options or {}, "maxBuffer"),
     xfer.numeric_option(vs.getprop(schema.OPTSPEC or {}, "maxBuffer"), DEFAULT_MAX))
@@ -28,6 +30,13 @@ end
 -- declared length as well, and a failed read of it is the SDK's. A body is a
 -- string, or a function answering the next chunk and nil at the end.
 -- Answers (bytes, nil) or (nil, error).
+---@param ctx ProjectNameContext
+---@param response ProjectNameResponse?
+---@param max integer
+---@param code string
+---@param file boolean?
+---@return string?
+---@return ProjectNameError?
 function M.read_bounded(ctx, response, max, code, file)
   local body = response.stream or response.body
   local length, unfit = media.header_integer(response.headers, "content-length")
@@ -88,6 +97,8 @@ end
 -- A raw success body: text into the record under `$body`, and as the result's
 -- text; bytes only into a binary handle's read, never into the record. Answers
 -- an error, else nil.
+---@param ctx ProjectNameContext
+---@return ProjectNameError?
 function M.read_raw(ctx)
   local response = ctx.response
   local result = ctx.result

@@ -2,6 +2,7 @@
 
 local json = require("dkjson")
 
+---@class ProjectNameError
 local ProjectNameError = {}
 ProjectNameError.__index = ProjectNameError
 

@@ -1,16 +1,20 @@
 # ProjectName SDK utility: prepare_headers
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any, cast
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.param import call_args
 from projectname_sdk.utility.media import media_headers
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
 
 # The form style of a cookie parameter: a list repeats the name, a map sends
 # its own keys, and every value is percent-encoded.
-def _cookie_pair(wire, val):
-    def esc(v):
-        return vs.escurl(vs.stringify(v))
+def _cookie_pair(wire: str, val: Any) -> str:
+    def esc(v: Any) -> str:
+        return cast(str, vs.escurl(vs.stringify(v)))
     if vs.islist(val):
         pairs = [wire + "=" + esc(item) for item in val]
     elif vs.ismap(val):
@@ -20,11 +24,11 @@ def _cookie_pair(wire, val):
     return "; ".join(pairs)
 
 
-def prepare_headers_util(ctx):
+def prepare_headers_util(ctx: ProjectNameContext) -> dict[str, Any]:
     options = ctx.client.options_map()
     headers = vs.getprop(options, "headers")
 
-    out = {}
+    out: dict[str, Any] = {}
     if headers is not None:
         cloned = vs.clone(headers)
         if isinstance(cloned, dict):
@@ -46,7 +50,7 @@ def prepare_headers_util(ctx):
     if sent:
         names = [n for orig, val in sent
                  for n in ([vs.escurl(k) for k in vs.keysof(val)] if vs.ismap(val) else [orig])]
-        kept = []
+        kept: list[str] = []
         for key in [k for k in out if isinstance(k, str) and k.lower() == "cookie"]:
             given = out.pop(key)
             if isinstance(given, str):
@@ -61,12 +65,12 @@ def prepare_headers_util(ctx):
     return out
 
 
-def cookie_keep(header, names):
+def cookie_keep(header: str, names: list[str]) -> list[str]:
     """The caller's cookie pieces with the named cookies removed.
 
     A cookie is one ;-delimited piece, whatever its value holds.
     """
-    kept = []
+    kept: list[str] = []
     for piece in header.split(";"):
         cookie = piece.strip()
         if cookie != "" and cookie.split("=", 1)[0].strip() not in names:

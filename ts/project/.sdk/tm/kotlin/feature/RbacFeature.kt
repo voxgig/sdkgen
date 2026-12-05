@@ -3,6 +3,8 @@ package KOTLINPACKAGE.feature
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.opAction
+import KOTLINPACKAGE.utility.opKeys
 
 // Client-side role/permission enforcement. Before an operation resolves its
 // endpoint, the required permission for that entity+operation is checked
@@ -61,7 +63,7 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
   private fun required(ctx: Context): String? {
     val rules = FeatureOptions.foptMap(this.options, "rules") ?: return null
 
-    for (key in Helpers.opKeys(ctx)) {
+    for (key in opKeys(ctx)) {
       val r = rules[key]
       if (r is String) {
         return r
@@ -73,7 +75,7 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
   private fun reject(ctx: Context, required: String) {
     track(ctx, required, false)
 
-    val action = Helpers.opAction(ctx)
+    val action = opAction(ctx)
     val opname = if (action == null) ctx.op.name else ctx.op.name + ":" + action
     val err = ctx.makeError(
       "rbac_denied",
@@ -96,7 +98,7 @@ class RbacFeature : BaseFeature("rbac", "0.0.1", true) {
     rec["required"] = required
     rec["allowed"] = wasAllowed
     rec["op"] = opname
-    val action = Helpers.opAction(ctx)
+    val action = opAction(ctx)
     if (action != null) {
       rec["action"] = action
     }

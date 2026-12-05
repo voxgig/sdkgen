@@ -37,6 +37,7 @@ our $GRAPHQL_CONTENT_TYPE = 'application/json';
 # caller handles auth or rate limiting identically on both transports.
 # Servers put the machine-readable code in `extensions.code`; Linear-style
 # APIs use `extensions.type`.
+# (Any $gqlerr) -> Str
 sub graphql_error_code {
   my ($gqlerr) = @_;
 
@@ -62,6 +63,7 @@ sub graphql_error_code {
 # like-named argument (`from`), and the input-object variable (empty
 # `from`) takes the request data as a whole — which is what makes a
 # generated create/update call look exactly like its REST equivalent.
+# (ProjectNameContext $ctx) -> HashRef|undef
 $REGISTRY{graphql_body} = sub {
   my ($ctx) = @_;
 
@@ -122,6 +124,7 @@ $REGISTRY{graphql_body} = sub {
 # Partial data (`data` alongside `errors`) is treated as failure: the REST
 # surface has no partial-success concept, and silently returning half an
 # object would be worse than failing.
+# (ProjectNameContext $ctx) -> Bool
 $REGISTRY{graphql_errors} = sub {
   my ($ctx) = @_;
 

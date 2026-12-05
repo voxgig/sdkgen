@@ -2,6 +2,8 @@
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Object]
   TransformResponse = ->(ctx) {
     spec = ctx.spec
     result = ctx.result

@@ -5,6 +5,8 @@ require_relative 'param'
 module ProjectNameUtilities
   # `$action` selects the point (see MakePoint); it is never an API field, so
   # the body is a copy without it. The caller's hash is left untouched.
+  # @param reqdata [Object]
+  # @return [Object]
   def self.strip_action(reqdata)
     omit_keys(reqdata, ["$action"])
   end
@@ -12,11 +14,16 @@ module ProjectNameUtilities
   # A header, cookie or query argument travels where PrepareHeaders or
   # PrepareQuery sends it, so the body is built from the request data without
   # it, unless the point marks it as a field the body keeps.
+  # @param ctx [ProjectNameContext]
+  # @return [Array<String>]
   def self.routed_arg_names(ctx)
     (call_args(ctx, "header") + call_args(ctx, "cookie") + call_args(ctx, "query")).map(&:first)
       .reject { |name| field_arg?(ctx, name) }
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @return [Boolean]
   def self.field_arg?(ctx, name)
     ["header", "cookie", "query"].any? do |kind|
       defs = ctx.point ? ProjectNameStruct.getpath(ctx.point, "args.#{kind}") : nil
@@ -26,6 +33,9 @@ module ProjectNameUtilities
     end
   end
 
+  # @param reqdata [Object]
+  # @param names [Array<String>]
+  # @return [Object]
   def self.omit_keys(reqdata, names)
     return reqdata unless reqdata.is_a?(Hash) && names.any? { |n| reqdata.key?(n) }
     reqdata.reject { |k, _| names.include?(k) }
@@ -35,6 +45,8 @@ module ProjectNameUtilities
 
   # The [original, canonical] name pairs of a request transform that maps each
   # top-level body field to one request data field; nil for any other shape.
+  # @param reqform [Object]
+  # @return [Array<Array(String, String)>, nil]
   def self.body_fields(reqform)
     return nil unless reqform.is_a?(Hash) && !reqform.empty?
     reqform.map do |key, val|
@@ -46,6 +58,9 @@ module ProjectNameUtilities
 
   # The request data with each field given only under its original name copied
   # to its canonical name, which the transform reads.
+  # @param data [Object]
+  # @param fields [Array<Array(String, String)>, nil]
+  # @return [Object]
   def self.canonical_data(data, fields)
     return data unless fields && data.is_a?(Hash)
     out = data
@@ -59,6 +74,9 @@ module ProjectNameUtilities
 
   # The request data read the way the transform reads it, as a copy holding
   # each field of a flat transform under its canonical name only.
+  # @param point [Hash, nil]
+  # @param data [Object]
+  # @return [Object]
   def self.canonical_request(point, data)
     fields = point ? body_fields(ProjectNameStruct.getpath(point, "transform.req")) : nil
     return data unless fields && data.is_a?(Hash)
@@ -69,6 +87,11 @@ module ProjectNameUtilities
   end
 
   # A field the point neither sends nor routes keeps the name the caller gave.
+  # @param ctx [ProjectNameContext]
+  # @param data [Object]
+  # @param body [Object]
+  # @param fields [Array<Array(String, String)>, nil]
+  # @return [Object]
   def self.pass_through(ctx, data, body, fields)
     kind = ctx.point ? ProjectNameStruct.getpath(ctx.point, "body.kind") : nil
     return body unless fields && data.is_a?(Hash) && body.is_a?(Hash) && !["form", "multipart"].include?(kind)
@@ -81,6 +104,8 @@ module ProjectNameUtilities
   end
 
   # Every name, in either spelling, of a point's arguments and its id alias.
+  # @param point [Hash, nil]
+  # @return [Array<String>]
   def self.point_names(point)
     return [] unless point
     names = ["params", "header", "cookie", "query"].flat_map do |kind|
@@ -92,6 +117,8 @@ module ProjectNameUtilities
     names.select { |n| n.is_a?(String) }
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Object]
   TransformRequest = ->(ctx) {
     spec = ctx.spec
     point = ctx.point

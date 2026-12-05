@@ -367,7 +367,9 @@ defmodule ProjectName.PrimaryUtilityTest do
     runsection.("param", fn args ->
       node = argnode(args, 0)
       ctx = livectx(node, base)
-      out = unwrap(U.param(ctx, Enum.at(args, 1)))
+      name = Enum.at(args, 1)
+      paramdef = if is_binary(name), do: S.jm(["name", name]), else: name
+      out = unwrap(U.param(ctx, paramdef))
       sync(node, ctx)
       out
     end)
