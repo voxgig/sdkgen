@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/struct 0.2.1 (php/src/Struct.php)
-// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
+// VENDORED: @voxgig/struct 0.2.2 (php/src/Struct.php)
+// Source: https://github.com/voxgig/struct @ a0b3c17e6a0c0ae09d1dd78567957478925955a6  [tag: sdk-20261204-2100-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 declare(strict_types=1);
@@ -518,6 +518,15 @@ class Struct
     private static function _mapkey(mixed $key): string
     {
         return is_string($key) ? $key : self::_condenseStr($key);
+    }
+
+    /**
+     * ctype_digit($s) without the ctype extension. Not /^\d+$/ either: its
+     * `$` also matches before a trailing newline.
+     */
+    private static function _isdigits(string $s): bool
+    {
+        return '' !== $s && strlen($s) === strspn($s, '0123456789');
     }
 
 
@@ -1285,7 +1294,7 @@ class Struct
                 $keyStr = self::_mapkey($key);
                 if ($val === self::undef()) {
                     unset($parent[$keyStr]);
-                } elseif (ctype_digit((string) $key)) {
+                } elseif (self::_isdigits((string) $key)) {
                     // numeric string key: unshift (TS always merges maps by overwriting)
                     $parent = [$keyStr => $val] + $parent;
                 } else {
