@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/doppler.lua)
--- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
+-- VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (lua/src/sekreto/plugins/doppler.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The doppler plugin: a whole Doppler config downloaded once, over
 -- HTTPS, and answered from memory like a remote .env.
