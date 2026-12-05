@@ -27,6 +27,10 @@ class ProjectNameGraphql
     // so a caller handles auth or rate limiting identically on both
     // transports. Servers put the machine-readable code in
     // `extensions.code`; Linear-style APIs use `extensions.type`.
+    /**
+     * @param mixed $gqlerr
+     * @return string
+     */
     public static function errorCode(mixed $gqlerr): string
     {
         $ext = \Voxgig\Struct\Struct::getprop($gqlerr, 'extensions');
@@ -63,6 +67,10 @@ class ProjectNameGraphql
     // (empty `from`) takes the request data as a whole — which is what
     // makes a generated create/update call look exactly like its REST
     // equivalent.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return mixed
+     */
     public static function body(ProjectNameContext $ctx): mixed
     {
         $gql = \Voxgig\Struct\Struct::getprop($ctx->point, 'graphql');
@@ -141,6 +149,10 @@ class ProjectNameGraphql
     // REST surface has no partial-success concept, and silently returning
     // half an object would be worse than failing. The raw envelope stays
     // available on the result for callers that need it.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return bool
+     */
     public static function errors(ProjectNameContext $ctx): bool
     {
         $result = $ctx->result;

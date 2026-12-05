@@ -2,6 +2,8 @@
 require_relative 'media'
 require_relative '../core/result'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   MakeFetchDef = ->(ctx) {
     spec = ctx.spec
     return nil, ctx.make_error("fetchdef_no_spec", "Expected context spec property to be defined.") unless spec

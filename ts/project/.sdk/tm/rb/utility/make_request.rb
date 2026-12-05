@@ -2,6 +2,8 @@
 require_relative '../core/response'
 require_relative '../core/result'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(ProjectNameResponse, nil), Array(nil, ProjectNameError)]
   MakeRequest = ->(ctx) {
     return ctx.out["request"], nil if ctx.out["request"]
 

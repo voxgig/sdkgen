@@ -12,6 +12,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/param.pm"));
 
 package ProjectNameTestFeature;
 
@@ -169,7 +170,7 @@ sub init {
     }
     elsif ('create' eq $op->{name}) {
       $test_self->build_args($fctx, $op, $fctx->{reqdata});
-      my $id = $fctx->{utility}{param}->($fctx, 'id');
+      my $id = ProjectNameUtilities::param_value($fctx, $fctx->{point}, 'id');
       $id = sprintf('%04x%04x%04x%04x',
         int(rand(0x10000)), int(rand(0x10000)),
         int(rand(0x10000)), int(rand(0x10000))) unless defined $id;
@@ -360,7 +361,7 @@ sub build_args {
     my $is_reqd = !Voxgig::Struct::isempty($selected);
 
     if ($is_id || $is_reqd) {
-      my $v = $ctx->{utility}{param}->($ctx, $key);
+      my $v = ProjectNameUtilities::param_value($ctx, $ctx->{point}, $key);
       my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
 
       my $qor = [{ $key => $v }];

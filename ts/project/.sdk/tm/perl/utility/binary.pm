@@ -48,11 +48,13 @@ sub TO_JSON {
 # The one source core builds: `$client->binary->bytes($data, { name, type })`.
 package ProjectNameBinary;
 
+# (Str $class, Str|GlobRef $data, HashRef|undef $opts) -> ProjectNameBinary
 sub bytes {
   my ($class, $data, $opts) = @_;
   return ProjectNameBinarySource->new($data, $opts);
 }
 
+# (Any $value) -> Str
 sub to_bytes {
   my ($value) = @_;
   return '' unless defined $value;
@@ -66,11 +68,13 @@ package ProjectNameUtilities;
 
 my $MAXDEPTH = 32;
 
+# (Any $value) -> Bool
 sub is_source {
   my ($value) = @_;
   return Scalar::Util::blessed($value) && $value->isa('ProjectNameBinarySource') ? 1 : 0;
 }
 
+# (Any $value) -> Bool
 sub is_stream_value {
   my ($value) = @_;
   return 0 unless ref $value;
@@ -100,6 +104,7 @@ sub _source_at {
 
 # The data keys whose values are file content: a multipart or form body's
 # binary fields, and the whole of a raw body.
+# (HashRef|undef $point) -> ArrayRef[Str]
 sub binary_names {
   my ($point) = @_;
   my $body = ProjectNameHelpers::gp($point, 'body');
@@ -119,6 +124,7 @@ sub binary_names {
 # Moves the values of binary fields out of the request data, before a hook,
 # a transform, validation or clean reads it. A source anywhere else is
 # refused: answers the error, else undef.
+# (ProjectNameContext $ctx) -> ProjectNameError|undef
 sub lift_sources {
   my ($ctx) = @_;
   return undef if defined $ctx->{sources};
@@ -147,6 +153,7 @@ sub lift_sources {
 
 # A response the model declares to be bytes is read only through the
 # entity's binary handle, never into its data.
+# (ProjectNameContext $ctx) -> ProjectNameError|undef
 sub bytes_refused {
   my ($ctx) = @_;
   my $response = ProjectNameHelpers::gp($ctx->{point}, 'response');
@@ -163,6 +170,7 @@ sub bytes_refused {
 }
 
 # A plain value as the text of a form pair or a multipart part.
+# (Any $value) -> Str
 sub item_text {
   my ($value) = @_;
   return Voxgig::Struct::is_jbool($value) ? ($$value ? 'true' : 'false') : 'null'
@@ -175,6 +183,7 @@ sub item_text {
 # model declares, in its order, then any other key of the data, in code point
 # order. An array repeats its field per item, or is one value joined by the
 # field's `join`; an absent or null value sends nothing.
+# (Any $body, Any $data, HashRef $lifted) -> ArrayRef[HashRef]
 sub body_items {
   my ($body, $data, $lifted) = @_;
   my $fdefs = ProjectNameHelpers::gp($body, 'fields');

@@ -26,6 +26,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
+import KOTLINPACKAGE.core.ParamDef
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Result
 import KOTLINPACKAGE.core.SdkError
@@ -954,7 +955,8 @@ class PrimaryUtilityTest {
       }
 
       val ctx = OmniResolver.omniCtx(args[0], client(), utility())
-      val paramdef = args[1]
+      // The corpus names the parameter; param takes its record.
+      val paramdef = (args[1] as? String)?.let { ParamDef(it) } ?: ParamDef.of(args[1]) ?: ParamDef(null)
 
       val result = utility().param(ctx, paramdef)
 

@@ -2,7 +2,7 @@
 import { Context } from '../types'
 
 
-function preparePath(ctx: Context) {
+function preparePath(ctx: Context): string {
   const join = ctx.utility.struct.join
   const point = ctx.point
 

@@ -160,7 +160,7 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
     let isReqd = !isempty(selected)
 
     if isId || isReqd {
-      let v = ctx.utility!.param(ctx, .string(key))
+      let v = paramValue(ctx, ctx.point, key)
       let ka = gp(op.alias, key)
 
       let qor = VList()
@@ -284,7 +284,7 @@ public final class TestFeature: BaseFeature {
         return testRespond(ctx2, 200, .noval, nil)
       } else if op.name == "create" {
         _ = testBuildArgs(ctx2, op, ctx2.reqdata)
-        var id = ctx2.utility!.param(ctx2, .string("id"))
+        var id = paramValue(ctx2, ctx2.point, "id")
         if isNil(id) {
           id = .string(String(
             format: "%04x%04x%04x%04x",

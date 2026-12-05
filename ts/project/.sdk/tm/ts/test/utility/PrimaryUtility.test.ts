@@ -185,7 +185,11 @@ describe('PrimaryUtility', async () => {
 
 
   test('findparam-basic', async () => {
-    await runsection('param', utility.param)
+    // The corpus names the parameter; param takes its record.
+    await runsection('param', (ctx: any, name: any) => {
+      const paramdef = 'string' === typeof name ? { name } : name
+      return utility.param(ctx, paramdef)
+    })
   })
 
 

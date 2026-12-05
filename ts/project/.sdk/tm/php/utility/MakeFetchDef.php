@@ -8,6 +8,10 @@ require_once __DIR__ . '/Media.php';
 
 class ProjectNameMakeFetchDef
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: ?array<string, mixed>, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $spec = $ctx->spec;

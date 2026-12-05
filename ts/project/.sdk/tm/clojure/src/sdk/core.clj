@@ -343,7 +343,10 @@
 
 (declare resolve-op)
 
-(defn make-context [ctxmap basectx]
+(defn make-context
+  "A new context atom. ctxmap: a java.util.Map of context fields, or nil;
+  basectx: the context atom it inherits from, or nil."
+  [ctxmap basectx]
   (let [ctxmap (or ctxmap (vs/jm))
         bget (fn [k] (when basectx (oget basectx k)))
         cprop (fn [k] (mget ctxmap k))
@@ -425,7 +428,10 @@
 ;; Feature dispatch.
 ;; ---------------------------------------------------------------------------
 
-(defn feature-hook [ctx name]
+(defn feature-hook
+  "Calls the named hook of every active feature of the client. ctx: the
+  context atom; name: a hook name string. Returns nil."
+  [ctx name]
   (when-let [client (oget ctx :client)]
     (when-let [feats (client-features client)]
       (doseq [f (deref feats)]
@@ -439,7 +445,10 @@
 ;; feature_add: position via _options (__before__/__after__/__replace__),
 ;; first match wins, else append. The ordering carrier is the feature's
 ;; :_options map.
-(defn feature-add [ctx f]
+(defn feature-add
+  "Adds a feature to the client, placed by its options. ctx: the context
+  atom; f: a feature atom. Returns nil."
+  [ctx f]
   (let [feats (client-features (oget ctx :client))
         fopts (or (:_options (deref f)) (vs/jm))
         before (mget fopts "__before__")
@@ -461,7 +470,10 @@
       (swap! feats conj f))
     nil))
 
-(defn feature-init [ctx f]
+(defn feature-init
+  "Initialises a feature its options switch on. ctx: the context atom; f:
+  a feature atom. Returns nil."
+  [ctx f]
   (let [fname (feature-get-name f)
         opts (oget ctx :options)
         feature-opts (when opts (vs/getprop opts "feature"))
@@ -576,7 +588,10 @@
     (try (let [j (vs/jsonify value)] (add (subs j 1 (dec (count j))))) (catch Throwable _ nil))
     (vec out)))
 
-(defn u-clean-add [ctx value]
+(defn u-clean-add
+  "Registers a secret value so clean masks it. ctx: the context atom, or a
+  map holding :cleancfg; value: a string, else ignored. Returns nil."
+  [ctx value]
   (let [cfg (clean-config ctx)
         minlen (long (or (mget cfg "min") 4))]
     (when (and (string? value) (>= (count value) minlen)
@@ -625,6 +640,8 @@
 ;; credential mistyped as a map or a number is still a credential, and the
 ;; validation error that rejects it quotes it.
 (defn u-clean-add-sensitive
+  "Registers every scalar under a sensitive key name, at any depth, as a
+  secret. ctx: the context atom; val: any value. Returns nil."
   ([ctx val] (u-clean-add-sensitive ctx (clean-config ctx) val false 0 []))
   ([ctx cfg val under depth seen]
    (cond
@@ -807,7 +824,11 @@
             {} err)
     (meta err)))
 
-(defn u-clean [ctx val]
+(defn u-clean
+  "A masked plain-data copy of val, every registered secret and every value
+  under a sensitive key masked; an exception is cleaned in place. ctx: the
+  context atom; val: any value."
+  [ctx val]
   (let [cfg (clean-config ctx)]
     (cond
       (= false (mget cfg "active")) val
@@ -892,7 +913,11 @@
 
 ;; Whether a named value is a secret: by its name, or by a registered value
 ;; it holds. Answered with clean off too: a redirect asks, not a diagnostic.
-(defn u-clean-secret [ctx key value]
+(defn u-clean-secret
+  "Whether a named value is a secret, by its name or a registered value it
+  holds. ctx: the context atom; key: a string; value: any value. Returns a
+  boolean."
+  [ctx key value]
   (let [cfg (clean-config ctx)]
     (boolean (or (sensitive-key? cfg key)
                  (and (string? value)
@@ -901,7 +926,9 @@
 ;; The API definition is authoritative: a POST-only or PATCH-based API
 ;; exposes `update` as POST or PATCH, not the PUT the op name implies.
 ;; Only fall back to the op-name convention when the point has no method.
-(defn u-prepare-method [ctx]
+(defn u-prepare-method
+  "The request method, an upper-case string. ctx: the context atom."
+  [ctx]
   (let [point (oget ctx :point)
         m (when point (vs/getprop point "method"))]
     (if (and (string? m) (not= "" m))
@@ -1053,7 +1080,10 @@
              :when (and (not= "" cookie) (not (contains? names name)))]
          cookie)))
 
-(defn u-prepare-headers [ctx]
+(defn u-prepare-headers
+  "The request headers, a java.util.Map from name to string. ctx: the
+  context atom."
+  [ctx]
   (let [options (client-options-map (oget ctx :client))
         headers (vs/getprop options "headers")
         out (media-headers (oget ctx :point)
@@ -1095,18 +1125,39 @@
         ak (when am (vs/getprop am key))]
     (if (string? ak) ak "")))
 
-;; The client's params option for a parameter, under the model's name for it,
-;; else the API's.
+(defn param-def
+  "The ParamDef for one entry of a point's args.params, a java.util.Map:
+  {:name string, :orig string, :type string, :kind string, :reqd boolean,
+  :example any}, each nil where the model declares none. nil for an entry
+  that is not a map."
+  [entry]
+  (when (vs/ismap entry)
+    {:name (vs/getprop entry "name") :orig (vs/getprop entry "orig")
+     :type (vs/getprop entry "type") :kind (vs/getprop entry "kind")
+     :reqd (true? (vs/getprop entry "reqd")) :example (vs/getprop entry "example")}))
+
+(defn param-defs
+  "A point's args.params as ParamDef maps (see param-def): the one place the
+  point's map form becomes them. point: a java.util.Map, or nil."
+  [point]
+  (let [args (when point (vs/getprop point "args"))
+        pl (when (vs/ismap args) (vs/getprop args "params"))]
+    (if (vs/islist pl) (vec (keep param-def (vec pl))) [])))
+
 (defn param-default
+  "The client's params option for a parameter, under the model's name for it,
+  else the API's. ctx: the context atom; name, orig: strings."
   ([ctx name] (param-default ctx name nil))
   ([ctx name orig]
    (let [params (vs/getprop (oget ctx :options) "params")
          v (vs/getprop params name)]
      (if (and (nil? v) (string? orig) (seq orig)) (vs/getprop params orig) v))))
 
-;; The value the call or its entity gives a point's parameter, under its name
-;; or the point's alias for it, else the client's default for a declared one.
-(defn param-value [ctx point key]
+(defn param-value
+  "The value the call or its entity gives a point's parameter, under its name
+  or the point's alias for it, else the client's default for a declared one.
+  ctx: the context atom; point: a java.util.Map, or nil; key: a string."
+  [ctx point key]
   (let [akey (param-alias point key)
         reqmatch (oget ctx :reqmatch)
         reqdata (oget ctx :reqdata)
@@ -1120,11 +1171,8 @@
       (reset! v (vs/getprop reqdata akey))
       (when (nil? @v) (reset! v (vs/getprop data akey))))
     (when (nil? @v)
-      (let [args (when point (vs/getprop point "args"))
-            pl (when (vs/ismap args) (vs/getprop args "params"))
-            pd (when (vs/islist pl)
-                 (some (fn [pd] (when (and (vs/ismap pd) (= key (vs/getprop pd "name"))) pd)) (vec pl)))]
-        (when pd (reset! v (param-default ctx key (vs/getprop pd "orig"))))))
+      (when-let [pd (some (fn [pd] (when (= key (:name pd)) pd)) (param-defs point))]
+        (reset! v (param-default ctx key (:orig pd)))))
     @v))
 
 ;; A model-names table beside the config it came from.
@@ -1140,7 +1188,7 @@
             items-of (fn [v] (if (vs/islist v) (vec v) []))
             found (reduce
                    (fn [acc pd]
-                     (let [n (vs/getprop pd "name") o (vs/getprop pd "orig")]
+                     (let [n (:name pd) o (:orig pd)]
                        (if (and (string? n) (seq n) (string? o) (seq o))
                          (update acc o (fnil conj (sorted-set)) n)
                          acc)))
@@ -1148,7 +1196,7 @@
                    (for [entity (vals-of (vs/getprop config "entity"))
                          op (vals-of (vs/getprop entity "op"))
                          point (items-of (vs/getprop op "points"))
-                         pd (items-of (vs/getprop (vs/getprop point "args") "params"))]
+                         pd (param-defs point)]
                      pd))
             table (into {} (map (fn [[o named]] [o (vec named)])) found)]
         (when (some? config) (reset! model-names-memo [config table]))
@@ -1162,9 +1210,11 @@
                     (get (model-names (oget ctx :config)) name))]
     (if found (first found) (param-default ctx name))))
 
-;; A direct call's path parameters: the call's own, and the client's params
-;; option for each other placeholder its path names.
-(defn direct-params [ctx path params]
+(defn direct-params
+  "A direct call's path parameters: the call's own, and the client's params
+  option for each other placeholder its path names. ctx: the context atom;
+  path: a string; params: a java.util.Map, or nil. Returns a java.util.Map."
+  [ctx path params]
   (let [out (vs/jm)]
     (when (vs/ismap params) (.putAll ^java.util.Map out ^java.util.Map params))
     (doseq [[_ name] (re-seq #"\{([^{}/]+)\}" (if (string? path) path ""))]
@@ -1173,12 +1223,15 @@
           (when (some? v) (.put ^java.util.Map out name v)))))
     out))
 
-(defn u-param [ctx paramdef]
+(defn u-param
+  "The value of one parameter of the call. ctx: the context atom; paramdef: a
+  ParamDef map (see param-def), never a bare name. Records the point's alias
+  for the name in the spec's alias map first."
+  [ctx paramdef]
+  {:pre [(map? paramdef)]}
   (let [point (oget ctx :point)
         spec (oget ctx :spec)
-        pt (vs/typify paramdef)
-        key (if (pos? (bit-and vs/T_string pt)) paramdef
-                (let [k (vs/getprop paramdef "name")] (if (string? k) k "")))
+        key (let [k (:name paramdef)] (if (string? k) k ""))
         akey (param-alias point key)]
     (when (and spec (seq akey)
                (nil? (vs/getprop (oget ctx :reqmatch) key))
@@ -1186,20 +1239,20 @@
       (.put ^java.util.Map (oget spec :alias) akey key))
     (param-value ctx point key)))
 
-(defn u-prepare-params [ctx]
-  (let [point (oget ctx :point)
-        params (let [args (when point (vs/getprop point "args"))
-                     p (when (vs/ismap args) (vs/getprop args "params"))]
-                 (if (vs/islist p) p (vs/jt)))
-        out (vs/jm)]
-    (doseq [pd (vec params)]
-      (let [val (ucall ctx :param pd)]
-        (when (and (some? val) (vs/ismap pd))
-          (let [name (vs/getprop pd "name")]
-            (when (and (string? name) (seq name)) (.put ^java.util.Map out name val))))))
+(defn u-prepare-params
+  "The point's path parameter values, a java.util.Map from name to value.
+  ctx: the context atom."
+  [ctx]
+  (let [out (vs/jm)]
+    (doseq [pd (param-defs (oget ctx :point))]
+      (let [val (ucall ctx :param pd)
+            name (:name pd)]
+        (when (and (some? val) (string? name) (seq name)) (.put ^java.util.Map out name val))))
     out))
 
-(defn u-prepare-path [ctx]
+(defn u-prepare-path
+  "The point's path template, a string. ctx: the context atom."
+  [ctx]
   (let [point (oget ctx :point)
         parts (let [p (when point (vs/getprop point "parts"))] (if (vs/islist p) p (vs/jt)))]
     (vs/join parts "/" true)))
@@ -1209,7 +1262,10 @@
   (let [names (when point (vs/getprop point key))]
     (if (vs/islist names) (filterv string? (vec names)) [])))
 
-(defn u-prepare-query [ctx]
+(defn u-prepare-query
+  "The query parameters, a java.util.Map from wire name to value. ctx: the
+  context atom."
+  [ctx]
   (let [point (oget ctx :point)
         reqmatch (or (oget ctx :reqmatch) (vs/jm))
         params (let [p (when point (vs/getprop point "params"))] (if (vs/islist p) p (vs/jt)))
@@ -1376,7 +1432,10 @@
           (.remove ^java.util.Map out orig))
         out))))
 
-(defn u-transform-request [ctx]
+(defn u-transform-request
+  "The request data after the point's request transform. ctx: the context
+  atom."
+  [ctx]
   (let [spec (oget ctx :spec) point (oget ctx :point)
         data (omit-keys (oget ctx :reqdata) (routed-arg-names ctx))]
     (when spec (oset! spec :step "reqform"))
@@ -1431,7 +1490,10 @@
             (.put ^java.util.Map headers "content-type" (get encoded "type")))
           (get encoded "body")))))
 
-(defn u-prepare-body [ctx]
+(defn u-prepare-body
+  "The request body: the transformed data, or its encoded form for a form
+  or multipart point; nil for an op that sends none. ctx: the context atom."
+  [ctx]
   (if (not= "data" (op-input (oget ctx :op)))
     (match-body ctx)
     (let [refused (binary/lift-sources! ctx)
@@ -1490,7 +1552,10 @@
 ;; like-named argument (`from`), and the input-object variable (empty `from`)
 ;; takes the request data as a whole — which is what makes a generated
 ;; create/update call look exactly like its REST equivalent.
-(defn u-graphql-body [ctx]
+(defn u-graphql-body
+  "The GraphQL request body, a java.util.Map with query and variables. ctx:
+  the context atom."
+  [ctx]
   (let [gql (vs/getprop (oget ctx :point) "graphql")]
     (when (vs/ismap gql)
       ;; reqmatch/reqdata hold the caller's arguments for this operation;
@@ -1532,7 +1597,10 @@
 ;; Partial data (`data` alongside `errors`) is treated as failure: the REST
 ;; surface has no partial-success concept, and silently returning half an
 ;; object would be worse than failing.
-(defn u-graphql-errors [ctx]
+(defn u-graphql-errors
+  "Whether the GraphQL response carries errors, recording them on the
+  result. ctx: the context atom. Returns a boolean."
+  [ctx]
   (let [result (oget ctx :result)
         errors (when result (vs/getprop (oget result :body) "errors"))
         n (if (vs/islist errors) (vs/size errors) 0)]
@@ -1585,7 +1653,10 @@
 
 ;; Once the point is known, a body of bytes it answers is refused and the
 ;; sources its binary fields carry are lifted out of the data.
-(defn u-make-point [ctx]
+(defn u-make-point
+  "Selects the operation's point. ctx: the context atom. Returns [point
+  err], point a java.util.Map."
+  [ctx]
   (let [[point err] (select-point ctx)]
     (if err
       [nil err]
@@ -1732,7 +1803,10 @@
 
 (declare finish-spec)
 
-(defn u-make-spec [ctx]
+(defn u-make-spec
+  "Builds the request spec. ctx: the context atom. Returns [spec err], spec
+  a spec atom."
+  [ctx]
   (if (some? (out-get ctx "spec"))
     ;; A PreSpec feature hook (e.g. validate) may short-circuit the operation
     ;; by storing an error here; surface it before the request is built, the
@@ -1818,7 +1892,10 @@
             (when (and (string? k) (contains? #{"." ".."} s)) [k s])))
         (or (vs/items params) [])))
 
-(defn u-make-url [ctx]
+(defn u-make-url
+  "The full request URL. ctx: the context atom. Returns [url err], url a
+  string."
+  [ctx]
   (let [spec (oget ctx :spec) result (oget ctx :result)]
     (cond
       (nil? spec) ["" (ctx-error ctx "url_no_spec" "Expected context spec property to be defined.")]
@@ -1871,7 +1948,10 @@
               (oset! result :resmatch resmatch)
               [@url nil])))))))
 
-(defn u-make-fetch-def [ctx]
+(defn u-make-fetch-def
+  "The fetch definition: url, method, headers and body. ctx: the context
+  atom. Returns [fetchdef err], fetchdef a java.util.Map."
+  [ctx]
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "fetchdef_no_spec" "Expected context spec property to be defined.")]
         (do
@@ -1889,7 +1969,10 @@
                       (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
                     [fetchdef nil]))))))))
 
-(defn u-make-request [ctx]
+(defn u-make-request
+  "Sends the request through the fetcher. ctx: the context atom. Returns
+  [response err]."
+  [ctx]
   (if (some? (out-get ctx "request")) [(out-get ctx "request") nil]
       (let [spec (oget ctx :spec)
             response (make-response (vs/jm))
@@ -1921,7 +2004,10 @@
                     (oset! ctx :response resp)
                     [resp nil]))))))))
 
-(defn u-result-basic [ctx]
+(defn u-result-basic
+  "Copies the status and error of the response onto the result. ctx: the
+  context atom. Returns the result atom."
+  [ctx]
   (let [response (oget ctx :response) result (oget ctx :result)]
     (when (and result response)
       (oset! result :status (oget response :status))
@@ -1936,7 +2022,10 @@
         (oget response :err) (oset! result :err (oget response :err))))
     result))
 
-(defn u-result-headers [ctx]
+(defn u-result-headers
+  "Copies the response headers onto the result. ctx: the context atom.
+  Returns the result atom."
+  [ctx]
   (let [response (oget ctx :response) result (oget ctx :result)]
     (when result
       (oset! result :headers (if (and response (vs/ismap (oget response :headers))) (oget response :headers) (vs/jm))))
@@ -1978,7 +2067,10 @@
 
 (declare json-body)
 
-(defn u-result-body [ctx]
+(defn u-result-body
+  "Reads the response body onto the result. ctx: the context atom. Returns
+  the result atom."
+  [ctx]
   (let [response (oget ctx :response) result (oget ctx :result)
         raw (get (uget ctx :codec) "raw")]
     (if (and result response (fn? raw)
@@ -2001,7 +2093,10 @@
                                           (oget result :err)))))
   result)
 
-(defn u-transform-response [ctx]
+(defn u-transform-response
+  "The result data after the point's response transform. ctx: the context
+  atom."
+  [ctx]
   (let [spec (oget ctx :spec) result (oget ctx :result) point (oget ctx :point)]
     (when spec (oset! spec :step "resform"))
     (if (or (nil? result) (not (oget result :ok))) nil
@@ -2018,7 +2113,10 @@
                       (oset! result :resdata resdata)
                       resdata))))))))
 
-(defn u-make-response [ctx]
+(defn u-make-response
+  "Runs the response hooks and reads the response. ctx: the context atom.
+  Returns [response err]."
+  [ctx]
   (if (some? (out-get ctx "response")) [(out-get ctx "response") nil]
       (let [spec (oget ctx :spec) result (oget ctx :result) response (oget ctx :response)]
         (cond
@@ -2047,7 +2145,10 @@
             (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "result" result))
             [response nil])))))
 
-(defn u-make-result [ctx]
+(defn u-make-result
+  "Builds the operation result. ctx: the context atom. Returns [result
+  err], result a result atom."
+  [ctx]
   (if (some? (out-get ctx "result")) [(out-get ctx "result") nil]
       (let [op (oget ctx :op) entity (oget ctx :entity) spec (oget ctx :spec) result (oget ctx :result)]
         (cond
@@ -2070,7 +2171,11 @@
             (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "result" result))
             [result nil])))))
 
-(defn u-make-error [ctx err]
+(defn u-make-error
+  "The cleaned SDK error for a failed operation, thrown unless the call
+  asked for it. ctx: the context atom, or nil; err: an exception, or nil.
+  Returns [value err]."
+  [ctx err]
   (let [ctx (or ctx (make-context (vs/jm) nil))
         op (or (oget ctx :op) (make-operation (vs/jm)))
         opname0 (op-name op)
@@ -2104,7 +2209,10 @@
           (oget result :resdata)
           (sdk-throw sdk-err))))))
 
-(defn u-done [ctx]
+(defn u-done
+  "The result data of a successful operation; throws the SDK error
+  otherwise. ctx: the context atom."
+  [ctx]
   (clean-explain! ctx)
   (let [result (oget ctx :result)]
     (if (and result (oget result :ok))
@@ -2246,7 +2354,10 @@
             (swap! given-optspecs assoc [top named] spec)
             spec)))))
 
-(defn u-make-options [ctx]
+(defn u-make-options
+  "The client options, merged over the config's and validated. ctx: the
+  context atom. Returns a java.util.Map."
+  [ctx]
   (let [options (or (oget ctx :options) (vs/jm))
         custom-utils (vs/getprop options "utility")]
     ;; A key naming a real utility member REPLACES it; anything else is
@@ -2727,7 +2838,10 @@
           (vector? signed) signed
           :else (recur next-url (or signed next-def) (inc hops)))))))
 
-(defn u-fetcher [ctx fullurl fetchdef]
+(defn u-fetcher
+  "Sends one request. ctx: the context atom; fullurl: a string; fetchdef: a
+  java.util.Map. Returns [response err]."
+  [ctx fullurl fetchdef]
   (let [client (oget ctx :client)]
     (if (not= (client-mode client) "live")
       [nil (ctx-error ctx "fetch_mode_block"

@@ -2,14 +2,18 @@
 require_relative 'struct/voxgig_struct'
 require_relative '../core/helpers'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @param paramdef [Hash{String=>Object}] a ParamDef: one entry of a point's
+  #   `args.params`, as the model declares it
+  # @option paramdef [String] "name"
+  # @option paramdef [String] "orig"
+  # @option paramdef [String] "type"
+  # @option paramdef [String] "kind"
+  # @option paramdef [Boolean] "reqd"
+  # @option paramdef [Object] "example" (optional)
+  # @return [Object]
   Param = ->(ctx, paramdef) {
-    pt = ProjectNameStruct.typify(paramdef)
-    key = if (ProjectNameStruct::T_string & pt) > 0
-            paramdef
-          else
-            k = ProjectNameStruct.getprop(paramdef, "name")
-            k.is_a?(String) ? k : ""
-          end
+    key = paramdef["name"]
 
     akey = ProjectNameUtilities.param_alias(ctx.point, key)
     if ctx.spec && !akey.empty? &&
@@ -21,6 +25,9 @@ module ProjectNameUtilities
   }
 
   # The name a point gives a parameter in the call, if it renames it.
+  # @param point [Hash, nil]
+  # @param key [String]
+  # @return [String]
   def self.param_alias(point, key)
     return "" unless point
     alias_map = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(point, "alias"))
@@ -30,6 +37,10 @@ module ProjectNameUtilities
 
   # The value the call or its entity gives a point's parameter, under its name
   # or the point's alias for it, else the client's default for a declared one.
+  # @param ctx [ProjectNameContext]
+  # @param point [Hash, nil]
+  # @param key [String]
+  # @return [Object]
   def self.param_value(ctx, point, key)
     akey = param_alias(point, key)
 
@@ -55,6 +66,10 @@ module ProjectNameUtilities
 
   # The client's params option for a parameter, under the model's name for it,
   # else the API's.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @param orig [String, nil]
+  # @return [Object]
   def self.param_default(ctx, name, orig = nil)
     params = ProjectNameStruct.getprop(ctx.options, "params")
 
@@ -66,6 +81,8 @@ module ProjectNameUtilities
 
   # The model's names for each name the API gives a path parameter, sorted,
   # from every point the config declares. Derived once per config.
+  # @param config [Hash, nil]
+  # @return [Hash{String=>Array<String>}]
   def self.model_names(config)
     memo = @model_names_memo
     return memo[1] if !config.nil? && memo && memo[0].equal?(config)
@@ -97,6 +114,9 @@ module ProjectNameUtilities
   # which has no point to name its parameter: under the first model name the
   # API's name stands for, in sorted order, that the option holds, else the
   # API's.
+  # @param ctx [ProjectNameContext]
+  # @param name [String]
+  # @return [Object]
   def self.direct_default(ctx, name)
     (model_names(ctx.config)[name] || []).each do |model|
       val = param_default(ctx, model)
@@ -107,6 +127,10 @@ module ProjectNameUtilities
 
   # A direct call's path parameters: the call's own, and the client's params
   # option for each other placeholder its path names.
+  # @param ctx [ProjectNameContext]
+  # @param path [String]
+  # @param params [Hash, nil]
+  # @return [Hash]
   def self.direct_params(ctx, path, params)
     out = (params || {}).dup
 
@@ -123,6 +147,9 @@ module ProjectNameUtilities
   # with the name it travels under and the value this call passes in its
   # match or else its data. Unlike a path parameter, the entity's stored match
   # and data never supply one.
+  # @param ctx [ProjectNameContext]
+  # @param kind [String]
+  # @return [Array<Array(String, String, Object)>]
   def self.call_args(ctx, kind)
     defs = ctx.point ? ProjectNameStruct.getpath(ctx.point, "args.#{kind}") : nil
     return [] unless defs.is_a?(Array)

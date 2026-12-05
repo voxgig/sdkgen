@@ -540,12 +540,8 @@ object Done {
 }
 
 object Param {
-  def param(ctx: Context, paramdef: Object): Object = {
-    val pt = Struct.typify(paramdef)
-
-    val key: String =
-      if (0 < (Struct.T_string & pt)) paramdef match { case s: String => s; case _ => "" }
-      else Struct.getprop(paramdef, "name") match { case s: String => s; case _ => "" }
+  def param(ctx: Context, paramdef: ParamDef): Object = {
+    val key = if (paramdef.name == null) "" else paramdef.name
 
     val akey = alias(ctx.point, key)
     if (ctx.spec != null && "" != akey &&
@@ -553,7 +549,7 @@ object Param {
       ctx.spec.alias.put(akey, key)
     }
 
-    value(ctx, ctx.point, key)
+    paramValue(ctx, ctx.point, key)
   }
 
   // The name a point gives a parameter in the call, if it renames it.
@@ -567,7 +563,7 @@ object Param {
   // The value the call or its entity gives a point's parameter, under its
   // name or the point's alias for it, else the client's default for a
   // declared one.
-  def value(ctx: Context, point: Object, key: String): Object = {
+  def paramValue(ctx: Context, point: Object, key: String): Object = {
     val akey = alias(point, key)
 
     var v = Struct.getprop(ctx.reqmatch, key, null)
@@ -579,13 +575,9 @@ object Param {
       v = Struct.getprop(ctx.reqdata, akey, null)
       if (v == null) v = Struct.getprop(ctx.data, akey, null)
     }
-    if (v == null && point != null) {
-      Struct.getpath(point, java.util.List.of("args", "params")) match {
-        case l: JList[_] =>
-          l.toArray.find(pd => key == Struct.getprop(pd, "name", null)).foreach { pd =>
-            v = paramDefault(ctx, key, Struct.getprop(pd, "orig", null) match { case s: String => s; case _ => null })
-          }
-        case _ =>
+    if (v == null) {
+      ParamDef.list(point).find(pd => key == pd.name).foreach { pd =>
+        v = paramDefault(ctx, key, pd.orig)
       }
     }
     v
@@ -627,9 +619,9 @@ object Param {
       entity <- values(Struct.getprop(config, "entity", null))
       op <- values(Struct.getprop(entity, "op", null))
       point <- items(Struct.getprop(op, "points", null))
-      pd <- items(Struct.getpath(point, java.util.List.of("args", "params")))
+      pd <- ParamDef.list(point)
     } {
-      (Struct.getprop(pd, "name", null), Struct.getprop(pd, "orig", null)) match {
+      (pd.name, pd.orig) match {
         case (name: String, orig: String) if name.nonEmpty && orig.nonEmpty =>
           found.getOrElseUpdate(orig, scala.collection.mutable.TreeSet[String]()) += name
         case _ =>

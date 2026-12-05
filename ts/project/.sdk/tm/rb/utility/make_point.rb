@@ -9,6 +9,9 @@ require_relative 'binary'
 module ProjectNameUtilities
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as prepare_params looks them up.
+  # @param ctx [ProjectNameContext]
+  # @param point [Hash]
+  # @return [Array<String>]
   def self.unfilled_params(ctx, point)
     parts = ProjectNameStruct.getprop(point, "parts")
     return [] unless parts.is_a?(Array)
@@ -20,6 +23,8 @@ module ProjectNameUtilities
 
   # Once the point is known, a body of bytes it answers is refused and the
   # sources its binary fields carry are lifted out of the data.
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   MakePoint = ->(ctx) {
     point, err = ProjectNameUtilities::SelectPoint.call(ctx)
     return nil, err if err
@@ -28,6 +33,8 @@ module ProjectNameUtilities
     return point, nil
   }
 
+  # @param ctx [ProjectNameContext]
+  # @return [Array(Hash, nil), Array(nil, ProjectNameError)]
   SelectPoint = ->(ctx) {
     if ctx.out["point"]
       preset = ctx.out["point"]

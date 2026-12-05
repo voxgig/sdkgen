@@ -1,28 +1,32 @@
 # ProjectName SDK utility: transform_request
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 import re
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.helpers import to_map
 from projectname_sdk.utility.param import call_args
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
 
 # `$action` selects the point (see make_point_util); it is never an API field,
 # so the body is a copy without it. The caller's dict is left untouched.
-def _strip_action(reqdata):
+def _strip_action(reqdata: Any) -> Any:
     return _omit(reqdata, ["$action"])
 
 
 # A header, cookie or query argument travels where prepare_headers_util or
 # prepare_query_util sends it, so the body is built from the request data
 # without it, unless the point marks it as a field the body keeps.
-def _routed_arg_names(ctx):
+def _routed_arg_names(ctx: ProjectNameContext) -> list[str]:
     return [name for name, _orig, _val in
             call_args(ctx, "header") + call_args(ctx, "cookie") + call_args(ctx, "query")
             if not _field_arg(ctx, name)]
 
 
-def _field_arg(ctx, name):
+def _field_arg(ctx: ProjectNameContext, name: str) -> bool:
     for kind in ("header", "cookie", "query"):
         defs = vs.getpath(ctx.point, "args." + kind) if ctx.point is not None else None
         for arg in defs if isinstance(defs, list) else []:
@@ -31,7 +35,7 @@ def _field_arg(ctx, name):
     return False
 
 
-def _omit(reqdata, names):
+def _omit(reqdata: Any, names: list[str]) -> Any:
     if not isinstance(reqdata, dict) or not any(n in reqdata for n in names):
         return reqdata
     return {k: v for k, v in reqdata.items() if k not in names}
@@ -42,10 +46,10 @@ _FIELD_REF = re.compile(r"^`reqdata\.([A-Za-z_][A-Za-z0-9_]*)`$")
 
 # The (original, canonical) name pairs of a request transform that maps each
 # top-level body field to one request data field; None for any other shape.
-def _body_fields(reqform):
+def _body_fields(reqform: Any) -> list[tuple[str, str]] | None:
     if not isinstance(reqform, dict) or 0 == len(reqform):
         return None
-    fields = []
+    fields: list[tuple[str, str]] = []
     for key, val in reqform.items():
         ref = _FIELD_REF.match(val) if isinstance(val, str) else None
         if ref is None:
@@ -56,7 +60,7 @@ def _body_fields(reqform):
 
 # The request data with each field given only under its original name copied
 # to its canonical name, which the transform reads.
-def _canonical(data, fields):
+def _canonical(data: Any, fields: list[tuple[str, str]] | None) -> Any:
     if fields is None or not isinstance(data, dict):
         return data
     out = data
@@ -69,7 +73,7 @@ def _canonical(data, fields):
 
 # The request data read the way the transform reads it, as a copy holding each
 # field of a flat transform under its canonical name only.
-def canonical_request(point, data):
+def canonical_request(point: dict[str, Any] | None, data: Any) -> Any:
     reqform = vs.getpath(point, "transform.req") if point is not None else None
     fields = _body_fields(reqform)
     if fields is None or not isinstance(data, dict):
@@ -83,7 +87,8 @@ def canonical_request(point, data):
 
 
 # A field the point neither sends nor routes keeps the name the caller gave.
-def _pass_through(ctx, data, body, fields):
+def _pass_through(ctx: ProjectNameContext, data: Any, body: Any,
+                  fields: list[tuple[str, str]] | None) -> Any:
     kind = vs.getpath(ctx.point, "body.kind") if ctx.point is not None else None
     if fields is None or not isinstance(data, dict) or not isinstance(body, dict) \
             or kind in ("form", "multipart"):
@@ -98,8 +103,8 @@ def _pass_through(ctx, data, body, fields):
 
 
 # Every name, in either spelling, of a point's arguments and its id alias.
-def _point_names(point):
-    names = set()
+def _point_names(point: dict[str, Any] | None) -> set[str]:
+    names: set[str] = set()
     for kind in ("params", "header", "cookie", "query"):
         defs = vs.getpath(point, "args." + kind) if point is not None else None
         for arg in defs if isinstance(defs, list) else []:
@@ -116,7 +121,7 @@ def _point_names(point):
     return names
 
 
-def transform_request_util(ctx):
+def transform_request_util(ctx: ProjectNameContext) -> Any:
     spec = ctx.spec
     point = ctx.point
 

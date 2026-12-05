@@ -3,6 +3,8 @@
 local vs = require("utility.struct.struct")
 local unreadable_body = require("utility.unreadable_body")
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResult?
 local function result_body_util(ctx)
   local response = ctx.response
   local result = ctx.result

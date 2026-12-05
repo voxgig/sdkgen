@@ -3,6 +3,10 @@ const { OPTSPEC } = require('../Schema')
 
 const { RAW_BODY, headerValue, isBinaryResponse, isStream } = require('./MediaUtility')
 
+/** @typedef {{ live: any[], type?: string, sized: boolean }} BinaryBody */
+/** @typedef {{ active: boolean, keys: string[], values: string[], mask: string, hint: number, min: number }} CleanConfig */
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
 
 // Everything that leaves the pipeline passes through clean: the error, the
 // explain record, the serialised context, and whatever a feature emits.
@@ -18,11 +22,19 @@ const CIRCULAR = '[circular]'
 const BINARY = 'binary$'
 
 
+/**
+ * @param {any} key
+ * @returns {string}
+ */
 function normkey(key) {
   return String(key).toLowerCase().replace(/[-_]/g, '')
 }
 
 
+/**
+ * @param {any} keys
+ * @returns {string[]}
+ */
 function splitkeys(keys) {
   return String(null == keys ? '' : keys)
     .split(/\s*,\s*/)
@@ -33,6 +45,10 @@ function splitkeys(keys) {
 
 // The comma-separated literal values a caller registers; a list is taken
 // as-is for a caller that has one.
+/**
+ * @param {any} values
+ * @returns {string[]}
+ */
 function splitvalues(values) {
   if (Array.isArray(values)) {
     return values.filter((v) => 'string' === typeof v)
@@ -44,6 +60,11 @@ function splitvalues(values) {
 
 
 // The spec carries numbers as strings, so every target reads it alike.
+/**
+ * @param {any} val
+ * @param {number} dflt
+ * @returns {number}
+ */
 function count(val, dflt) {
   const n = Math.floor(Number(val))
   return Number.isFinite(n) && 0 <= n ? n : dflt
@@ -53,6 +74,10 @@ function count(val, dflt) {
 // The derived block makeOptions builds; a context without options (makeError
 // is reached with a bare one) falls back to the schema defaults, so nothing
 // leaves raw for want of a constructor.
+/**
+ * @param {Partial<Context>} [ctx]
+ * @returns {CleanConfig}
+ */
 function cleanConfig(ctx) {
   const derived = ctx?.cleancfg
   if (null != derived) {
@@ -62,6 +87,10 @@ function cleanConfig(ctx) {
 }
 
 
+/**
+ * @param {any} cleanopts
+ * @returns {CleanConfig}
+ */
 function makeCleanConfig(cleanopts) {
   const opts = cleanopts || {}
   return {
@@ -77,9 +106,13 @@ function makeCleanConfig(cleanopts) {
 
 // The encoded forms a value travels in: Basic and Bearer both carry base64,
 // a query credential is percent-encoded, and a JSON dump escapes it.
+/**
+ * @param {string} value
+ * @returns {string[]}
+ */
 function forms(value) {
   const out = [value]
-  const add = (s) => { if ('' !== s && !out.includes(s)) out.push(s) }
+  const add = (/** @type {string} */ s) => { if ('' !== s && !out.includes(s)) out.push(s) }
   try { add(Buffer.from(value, 'utf8').toString('base64')) } catch (_e) { }
   try { add(encodeURIComponent(value)) } catch (_e) { }
   try { add(JSON.stringify(value).slice(1, -1)) } catch (_e) { }
@@ -89,6 +122,11 @@ function forms(value) {
 
 // Register a secret value. Idempotent; shorter than `min` is not a secret
 // the SDK can mask without blanking ordinary text.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} value
+ * @returns {void}
+ */
 function cleanAdd(ctx, value) {
   const cfg = cleanConfig(ctx)
   if ('string' !== typeof value || value.length < cfg.min) {
@@ -107,6 +145,11 @@ function cleanAdd(ctx, value) {
 }
 
 
+/**
+ * @param {CleanConfig} cfg
+ * @param {string} value
+ * @returns {string}
+ */
 function maskValue(cfg, value) {
   if (0 < cfg.hint && value.length > 2 * cfg.hint) {
     return cfg.mask + value.slice(-cfg.hint)
@@ -115,6 +158,11 @@ function maskValue(cfg, value) {
 }
 
 
+/**
+ * @param {CleanConfig} cfg
+ * @param {string} text
+ * @returns {string}
+ */
 function cleanString(cfg, text) {
   let out = text
   for (const value of cfg.values) {
@@ -126,6 +174,11 @@ function cleanString(cfg, text) {
 }
 
 
+/**
+ * @param {CleanConfig} cfg
+ * @param {any} key
+ * @returns {boolean}
+ */
 function sensitiveKey(cfg, key) {
   if (null == key || 'number' === typeof key) {
     return false
@@ -141,6 +194,10 @@ function sensitiveKey(cfg, key) {
 
 
 // A string sent as a body goes as UTF-8.
+/**
+ * @param {string} text
+ * @returns {number}
+ */
 function utf8Length(text) {
   return 'undefined' !== typeof Buffer ? Buffer.byteLength(text, 'utf8') :
     new TextEncoder().encode(text).length
@@ -152,8 +209,13 @@ function utf8Length(text) {
 // is bytes. A response read as text does not say how many bytes it was, so
 // it is not sized. A string shorter than the registry accepts is not told
 // from ordinary text.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {CleanConfig} cfg
+ * @returns {BinaryBody[]}
+ */
 function binaryBodies(ctx, cfg) {
-  const known = (v) => null != v && ('string' !== typeof v || cfg.min <= v.length)
+  const known = (/** @type {any} */ v) => null != v && ('string' !== typeof v || cfg.min <= v.length)
   const bodies = []
 
   const body = ctx?.point?.body
@@ -167,7 +229,7 @@ function binaryBodies(ctx, cfg) {
   }
 
   // An encoded multipart body, and a form body that carries a file.
-  const files = Array.isArray(body?.fields) && body.fields.some((f) => true === f?.binary)
+  const files = Array.isArray(body?.fields) && body.fields.some((/** @type {any} */ f) => true === f?.binary)
   if ('multipart' === body?.kind || ('form' === body?.kind && files)) {
     bodies.push({
       live: [ctx.spec?.body].filter(known),
@@ -188,8 +250,14 @@ function binaryBodies(ctx, cfg) {
 
 // Bytes are described, never copied (ADR-006): the kind, and the size and
 // media type where they are known. A string is bytes only as a live body.
+/**
+ * @param {any} val
+ * @param {BinaryBody[]} bins
+ * @returns {any}
+ */
 function describeBinary(val, bins) {
   const bin = bins.find((b) => b.live.includes(val))
+  /** @type {any} */
   let desc = undefined
 
   if ('string' === typeof val) {
@@ -223,6 +291,15 @@ function describeBinary(val, bins) {
 // serialises as its data, a context as its record), functions are dropped,
 // cycles are cut, and no live object is shared with the copy - masking the
 // copy must never mask the pipeline's own spec.
+/**
+ * @param {CleanConfig} cfg
+ * @param {BinaryBody[]} bin
+ * @param {any} val
+ * @param {any} key
+ * @param {number} depth
+ * @param {any[]} seen
+ * @returns {any}
+ */
 function snapshot(cfg, bin, val, key, depth, seen) {
   if (null == val) {
     return val
@@ -269,12 +346,13 @@ function snapshot(cfg, bin, val, key, depth, seen) {
     }
 
     if (val instanceof Error) {
+      /** @type {Record<string, any>} */
       const out = {
         message: cleanString(cfg, String(val.message)),
         stack: cleanString(cfg, String(val.stack || '')),
       }
       for (const k of Object.keys(val)) {
-        const v = snapshot(cfg, bin, val[k], k, depth + 1, seen)
+        const v = snapshot(cfg, bin, /** @type {any} */ (val)[k], k, depth + 1, seen)
         if (undefined !== v) out[k] = v
       }
       return out
@@ -294,7 +372,16 @@ function snapshot(cfg, bin, val, key, depth, seen) {
 }
 
 
+/**
+ * @param {CleanConfig} cfg
+ * @param {BinaryBody[]} bin
+ * @param {any} val
+ * @param {number} depth
+ * @param {any[]} seen
+ * @returns {any}
+ */
 function plain(cfg, bin, val, depth, seen) {
+  /** @type {Record<string, any>} */
   const out = {}
   for (const k of Object.keys(val)) {
     const v = snapshot(cfg, bin, val[k], k, depth + 1, seen)
@@ -306,6 +393,12 @@ function plain(cfg, bin, val, depth, seen) {
 
 // A registered value used as a property name is masked like any other
 // string; names that mask alike take a counter, so none is lost.
+/**
+ * @param {CleanConfig} cfg
+ * @param {any} out
+ * @param {string} key
+ * @returns {string}
+ */
 function cleanName(cfg, out, key) {
   const name = cleanString(cfg, key)
   if (name === key || !Object.prototype.hasOwnProperty.call(out, name)) {
@@ -320,6 +413,11 @@ function cleanName(cfg, out, key) {
 // Clean a value on its way out. A string is redacted; an Error is redacted
 // IN PLACE (it is about to be thrown, and its identity matters to the
 // caller); anything else comes back as a masked plain-data copy.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} val
+ * @returns {any}
+ */
 function clean(ctx, val) {
   const cfg = cleanConfig(ctx)
 
@@ -339,7 +437,7 @@ function clean(ctx, val) {
       val.stack = cleanString(cfg, val.stack)
     }
     for (const k of Object.keys(val)) {
-      let v = val[k]
+      let v = /** @type {any} */ (val)[k]
       if ('string' === typeof v) {
         v = sensitiveKey(cfg, k) ? maskValue(cfg, v) : cleanString(cfg, v)
       }
@@ -348,9 +446,9 @@ function clean(ctx, val) {
       }
       const name = cleanString(cfg, k)
       if (name !== k) {
-        delete val[k]
+        delete /** @type {any} */ (val)[k]
       }
-      val[name === k ? k : cleanName(cfg, val, k)] = v
+      /** @type {any} */ (val)[name === k ? k : cleanName(cfg, val, k)] = v
     }
     return val
   }
@@ -363,6 +461,11 @@ function clean(ctx, val) {
 // Assigned where assignment works. A DOMException's message is an inherited
 // getter with no setter, which strict code cannot assign, so it is defined
 // on the instance; an own message that can be neither is left as it is.
+/**
+ * @param {any} err
+ * @param {string} text
+ * @returns {void}
+ */
 function setMessage(err, text) {
   let owner = err
   let desc = Object.getOwnPropertyDescriptor(owner, 'message')
@@ -383,6 +486,11 @@ function setMessage(err, text) {
 }
 
 
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} key
+ * @returns {boolean}
+ */
 function cleanKey(ctx, key) {
   return sensitiveKey(cleanConfig(ctx), key)
 }
@@ -390,6 +498,12 @@ function cleanKey(ctx, key) {
 
 // Whether a named value is a secret: by its name, or by a registered value
 // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} key
+ * @param {any} value
+ * @returns {boolean}
+ */
 function cleanSecret(ctx, key, value) {
   const cfg = cleanConfig(ctx)
   return sensitiveKey(cfg, key) ||
@@ -400,6 +514,15 @@ function cleanSecret(ctx, key, value) {
 // Every scalar under a sensitive name, at any depth and of any shape: a
 // credential mistyped as an object or a number is still a credential, and
 // the validation error that rejects it quotes it.
+/**
+ * @param {Partial<Context>} ctx
+ * @param {any} val
+ * @param {boolean} [under]
+ * @param {number} [depth]
+ * @param {any[]} [seen]
+ * @param {string} [parent]
+ * @returns {void}
+ */
 function cleanAddSensitive(ctx, val, under = false, depth = 0, seen = [], parent) {
   if (null == val || MAXDEPTH <= depth) {
     return

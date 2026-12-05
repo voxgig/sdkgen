@@ -1,6 +1,8 @@
 # ProjectName SDK utility: make_url
 require_relative 'struct/voxgig_struct'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(String, nil), Array(nil, ProjectNameError)]
   MakeUrl = ->(ctx) {
     spec = ctx.spec
     result = ctx.result

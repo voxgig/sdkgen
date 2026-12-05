@@ -5,6 +5,10 @@ declare(strict_types=1);
 
 class ProjectNameMakeResponse
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: ?ProjectNameResponse, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         if (isset($ctx->out['response'])) {

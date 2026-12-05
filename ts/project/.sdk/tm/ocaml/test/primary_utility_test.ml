@@ -429,7 +429,11 @@ let () =
       let a0 = arg args 0 in
       let a1 = arg args 1 in
       let c = ctx_from cl a0 in
-      let out = param_util c a1 in
+      (* The corpus names the parameter; param takes its record. *)
+      let pd = match a1 with
+        | Str name -> param_def_of_value (jo [("name", Str name)])
+        | v -> param_def_of_value v in
+      let out = param_util c pd in
       publish a0 c;
       out);
 

@@ -5,6 +5,7 @@ import java.util.function.Consumer
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.opAction
 
 // Audit trail. Emits a structured record for every operation — who (actor),
 // what (entity + op), the outcome, and a correlation id. Records accumulate
@@ -78,7 +79,7 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     if (result != null) {
       raw["status"] = result.status
     }
-    val action = Helpers.opAction(ctx)
+    val action = opAction(ctx)
     if (action != null) {
       raw["action"] = action
     }

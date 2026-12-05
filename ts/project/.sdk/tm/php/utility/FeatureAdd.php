@@ -5,6 +5,11 @@ declare(strict_types=1);
 
 class ProjectNameFeatureAdd
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @param ProjectNameBaseFeature $f
+     * @return void
+     */
     public static function call(ProjectNameContext $ctx, mixed $f): void
     {
         $features = &$ctx->client->features;

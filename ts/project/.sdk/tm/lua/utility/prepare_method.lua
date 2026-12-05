@@ -11,6 +11,8 @@ local METHOD_MAP = {
   patch = "PATCH",
 }
 
+---@param ctx ProjectNameContext
+---@return string?
 local function prepare_method_util(ctx)
   local opname = ctx.op.name
 

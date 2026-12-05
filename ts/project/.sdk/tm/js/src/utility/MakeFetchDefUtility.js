@@ -2,6 +2,12 @@
 const { Result } = require('../Result')
 const { isJsonRequest, isRawValue, isStream } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+
+/**
+ * @param {Context} ctx
+ * @returns {Record<string, any> | Error}
+ */
 function makeFetchDef(ctx) {
   const spec = ctx.spec
   const utility = ctx.utility
@@ -26,6 +32,7 @@ function makeFetchDef(ctx) {
 
   spec.url = url
 
+  /** @type {Record<string, any>} */
   const fetchdef = {
     url,
     method: spec.method,

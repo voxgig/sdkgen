@@ -177,7 +177,7 @@ func overrideUtil(u *core.Utility, key string, val any) bool {
 			return true
 		}
 	case "param":
-		if fn, ok := val.(func(ctx *core.Context, paramdef any) any); ok {
+		if fn, ok := val.(func(ctx *core.Context, paramdef *core.ParamDef) any); ok {
 			u.Param = fn
 			return true
 		}

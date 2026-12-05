@@ -1,8 +1,10 @@
 # build.yml's runners lack the toolchains for py, lua, zig, elixir, ocaml,
-# scala and clojure, so ts/test/generatedcompile.test.ts skips their lanes on
-# every push. This installs them and runs the same suite once a night, which
-# is where those lanes run, with the lanes that run each generated SDK's whole
-# suite in a full project (SDKGEN_WHOLE_SUITES), too slow for every push.
+# scala and clojure, and build.yml has no macOS runner, so
+# ts/test/generatedcompile.test.ts skips their lanes and the swift lanes on
+# every push. This installs them and runs the same suite once a night, on
+# ubuntu and macOS, which is where those lanes run, with the lanes that run
+# each generated SDK's whole suite in a full project (SDKGEN_WHOLE_SUITES),
+# too slow for every push.
 
 name: nightly
 
@@ -10,6 +12,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Run the macOS jobs too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +35,10 @@ jobs:
         # MSVC's on PATH, and the rust lanes then fail to link.
         os: [ubuntu-latest, macos-latest]
         node-version: [24.x]
+        # Every voxgig repository shares a small pool of macOS runners, so
+        # macOS runs only on the schedule, or on a dispatch that sets macos.
+        exclude:
+          - os: ${{ (github.event_name == 'schedule' || inputs.macos) && 'none' || 'macos-latest' }}
 
     runs-on: ${{ matrix.os }}
 

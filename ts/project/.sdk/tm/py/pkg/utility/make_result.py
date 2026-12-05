@@ -1,7 +1,14 @@
 # ProjectName SDK utility: make_result
 
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 
-def make_result_util(ctx):
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+    from projectname_sdk.core.result import ProjectNameResult
+
+
+def make_result_util(ctx: ProjectNameContext) -> tuple[ProjectNameResult | None, Any]:
     pre = ctx.out.get("result")
     if pre is not None:
         # A feature hook may short-circuit with an error (see make_point).

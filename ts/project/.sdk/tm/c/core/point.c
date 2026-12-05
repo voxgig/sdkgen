@@ -48,3 +48,17 @@ Point* point_new(voxgig_value* altmap) {
 
   return p;
 }
+
+ParamDef param_def_from_value(voxgig_value* pd) {
+  ParamDef def;
+  const char* s;
+  def.name = (s = get_str(pd, "name")) ? s : "";
+  def.orig = (s = get_str(pd, "orig")) ? s : "";
+  def.type = (s = get_str(pd, "type")) ? s : "";
+  def.kind = (s = get_str(pd, "kind")) ? s : "";
+  def.reqd = false;
+  get_bool(pd, "reqd", &def.reqd);
+  voxgig_value* example = getp(pd, "example");
+  def.example = v_is_noval(example) ? NULL : example;
+  return def;
+}

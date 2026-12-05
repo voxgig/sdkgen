@@ -1,10 +1,14 @@
 # ProjectName SDK utility: make_fetch_def
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.media import request_body
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
-def make_fetch_def_util(ctx):
+
+def make_fetch_def_util(ctx: ProjectNameContext) -> tuple[dict[str, Any] | None, Exception | None]:
     spec = ctx.spec
     if spec is None:
         return None, ctx.make_error("fetchdef_no_spec",
@@ -22,7 +26,7 @@ def make_fetch_def_util(ctx):
 
     spec.url = url
 
-    fetchdef = {
+    fetchdef: dict[str, Any] = {
         "url": url,
         "method": spec.method,
         "headers": spec.headers,

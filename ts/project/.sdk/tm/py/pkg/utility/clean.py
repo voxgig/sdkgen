@@ -1,6 +1,7 @@
 # ProjectName SDK utility: clean
 
 from __future__ import annotations
+from typing import Any, Iterable
 import base64
 import json
 import threading
@@ -27,12 +28,12 @@ _DROP = object()
 _BINARY = "binary$"
 
 
-def _normkey(key):
+def _normkey(key: Any) -> str:
     return str(key).lower().replace("-", "").replace("_", "")
 
 
-def _splitkeys(keys):
-    out = []
+def _splitkeys(keys: Any) -> list[str]:
+    out: list[str] = []
     for part in str("" if keys is None else keys).split(","):
         k = _normkey(part.strip())
         if k != "":
@@ -42,10 +43,10 @@ def _splitkeys(keys):
 
 # The comma-separated literal values a caller registers; a list is taken
 # as-is for a caller that has one.
-def split_values(values):
+def split_values(values: Any) -> list[str]:
     if isinstance(values, list):
         return [v for v in values if isinstance(v, str)]
-    out = []
+    out: list[str] = []
     for part in str("" if values is None else values).split(","):
         v = part.strip()
         if v != "":
@@ -54,7 +55,7 @@ def split_values(values):
 
 
 # The spec carries numbers as strings, so every target reads it alike.
-def _count(val, dflt):
+def _count(val: Any, dflt: int) -> int:
     try:
         n = int(float(val))
     except (TypeError, ValueError):
@@ -62,7 +63,7 @@ def _count(val, dflt):
     return n if n >= 0 else dflt
 
 
-def _prop(obj, name):
+def _prop(obj: Any, name: str) -> Any:
     if isinstance(obj, dict):
         return obj.get(name)
     return getattr(obj, name, None)
@@ -71,14 +72,14 @@ def _prop(obj, name):
 # The registry make_options builds; a context without one (make_error is
 # reached with a bare one) falls back to the schema defaults, so nothing
 # leaves raw for want of a constructor.
-def _clean_config(ctx):
+def _clean_config(ctx: Any) -> dict[str, Any]:
     cfg = _prop(ctx, "cleancfg")
     if isinstance(cfg, dict) and isinstance(cfg.get("values"), list):
         return cfg
     return make_clean_config(OPTSPEC.get("clean"))
 
 
-def make_clean_config(cleanopts):
+def make_clean_config(cleanopts: Any) -> dict[str, Any]:
     opts = cleanopts if isinstance(cleanopts, dict) else {}
     mask = opts.get("mask")
     return {
@@ -93,10 +94,10 @@ def make_clean_config(cleanopts):
 
 # The encoded forms a value travels in: Basic and Bearer both carry base64,
 # a query credential is percent-encoded, and a JSON dump escapes it.
-def _forms(value):
+def _forms(value: str) -> list[str]:
     out = [value]
 
-    def add(s):
+    def add(s: str) -> None:
         if s != "" and s not in out:
             out.append(s)
 
@@ -123,7 +124,7 @@ _REGISTERING = threading.Lock()
 
 # Register a secret value. Idempotent; shorter than `min` is not a secret
 # the SDK can mask without blanking ordinary text.
-def clean_add_util(ctx, value):
+def clean_add_util(ctx: Any, value: Any) -> None:
     cfg = _clean_config(ctx)
     if not isinstance(value, str) or len(value) < cfg["min"]:
         return
@@ -138,7 +139,8 @@ def clean_add_util(ctx, value):
 # Every scalar under a sensitive name, at any depth and of any shape: a
 # credential mistyped as a map or a number is still a credential, and the
 # validation error that rejects it quotes it.
-def clean_add_sensitive(ctx, val, under=False, depth=0, seen=None):
+def clean_add_sensitive(ctx: Any, val: Any, under: bool = False, depth: int = 0,
+                        seen: list[int] | None = None) -> None:
     if val is None or _MAXDEPTH <= depth or isinstance(val, bool):
         return
     if isinstance(val, (str, int, float)):
@@ -160,14 +162,14 @@ def clean_add_sensitive(ctx, val, under=False, depth=0, seen=None):
             clean_add_sensitive(ctx, v, under, depth + 1, seen)
 
 
-def _mask_value(cfg, value):
+def _mask_value(cfg: dict[str, Any], value: str) -> str:
     hint = cfg["hint"]
     if 0 < hint and len(value) > 2 * hint:
-        return cfg["mask"] + value[-hint:]
-    return cfg["mask"]
+        return str(cfg["mask"]) + value[-hint:]
+    return str(cfg["mask"])
 
 
-def _clean_string(cfg, text):
+def _clean_string(cfg: dict[str, Any], text: str) -> str:
     out = text
     for value in cfg["values"]:
         if value in out:
@@ -175,7 +177,7 @@ def _clean_string(cfg, text):
     return out
 
 
-def _sensitive_key(cfg, key):
+def _sensitive_key(cfg: dict[str, Any], key: Any) -> bool:
     if key is None or isinstance(key, bool) or isinstance(key, (int, float)):
         return False
     nk = _normkey(key)
@@ -185,12 +187,12 @@ def _sensitive_key(cfg, key):
     return False
 
 
-def _is_function(val):
+def _is_function(val: Any) -> bool:
     return callable(val) and not isinstance(val, type)
 
 
 # A file object, as media reads one. It reads once, so it is never read here.
-def _is_stream(val):
+def _is_stream(val: Any) -> bool:
     return not isinstance(val, type) and callable(getattr(val, "read", None))
 
 
@@ -198,13 +200,13 @@ def _is_stream(val):
 # that is bytes, each with its type. A response read as text does not say
 # how many bytes it was, so it is not sized. A string shorter than the
 # registry accepts is not told from ordinary text.
-def _binary_bodies(ctx, cfg):
-    def known(*bodies):
+def _binary_bodies(ctx: Any, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    def known(*bodies: Any) -> list[Any]:
         return [v for v in bodies
                 if v is not None and (not isinstance(v, str) or cfg["min"] <= len(v))]
 
     point = _prop(ctx, "point")
-    bodies = []
+    bodies: list[dict[str, Any]] = []
     body = _prop(point, "body")
     if _prop(body, "kind") == "raw" and _prop(body, "binary") is True:
         media = _prop(body, "media")
@@ -231,7 +233,7 @@ def _binary_bodies(ctx, cfg):
 
 
 # The live body is the same object, or for a string an equal one.
-def _is_live(binary, val):
+def _is_live(binary: dict[str, Any], val: Any) -> bool:
     for live in binary["live"]:
         if val is live or (isinstance(val, str) and isinstance(live, str) and val == live):
             return True
@@ -241,9 +243,9 @@ def _is_live(binary, val):
 # Bytes are described, never copied (ADR-006): the kind, and the size and
 # media type where they are known. A string is bytes only as a live body,
 # and a request's is sent as UTF-8.
-def _describe_binary(val, bodies):
+def _describe_binary(val: Any, bodies: list[dict[str, Any]]) -> dict[str, Any] | None:
     binary = next((b for b in bodies if _is_live(b, val)), None)
-    desc = None
+    desc: dict[str, Any] | None = None
 
     if isinstance(val, str):
         if binary is not None:
@@ -266,7 +268,8 @@ def _describe_binary(val, bodies):
 # (a context serialises as its record), functions are dropped, cycles are
 # cut, and no live object is shared with the copy - masking the copy must
 # never mask the pipeline's own spec.
-def _snapshot(cfg, binary, val, key, depth, seen):
+def _snapshot(cfg: dict[str, Any], binary: list[dict[str, Any]], val: Any, key: Any,
+              depth: int, seen: list[int]) -> Any:
     if val is None:
         return None
 
@@ -298,19 +301,19 @@ def _snapshot(cfg, binary, val, key, depth, seen):
             return _plain(cfg, binary, val.items(), depth, seen)
 
         if isinstance(val, (list, tuple, set, frozenset)):
-            out = []
+            out: list[Any] = []
             for i, item in enumerate(val):
                 c = _snapshot(cfg, binary, item, i, depth + 1, seen)
                 out.append(None if c is _DROP else c)
             return out
 
         if isinstance(val, BaseException):
-            out = {"message": _clean_string(cfg, str(val))}
+            rec: dict[str, Any] = {"message": _clean_string(cfg, str(val))}
             for k, v in _public(val):
                 c = _snapshot(cfg, binary, v, k, depth + 1, seen)
                 if c is not _DROP:
-                    out[k] = c
-            return out
+                    rec[k] = c
+            return rec
 
         to_json = getattr(val, "to_json", None)
         if callable(to_json):
@@ -328,13 +331,14 @@ def _snapshot(cfg, binary, val, key, depth, seen):
 
 # An object's own public attributes: the private ones hold the pipeline's
 # live references (an entity's client, an error's context).
-def _public(obj):
+def _public(obj: Any) -> list[tuple[str, Any]]:
     return [(k, v) for k, v in vars(obj).items()
             if not str(k).startswith("_")]
 
 
-def _plain(cfg, binary, items, depth, seen):
-    out = {}
+def _plain(cfg: dict[str, Any], binary: list[dict[str, Any]], items: Iterable[tuple[Any, Any]],
+           depth: int, seen: list[int]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for k, v in items:
         c = _snapshot(cfg, binary, v, k, depth + 1, seen)
         if c is not _DROP:
@@ -344,7 +348,7 @@ def _plain(cfg, binary, items, depth, seen):
 
 # A registered value used as a property name is masked like any other
 # string; names that mask alike take a counter, so none is lost.
-def _clean_name(cfg, out, key):
+def _clean_name(cfg: dict[str, Any], out: dict[str, Any], key: str) -> str:
     name = _clean_string(cfg, key)
     if name == key or name not in out:
         return name
@@ -356,7 +360,7 @@ def _clean_name(cfg, out, key):
 
 # An exception is cleaned IN PLACE: it is about to be raised, and its
 # identity matters to the caller. The message lives in `args`.
-def _clean_exception(cfg, binary, err):
+def _clean_exception(cfg: dict[str, Any], binary: list[dict[str, Any]], err: BaseException) -> None:
     args = tuple(_clean_string(cfg, a) if isinstance(a, str) else a for a in err.args)
     if args != err.args:
         err.args = args
@@ -379,7 +383,7 @@ def _clean_exception(cfg, binary, err):
 
 # Clean a value on its way out. A string is redacted; an exception is
 # redacted in place; anything else comes back as a masked plain-data copy.
-def clean_util(ctx, val):
+def clean_util(ctx: Any, val: Any) -> Any:
     cfg = _clean_config(ctx)
 
     if cfg["active"] is False:
@@ -399,13 +403,13 @@ def clean_util(ctx, val):
 
 
 # Is this key name sensitive under the context's clean configuration?
-def clean_key(ctx, key):
+def clean_key(ctx: Any, key: Any) -> bool:
     return _sensitive_key(_clean_config(ctx), key)
 
 
 # Whether a named value is a secret: by its name, or by a registered value
 # it holds. Answered with clean off too: a redirect asks, not a diagnostic.
-def clean_secret_util(ctx, key, value):
+def clean_secret_util(ctx: Any, key: Any, value: Any) -> bool:
     cfg = _clean_config(ctx)
     if _sensitive_key(cfg, key):
         return True

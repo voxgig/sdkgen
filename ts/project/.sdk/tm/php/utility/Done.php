@@ -5,6 +5,10 @@ declare(strict_types=1);
 
 class ProjectNameDone
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return mixed the result data, or the error made from a failure
+     */
     public static function call(ProjectNameContext $ctx): mixed
     {
         self::clean_explain($ctx);
@@ -20,6 +24,10 @@ class ProjectNameDone
 
     // The record is an array the context owns (the caller's copy is its
     // own), so the cleaned copy is assigned back; err is pruned from it.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return void
+     */
     public static function clean_explain(ProjectNameContext $ctx): void
     {
         if (!$ctx->ctrl->explain) {

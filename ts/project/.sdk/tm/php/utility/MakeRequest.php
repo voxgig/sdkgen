@@ -8,6 +8,10 @@ require_once __DIR__ . '/../core/Result.php';
 
 class ProjectNameMakeRequest
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: mixed, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         if (isset($ctx->out['request'])) {

@@ -12,6 +12,10 @@ class ProjectNameRawCodec
     public const DEFAULT_MAX = 16777216;
     private const CHUNK = 65536;
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return int
+     */
     public static function maxBuffer(ProjectNameContext $ctx): int
     {
         $spec = \Voxgig\Struct\Struct::getprop(ProjectNameSchema::optspec(), 'maxBuffer');
@@ -65,6 +69,13 @@ class ProjectNameRawCodec
 
     // The whole body, refused past the bound: by its declared length before
     // a byte is read, else by the count as it arrives. Answers bytes or the refusal.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param ?ProjectNameResponse $response
+     * @param int $max
+     * @param string $code
+     * @return string|ProjectNameError
+     */
     public static function readBounded(ProjectNameContext $ctx, ?ProjectNameResponse $response, int $max,
         string $code): string|ProjectNameError
     {
@@ -94,6 +105,10 @@ class ProjectNameRawCodec
     // A raw success body: text into the record under `$body`, and as the
     // result's text; bytes only into a binary handle's read, never into the
     // record. A refusal is the result's error.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return void
+     */
     public static function read(ProjectNameContext $ctx): void
     {
         $response = $ctx->response;

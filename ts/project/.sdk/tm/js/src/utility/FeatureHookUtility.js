@@ -1,4 +1,10 @@
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
 
+/**
+ * @param {Context} ctx
+ * @param {string} name
+ * @returns {Promise<any[]> | undefined}
+ */
 function featureHook(ctx, name) {
   const client = ctx.client
 

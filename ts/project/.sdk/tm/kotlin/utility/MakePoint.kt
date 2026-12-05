@@ -87,8 +87,8 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
 
   val allowOpRaw = Struct.getpath(options, listOf("allow", "op"))
   val allowOp = if (allowOpRaw is String) allowOpRaw else ""
-  if (Helpers.opKeys(ctx).none { Helpers.allowed(allowOpRaw, it) }) {
-    val action = Helpers.opAction(ctx)
+  if (opKeys(ctx).none { Helpers.allowed(allowOpRaw, it) }) {
+    val action = opAction(ctx)
     throw ctx.makeError(
       "point_op_allow",
       "Operation \"" + op.name + (if (action == null) "" else ":" + action) +

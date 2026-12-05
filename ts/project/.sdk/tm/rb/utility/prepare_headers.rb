@@ -5,6 +5,9 @@ require_relative 'media'
 module ProjectNameUtilities
   # The form style of a cookie parameter: a list repeats the name, a map sends
   # its own keys, and every value is percent-encoded.
+  # @param wire [String]
+  # @param val [Object]
+  # @return [String]
   def self.cookie_pair(wire, val)
     esc = ->(v) { ProjectNameStruct.escurl(ProjectNameStruct.stringify(v)) }
     pairs = if ProjectNameStruct.islist(val)
@@ -16,6 +19,8 @@ module ProjectNameUtilities
     end
     pairs.join("; ")
   end
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   PrepareHeaders = ->(ctx) {
     options = ctx.client.options_map
     headers = ProjectNameStruct.getprop(options, "headers")
@@ -54,6 +59,9 @@ module ProjectNameUtilities
 
   # The caller's cookie pieces with the named cookies removed: a cookie is one
   # ;-delimited piece, whatever its value holds.
+  # @param header [String]
+  # @param names [Array<String>]
+  # @return [Array<String>]
   def self.cookie_keep(header, names)
     header.split(";").each_with_object([]) do |piece, kept|
       cookie = piece.strip

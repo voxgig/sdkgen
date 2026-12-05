@@ -35,6 +35,11 @@ class ProjectNameFetcher
     // A GET-only live run refuses any other method before it is sent, on
     // either transport below. The path alone: the query can carry a
     // credential, and nothing has cleaned this line.
+    /**
+     * @param string $fullurl
+     * @param string $method
+     * @return ?ProjectNameError
+     */
     public static function getOnlyRefusal(string $fullurl, string $method): ?ProjectNameError
     {
         if (getenv(self::GETONLY_ENV) !== 'TRUE' || $method === 'GET') {
@@ -67,6 +72,12 @@ class ProjectNameFetcher
     // GET-only guard first; past REDIRECT_MAX hops, or where a body would go
     // to another origin, the 3xx is the answer. Another origin is not sent
     // the request's credentials.
+    /**
+     * @param string $fullurl
+     * @param array<string, mixed> $fetchdef
+     * @param ?ProjectNameContext $ctx
+     * @return array{0: ?array<string, mixed>, 1: ?ProjectNameError}
+     */
     public static function defaultHttpFetch(
         string $fullurl, array $fetchdef, ?ProjectNameContext $ctx = null
     ): array {
@@ -114,6 +125,11 @@ class ProjectNameFetcher
     }
 
     // The Location resolved against the URL that answered with it (RFC 3986 5.2).
+    /**
+     * @param string $base
+     * @param string $loc
+     * @return ?string
+     */
     public static function resolveLocation(string $base, string $loc): ?string
     {
         $loc = preg_replace('/#.*$/s', '', preg_replace('/\s+/', '', $loc));
@@ -162,6 +178,10 @@ class ProjectNameFetcher
 
     // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
     // as the authority. Empty is unset; null for neither.
+    /**
+     * @param ?ProjectNameContext $ctx
+     * @return array{0: ?array{pin: ?string, ca: mixed}, 1: ?string}
+     */
     public static function tlsTrust(?ProjectNameContext $ctx): array
     {
         $options = null === $ctx ? [] : $ctx->client->options_map();
@@ -363,6 +383,11 @@ class ProjectNameFetcher
     // A gzip or deflate body decoded, as cURL does with CURLOPT_ENCODING; a
     // deflate body is zlib-wrapped, or raw as some servers
     // send it. Any other encoding is left as it came.
+    /**
+     * @param string $body
+     * @param string $encoding
+     * @return array{0: ?string, 1: ?string}
+     */
     public static function decodeBody(string $body, string $encoding): array
     {
         $encoding = strtolower(trim($encoding));
@@ -486,6 +511,12 @@ class ProjectNameFetcher
         ];
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $fullurl
+     * @param array<string, mixed> $fetchdef
+     * @return array{0: mixed, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx, string $fullurl, array $fetchdef): array
     {
         if ($ctx->client->mode !== 'live') {
@@ -517,6 +548,10 @@ class ProjectNameFetcher
     // getpath answers a missing path with the struct port's UNDEF sentinel:
     // one stdClass for the whole process, which setprop writes into when it
     // is handed as a parent. It must never be read, or kept, as a fetcher.
+    /**
+     * @param mixed $options
+     * @return ?callable
+     */
     public static function systemFetch(mixed $options): mixed
     {
         $fetch = \Voxgig\Struct\Struct::getpath($options, 'system.fetch');
@@ -524,6 +559,10 @@ class ProjectNameFetcher
     }
 
     // An empty map or list for `system.fetch` names no fetcher either.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return bool
+     */
     public static function usesDefault(ProjectNameContext $ctx): bool
     {
         $sys_fetch = self::systemFetch($ctx->client->options_map());
@@ -535,6 +574,10 @@ class ProjectNameFetcher
     // The headers the default transport sends: the request's own, with its
     // agent when they name none. A request's headers travel by value, so the
     // transport cannot record the agent where the response is read.
+    /**
+     * @param array<string, mixed> $headers
+     * @return array<string, mixed>
+     */
     public static function sentHeaders(array $headers): array
     {
         foreach ($headers as $k => $v) {

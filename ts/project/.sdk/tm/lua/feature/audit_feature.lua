@@ -11,7 +11,7 @@
 -- so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
-local helpers = require("core.helpers")
+local op_key = require("utility.op_key")
 
 local AuditFeature = {}
 AuditFeature.__index = AuditFeature
@@ -104,7 +104,7 @@ function AuditFeature:_emit(ctx, outcome)
     outcome = outcome,
     status = ctx.result ~= nil and ctx.result.status or nil,
     correlationId = ctx.id,
-    action = helpers.op_action(ctx),
+    action = op_key.op_action(ctx),
   })
 
   local client = self.client

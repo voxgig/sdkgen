@@ -3,11 +3,14 @@
 // Accept header, and `body` (the model's `rb`) for the request body.
 
 
+import type { Point } from '../types'
+
+
 // The data key of a raw request body; like `$action`, never an argument name.
 const RAW_BODY = '$body'
 
 
-function isJsonMedia(type: any): boolean {
+function isJsonMedia(type: unknown): boolean {
   const media = String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
   return 'application/json' === media || 'text/json' === media || media.endsWith('+json')
 }
@@ -15,7 +18,7 @@ function isJsonMedia(type: any): boolean {
 
 // A type whose body is text: none declared, text/*, or a structured text
 // format. A body of any other type is bytes, which no message quotes.
-function isTextMedia(type: any): boolean {
+function isTextMedia(type: unknown): boolean {
   const media = String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
   return '' === media || media.startsWith('text/') ||
     /json|xml|html|javascript|ecmascript|yaml|urlencoded|graphql/.test(media)
@@ -24,7 +27,7 @@ function isTextMedia(type: any): boolean {
 
 // The declared JSON type alone, else every declared type in model order; nothing without a body.
 // A response whose body is bytes: by the model, or by the type it declares.
-function isBinaryResponse(point: any, type: any): boolean {
+function isBinaryResponse(point: Point | undefined, type: unknown): boolean {
   return true === point?.response?.binary || !isTextMedia(type)
 }
 
@@ -44,7 +47,7 @@ function headerValue(headers: any, name: string): string {
 
 
 // Every response type a point declares, in model order.
-function declaredMedia(point: any): string[] {
+function declaredMedia(point: Point | undefined): string[] {
   const res = point?.response
   const alts = Array.isArray(res?.alternatives) ? res.alternatives : []
   return [res?.media, ...alts.map((alt: any) => alt?.media)]
@@ -53,13 +56,13 @@ function declaredMedia(point: any): string[] {
 
 
 // The declared type a call names with ctrl.accept, in its declared spelling.
-function chosenMedia(point: any, accept: any): string | undefined {
+function chosenMedia(point: Point | undefined, accept: unknown): string | undefined {
   const want = String(accept).trim().toLowerCase()
   return declaredMedia(point).find((media: string) => want === media.toLowerCase())
 }
 
 
-function acceptOf(point: any): string | undefined {
+function acceptOf(point: Point | undefined): string | undefined {
   const res = point?.response
   if (null == res || 'string' !== typeof res.media || '' === res.media) {
     return undefined
@@ -74,12 +77,12 @@ function acceptOf(point: any): string | undefined {
 }
 
 
-function isRawRequest(point: any): boolean {
+function isRawRequest(point: Point | undefined): boolean {
   return 'raw' === point?.body?.kind
 }
 
 
-function isJsonRequest(point: any): boolean {
+function isJsonRequest(point: Point | undefined): boolean {
   return 'json' === point?.body?.kind
 }
 
@@ -91,7 +94,7 @@ function hasHeader(headers: Record<string, any>, name: string): boolean {
 
 // A caller's accept wins. A declared request type replaces each JSON
 // content-type, the SDK default, and leaves any other the caller set.
-function mediaHeaders(point: any, headers: Record<string, any>): Record<string, any> {
+function mediaHeaders(point: Point | undefined, headers: Record<string, any>): Record<string, any> {
   const accept = acceptOf(point)
   if (null != accept && !hasHeader(headers, 'accept')) {
     headers.accept = accept

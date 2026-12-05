@@ -62,6 +62,10 @@ declare(strict_types=1);
 // calls prepare_auth unconditionally.
 class ${Name}PrepareAuth
 {
+    /**
+     * @param ${Name}Context $ctx
+     * @return array{0: ?${Name}Spec, 1: ?${Name}Error}
+     */
     public static function call(${Name}Context $ctx): array
     {
         $spec = $ctx->spec;
@@ -80,6 +84,10 @@ class ${Name}PrepareAuth
   return head + `${'cookie' === spec.where ? "require_once __DIR__ . '/PrepareHeaders.php';\n\n" : ''}${'header' === spec.where ? "require_once __DIR__ . '/Param.php';\n\n" : ''}class ${Name}PrepareAuth
 {
 ${constants(spec)}${authName(spec)}${cookieHelper(spec)}
+    /**
+     * @param ${Name}Context $ctx
+     * @return array{0: ?${Name}Spec, 1: ?${Name}Error}
+     */
     public static function call(${Name}Context $ctx): array
     {
         $spec = $ctx->spec;

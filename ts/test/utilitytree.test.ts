@@ -64,18 +64,6 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 const PENDING: Record<string, { missing: string[], reason: string }> = {
   clojure: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
-  elixir: { missing: allBut('Binary', 'PrepareAuth'),
-    reason: 'the pipeline is one module, lib/projectname/utility.ex' },
-  java: { missing: ['Binary', 'FeatureHook', 'OpKey'],
-    reason: 'Binary is utility/Sources.java, FeatureHook is utility/FeatureHookUtil.java ' +
-      'and the op keys are in core/Helpers.java' },
-  kotlin: { missing: allBut('Fetcher', 'Graphql', 'MakeOptions', 'MakePoint', 'Media', 'PrepareAuth'),
-    reason: 'grouped: CoreUtil.kt, FeatureUtil.kt, MakeReqRes.kt, MakeSpecUrl.kt, ' +
-      'Prepare.kt, ResultTransform.kt and Sources.kt' },
-  lua: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.lua' },
-  ocaml: { missing: allBut('Binary', 'PrepareAuth'),
-    reason: 'the pipeline is one module, sdk_runtime.ml' },
-  rust: { missing: ['OpKey'], reason: 'the op keys are in core/helpers.rs' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
