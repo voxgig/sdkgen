@@ -143,10 +143,9 @@ const client = new MyapiSDK({
 })
 ```
 
-Every feature is off until you switch it on, and every one but `hmac` is
-implemented for **every bundled language target** — so `retry` means the
-same thing in Go as it does in TypeScript. `hmac`, which signs each request
-with the API's HMAC scheme, reaches the `ts` and `js` targets so far.
+Every feature is off until you switch it on, and each is implemented for
+**every bundled language target** — so `retry` means the same thing in Go
+as it does in TypeScript.
 
 **→ [The feature catalogue](./docs/reference/features.md)** documents each
 one in full: options, defaults, hooks, what it records, and how they
