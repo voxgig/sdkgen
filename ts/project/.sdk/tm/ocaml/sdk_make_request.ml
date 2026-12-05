@@ -3,6 +3,7 @@
 open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
+open Sdk_transfer
 
 let make_request_util (ctx : ctx) : (response option * sdk_error option) =
   match Hashtbl.find_opt ctx.c_out "request" with
@@ -23,15 +24,34 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           spec.sp_step <- "postrequest";
           (Some !response, None)
         | (fetchdef, None) ->
-          (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
+          (* The transfer record holds a read's bytes once it ends: explain
+             is given the definition without it. *)
+          (match ctx.c_ctrl.ctrl_explain with
+           | Map _ ->
+             let shown = empty_map () in
+             List.iter (fun k -> if k <> "transfer" && k <> "reopen" then setp shown k (getp fetchdef k))
+               (keysof fetchdef);
+             setp ctx.c_ctrl.ctrl_explain "fetchdef" shown
+           | _ -> ());
           (* What the transport is handed, for the hooks after this step. *)
           scratch_set ctx "fetchdef" fetchdef;
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
+          (* A source that failed while the transport read it says why; the
+           * transport's own report names only itself. *)
+          let failure () = match spec.sp_plan with Some p -> p.bp_failure | None -> None in
           let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in
           let aborted () = ctx_make_error ctx "request_aborted" "request aborted" in
+          let release () = match spec.sp_plan with Some p -> Sdk_binary.plan_release p | None -> () in
           let (fetched, fetch_err) =
-            if cancelled () then (Noval, Some (aborted ())) else u.u_fetcher ctx url fetchdef in
+            if cancelled () then (Noval, Some (aborted ()))
+            else
+              Fun.protect ~finally:release (fun () ->
+                  try u.u_fetcher ctx url fetchdef
+                  with e -> (match failure () with Some f -> (Noval, Some f) | None -> raise e)) in
+          let fetch_err = match fetch_err, failure () with
+            | Some _, Some f -> Some f
+            | e, _ -> e in
           (* A request that failed once its signal cancelled failed because of
              it, whatever the transport returned for it. *)
           (match fetch_err with
@@ -42,7 +62,7 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
                response := new_response (empty_map ());
                (!response).rs_err <- Some (ctx_make_error ctx "request_no_response" "response: undefined")
              end else (match fetched with
-               | Map _ -> response := new_response fetched
+               | Map _ -> register_location ctx url fetched; response := new_response fetched
                | _ -> (!response).rs_err <- Some (ctx_make_error ctx "request_invalid_response" "response: invalid type")));
           spec.sp_step <- "postrequest";
           ctx.c_response <- Some !response;

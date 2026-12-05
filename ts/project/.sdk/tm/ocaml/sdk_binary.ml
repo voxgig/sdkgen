@@ -62,12 +62,6 @@ let path (client : sdk_client) ?name ?type_ (file : string) : binary_source =
 
 let in_memory (src : binary_source) : bool = src.bs_kind = "bytes"
 
-let plan_size (plan : body_plan) : int option =
-  List.fold_left (fun acc part -> match acc, part with
-      | None, _ -> None
-      | Some n, PBytes b -> Some (n + String.length b)
-      | Some n, PSource s -> Option.map (( + ) n) s.bs_size) (Some 0) plan.bp_parts
-
 let plan_replayable (plan : body_plan) : bool =
   List.for_all (function PSource s -> s.bs_replayable | PBytes _ -> true) plan.bp_parts
 
@@ -76,12 +70,6 @@ let plan_spent (plan : body_plan) : bool =
 
 let plan_release (plan : body_plan) : unit =
   List.iter (function PSource s -> (try s.bs_release () with _ -> ()) | PBytes _ -> ()) plan.bp_parts
-
-let describe_plan (plan : body_plan) : value =
-  let desc = jo [("binary$", Str "stream")] in
-  (match plan_size plan with Some n -> setp desc "size" (vint_of n) | None -> ());
-  (match plan.bp_type with Some t -> setp desc "type" (Str t) | None -> ());
-  desc
 
 let num_of (v : value) : int = match v with Num n -> int_of_float n | _ -> 0
 
