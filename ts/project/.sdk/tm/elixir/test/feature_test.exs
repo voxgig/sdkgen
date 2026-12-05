@@ -29,6 +29,12 @@ defmodule ProjectName.FeatureTest do
       (IO.puts(:stderr, "skip: feature not present in this SDK: " <> name) && false)
   end
 
+  # Named at run time, as the feature names it, so this file compiles without station.
+  defp station_loaded? do
+    Code.ensure_loaded?(Module.concat(["Voxgig", "Station", "Adapter"])) or
+      (IO.puts(:stderr, "skip: station is not loaded") && false)
+  end
+
   defp track(h, key), do: S.getprop(h.client, key)
 
   defp call(calls, i), do: S.getelem(calls, i)
@@ -55,21 +61,16 @@ defmodule ProjectName.FeatureTest do
 
   # === station ===
 
-  # The station adapter (installed by @voxgig/sdkgen-station) with NO open
-  # station must be an inert no-op that emits nothing and fails nothing
-  # (station design 3.1). Driven through the generated factory - never a
-  # compile-time module reference - so this file stays green both with and
-  # without the feature installed (absent, the harness simply adds no
-  # feature). Bound behaviour (registration, injection, wire events) is
-  # exercised by the station library's own suite and the consumer-side
-  # station validation, not here.
+  # The feature's init calls station's adapter, which the application installs.
   test "station adapter with no open station is an inert no-op" do
-    h = harness([fspec("station")])
-    res = FH.op(h, %{})
-    assert res.ok == true
+    if has?("station") and station_loaded?() do
+      h = harness([fspec("station")])
+      res = FH.op(h, %{})
+      assert res.ok == true
 
-    # Inert: the transport is neither wrapped nor marked.
-    assert S.getprop(h.utility, "__station_wrap__") == nil
+      # Inert: the transport is neither wrapped nor marked.
+      assert S.getprop(h.utility, "__station_wrap__") == nil
+    end
   end
 
   # === netsim ===
