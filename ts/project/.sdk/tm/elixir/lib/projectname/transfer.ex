@@ -474,6 +474,104 @@ defmodule ProjectName.Transfer do
     %{err | timeout: %{"kind" => kind, "ms" => trunc(ms)}}
   end
 
+  # A supplied fetch on a file transfer, under the transfer's limits: connect
+  # until it returns (the call is all of it this side can see), then idle
+  # between the chunks of the response stream it answers.
+  def timed_supplied(ctx, sys_fetch, fullurl, fetchdef) do
+    limits = limits(ctx)
+
+    if of(ctx, fetchdef) == nil or (limits.connect <= 0 and limits.idle <= 0) do
+      sys_fetch.(fullurl, fetchdef)
+    else
+      task =
+        Task.async(fn ->
+          try do
+            {:ok, sys_fetch.(fullurl, fetchdef)}
+          rescue
+            e -> {:raised, e, __STACKTRACE__}
+          end
+        end)
+
+      wait = if limits.connect > 0, do: limits.connect, else: :infinity
+
+      case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
+        {:ok, {:ok, {res, err}}} -> {idle_stream(ctx, res, limits.idle), err}
+        {:ok, {:raised, e, st}} -> reraise e, st
+        {:exit, reason} -> {nil, inspect(reason)}
+        nil -> {nil, timeout_error(ctx, "connect", limits.connect)}
+      end
+    end
+  end
+
+  # A response stream read in a process of its own, so a chunk that does not
+  # come within `idle` fails the read waiting on it. A reader that stops
+  # early stops the producer, which halts the stream and so releases it.
+  defp idle_stream(_ctx, res, idle) when idle <= 0, do: res
+
+  defp idle_stream(ctx, res, idle) do
+    stream = if S.ismap(res), do: S.getprop(res, "stream")
+
+    if stream == nil or is_binary(stream) do
+      res
+    else
+      timed =
+        Stream.resource(
+          fn ->
+            me = self()
+            ref = make_ref()
+
+            pid =
+              spawn(fn ->
+                try do
+                  Enumerable.reduce(stream, {:cont, nil}, fn chunk, _ ->
+                    send(me, {ref, :chunk, chunk})
+
+                    receive do
+                      {^ref, :more} -> {:cont, nil}
+                      {^ref, :stop} -> {:halt, nil}
+                    end
+                  end)
+
+                  send(me, {ref, :end})
+                rescue
+                  e -> send(me, {ref, :raised, e})
+                end
+              end)
+
+            {ref, pid}
+          end,
+          fn {ref, pid} = st ->
+            receive do
+              {^ref, :chunk, chunk} ->
+                send(pid, {ref, :more})
+                {[chunk], st}
+
+              {^ref, :end} ->
+                {:halt, st}
+
+              {^ref, :raised, e} ->
+                raise e
+            after
+              idle -> raise timeout_error(ctx, "idle", idle)
+            end
+          end,
+          fn {ref, pid} ->
+            watch = Process.monitor(pid)
+            send(pid, {ref, :stop})
+
+            receive do
+              {:DOWN, ^watch, _, _, _} -> :ok
+            after
+              1000 -> Process.exit(pid, :kill)
+            end
+          end
+        )
+
+      S.setprop(res, "stream", timed)
+      res
+    end
+  end
+
   # Options as a map with string keys.
   def call_options(nil), do: %{}
   def call_options(opts) when is_list(opts), do: Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)

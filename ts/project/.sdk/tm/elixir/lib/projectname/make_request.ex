@@ -31,7 +31,13 @@ defmodule ProjectName.MakeRequest do
         else
           ctrl = S.getprop(ctx, "ctrl")
           explain = S.getprop(ctrl, "explain")
-          if explain != nil, do: S.setprop(explain, "fetchdef", fetchdef)
+
+          # The transfer record later holds a download's bytes: never shown.
+          if explain != nil do
+            shown = S.jm([])
+            Enum.each(H.entries(fetchdef), fn {k, v} -> if k not in ["transfer", "reopen"], do: S.setprop(shown, k, v) end)
+            S.setprop(explain, "fetchdef", shown)
+          end
 
           # What the transport is handed, for the hooks after this step.
           S.setprop(out, "fetchdef", fetchdef)
@@ -52,6 +58,16 @@ defmodule ProjectName.MakeRequest do
               do: Context.make_error(ctx, "request_aborted", "request aborted"),
               else: fetch_err
 
+          # A source that failed while the transport read it says why; the
+          # transport's own report names only itself.
+          plan = S.getprop(spec, "body")
+
+          fetch_err =
+            if fetch_err != nil and is_struct(plan, ProjectName.BodyPlan) and
+                 ProjectName.BodyPlan.failure(plan) != nil and not ProjectName.Feature.cancelled?(signal),
+               do: ProjectName.BodyPlan.failure(plan),
+               else: fetch_err
+
           response2 =
             cond do
               fetch_err != nil ->
@@ -62,6 +78,7 @@ defmodule ProjectName.MakeRequest do
                 Response.new(S.jm(["err", Context.make_error(ctx, "request_no_response", "response: undefined")]))
 
               S.ismap(fetched) ->
+                ProjectName.Transfer.register_location(ctx, url, fetched)
                 Response.new(fetched)
 
               true ->
