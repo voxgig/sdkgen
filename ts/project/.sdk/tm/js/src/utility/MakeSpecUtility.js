@@ -3,7 +3,14 @@ const { Spec } = require('../Spec')
 const { chosenMedia, declaredMedia } = require('./MediaUtility')
 const { allowed } = require('./PrepareMethodUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
+
 // Create request specificaton.
+/**
+ * @param {Context} ctx
+ * @returns {Spec | Error}
+ */
 function makeSpec(ctx) {
   // A PreSpec hook (validate) rejects the operation by placing its error
   // here; the pipeline raises it, and ctx.spec stays a request spec.

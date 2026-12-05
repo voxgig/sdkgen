@@ -10,6 +10,7 @@ import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.OpKey;
 import JAVAPACKAGE.utility.struct.Struct;
 
 // Cost tracking and spend budget. Uses BOTH seams, which is the point of
@@ -251,7 +252,7 @@ public class CostFeature extends BaseFeature {
     String opname = (ctx.op != null && ctx.op.name != null && !"".equals(ctx.op.name))
         ? ctx.op.name : "_";
 
-    commit(ctx, pending, Helpers.opFileKey(ctx), entity, opname, Helpers.opAction(ctx));
+    commit(ctx, pending, OpKey.opFileKey(ctx), entity, opname, OpKey.opAction(ctx));
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
@@ -357,7 +358,7 @@ public class CostFeature extends BaseFeature {
       return null;
     }
 
-    for (String key : Helpers.opKeys(ctx)) {
+    for (String key : OpKey.opKeys(ctx)) {
       Object val = rates.get(key);
       if (val instanceof Number) {
         return ((Number) val).doubleValue();

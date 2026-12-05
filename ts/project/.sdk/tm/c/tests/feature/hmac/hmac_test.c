@@ -597,8 +597,15 @@ static void t_cache_never_signed(void) {
   CHECK_INT_EQ(s, 1, "cache: signed once");
 }
 
-// The value union carries no stream, so the body this signer cannot hash
-// without buffering is a multipart one.
+// A body function, as a body plan hands the transport: never called here.
+static voxgig_value* unread_body(void* ud, voxgig_value* arg) {
+  (void)arg;
+  (*(int*)ud)++;
+  return voxgig_new_undef();
+}
+
+// A multipart body, and a function body the transport reads as it sends,
+// cannot be hashed without buffering.
 static void t_multipart_refused(void) {
   if (skipped(no_scheme())) return;
   voxgig_value* h = getp(scheme(), "hmac");
@@ -623,6 +630,22 @@ static void t_multipart_refused(void) {
   record(sdk, &s, &r);
   CHECK_INT_EQ(s, 0, "multipart: signed none");
   CHECK_INT_EQ(r, 1, "multipart: refused once");
+
+  int reads = 0;
+  Wire ws;
+  ProjectNameSDK* streamed = client(over(), &ws, NULL);
+  PNError* perr = NULL;
+  voxgig_value* sres = sdk_direct(streamed, cmap(3, "method", v_str("PUT"), "path", v_str(PATH),
+    "body", vfn(unread_body, &reads)), &perr);
+  CHECK(NULL == perr, "sdk_direct never sets *err");
+  CHECK(!res_ok(sres), "stream: refused");
+  const char* serr = get_str(sres, "err");
+  CHECK(NULL != serr && NULL != strstr(serr, "a stream body"), serr ? serr : "(no error)");
+  CHECK_INT_EQ(nsent(&ws), 0, "stream: nothing sent");
+  CHECK_INT_EQ(reads, 0, "stream: the body was not read");
+  record(streamed, &s, &r);
+  CHECK_INT_EQ(s, 0, "stream: signed none");
+  CHECK_INT_EQ(r, 1, "stream: refused once");
 }
 
 static void t_seam_in_test_mode_only(void) {

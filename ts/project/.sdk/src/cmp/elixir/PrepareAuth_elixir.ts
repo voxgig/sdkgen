@@ -78,6 +78,7 @@ defmodule ${spec.Name}.PrepareAuth do
   # credential to place. The function stays in the pipeline because
   # make_spec calls it unconditionally and Utility registers it
   # unconditionally.
+  @spec prepare_auth_impl(${spec.Name}.Utility.vmap()) :: ${spec.Name}.Utility.pair(${spec.Name}.Utility.vmap())
   def prepare_auth_impl(ctx) do
     spec = S.getprop(ctx, "spec")
 
@@ -123,7 +124,8 @@ end
       ? `apply_cookie(headers, ${name}, nil)`
       : `S.delprop(headers, ${name})`
 
-  const preamble = `  def prepare_auth_impl(ctx) do
+  const preamble = `  @spec prepare_auth_impl(${spec.Name}.Utility.vmap()) :: ${spec.Name}.Utility.pair(${spec.Name}.Utility.vmap())
+  def prepare_auth_impl(ctx) do
     spec = S.getprop(ctx, "spec")
 
     if spec == nil do
@@ -245,7 +247,7 @@ function helpers(spec: AuthSpec): string {
 `
 
   const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
-  # ${spec.Name}.Utility's own private opts_map/1. The secrets feature
+  # ${spec.Name}.Helpers.opts_map/1. The secrets feature
   # never writes these options: it holds the credential it resolves or
   # buys, and its transport wrapper writes that into the request's
   # credential header after prepare_auth has run.

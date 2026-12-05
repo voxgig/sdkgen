@@ -89,11 +89,6 @@ function makeClient(spec) {
     clean: stdutil.clean,
     cleanAdd: stdutil.cleanAdd,
     fetcher: server,
-    param: (ctx, name) => {
-      const p = (ctx.spec && ctx.spec.params) || {}
-      const q = (ctx.spec && ctx.spec.query) || {}
-      return null != p[name] ? p[name] : q[name]
-    },
   }
 
   // One clean registry per client, as makeOptions gives a real one, so a value

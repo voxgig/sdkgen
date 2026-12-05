@@ -55,6 +55,9 @@ function render(spec: {
 -- This SDK is configured with authentication off, so there is no credential
 -- to place. The function stays in the pipeline because make_spec calls it
 -- unconditionally.
+---@param ctx ${spec.project}Context
+---@return ${spec.project}Spec?
+---@return ${spec.project}Error?
 local function prepare_auth_util(ctx)
   local spec = ctx.spec
   if spec == nil then
@@ -102,6 +105,9 @@ local function auth_name(options)
   return ${CRED}
 end
 ` + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
+---@param ctx ${spec.project}Context
+---@return ${spec.project}Spec?
+---@return ${spec.project}Error?
 local function prepare_auth_util(ctx)
   local spec = ctx.spec
   if spec == nil then

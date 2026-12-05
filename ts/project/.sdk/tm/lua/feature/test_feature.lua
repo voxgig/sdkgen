@@ -478,7 +478,7 @@ function TestFeature:init(ctx, options)
 
     elseif op.name == "create" then
       test_self:build_args(fctx, op, fctx.reqdata)
-      local id = fctx.utility.param(fctx, "id")
+      local id = helpers.param_value(fctx, fctx.point, "id")
       if id == nil then
         id = string.format("%04x%04x%04x%04x",
           math.random(0, 0xFFFF), math.random(0, 0xFFFF),
@@ -868,7 +868,7 @@ function TestFeature:build_args(ctx, op, args)
       or not vs.isempty(vs.select(reqd_from_query, key))
 
     if is_id or is_reqd then
-      local v = ctx.utility.param(ctx, key)
+      local v = helpers.param_value(ctx, ctx.point, key)
       local ka = nil
       if op.alias ~= nil then
         ka = vs.getprop(op.alias, key)

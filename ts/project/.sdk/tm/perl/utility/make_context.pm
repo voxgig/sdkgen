@@ -14,6 +14,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (HashRef $ctxmap, ProjectNameContext|undef $basectx) -> ProjectNameContext
 $REGISTRY{make_context} = sub {
   my ($ctxmap, $basectx) = @_;
   return ProjectNameContext->new($ctxmap, $basectx);

@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{get_str, getp, setp, to_map};
+use crate::core::helpers::{getp, setp, to_map};
+use crate::core::types::ParamDef;
 use crate::utility::voxgigstruct::Value;
 
 pub fn prepare_params_util(ctx: &Rc<Context>) -> Value {
@@ -17,13 +18,12 @@ pub fn prepare_params_util(ctx: &Rc<Context>) -> Value {
 
     let out = Value::empty_map();
     if let Value::List(pl) = &params {
-        for pd in pl.borrow().iter() {
-            let val = crate::utility::param::param_util(ctx, pd);
-            if !val.is_noval() && !val.is_null() {
-                if let Value::Map(_) = pd {
-                    if let Some(name) = get_str(pd, "name").filter(|n| !n.is_empty()) {
-                        setp(&out, &name, val);
-                    }
+        for pv in pl.borrow().iter() {
+            if let Value::Map(_) = pv {
+                let pd = ParamDef::from_value(pv);
+                let val = crate::utility::param::param_util(ctx, &pd);
+                if !val.is_noval() && !val.is_null() && !pd.name.is_empty() {
+                    setp(&out, &pd.name, val);
                 }
             }
         }

@@ -4,6 +4,9 @@ local Response = require("core.response")
 local Result = require("core.result")
 local binary = require("utility.binary")
 
+---@param ctx ProjectNameContext
+---@return ProjectNameResponse?
+---@return ProjectNameError?
 local function make_request_util(ctx)
   local preset = ctx.out["request"]
   -- A PreRequest hook (binary's read and write switches) refuses the request

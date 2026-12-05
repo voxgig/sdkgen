@@ -24,7 +24,7 @@ public class Utility
     public Func<Context, Dictionary<string, object?>?> MakePoint = null!;
     public Func<Context, Spec> MakeSpec = null!;
     public Func<Context, string> MakeUrl = null!;
-    public Func<Context, object?, object?> Param = null!;
+    public Func<Context, ParamDef, object?> Param = null!;
     public Func<Context, Spec> PrepareAuth = null!;
     public Func<Context, object?> PrepareBody = null!;
     public Func<Context, Dictionary<string, object?>> PrepareHeaders = null!;

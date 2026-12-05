@@ -1,0 +1,49 @@
+# ProjectName SDK utility: transform_response
+
+defmodule ProjectName.TransformResponse do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.Helpers, as: H
+  alias ProjectName.Utility
+
+  @spec transform_response_impl(Utility.vmap()) :: term()
+  def transform_response_impl(ctx) do
+    spec = S.getprop(ctx, "spec")
+    result = S.getprop(ctx, "result")
+    point = S.getprop(ctx, "point")
+    if spec != nil, do: S.setprop(spec, "step", "resform")
+
+    if result == nil or S.getprop(result, "ok") != true do
+      nil
+    else
+      transform = H.to_map(S.getprop(point, "transform"))
+
+      if transform == nil do
+        nil
+      else
+        resform = S.getprop(transform, "res")
+
+        if resform == nil do
+          nil
+        else
+          resdata =
+            S.transform(
+              S.jm([
+                "ok", S.getprop(result, "ok"),
+                "status", S.getprop(result, "status"),
+                "statusText", S.getprop(result, "status_text"),
+                "headers", S.getprop(result, "headers"),
+                "body", S.getprop(result, "body"),
+                "err", S.getprop(result, "err"),
+                "resdata", S.getprop(result, "resdata"),
+                "resmatch", S.getprop(result, "resmatch")
+              ]),
+              resform
+            )
+
+          S.setprop(result, "resdata", resdata)
+          resdata
+        end
+      end
+    end
+  end
+end

@@ -188,6 +188,10 @@ class ProjectNameMakeOptions
             && (1 === $least || 1.0 === $least);
     }
 
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<string, mixed>
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         $options = $ctx->options ?? [];

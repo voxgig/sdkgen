@@ -1,6 +1,7 @@
 # ProjectName SDK body codec: a raw body read to maxBuffer
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any, Iterator
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.binary_source import is_bytes, to_bytes
@@ -9,18 +10,23 @@ from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.transfer import (
     answered_file, body_failure, header_integer, length_failure, numeric_option)
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+    from projectname_sdk.core.response import ProjectNameResponse
+
 
 DEFAULT_MAX_BUFFER = 16777216
 
 _CHUNK = 65536
 
 
-def max_buffer(ctx):
-    return numeric_option(vs.getprop(ctx.options, "maxBuffer"),
-                          numeric_option(vs.getprop(OPTSPEC, "maxBuffer"), DEFAULT_MAX_BUFFER))
+def max_buffer(ctx: ProjectNameContext) -> int:
+    limit: int = numeric_option(vs.getprop(ctx.options, "maxBuffer"),
+                                numeric_option(vs.getprop(OPTSPEC, "maxBuffer"), DEFAULT_MAX_BUFFER))
+    return limit
 
 
-def _cancel(body):
+def _cancel(body: Any) -> None:
     close = getattr(body, "close", None)
     if callable(close):
         try:
@@ -29,12 +35,12 @@ def _cancel(body):
             pass
 
 
-def _too_large(ctx, code, limit, declared=None):
+def _too_large(ctx: ProjectNameContext, code: str, limit: int, declared: int | None = None) -> Exception:
     what = "is longer than" if declared is None else "of " + str(declared) + " bytes exceeds"
     return ctx.make_error(code, "response: body " + what + " maxBuffer (" + str(limit) + " bytes)")
 
 
-def _chunks(body):
+def _chunks(body: Any) -> Iterator[Any]:
     read = getattr(body, "read", None)
     if callable(read):
         while True:
@@ -49,7 +55,8 @@ def _chunks(body):
 # The whole body, refused past the bound: by its declared length before a
 # byte is read, else by the count as it arrives. A file is held to its
 # declared length as well, and a failed read of it is the SDK's.
-def read_bounded(ctx, response, limit, code, file=False):
+def read_bounded(ctx: ProjectNameContext, response: ProjectNameResponse, limit: int, code: str,
+                 file: bool = False) -> bytes:
     body = response.stream if getattr(response, "stream", None) is not None else response.body
     declared, unfit = header_integer(response.headers, "content-length")
 
@@ -57,7 +64,7 @@ def read_bounded(ctx, response, limit, code, file=False):
         _cancel(body)
         raise _too_large(ctx, code, limit, declared)
 
-    parts = []
+    parts: list[bytes] = []
     count = 0
     refused = None
     try:
@@ -89,11 +96,13 @@ def read_bounded(ctx, response, limit, code, file=False):
 
 # A raw success body: text into the record under `$body`, and as the result's
 # text; bytes only into a binary handle's read, never into the record.
-def read_raw(ctx):
+def read_raw(ctx: ProjectNameContext) -> None:
     response = ctx.response
     result = ctx.result
     transfer = getattr(ctx.ctrl, "transfer", None) if ctx.ctrl is not None else None
     limit = max_buffer(ctx)
+    if response is None or result is None:
+        return
 
     if vs.getpath(ctx.point, "response.binary") is True:
         result.body = None

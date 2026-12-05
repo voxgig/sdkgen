@@ -941,7 +941,9 @@ final class PrimaryUtilityTest: XCTestCase {
       guard 2 <= args.count else { return .noval }
 
       let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)
-      let result = self.utility.param(ctx, args[1])
+      // The corpus names the parameter; param takes its record.
+      let paramdef = args[1].asString.map { ParamDef(name: $0) } ?? ParamDef(args[1].asMap ?? VMap())
+      let result = self.utility.param(ctx, paramdef)
 
       OmniResolver.omniSyncCtx(args[0], ctx)
       return result

@@ -4,6 +4,7 @@ require_relative '../utility/struct/voxgig_struct'
 require_relative 'base_feature'
 require_relative '../utility/transfer'
 require 'digest'
+require_relative '../utility/param'
 
 class ProjectNameTestFeature < ProjectNameBaseFeature
   # The `body.<path>` form of an op's response transform: the mock rebuilds
@@ -164,7 +165,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
       elsif op.name == "create"
         test_self.build_args(fctx, op, fctx.reqdata)
-        id = fctx.utility.param.call(fctx, "id")
+        id = ProjectNameUtilities.param_value(fctx, fctx.point, "id")
         id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
 
         ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
@@ -354,7 +355,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     parts = ProjectNameStruct.getprop(ctx.point, "parts")
     names = (parts.is_a?(Array) ? parts : []).map { |p| p.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
     return nil if names.empty?
-    args = names.to_h { |name| [name, ctx.utility.param.call(ctx, name)] }
+    args = names.to_h { |name| [name, ProjectNameUtilities.param_value(ctx, ctx.point, name)] }
     found = ProjectNameStruct.select(entmap, build_args(ctx, op, args))
     ent = ProjectNameStruct.getelem(found, 0)
     ProjectNameStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
@@ -552,7 +553,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       is_reqd = !ProjectNameStruct.isempty(selected)
 
       if is_id || is_reqd
-        v = ctx.utility.param.call(ctx, key)
+        v = ProjectNameUtilities.param_value(ctx, ctx.point, key)
         ka = op.alias_map ? ProjectNameStruct.getprop(op.alias_map, key) : nil
 
         qor = [{ key => v }]

@@ -33,15 +33,17 @@
   (core/ctx-error ctx "binary_resume_invalid" (str "The resume token does not fit this download: " why ".")))
 
 ;; A partial answer that continues a partial file: the same strong
-;; validator, from the offset, to the end of the same total.
-(defn- continues? [env res offset total etag]
+;; validator, from the offset, to the end of the file. The file's length, or
+;; nil where it does not continue; one not yet known is the answer's.
+(defn- continues [env res offset total etag]
   (let [h (core/oget res :headers)
         r (core/content-range ((:header env) h "content-range"))]
-    (boolean
-     (and (= 206 (core/oget res :status)) (strong? etag)
-          (= etag (str/trim ((:header env) h "etag")))
-          (some? r) (= offset (:first r))
-          (or (nil? total) (and (= total (:total r)) (= (dec total) (:last r))))))))
+    (when (and (= 206 (core/oget res :status)) (strong? etag)
+               (= etag (str/trim ((:header env) h "etag")))
+               (some? r) (= offset (:first r)))
+      (let [end (or total (:total r) (inc (:last r)))]
+        (when (and (or (nil? total) (= total (:total r))) (= (dec end) (:last r)))
+          end)))))
 
 ;; A token the caller kept, checked against the call that would use it.
 (defn check [ctx token call]
@@ -203,8 +205,11 @@
 
                     (= 206 (core/oget next :status))
                     (do (vreset! res next)
-                        (when-not (continues? env next @offset @total @etag)
-                          (fail (core/ctx-error ctx "binary_truncated" "The server answered a resume with a range other than the rest of the file.")))
+                        (let [end (continues env next @offset @total @etag)]
+                          (when (nil? end)
+                            (fail (core/ctx-error ctx "binary_truncated" "The server answered a resume with a range other than the rest of the file.")))
+                          (vreset! total end)
+                          (.put transfer "total" end))
                         (try (core/answered-file ctx (core/oget next :headers) (not (false? (option "identity"))))
                              (catch Throwable e (fail e)))
                         (part-of next)
@@ -238,7 +243,7 @@
     ;; restart is allowed; anything else leaves it as it was.
     (when from
       (cond
-        (continues? env response (get from "offset") (get from "size") (get from "etag"))
+        (some? (continues env response (get from "offset") (get from "size") (get from "etag")))
         (let [d (when-not (true? (:coded expect)) ((:offered-digest env) (header response "repr-digest")))]
           (vreset! offset (get from "offset"))
           (vreset! total (get from "size"))

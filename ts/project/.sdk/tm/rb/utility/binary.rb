@@ -9,6 +9,8 @@ require_relative 'media'
 class ProjectNameBinarySourceBase
   attr_reader :name, :type
 
+  # @param opts [Hash]
+  # @return [void]
   def initialize(opts = {})
     name = ProjectNameUtilities.binary_opt(opts, "name")
     type = ProjectNameUtilities.binary_opt(opts, "type")
@@ -16,19 +18,23 @@ class ProjectNameBinarySourceBase
     @type = type if type.is_a?(String) && !type.empty?
   end
 
+  # @return [Integer, nil]
   def size
     nil
   end
 
+  # @return [Boolean]
   def replayable
     false
   end
 
   # A source that is not replayable and has been read.
+  # @return [Boolean]
   def spent
     false
   end
 
+  # @return [Hash]
   def to_h
     desc = { "binary$" => kind }
     desc["size"] = size unless size.nil?
@@ -36,14 +42,18 @@ class ProjectNameBinarySourceBase
     desc
   end
 
+  # @param args [Array]
+  # @return [String]
   def to_json(*args)
     to_h.to_json(*args)
   end
 
+  # @return [String]
   def to_s
     "BinarySource " + JSON.generate(to_h)
   end
 
+  # @return [String]
   def inspect
     to_s
   end
@@ -54,29 +64,40 @@ end
 class ProjectNameBinarySource < ProjectNameBinarySourceBase
   attr_reader :data
 
+  # @param data [String]
+  # @param opts [Hash]
+  # @return [void]
   def initialize(data, opts = {})
     super(opts)
     @data = data
   end
 
+  # @return [String]
   def kind
     "bytes"
   end
 
+  # @return [Integer]
   def size
     @data.bytesize
   end
 
+  # @return [Boolean]
   def replayable
     true
   end
 
   # Each chunk of the content for one attempt.
+  # @param ctx [ProjectNameContext]
+  # @return [Enumerator]
   def open(ctx)
     open_at(ctx, 0)
   end
 
   # The content from an offset, for one attempt.
+  # @param _ctx [ProjectNameContext]
+  # @param offset [Integer]
+  # @return [Enumerator]
   def open_at(_ctx, offset)
     [@data.byteslice(offset..) || "".b].each
   end
@@ -85,6 +106,9 @@ end
 # The one source core builds. Ruby has no platform blob: a String of bytes
 # (binary encoding) is taken as it is, any other String as its UTF-8.
 module ProjectNameBinary
+  # @param data [String]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySource]
   def self.bytes(data, opts = {})
     ProjectNameBinarySource.new(ProjectNameUtilities.to_bytes(data), opts || {})
   end
@@ -93,28 +117,45 @@ end
 # A client's source constructors. Those beyond bytes belong to a plugin of
 # the binary feature, reached through the client while it is active.
 class ProjectNameBinaryMaker
+  # @param client [Object]
+  # @return [void]
   def initialize(client)
     @client = client
   end
 
+  # @param data [String]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySource]
   def bytes(data, opts = {})
     ProjectNameBinary.bytes(data, opts)
   end
 
+  # @param stream [Object]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySourceBase]
   def stream(stream, opts = {})
     make("stream plugin", "stream", stream, opts)
   end
 
+  # @param path [String]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySourceBase]
   def path(path, opts = {})
     make("fs plugin", "path", path, opts)
   end
 
+  # @return [String]
   def inspect
     "BinaryMaker"
   end
 
   private
 
+  # @param plugin [String]
+  # @param kind [String]
+  # @param arg [Object]
+  # @param opts [Hash]
+  # @return [ProjectNameBinarySourceBase]
   def make(plugin, kind, arg, opts)
     feature = @client._binary
     source = feature.nil? ? nil : feature.source(kind)
@@ -134,12 +175,16 @@ class ProjectNameBodyPlan
   # reports as its own failure.
   attr_accessor :failure
 
+  # @param parts [Array<String, ProjectNameBinarySourceBase>]
+  # @param type [String, nil]
+  # @return [void]
   def initialize(parts, type = nil)
     @parts = parts
     @type = type
     @failure = nil
   end
 
+  # @return [Integer, nil]
   def size
     @parts.sum do |part|
       n = part.is_a?(ProjectNameBinarySourceBase) ? part.size : part.bytesize
@@ -148,20 +193,25 @@ class ProjectNameBodyPlan
     end
   end
 
+  # @return [Boolean]
   def replayable
     @parts.all? { |part| !part.is_a?(ProjectNameBinarySourceBase) || part.replayable }
   end
 
+  # @return [Boolean]
   def spent
     @parts.any? { |part| part.is_a?(ProjectNameBinarySourceBase) && part.spent }
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameBodyReader]
   def open(ctx)
     ProjectNameBodyReader.new(self, ctx)
   end
 
   # A request that ended before its body was read whole lets its sources go:
   # a caller's stream is closed, a file closed.
+  # @return [void]
   def release
     @parts.each do |part|
       next unless part.respond_to?(:release)
@@ -173,6 +223,7 @@ class ProjectNameBodyPlan
     end
   end
 
+  # @return [Hash]
   def to_h
     desc = { "binary$" => "stream" }
     desc["size"] = size unless size.nil?
@@ -180,10 +231,13 @@ class ProjectNameBodyPlan
     desc
   end
 
+  # @param args [Array]
+  # @return [String]
   def to_json(*args)
     to_h.to_json(*args)
   end
 
+  # @return [String]
   def inspect
     "BodyPlan " + JSON.generate(to_h)
   end
@@ -192,6 +246,9 @@ end
 # One attempt's request body, read as the transport sends it: the IO a
 # Net::HTTP body_stream reads, one part at a time, counted into the transfer.
 class ProjectNameBodyReader
+  # @param plan [ProjectNameBodyPlan]
+  # @param ctx [ProjectNameContext]
+  # @return [void]
   def initialize(plan, ctx)
     @plan = plan
     @ctx = ctx
@@ -206,6 +263,9 @@ class ProjectNameBodyReader
 
   # IO#read semantics: up to length bytes, nil at the end; everything when
   # length is nil.
+  # @param length [Integer, nil]
+  # @param outbuf [String, nil]
+  # @return [String, nil]
   def read(length = nil, outbuf = nil)
     if length.nil?
       out = "".b
@@ -225,26 +285,33 @@ class ProjectNameBodyReader
     outbuf.nil? ? out : outbuf.replace(out)
   end
 
+  # @param length [Integer]
+  # @param outbuf [String, nil]
+  # @return [String]
   def readpartial(length, outbuf = nil)
     got = read(length, outbuf)
     raise EOFError if got.nil?
     got
   end
 
+  # @return [void]
   def close
     @reader = nil
   end
 
+  # @return [Hash]
   def to_h
     @plan.to_h
   end
 
+  # @return [String]
   def inspect
     "BodyReader"
   end
 
   private
 
+  # @return [String, nil]
   def next_chunk
     loop do
       ProjectNameUtilities.binary_cancelled!(@ctx)
@@ -270,6 +337,8 @@ class ProjectNameBodyReader
     raise
   end
 
+  # @param chunk [String]
+  # @return [String]
   def count(chunk)
     unless @transfer.nil?
       @transfer["count"] = (@transfer["count"] || 0) + chunk.bytesize
@@ -288,12 +357,18 @@ end
 module ProjectNameUtilities
   BINARY_MAXDEPTH = 32
 
+  # @param opts [Hash]
+  # @param key [String]
+  # @return [Object]
   def self.binary_opt(opts, key)
     return nil unless opts.is_a?(Hash)
     opts.key?(key) ? opts[key] : opts[key.to_sym]
   end
 
   # A string cut to at most `max` bytes of UTF-8, never inside a character.
+  # @param text [String]
+  # @param max [Integer]
+  # @return [String]
   def self.cut_utf8(text, max)
     out = +""
     size = 0
@@ -305,36 +380,53 @@ module ProjectNameUtilities
     out
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.bytes?(value)
     value.is_a?(String) && value.encoding == Encoding::BINARY
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.stream?(value)
     !value.is_a?(String) && value.respond_to?(:read)
   end
 
+  # @param value [Object]
+  # @return [String]
   def self.to_bytes(value)
     return value.b if value.is_a?(String) && value.encoding == Encoding::BINARY
     return value.encode(Encoding::UTF_8).b if value.is_a?(String)
     value.to_s.encode(Encoding::UTF_8).b
   end
 
+  # @param value [Object]
+  # @return [Boolean]
   def self.source?(value)
     value.is_a?(ProjectNameBinarySourceBase)
   end
 
   # A caller's cancellation, checked between chunks.
+  # @param ctx [ProjectNameContext]
+  # @return [Boolean]
   def self.binary_cancelled?(ctx)
     ctrl = ctx.respond_to?(:ctrl) ? ctx.ctrl : nil
     ProjectNameControl.cancelled?(ctrl.respond_to?(:signal) ? ctrl.signal : nil)
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [void]
   def self.binary_cancelled!(ctx)
     return unless binary_cancelled?(ctx)
     raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
   end
 
   # The path of the first source in a value, or nil.
+  # @param value [Object]
+  # @param path [String]
+  # @param depth [Integer]
+  # @param seen [Array]
+  # @return [String, nil]
   def self.source_at(value, path, depth, seen)
     return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
     return path if source?(value)
@@ -354,6 +446,8 @@ module ProjectNameUtilities
 
   # The data keys whose values are file content: a multipart or form body's
   # binary fields, and the whole of a raw body.
+  # @param point [Hash, nil]
+  # @return [Array<String>]
   def self.binary_names(point)
     body = ProjectNameStruct.getprop(point, "body")
     kind = ProjectNameStruct.getprop(body, "kind")
@@ -368,6 +462,8 @@ module ProjectNameUtilities
   # Moves the values of binary fields out of the request data, before a hook,
   # a transform, validation or clean reads it. A source anywhere else is
   # refused. Answers the refusal, or nil.
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameError, nil]
   def self.lift_sources(ctx)
     return nil unless ctx.sources.nil?
 
@@ -395,6 +491,8 @@ module ProjectNameUtilities
 
   # A response the model declares to be bytes is read only through the
   # entity's binary handle, never into its data.
+  # @param ctx [ProjectNameContext]
+  # @return [ProjectNameError, nil]
   def self.bytes_refused(ctx)
     response = ProjectNameStruct.getprop(ctx.point, "response")
     return nil unless ProjectNameStruct.getprop(response, "kind") == "raw" &&
@@ -407,6 +505,8 @@ module ProjectNameUtilities
   end
 
   # A plain value as the text of a form pair or a multipart part.
+  # @param value [Object]
+  # @return [String]
   def self.item_text(value)
     return value if value.is_a?(String)
     if value.is_a?(Float) && value.finite? && value == value.floor && value.abs < 1e21
@@ -420,6 +520,10 @@ module ProjectNameUtilities
   # the model declares, in its order, then any other key of the data, in
   # code point order. An array repeats its field per item, or is one value
   # joined by the field's `join`; an absent or nil value sends nothing.
+  # @param body [Hash, nil]
+  # @param data [Hash, nil]
+  # @param lifted [Hash, nil]
+  # @return [Array<Hash>]
   def self.body_items(body, data, lifted)
     fields = ProjectNameStruct.getprop(body, "fields")
     fields = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["name"].is_a?(String) }

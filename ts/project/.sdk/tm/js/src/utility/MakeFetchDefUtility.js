@@ -3,6 +3,13 @@ const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isJsonRequest, isRawValue, isStream, defineHeader } = require('./MediaUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('./BinaryUtility').BodyPlan>} BodyPlanType */
+
+/**
+ * @param {Context} ctx
+ * @returns {Record<string, any> | Error}
+ */
 function makeFetchDef(ctx) {
   const spec = ctx.spec
   const utility = ctx.utility
@@ -27,6 +34,7 @@ function makeFetchDef(ctx) {
 
   spec.url = url
 
+  /** @type {Record<string, any>} */
   const fetchdef = {
     url,
     method: spec.method,
@@ -54,7 +62,7 @@ function makeFetchDef(ctx) {
   }
 
   if (spec.body instanceof BodyPlan) {
-    const spent = spec.body.parts.some((part) => true === part?.spent)
+    const spent = spec.body.parts.some((/** @type {any} */ part) => true === part?.spent)
     if (spent) {
       return ctx.error('binary_source_spent', 'A stream source is read once, and this one ' +
         'has been: build a new one to send it again.')
@@ -78,6 +86,12 @@ function makeFetchDef(ctx) {
 
 // A body streamed from its sources: sized where every part is, and opened
 // again for another attempt only where every source can be read again.
+/**
+ * @param {Context} ctx
+ * @param {BodyPlanType} plan
+ * @param {Record<string, any>} fetchdef
+ * @returns {void}
+ */
 function planBody(ctx, plan, fetchdef) {
   fetchdef.body = plan.open(ctx)
   fetchdef.duplex = 'half'

@@ -88,14 +88,10 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
   let utility = new_utility () in
   register utility;
   utility.u_fetcher <- srv;
-  utility.u_param <- (fun ctx name ->
-      let key = match name with Str s -> s | _ -> "" in
-      match ctx.c_spec with
-      | Some sp -> let v = getp sp.sp_params key in if not (is_noval v) then v else getp sp.sp_query key
-      | None -> Noval);
   let client = { cl_mode = mode; cl_features = [];
                  cl_options = jo [("base", Str base); ("headers", clone hheaders); ("feature", empty_map ())];
-                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None } in
+                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
+                 cl_signer = None } in
   let rootctx = make_context_impl { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility } None in
   rootctx.c_op <- new_operation (jo [("name", Str "root"); ("entity", Str "_")]);
   (match options with Map _ -> rootctx.c_options <- options | _ -> ());

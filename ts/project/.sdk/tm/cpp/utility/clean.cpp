@@ -422,6 +422,14 @@ void cleanError(CtxPtr ctx, const SdkErrorPtr& err) {
   err->code = cleanString(cfg, err->code);
   err->result = cleanValue(cfg, err->result, bin);
   err->spec = cleanValue(cfg, err->spec, bin);
+  if (err->resume) {
+    auto t = std::make_shared<BinaryResumeToken>(*err->resume);
+    for (std::string* field : { &t->entity, &t->slot, &t->part, &t->etag, &t->sha256 }) {
+      *field = cleanString(cfg, *field);
+    }
+    for (auto& kv : t->match) kv.second = cleanString(cfg, kv.second);
+    err->resume = t;
+  }
 }
 
 void cleanAddSensitive(const Value& cfg, const Value& val) {

@@ -9,6 +9,10 @@ require_once __DIR__ . '/Binary.php';
 class ProjectNamePrepareBody
 {
     // A refusal is answered as the body; make_spec raises it.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return mixed
+     */
     public static function call(ProjectNameContext $ctx): mixed
     {
         if ($ctx->op->input === 'data') {

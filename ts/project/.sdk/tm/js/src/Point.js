@@ -24,6 +24,8 @@ class Point {
     this.transform = getprop(altmap, 'transform', { req: undefined, res: undefined })
     // The fields a list, load or remove sends in a request body.
     this.fields = getprop(altmap, 'fields')
+    this.body = getprop(altmap, 'body')
+    this.response = getprop(altmap, 'response')
   }
 }
 

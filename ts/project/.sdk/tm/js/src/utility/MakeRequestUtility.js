@@ -5,6 +5,13 @@ const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStreamWithin } = require('./MediaUtility')
 const { numericOption, registerLocation } = require('./TransferUtility')
 
+/** @typedef {InstanceType<typeof import('../types').Context>} Context */
+/** @typedef {InstanceType<typeof import('../types').Response>} Response */
+
+/**
+ * @param {Context} ctx
+ * @returns {Promise<Response | Error>}
+ */
 async function makeRequest(ctx) {
   // PreRequest feature hook has already provided a result.
   if (ctx.out.request) {
@@ -97,12 +104,21 @@ async function makeRequest(ctx) {
   return response
 }
 
+/**
+ * @param {Context} ctx
+ * @returns {number}
+ */
 function maxBuffer(ctx) {
   return numericOption(ctx.options?.maxBuffer, 16777216)
 }
 
 
 // A request that failed once its signal aborted failed because of the abort.
+/**
+ * @param {Context} ctx
+ * @param {any} err
+ * @returns {any}
+ */
 function abortError(ctx, err) {
   const signal = ctx.ctrl?.signal
   if (true !== signal?.aborted) {

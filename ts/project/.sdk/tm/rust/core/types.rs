@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::control::Transfer;
 use crate::core::error::ProjectNameError;
+use crate::core::helpers::{get_bool, get_str, getp};
 use crate::core::response::Response;
 use crate::core::result::SdkResult;
 use crate::core::spec::Spec;
@@ -115,6 +116,31 @@ pub trait ProjectNameEntityBase: Entity + Sized {
     }
     fn patch(self: &Rc<Self>, reqdata: Value, ctrl: Value) -> Result<Rc<Self>, ProjectNameError> {
         self.patch_with(reqdata, ctrl, OpWith::default())
+    }
+}
+
+// One entry of a point's `args.params`, as the model declares it.
+#[derive(Default, Clone)]
+pub struct ParamDef {
+    pub name: String,
+    pub orig: String,
+    pub r#type: String,
+    pub kind: String,
+    pub reqd: bool,
+    pub example: Option<Value>,
+}
+
+impl ParamDef {
+    pub fn from_value(pd: &Value) -> ParamDef {
+        let example = getp(pd, "example");
+        ParamDef {
+            name: get_str(pd, "name").unwrap_or_default(),
+            orig: get_str(pd, "orig").unwrap_or_default(),
+            r#type: get_str(pd, "type").unwrap_or_default(),
+            kind: get_str(pd, "kind").unwrap_or_default(),
+            reqd: get_bool(pd, "reqd").unwrap_or(false),
+            example: if example.is_noval() { None } else { Some(example) },
+        }
     }
 }
 

@@ -366,6 +366,80 @@ with a trailing underscore in Java and C++, which have no escaped form. An
 application reads such a field from the typed model under that spelling;
 the wire name is unchanged.
 
+## Upgrade to 4.63.0
+
+4.63.0 narrows the `param` utility to a parameter record in every target,
+and gives every target's pipeline utilities a typed signature in the
+language's own form. [The safe path](#the-safe-path) is the whole upgrade.
+What follows is what a project then changes.
+
+### Pass `param` a parameter record
+
+The `param` utility took either a parameter record from a point's
+`args.params` or a bare parameter name. It now takes the record alone,
+`param(ctx, paramdef)`, and the string form is gone. A feature, hook, or
+custom utility that looks a value up by name calls the lookup by name
+instead, which reads the call's match, then its data, then the client's
+`params` option, as `param` does. In TS:
+
+```ts
+import { paramValue } from '../../utility/ParamUtility'
+
+const id = paramValue(ctx, ctx.point, 'id')
+```
+
+The same call in each other target:
+
+| Target | The lookup by name |
+| --- | --- |
+| JS | `paramValue(ctx, ctx.point, 'id')` |
+| Go | `utility.ParamValue(ctx, ctx.Point, "id")` |
+| Python | `param_value(ctx, ctx.point, "id")` |
+| PHP | `ProjectNameParam::value($ctx, $ctx->point, 'id')` |
+| Ruby | `ProjectNameUtilities.param_value(ctx, ctx.point, "id")` |
+| Lua | `helpers.param_value(ctx, ctx.point, "id")`, with `helpers = require("core.helpers")` |
+| C# | `SdkUtility.ParamValue(ctx, ctx.Point, "id")` |
+| Java | `Param.paramValue(ctx, ctx.point, "id")` |
+| Kotlin | `paramValue(ctx, ctx.point, "id")` |
+| Scala | `Param.paramValue(ctx, ctx.point, "id")` |
+| Swift | `paramValue(ctx, ctx.point, "id")` |
+| Rust | `param_value(ctx, &ctx.point.borrow().clone(), "id")` |
+| C | `param_value(ctx, ctx->point, "id")` |
+| C++ | `util::paramValue(ctx, ctx->point, "id")` |
+| Zig | `utilmod.param_value(ctx, ctx.point, "id")` |
+| Perl | `ProjectNameUtilities::param_value($ctx, $ctx->{point}, 'id')` |
+| Clojure | `(core/param-value ctx (core/oget ctx :point) "id")` |
+| Elixir | `Utility.param_value(ctx, S.getprop(ctx, "point"), "id")` |
+| OCaml | `param_value ctx ctx.c_point "id"` |
+
+A project that supplies its own `param` through `options.utility` now
+receives the record, never a name. `param` still records a parameter the
+point aliases in `spec.alias`. `ts/test/paramcall.test.ts` fails on a
+template that calls `param` with a name, in any target.
+
+### Read the utility types
+
+Every target names the parameter record. It is `ParamDef` in TS, JS, Go,
+Java, Kotlin, Scala, C#, Swift, Rust, C, C++, and Zig, and `param_def` in
+OCaml and Elixir. Python declares it as a `ParamDef` typed dictionary, PHP
+as a `ParamDef` array shape, and Lua as a `ParamDef` table class. Ruby and
+Perl document the hash, and Clojure the map. Its fields are `name`, `orig`,
+`type`, `kind`, `reqd`, and `example`. In Zig and Swift the record is a new
+public type of the SDK.
+
+The TS utilities declare their parameters and results with the SDK's own
+types, `Context`, `Point`, `Spec`, `Result`, and `Response`, in place of
+`any`. Code that calls a utility directly and relied on its `any` result
+now reads the declared type, and may need a narrowing check, such as for
+the `Error` that `makeFetchDef` can return. The JS utilities carry the same
+types as JSDoc, and `tsc --allowJs --checkJs` reads them without errors.
+The Python utilities carry type hints that `mypy --strict` accepts; the
+Elixir utilities carry `@spec` declarations the compiler checks. The Ruby,
+PHP, Perl, Lua, and Clojure utilities document their types in YARD tags,
+PHP comment blocks, signature comments, annotations, and documentation
+strings, which no checker reads. In the compiled targets the `param` slot's type is the
+record, so a custom `param` that took a string no longer compiles.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

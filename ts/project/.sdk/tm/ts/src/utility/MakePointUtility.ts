@@ -1,20 +1,22 @@
 
 import { Context, Point } from '../types'
 
+import type { StructUtility } from './StructUtility'
+
 import { bytesRefused, liftSources } from './BinaryUtility'
 import { paramValue } from './ParamUtility'
 import { allowed } from './PrepareMethodUtility'
 import { opAction, opKeys } from './OpKeyUtility'
 
 
-function terminalParam(point: any): boolean {
+function terminalParam(point: Point): boolean {
   const parts = point.parts
   const last = 0 < parts.length ? parts[parts.length - 1] : ''
   return 'string' === typeof last && 0 === last.indexOf('{')
 }
 
 
-function ownPoint(points: any[]): any {
+function ownPoint(points: Point[]): Point {
   let best = points[0]
 
   for (const cand of points) {
@@ -38,7 +40,7 @@ function sameAction(called: any, declared: any): boolean {
 
 // The path parameters of a point that neither the call nor the entity gives a
 // value for, looked up as prepareParams looks them up.
-function unfilled(ctx: Context, point: any): string[] {
+function unfilled(ctx: Context, point: Point): string[] {
   const missing: string[] = []
 
   for (const part of (point.parts || [])) {
@@ -54,7 +56,7 @@ function unfilled(ctx: Context, point: any): string[] {
 
 // The fields the points' select.exist lists that neither the call nor the
 // entity holds, each named once.
-function absent(getprop: any, reqselector: any, selector: any, points: any[]): string[] {
+function absent(getprop: StructUtility['getprop'], reqselector: any, selector: any, points: Point[]): string[] {
   const missing: string[] = []
   for (const cand of points) {
     for (const key of (cand.select?.exist || [])) {

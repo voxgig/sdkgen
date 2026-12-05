@@ -1,5 +1,7 @@
 # ProjectName SDK utility: make_result
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(ProjectNameResult, nil), Array(nil, ProjectNameError)]
   MakeResult = ->(ctx) {
     return ctx.out["result"], nil if ctx.out["result"]
     utility = ctx.utility

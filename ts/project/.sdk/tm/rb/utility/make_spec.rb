@@ -5,6 +5,8 @@ require_relative 'prepare_method'
 require_relative 'media'
 require_relative '../core/spec'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext]
+  # @return [Array(ProjectNameSpec, nil), Array(nil, ProjectNameError)]
   MakeSpec = ->(ctx) {
     if ctx.out["spec"]
       # A PreSpec hook (validate) rejects the operation by placing its error

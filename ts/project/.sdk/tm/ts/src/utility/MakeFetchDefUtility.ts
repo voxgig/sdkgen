@@ -5,7 +5,7 @@ import { BodyPlan } from './BinaryUtility'
 import { isJsonRequest, isRawValue, isStream, defineHeader } from './MediaUtility'
 
 
-function makeFetchDef(ctx: Context): any | Error {
+function makeFetchDef(ctx: Context): Record<string, any> | Error {
   const spec = ctx.spec
   const utility = ctx.utility
   const makeUrl = utility.makeUrl
@@ -29,7 +29,7 @@ function makeFetchDef(ctx: Context): any | Error {
 
   spec.url = url
 
-  const fetchdef: any = {
+  const fetchdef: Record<string, any> = {
     url,
     method: spec.method,
     headers: spec.headers,

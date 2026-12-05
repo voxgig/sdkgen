@@ -266,7 +266,7 @@ bool slotted(const std::vector<BinarySlotDef>& defs, const std::string& op, cons
 
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
-  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") } }));
+  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) } }));
   for (const auto& ename : sortedKeys(entities)) {
     SdkEntityPtr e = probe.entityByName(ename);
     if (!e) continue;
@@ -482,7 +482,7 @@ std::shared_ptr<ProjectNameSDK> client(const Value& opts = Value::undef(),
   if (opts.is_map()) {
     for (const auto& kv : *opts.as_map()) map_put(binary, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", fetchValue() } }) },
     { "feature", vmap({ { "binary", binary } }) } });
   if (sdkopts.is_map()) {
@@ -1142,7 +1142,7 @@ std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::und
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://127.0.0.1:1") },
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", recordingFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -1289,7 +1289,7 @@ Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std
     b.is_string() ? b.as_string() : "", getp(ctx->ctrl->explain, "test") };
 }
 
-std::string hdr(const Mocked& m, const std::string& name) { return headerValue(m.headers, name); }
+std::string hdr(const Mocked& m, const std::string& name) { return util::headerValue(m.headers, name); }
 
 // The mock's own table: one read slot seeded "0123456789", text/plain.
 void mockTable(const Slot& s) {
@@ -1602,7 +1602,7 @@ std::shared_ptr<ProjectNameSDK> scripted(Script fn, const Value& binary = Value:
   if (binary.is_map()) {
     for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
   }
-  Value all = vmap({ { "base", Value("http://api.test") },
+  Value all = vmap({ { "base", Value("http://api.test") }, { "auth", Value(nullptr) },
     { "system", vmap({ { "fetch", scriptFetch() } }) },
     { "feature", vmap({ { "binary", opts } }) } });
   if (sdkopts.is_map()) {
@@ -2531,7 +2531,7 @@ bool exists(const std::string& path) {
 }
 
 std::string asked(int call, const std::string& name) {
-  return headerValue(getp(CALL_DEF[static_cast<std::size_t>(call)], "headers"), name);
+  return util::headerValue(getp(CALL_DEF[static_cast<std::size_t>(call)], "headers"), name);
 }
 
 const std::size_t RSIZE = 20000;
@@ -2847,7 +2847,7 @@ void h26Token() {
   Scratch s;
   auto h = readHandle(scripted([](int call, const std::string&, const Value& def) {
     if (0 == call) return cutAt(7000);
-    if (!headerValue(getp(def, "headers"), "range").empty()) return restFrom(7000);
+    if (!util::headerValue(getp(def, "headers"), "range").empty()) return restFrom(7000);
     return answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
       { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
   }, vmap({ { "attempts", Value(1) } })));
@@ -2878,7 +2878,7 @@ void h23Resumed() {
       return res;
     }
     long start = 0;
-    std::sscanf(headerValue(getp(def, "headers"), "range").c_str(), "bytes=%ld-", &start);
+    std::sscanf(util::headerValue(getp(def, "headers"), "range").c_str(), "bytes=%ld-", &start);
     map_put(head, "content-range", Value("bytes " + std::to_string(start) + "-" +
       std::to_string(DECLARED - 1) + "/" + std::to_string(DECLARED)));
     map_put(head, "content-length", Value(std::to_string(DECLARED - static_cast<std::size_t>(start))));
@@ -2911,6 +2911,10 @@ struct ResumePlan {
   bool norange = false;
   bool lie = false;
   int retagAfter = -1;
+  bool unsized = false;
+  long shortRange = 0;
+  long starShort = -1;
+  bool nodigest = false;
 };
 
 ResumePlan RPLAN;
@@ -2934,9 +2938,10 @@ Value resumeListener(int call, const std::string&, const Value& def) {
   if (0 <= RPLAN.retagAfter && RPLAN.retagAfter < call + 1) RPLAN.version = 2;
   std::string body = versionOf(RPLAN.version);
   Value h = vmap({ { "content-type", Value(READ0->media) }, { "etag", Value(rtag(RPLAN.version)) },
-    { "accept-ranges", Value("bytes") }, { "repr-digest", Value(digestField(0, body)) } });
-  std::string range = headerValue(getp(def, "headers"), "range");
-  std::string ifRange = headerValue(getp(def, "headers"), "if-range");
+    { "accept-ranges", Value("bytes") } });
+  if (!RPLAN.nodigest) map_put(h, "repr-digest", Value(digestField(0, body)));
+  std::string range = util::headerValue(getp(def, "headers"), "range");
+  std::string ifRange = util::headerValue(getp(def, "headers"), "if-range");
   long a = -1, b = -1;
   int got = std::sscanf(range.c_str(), "bytes=%ld-%ld", &a, &b);
   if (1 == got) b = static_cast<long>(SIZE) - 1;
@@ -2944,13 +2949,22 @@ Value resumeListener(int call, const std::string&, const Value& def) {
   bool honour = parsed && !RPLAN.norange && (ifRange.empty() || ifRange == rtag(RPLAN.version));
   int status = 200;
   std::string part = body;
+  bool star = false;
   if (honour || (RPLAN.lie && parsed)) {
+    b -= RPLAN.shortRange;
     part = body.substr(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a + 1));
     status = 206;
+    star = 0 <= RPLAN.starShort;
     map_put(h, "content-range", Value("bytes " + std::to_string(a) + "-" + std::to_string(b) + "/" +
-      std::to_string(SIZE)));
+      (star ? std::string("*") : std::to_string(SIZE))));
+    if (star) {
+      part = part.substr(0, part.size() - static_cast<std::size_t>(RPLAN.starShort));
+      RPLAN.starShort = -1;
+    }
   }
-  map_put(h, "content-length", Value(std::to_string(part.size())));
+  if (!star && !(RPLAN.unsized && 200 == status)) {
+    map_put(h, "content-length", Value(std::to_string(part.size())));
+  }
   if (!RPLAN.cuts.empty()) {
     BODY_FAIL_AT = RPLAN.cuts.front();
     RPLAN.cuts.erase(RPLAN.cuts.begin());
@@ -3047,6 +3061,43 @@ void resumeCases() {
       auto h = listened();
       expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_truncated");
       expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a cut body of no declared length takes its length from the resume", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      Scratch s;
+      auto seen = std::make_shared<std::vector<Value>>();
+      listened().save(s.dir + "/r.bin", Value::undef(), vmap({ { "progress", recorder(seen) } }));
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      expect("bytes=1000-" == asked(1, "range"), "range " + asked(1, "range"));
+      Value last = seen->empty() ? Value::undef() : seen->back();
+      expect(getp(last, "total").is_number() && static_cast<long long>(SIZE) == getp(last, "total").as_int(),
+        "the last progress: " + vs::jsonify(last, 0));
+    });
+
+    resumed("a resume of no declared length that stops short of the file is refused", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      RPLAN.shortRange = 100;
+      RPLAN.nodigest = true;
+      Scratch s;
+      auto h = listened();
+      expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_truncated");
+      expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a resume of unknown total is held to its own range, and asked again", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.unsized = true;
+      RPLAN.starShort = 2000;
+      RPLAN.nodigest = true;
+      Scratch s;
+      listened().save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      std::string again = "bytes=" + std::to_string(SIZE - 2000) + "-" + std::to_string(SIZE - 1);
+      expect(3 == CALLS && "bytes=1000-" == asked(1, "range") && again == asked(2, "range"),
+        std::to_string(CALLS) + " requests, ranges " + asked(1, "range") + " " + asked(2, "range"));
     });
 
     resumed("a weak validator means no resume: one request, and the failure is final", []() {
@@ -3228,7 +3279,7 @@ std::shared_ptr<ProjectNameSDK> sessionClient(const std::string& base, Value fet
   }
   static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
   keep.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(base) },
-    { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
+    { "auth", Value(nullptr) }, { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
   return keep.back();
 }
 

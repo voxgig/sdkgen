@@ -2,6 +2,7 @@
 
 local vs = require("utility.struct.struct")
 
+---@class ProjectNameResult
 local Result = {}
 Result.__index = Result
 

@@ -278,6 +278,8 @@ local function auth_scheme(config, given, suppressed, refuse)
   return found
 end
 
+---@param ctx ProjectNameContext
+---@return table
 local function make_options_util(ctx)
   local options = ctx.options or {}
 

@@ -102,6 +102,9 @@ end
 
 -- The request data read the way the transform reads it, as a copy holding each
 -- field of a flat transform under its canonical name only.
+---@param point table?
+---@param data table
+---@return table
 local function canonical_request(point, data)
   local transform = point ~= nil and helpers.to_map(vs.getprop(point, "transform")) or nil
   local fields = transform ~= nil and body_fields(vs.getprop(transform, "req")) or nil
@@ -174,6 +177,8 @@ local function pass_through(ctx, data, body, fields)
   return body
 end
 
+---@param ctx ProjectNameContext
+---@return any
 local function transform_request_util(ctx)
   local spec = ctx.spec
   local point = ctx.point

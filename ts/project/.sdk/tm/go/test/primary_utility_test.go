@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 
 	vs "github.com/voxgig/struct"
 )
@@ -864,7 +865,11 @@ func TestPrimaryUtility(t *testing.T) {
 			}
 
 			ctx := omniCtx(args[0], client, utility)
-			paramdef := args[1]
+			// The corpus names the parameter; param takes its record.
+			paramdef := core.ToParamDef(args[1])
+			if name, ok := args[1].(string); ok {
+				paramdef = &core.ParamDef{Name: name}
+			}
 
 			result := utility.Param(ctx, paramdef)
 

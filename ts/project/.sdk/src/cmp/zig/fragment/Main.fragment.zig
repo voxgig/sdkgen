@@ -49,6 +49,9 @@ pub const ProjectNameSDK = struct {
     // The active binary feature, set by its init: an uppercase letter, so no
     // entity accessor can be spelled this way.
     binaryExt: ?*const binary.BinaryExt = null,
+    // The hmac feature's signer, set by its init, for a redirect hop the SDK
+    // follows itself.
+    hopSigner: ?types.Fetcher = null,
 
     pub fn new(options: Value) NewResult {
         return new_with(options, &.{});

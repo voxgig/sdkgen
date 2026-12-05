@@ -481,8 +481,11 @@ ${candidates(entity)}
   (let [feature (diagnostics sinks)]
     (.put ^java.util.Map feature "binary"
           (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
+    ;; Live, a signing scheme is refused without its feature.
+    (when @SIGNS (.put ^java.util.Map feature "hmac" (vs/jm "active" true)))
     (api/make-sdk (vs/jm "base" "https://api.example.test"
                          "apikey" (:apikey CANARY)
+                         "secret" (:secret CANARY)
                          "feature" feature
                          "extend" (vs/jt (capture-feature sinks))
                          "clean" (clean-opts cleanopts)

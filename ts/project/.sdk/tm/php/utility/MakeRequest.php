@@ -10,6 +10,10 @@ require_once __DIR__ . '/Fetcher.php';
 
 class ProjectNameMakeRequest
 {
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array{0: mixed, 1: ?ProjectNameError}
+     */
     public static function call(ProjectNameContext $ctx): array
     {
         // A PreRequest hook refuses the operation by placing its error here.

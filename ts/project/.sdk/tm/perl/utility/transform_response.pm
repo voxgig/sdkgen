@@ -15,6 +15,7 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# (ProjectNameContext $ctx) -> Any
 $REGISTRY{transform_response} = sub {
   my ($ctx) = @_;
   my $spec = $ctx->{spec};

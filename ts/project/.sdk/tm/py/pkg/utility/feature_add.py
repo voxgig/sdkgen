@@ -1,7 +1,13 @@
 # ProjectName SDK utility: feature_add
 
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 
-def feature_add_util(ctx, f):
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
+
+def feature_add_util(ctx: ProjectNameContext, f: Any) -> None:
     client = ctx.client
     features = client.features
 

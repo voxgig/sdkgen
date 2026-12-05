@@ -1319,6 +1319,7 @@ static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
   setp(feature, "binary", cmap(2,
     "active", v_bool(false),
     "hosts", listed ? clist(1, v_str(CAP_HOST)) : v_list()));
+  if (signs()) setp(feature, "hmac", cmap(1, "active", v_bool(true)));
   PNError* err = NULL;
   ${Name}SDK* sdk = ${ident}_sdk_new(cmap(6,
     "base", v_str("https://api.example.test"),

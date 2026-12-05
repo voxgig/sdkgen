@@ -5,17 +5,18 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Helpers.php';
 
+/**
+ * @phpstan-type ParamDef array{name: string, orig: string, type: string, kind: string, reqd: bool, example?: mixed}
+ */
 class ProjectNameParam
 {
-    public static function call(ProjectNameContext $ctx, mixed $paramdef): mixed
+    /**
+     * @param ParamDef $paramdef one entry of the point's args.params
+     * @return mixed
+     */
+    public static function call(ProjectNameContext $ctx, array $paramdef): mixed
     {
-        $pt = \Voxgig\Struct\Struct::typify($paramdef);
-        if ((\Voxgig\Struct\Struct::T_string & $pt) > 0) {
-            $key = $paramdef;
-        } else {
-            $k = \Voxgig\Struct\Struct::getprop($paramdef, 'name');
-            $key = is_string($k) ? $k : '';
-        }
+        $key = $paramdef['name'];
 
         $akey = self::alias($ctx->point, $key);
         if ($ctx->spec && $akey !== '' &&
@@ -50,6 +51,12 @@ class ProjectNameParam
     // The value the call or its entity gives a point's parameter, under its
     // name or the point's alias for it, else the client's default for a
     // declared one.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param array<string, mixed>|null $point
+     * @param string $key
+     * @return mixed
+     */
     public static function value(ProjectNameContext $ctx, mixed $point, string $key): mixed
     {
         $akey = self::alias($point, $key);
@@ -93,6 +100,12 @@ class ProjectNameParam
 
     // The client's params option for a parameter, under the model's name for
     // it, else the API's.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $name
+     * @param ?string $orig
+     * @return mixed
+     */
     public static function paramDefault(ProjectNameContext $ctx, string $name, ?string $orig = null): mixed
     {
         $params = \Voxgig\Struct\Struct::getprop($ctx->options, 'params');
@@ -169,6 +182,12 @@ class ProjectNameParam
 
     // A direct call's path parameters: the call's own, and the client's params
     // option for each other placeholder its path names.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $path
+     * @param ?array<string, mixed> $params
+     * @return array<string, mixed>
+     */
     public static function directParams(ProjectNameContext $ctx, string $path, ?array $params): array
     {
         $out = $params ?? [];
@@ -190,6 +209,11 @@ class ProjectNameParam
     // with the name it travels under and the value this call passes in its
     // match or else its data. Unlike a path parameter, the entity's stored
     // match and data never supply one.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param string $kind
+     * @return list<array{0: string, 1: string, 2: mixed}>
+     */
     public static function callArgs(ProjectNameContext $ctx, string $kind): array
     {
         $defs = $ctx->point ? \Voxgig\Struct\Struct::getpath($ctx->point, 'args.' . $kind) : null;

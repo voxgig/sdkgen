@@ -2,7 +2,7 @@
 import { Context } from '../types'
 
 
-function prepareParams(ctx: Context) {
+function prepareParams(ctx: Context): Record<string, any> {
   const utility = ctx.utility
   const findparam = utility.param
 
@@ -13,7 +13,7 @@ function prepareParams(ctx: Context) {
 
   params = params || []
 
-  let out: any = {}
+  const out: Record<string, any> = {}
   for (let pd of params) {
     let val = findparam(ctx, pd)
     if (null != val) {

@@ -1,5 +1,5 @@
 
-import { Context } from '../types'
+import { Context, Response, Result } from '../types'
 
 import { headerValue, isBinaryResponse } from './MediaUtility'
 
@@ -19,7 +19,7 @@ type Unreadable = {
 }
 
 
-async function resultBody(ctx: Context) {
+async function resultBody(ctx: Context): Promise<Result | undefined> {
   const response = ctx.response
   const result = ctx.result
 
@@ -118,7 +118,7 @@ function noBody(status: any, headers: any): boolean {
 
 
 // The text the body was parsed from, which the response read once.
-async function bodyText(response: any): Promise<string | undefined> {
+async function bodyText(response: Response): Promise<string | undefined> {
   if ('function' !== typeof response.text) {
     return undefined
   }
@@ -134,7 +134,7 @@ async function bodyText(response: any): Promise<string | undefined> {
 
 // A body that stopped before its end (a dropped connection, a deadline),
 // named by the failure's kind alone: its message can carry a value.
-function bodyReadError(ctx: Context, result: any, err: any): any {
+function bodyReadError(ctx: Context, result: Result, err: any): Error {
   const kind = [err?.name, err?.code ?? err?.cause?.code]
     .filter((part: any) => 'string' === typeof part && '' !== part).join(' ')
   const type = headerValue(result.headers, 'content-type')
@@ -149,7 +149,7 @@ function bodyReadError(ctx: Context, result: any, err: any): any {
 // A body that is not JSON. An HTTP failure keeps its own error, with the
 // response described; otherwise the code tells a wrong content type from
 // malformed JSON.
-function unreadableBody(ctx: Context, res: Unreadable): any {
+function unreadableBody(ctx: Context, res: Unreadable): Error {
   const type = headerValue(res.headers, 'content-type')
   // Only text is quoted: bytes are a file's, by the model or by their type.
   const quoted = null != res.text && !isBinaryResponse(ctx.point, type)
@@ -170,7 +170,7 @@ function unreadableBody(ctx: Context, res: Unreadable): any {
 
 
 // Cleaned whole: a secret the bound would split could leave its prefix.
-function preview(ctx: Context, text: any): string {
+function preview(ctx: Context, text: unknown): string {
   const flat = ctx.utility.clean(ctx, String(text).replace(/\s+/g, ' ').trim())
   return PREVIEW_LENGTH < flat.length ? flat.slice(0, PREVIEW_LENGTH) + '...' : flat
 }

@@ -32,8 +32,9 @@ Two rules, and they pull in opposite directions on purpose:
 So state what the CODE requires and cite what enforces it, rather than what
 some past run found. `ts/package.json` declares `engines.node: >=24`; the
 operating systems and Node versions the suite is run on live in
-`.github/workflows/build.yml`, and the toolchains whose lanes run only
-nightly in `.github/workflows/nightly.yml`; and the Vale release the prose gate measures
+`.github/workflows/build.yml`, except macOS, which runs only in
+`.github/workflows/nightly.yml` beside the toolchains whose lanes run only
+nightly; and the Vale release the prose gate measures
 against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
 `Makefile` reads out of that file rather than restating, so `make
 vale-install` fetches exactly what CI ran. Read those rather than copying
@@ -1042,8 +1043,8 @@ emitted broken source reached the fleet unchallenged.
   entity, since a quick start shows the first. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
-  pass. The lanes run where the toolchain is: csharp's and swift's on the
-  push runners, the rest in the nightly.
+  pass. The lanes run where the toolchain is: csharp's on the push runners,
+  swift's and the rest in the nightly, whose macOS runner has swift.
 - **A project decision belongs in the MODEL, never in a forked component.**
   `target add` merges updates into `.sdk/src/cmp/**`, `.sdk/tm/**` AND
   `.sdk/model/target/<t>.aontu`, and overwrites them in a project set to
@@ -1398,7 +1399,8 @@ workflow's own `npm run build` and `npm test`, on the toolchains the
 `ubuntu-latest` runner has; a lane whose toolchain is missing there skips
 visibly. The FULL run, every target's toolchain installed, is
 `.github/workflows/nightly.yml`: once a day, and on demand with
-`gh workflow run nightly.yml --ref main`. Dispatch it beside a release that
+`gh workflow run nightly.yml --ref main`, which runs macOS only with
+`-f macos=true`. Dispatch it beside a release that
 touches targets the publish runner cannot build, and read it before the next
 one. The local `make all` takes over an hour where every toolchain is
 present, and a release does not wait for it.

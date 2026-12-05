@@ -30,6 +30,9 @@ end
 
 
 -- The name a point gives a parameter in the call, if it renames it.
+---@param point table?
+---@param key string
+---@return string
 function helpers.param_alias(point, key)
   local alias = point ~= nil and helpers.to_map(vs.getprop(point, "alias")) or nil
   local ak = alias ~= nil and vs.getprop(alias, key) or nil
@@ -39,6 +42,10 @@ end
 
 -- The value the call or its entity gives a point's parameter, under its name
 -- or the point's alias for it, else the client's default for a declared one.
+---@param ctx ProjectNameContext
+---@param point table?
+---@param key string
+---@return any
 function helpers.param_value(ctx, point, key)
   local akey = helpers.param_alias(point, key)
 
@@ -85,6 +92,10 @@ end
 
 -- The client's params option for a parameter, under the model's name for it,
 -- else the API's.
+---@param ctx ProjectNameContext
+---@param name string
+---@param orig string?
+---@return any
 function helpers.param_default(ctx, name, orig)
   local params = vs.getprop(ctx.options, "params")
 
@@ -163,6 +174,10 @@ end
 
 -- A direct call's path parameters: the call's own, and the client's params
 -- option for each other placeholder its path names.
+---@param ctx ProjectNameContext
+---@param path string
+---@param params table?
+---@return table<string, any>
 function helpers.direct_params(ctx, path, params)
   local out = {}
   for key, val in pairs(params or {}) do
@@ -186,6 +201,9 @@ end
 -- { name, wire, val }: the name it travels under and the value this call
 -- passes in its match or else its data. Unlike a path parameter, the entity's
 -- stored match and data never supply one.
+---@param ctx ProjectNameContext
+---@param kind string
+---@return { [1]: string, [2]: string, [3]: any }[]
 function helpers.call_args(ctx, kind)
   local out = {}
   local defs = ctx.point ~= nil and vs.getpath(ctx.point, "args." .. kind) or nil
@@ -212,6 +230,9 @@ end
 
 -- The caller's cookie pieces with the named cookies removed: a cookie is one
 -- ;-delimited piece, whatever its value holds.
+---@param header string
+---@param names string[]
+---@return string[]
 function helpers.cookie_keep(header, names)
   local kept = {}
   for piece in string.gmatch(header .. ";", "([^;]*);") do
@@ -227,6 +248,9 @@ end
 
 
 -- Whether a comma-separated allow option names the item: whole names, any case.
+---@param names any
+---@param item any
+---@return boolean
 function helpers.allowed(names, item)
   if type(item) ~= "string" or item == "" or type(names) ~= "string" then
     return false
@@ -238,64 +262,6 @@ function helpers.allowed(names, item)
     end
   end
   return false
-end
-
-
--- The custom action a call names: `$action` in its own request argument,
--- never in a response.
-function helpers.op_action(ctx)
-  local op = ctx ~= nil and helpers.to_map(ctx.op) or nil
-  local req
-  if op ~= nil and op.input == "data" then
-    req = helpers.to_map(ctx.reqdata)
-  elseif ctx ~= nil then
-    req = helpers.to_map(ctx.reqmatch)
-  end
-  local action = req ~= nil and req["$action"] or nil
-  if type(action) == "string" and action ~= "" then
-    return action
-  end
-  return nil
-end
-
-
--- The keys an operation is looked up and filed by, most specific first:
--- `<entity>.<op>:<action>`, `<entity>.<op>`, `<op>`, `*`.
-function helpers.op_keys(ctx)
-  local op = ctx ~= nil and helpers.to_map(ctx.op) or {}
-  local name = (type(op.name) == "string" and op.name ~= "") and op.name or "_"
-  local entity = (type(op.entity) == "string" and op.entity ~= "") and op.entity or nil
-  if entity == nil and ctx ~= nil and ctx.entity ~= nil then
-    if type(ctx.entity.get_name) == "function" then
-      entity = ctx.entity:get_name()
-    elseif type(ctx.entity.name) == "string" then
-      entity = ctx.entity.name
-    end
-    if entity == "" then
-      entity = nil
-    end
-  end
-  local base = (entity or "_") .. "." .. name
-  local action = helpers.op_action(ctx)
-  if action == nil then
-    return { base, name, "*" }
-  end
-  return { base .. ":" .. action, base, name, "*" }
-end
-
-
--- The key a call is filed under where a consumer reads it: the first key,
--- with the caller's action cleaned as a record's `action` field, so a
--- sensitive key name masks it as well as a registered value.
-function helpers.op_file_key(ctx)
-  local keys = helpers.op_keys(ctx)
-  local action = helpers.op_action(ctx)
-  if action == nil then
-    return keys[1]
-  end
-  local out = ctx.utility.clean(ctx, { action = action })
-  local cleaned = type(out) == "table" and out.action or nil
-  return keys[2] .. ":" .. (type(cleaned) == "string" and cleaned or action)
 end
 
 

@@ -34,6 +34,7 @@ our $GETONLY_ENV = 'VOXGIG_GETONLY_GUARD';
 
 # A GET-only live run refuses any other method before it is sent. The error
 # names the path alone: the query can carry a credential.
+# (Str $fullurl, Str $method) -> ProjectNameError|undef
 sub getonly_refusal {
   my ($fullurl, $method) = @_;
   return undef if ($ENV{$GETONLY_ENV} // '') ne 'TRUE' || 'GET' eq $method;
@@ -53,6 +54,7 @@ my @FILE_REDIRECT = (301, 302, 307, 308);
 my $POLL = 0.1;
 
 # The Location resolved against the URL that answered with it (RFC 3986 5.2).
+# (Str $base, Str $loc) -> Str|undef
 sub resolve_location {
   my ($base, $loc) = @_;
   $loc =~ s/\s+//g;
@@ -154,12 +156,14 @@ sub _tls_options {
   };
 }
 
+# (ProjectNameContext $ctx) -> Bool
 sub carries_file {
   my ($ctx) = @_;
   return ref $ctx && ref $ctx->{sources} eq 'HASH' && %{ $ctx->{sources} } ? 1 : 0;
 }
 
 # A transfer, or a request whose body was built from a binary source.
+# (ProjectNameContext $ctx, HashRef $fetchdef) -> Bool
 sub governed {
   my ($ctx, $fetchdef) = @_;
   return defined transfer_of($ctx, $fetchdef) || carries_file($ctx) ? 1 : 0;
@@ -227,6 +231,7 @@ our $DefaultHttpFetch = sub {
 # The hop rule of a governed request, around any fetch: the transport is
 # asked not to follow, and a redirect it followed anyway is refused. A
 # request that carries a file never resolves on a redirect it leaves.
+# (ProjectNameContext $ctx, CodeRef $fetch, Str $fullurl, HashRef $fetchdef) -> (HashRef|undef, Any)
 sub follow_redirects {
   my ($ctx, $fetch, $fullurl, $fetchdef) = @_;
   my $url = $fullurl;
@@ -567,6 +572,7 @@ sub _decode_body {
   return ($out, undef);
 }
 
+# (ProjectNameContext $ctx, Str $fullurl, HashRef $fetchdef) -> (HashRef|undef, ProjectNameError|undef)
 $REGISTRY{fetcher} = sub {
   my ($ctx, $fullurl, $fetchdef) = @_;
 

@@ -4,6 +4,9 @@ require_relative '../core/result'
 require_relative '../core/error'
 require_relative 'clean'
 module ProjectNameUtilities
+  # @param ctx [ProjectNameContext, nil]
+  # @param err [Exception, String, nil]
+  # @return [Object]
   MakeError = ->(ctx, err) {
     if ctx.nil?
       require_relative '../core/context'

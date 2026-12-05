@@ -134,14 +134,6 @@ class _Utility:
         self.clean = clean_util
         self.clean_add = clean_add_util
 
-        def param(ctx, name):
-            params = ctx.spec.params if ctx.spec is not None else {}
-            query = ctx.spec.query if ctx.spec is not None else {}
-            val = (params or {}).get(name)
-            return val if val is not None else (query or {}).get(name)
-
-        self.param = param
-
 
 class _Client:
     def __init__(self, mode, options):

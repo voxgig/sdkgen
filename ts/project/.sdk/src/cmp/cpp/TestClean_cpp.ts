@@ -1257,6 +1257,8 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
   Value feature = diagnostics(sinks);
   map_put(feature, "binary", vmap({{"active", Value(false)},
     {"hosts", listed ? vlist({Value(CAP_HOST)}) : vlist()}}));
+  // Live, a signing scheme is refused without its feature.
+  if (signs()) map_put(feature, "hmac", vmap({{"active", Value(true)}}));
   Value clean = vmap({{"values", Value(CANARY_VALUE)}});
   if (cleanopts.is_map()) {
     for (const auto& kv : *cleanopts.as_map()) map_put(clean, kv.first, kv.second);
@@ -1266,6 +1268,7 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
     sdk = std::make_shared<${ProjectName}SDK>(vmap({
       {"base", Value("https://api.example.test")},
       {"apikey", Value(CANARY_APIKEY)},
+      {"secret", Value(CANARY_SECRET)},
       {"feature", feature},
       {"clean", clean},
       {"system", vmap({{"fetch", fetch}})},

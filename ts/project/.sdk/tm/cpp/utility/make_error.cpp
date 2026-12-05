@@ -39,6 +39,9 @@ Value makeError(CtxPtr ctx, SdkErrorPtr err) {
   sdkErr->result = result->toValue();
   sdkErr->spec = spec ? spec->toValue() : Value::undef();
   sdkErr->status = result->status;
+  sdkErr->cause = err->cause;
+  sdkErr->timeout = err->timeout;
+  sdkErr->resume = err->resume;
   cleanError(ctx, sdkErr);
 
   if (ctx->ctrl->explain.is_map()) {

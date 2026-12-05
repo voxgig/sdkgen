@@ -660,7 +660,7 @@ inline void done(const CtxPtr& ctx) {
   std::string url = ctx->spec->url;
   BinarySessionState& state = entity->binarySession;
   state.origin = originText(url);
-  std::string location = headerValue(ctx->result->headers, "location");
+  std::string location = util::headerValue(ctx->result->headers, "location");
   if (!location.empty()) state.location = util::joinUrl(url, location);
 }
 

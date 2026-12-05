@@ -66,7 +66,7 @@ function count(val: any, dflt: number): number {
 
 // A context without options (makeError accepts a bare one) still masks by
 // the schema defaults.
-function cleanConfig(ctx: any): CleanConfig {
+function cleanConfig(ctx?: Partial<Context>): CleanConfig {
   const derived = ctx?.cleancfg
   if (null != derived) {
     return derived
@@ -99,7 +99,7 @@ function forms(value: string): string[] {
 }
 
 
-function cleanAdd(ctx: Context, value: any): void {
+function cleanAdd(ctx: Partial<Context>, value: any): void {
   const cfg = cleanConfig(ctx)
   if ('string' !== typeof value || value.length < cfg.min) {
     return
@@ -160,7 +160,7 @@ function utf8Length(text: string): number {
 // The request body of a point the model marks binary, and a response body
 // that is bytes. A string shorter than the registry accepts is not told
 // from ordinary text.
-function binaryBodies(ctx: any, cfg: CleanConfig): BinaryBody[] {
+function binaryBodies(ctx: Partial<Context>, cfg: CleanConfig): BinaryBody[] {
   const known = (v: any) => null != v && ('string' !== typeof v || cfg.min <= v.length)
   const bodies: BinaryBody[] = []
 
@@ -328,7 +328,7 @@ function cleanName(cfg: CleanConfig, out: any, key: string): string {
 
 
 // An Error is cleaned in place, since it is about to be thrown.
-function clean(ctx: Context, val: any) {
+function clean(ctx: Partial<Context>, val: any): any {
   const cfg = cleanConfig(ctx)
 
   if (false === cfg.active) {
@@ -390,14 +390,14 @@ function setMessage(err: any, text: string): void {
 }
 
 
-function cleanKey(ctx: Context, key: any): boolean {
+function cleanKey(ctx: Partial<Context>, key: any): boolean {
   return sensitiveKey(cleanConfig(ctx), key)
 }
 
 
 // Whether a named value is a secret: by its name, or by a registered value
 // it holds. Answered with clean off too: a redirect asks, not a diagnostic.
-function cleanSecret(ctx: Context, key: any, value: any): boolean {
+function cleanSecret(ctx: Partial<Context>, key: any, value: any): boolean {
   const cfg = cleanConfig(ctx)
   return sensitiveKey(cfg, key) ||
     ('string' === typeof value && cfg.values.some((v: string) => value.includes(v)))
@@ -408,7 +408,7 @@ function cleanSecret(ctx: Context, key: any, value: any): boolean {
 // credential mistyped as an object or a number is still a credential, and
 // the validation error that rejects it quotes it.
 function cleanAddSensitive(
-  ctx: Context, val: any, under = false, depth = 0, seen: any[] = [], parent?: string
+  ctx: Partial<Context>, val: any, under = false, depth = 0, seen: any[] = [], parent?: string
 ): void {
   if (null == val || MAXDEPTH <= depth) {
     return

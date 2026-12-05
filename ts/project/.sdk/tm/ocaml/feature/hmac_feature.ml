@@ -126,12 +126,14 @@ let split_url (url : string) : string * string * string =
     | None -> rest, "" in
   (host, (if path = "" then "/" else path), (if query = "?" then "" else query))
 
-(* The bytes the transport sends, or the kind of a body it would have to buffer. *)
+(* The bytes the transport sends, or the kind of a body it would have to buffer:
+   a function body is one the transport reads as it sends. *)
 let body_bytes (ctx : ctx) (fetchdef : value) : (string, string) Stdlib.result =
   let ctype = String.lowercase_ascii (Sdk_binary.header_value (getp fetchdef "headers") "content-type") in
   if getpath_s ctx.c_point "body.kind" = Str "multipart"
   || (String.length ctype >= 10 && String.sub ctype 0 10 = "multipart/") then Error "multipart"
   else match getp fetchdef "body" with
+    | Func _ -> Error "stream"
     | Noval | Null -> Ok ""
     | Str s -> Ok s
     | v -> Ok (jsonify v)
@@ -226,6 +228,7 @@ let make () : feature =
              | List r -> r := !r @ [Str (normkey header)]
              | _ -> ());
           let u = cu ctx in
+          (cc ctx).cl_signer <- Some (sign format);
           let inner = u.u_fetcher in
           u.u_fetcher <- (fun fctx url fd ->
               match sign format fctx url fd with

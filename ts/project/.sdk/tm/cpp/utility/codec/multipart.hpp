@@ -11,7 +11,7 @@
 #include <sys/random.h>
 #endif
 
-#include "../source.hpp"
+#include "../binary.hpp"
 
 namespace sdk {
 namespace util {

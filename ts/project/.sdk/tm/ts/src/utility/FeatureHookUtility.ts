@@ -2,7 +2,7 @@
 import { Context, Feature } from '../types'
 
 
-function featureHook(ctx: Context, name: string) {
+function featureHook(ctx: Context, name: string): Promise<any[]> | undefined {
   const client = ctx.client
 
   let resp: Promise<any>[] = []

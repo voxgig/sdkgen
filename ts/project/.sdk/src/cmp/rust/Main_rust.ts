@@ -223,7 +223,7 @@ pub use crate::core::result::{SdkResult, StreamFn};
 pub use crate::core::sdk::{test_sdk, ${model.const.Name}SDK};
 pub use crate::core::spec::Spec;
 pub use crate::core::types::{
-    Entity, Feature, FeatureRef, FetcherFn, OpWith, OutVal, ${model.const.Name}EntityBase,
+    Entity, Feature, FeatureRef, FetcherFn, OpWith, OutVal, ParamDef, ${model.const.Name}EntityBase,
 };
 // The trait's former name, kept so code written against it still compiles.
 pub use crate::core::types::${model.const.Name}EntityBase as ${model.const.Name}Entity;

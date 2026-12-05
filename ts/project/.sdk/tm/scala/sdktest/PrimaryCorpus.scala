@@ -403,7 +403,14 @@ object PrimaryCorpus {
     }
     runset("transformRequest", sdk) { (c, _) => toValue(u.transformRequest(c)) }
     runset("transformResponse", sdk) { (c, _) => toValue(u.transformResponse(c)) }
-    runset("param", sdk) { (c, args) => toValue(u.param(c, toJava(argAt(args, 1)))) }
+    // The corpus names the parameter; param takes its record.
+    runset("param", sdk) { (c, args) =>
+      val paramdef = toJava(argAt(args, 1)) match {
+        case name: String => ParamDef(name)
+        case other => ParamDef.of(other)
+      }
+      toValue(u.param(c, paramdef))
+    }
     runset("makeError", sdk) { (c, args) =>
       val msg = vget(argAt(args, 1), "message") match { case VStr(s) => s; case _ => "" }
       val in = if (msg.isEmpty) null else new SdkError("", msg, null)

@@ -24,11 +24,20 @@ class ProjectNameTransfer
 
     // The transfer record a request carries: the fetch definition's mark,
     // else the call's own.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param array<mixed>|null $fetchdef
+     * @return mixed
+     */
     public static function of(?ProjectNameContext $ctx, ?array $fetchdef = null): mixed
     {
         return $fetchdef['transfer'] ?? $ctx?->transfer ?? $ctx?->ctrl?->transfer ?? null;
     }
 
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
     public static function binaryOptions(?ProjectNameContext $ctx): array
     {
         $options = $ctx?->options;
@@ -41,6 +50,12 @@ class ProjectNameTransfer
 
     // A numeric option: a whole number within MAX_SAFE, at least `min`;
     // anything else, a string included, takes the default and never "no limit".
+    /**
+     * @param mixed $value
+     * @param int $fallback
+     * @param int $min
+     * @return int
+     */
     public static function numericOption(mixed $value, int $fallback, int $min = 0): int
     {
         $whole = is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value);
@@ -49,6 +64,11 @@ class ProjectNameTransfer
 
     // A numeric header, digits only: its value, null when absent or not all
     // digits, UNFIT past MAX_SAFE.
+    /**
+     * @param mixed $headers
+     * @param string $name
+     * @return int|null
+     */
     public static function headerInteger(mixed $headers, string $name): ?int
     {
         $text = trim(ProjectNameMedia::headerValue($headers, $name));
@@ -61,6 +81,10 @@ class ProjectNameTransfer
 
     // `bytes <first>-<last>/<total or *>`, digits only and within MAX_SAFE,
     // first <= last < total; null for anything else.
+    /**
+     * @param mixed $header
+     * @return array<mixed>|null
+     */
     public static function contentRange(mixed $header): ?array
     {
         if (1 !== preg_match('/^bytes (\d+)-(\d+)\/(\d+|\*)$/D', trim((string)$header), $m)) {
@@ -83,6 +107,11 @@ class ProjectNameTransfer
     // A 206's range is the one asked for: `{ start, length }` from its start
     // to its end, or the file's end; `{ last }` the file's last bytes, all of
     // them.
+    /**
+     * @param array<mixed>|null $asked
+     * @param array<mixed>|null $answered
+     * @return bool
+     */
     public static function rangeAnswered(?array $asked, ?array $answered): bool
     {
         if (null === $asked || null === $answered) {
@@ -101,6 +130,13 @@ class ProjectNameTransfer
     // A failure while a body was read, as the SDK's own: one it already
     // coded stands; anything else is a truncated transfer, the cause kept
     // unseen.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param \Throwable $err
+     * @param int $count
+     * @param int|null $total
+     * @return ProjectNameError
+     */
     public static function bodyFailure(ProjectNameContext $ctx, \Throwable $err, int $count, ?int $total = null): ProjectNameError
     {
         if ($err instanceof ProjectNameError && (str_starts_with($err->sdk_code, 'binary_') ||
@@ -113,12 +149,20 @@ class ProjectNameTransfer
         return $failed;
     }
 
+    /**
+     * @param mixed $type
+     * @return string
+     */
     public static function essence(mixed $type): string
     {
         return strtolower(trim(explode(';', is_string($type) ? $type : '')[0]));
     }
 
     // The codings an answer lists, '' where it lists none but identity.
+    /**
+     * @param mixed $headers
+     * @return string
+     */
     public static function contentCoding(mixed $headers): string
     {
         $out = [];
@@ -132,6 +176,11 @@ class ProjectNameTransfer
     }
 
     // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+    /**
+     * @param mixed $point
+     * @param string $answered
+     * @return bool
+     */
     public static function declaredType(mixed $point, string $answered): bool
     {
         $res = \Voxgig\Struct\Struct::getprop($point, 'response');
@@ -155,6 +204,12 @@ class ProjectNameTransfer
 
     // What a file answer must be before a byte of it is taken: uncoded where
     // `identity` holds, and of a type the operation declares. Its essence.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $headers
+     * @param bool $identity
+     * @return string
+     */
     public static function answeredFile(ProjectNameContext $ctx, mixed $headers, bool $identity): string
     {
         $coding = self::contentCoding($headers);
@@ -173,6 +228,13 @@ class ProjectNameTransfer
 
     // A body's count against its declared length: past it as it arrives,
     // short of it at the end.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $count
+     * @param int|null $length
+     * @param bool $ended
+     * @return ProjectNameError|null
+     */
     public static function lengthFailure(ProjectNameContext $ctx, int $count, ?int $length, bool $ended): ?ProjectNameError
     {
         if (null === $length) {
@@ -188,6 +250,10 @@ class ProjectNameTransfer
     }
 
     // Zero switches a limit off.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
     public static function limits(?ProjectNameContext $ctx): array
     {
         $opts = self::binaryOptions($ctx);
@@ -197,6 +263,10 @@ class ProjectNameTransfer
         ];
     }
 
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
     public static function hosts(?ProjectNameContext $ctx): array
     {
         $hosts = self::binaryOptions($ctx)['hosts'] ?? null;
@@ -212,12 +282,21 @@ class ProjectNameTransfer
         return $out;
     }
 
+    /**
+     * @param mixed $transfer
+     * @param array<mixed>|null $fetchdef
+     * @return bool
+     */
     public static function isUpload(mixed $transfer, ?array $fetchdef): bool
     {
         return 'write' === ($transfer['direction'] ?? null) || null !== ($fetchdef['body'] ?? null);
     }
 
     // The bytes a transfer moved, for a record of it; never the bytes themselves.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<mixed>|null
+     */
     public static function moved(ProjectNameContext $ctx): ?array
     {
         $transfer = self::of($ctx);
@@ -249,6 +328,11 @@ class ProjectNameTransfer
 
     // A capability URL on another origin is a secret from the moment it is
     // seen: the whole of it, and what its query carries.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param string $url
+     * @return void
+     */
     public static function registerCapability(?ProjectNameContext $ctx, string $url): void
     {
         $add = $ctx?->utility?->clean_add;
@@ -278,6 +362,12 @@ class ProjectNameTransfer
     // A Location an answer gives on another origin than the request's names
     // a resource there, such as an upload session: a capability from the
     // moment the answer arrives.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param mixed $requested
+     * @param mixed $response
+     * @return void
+     */
     public static function registerLocation(?ProjectNameContext $ctx, mixed $requested, mixed $response): void
     {
         $location = ProjectNameMedia::headerValue(is_array($response) ? ($response['headers'] ?? null) : null,
@@ -291,6 +381,10 @@ class ProjectNameTransfer
         }
     }
 
+    /**
+     * @param string $url
+     * @return array<mixed>
+     */
     public static function origin(string $url): array
     {
         $p = parse_url($url) ?: [];
@@ -298,6 +392,10 @@ class ProjectNameTransfer
         return [$scheme, strtolower($p['host'] ?? ''), $p['port'] ?? ('https' === $scheme ? 443 : 80)];
     }
 
+    /**
+     * @param string $url
+     * @return bool
+     */
     public static function isLoopback(string $url): bool
     {
         return in_array(strtolower(parse_url($url, PHP_URL_HOST) ?? ''), self::LOOPBACK, true);
@@ -332,6 +430,12 @@ class ProjectNameTransfer
         return null;
     }
 
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param int $status
+     * @param string $why
+     * @return ProjectNameError
+     */
     public static function redirectRefused(?ProjectNameContext $ctx, int $status, string $why): ProjectNameError
     {
         $msg = "The file transfer was answered by a redirect ({$status}) that it does not follow: {$why}.";
@@ -341,6 +445,11 @@ class ProjectNameTransfer
 
     // A method whose request may be sent again with the same effect, or one the
     // idempotency feature keyed.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param array<mixed> $fetchdef
+     * @return bool
+     */
     public static function idempotent(?ProjectNameContext $ctx, array $fetchdef): bool
     {
         if (in_array(strtoupper((string)($fetchdef['method'] ?? 'GET')), self::IDEMPOTENT, true)) {
@@ -355,6 +464,10 @@ class ProjectNameTransfer
         return false;
     }
 
+    /**
+     * @param mixed $body
+     * @return bool
+     */
     public static function isStreamBody(mixed $body): bool
     {
         return null !== $body && !is_string($body) && !is_array($body);
@@ -362,6 +475,10 @@ class ProjectNameTransfer
 
     // The body for another attempt: a stream only from its reopen, never a
     // stream read twice and never one buffered to make it re-sendable.
+    /**
+     * @param array<mixed> $fetchdef
+     * @return array<mixed>
+     */
     public static function resendBody(array $fetchdef): array
     {
         $body = $fetchdef['body'] ?? null;
@@ -378,6 +495,11 @@ class ProjectNameTransfer
     // kind applies to the next `times` answers (default 1) to a file transfer
     // that have a 2xx status and a body; any other answer passes untouched
     // and leaves the count as it was.
+    /**
+     * @param mixed $spec
+     * @param callable $sleep
+     * @return \Closure
+     */
     public static function bodyFaults(mixed $spec, callable $sleep): \Closure
     {
         $spec = is_array($spec) ? $spec : null;
@@ -473,15 +595,25 @@ class ProjectNameTransfer
         };
 
         return new class($faulted, $raw) implements \IteratorAggregate {
+            /**
+             * @param \Closure $faulted
+             * @param mixed $raw
+             */
             public function __construct(private \Closure $faulted, private mixed $raw)
             {
             }
 
+            /**
+             * @return \Generator
+             */
             public function getIterator(): \Generator
             {
                 return ($this->faulted)();
             }
 
+            /**
+             * @return void
+             */
             public function close(): void
             {
                 if (is_resource($this->raw)) {
@@ -493,6 +625,11 @@ class ProjectNameTransfer
         };
     }
 
+    /**
+     * @param string $kind
+     * @param int $ms
+     * @return ProjectNameError
+     */
     public static function timeoutError(string $kind, int $ms): ProjectNameError
     {
         $err = new ProjectNameError('timeout', 'File transfer ' . ('connect' === $kind ?

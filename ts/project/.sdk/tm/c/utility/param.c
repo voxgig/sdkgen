@@ -8,20 +8,8 @@
 
 static const char* param_alias(voxgig_value* point, const char* key);
 
-voxgig_value* param_util(Context* ctx, voxgig_value* paramdef) {
-  int pt = voxgig_typify(paramdef);
-
-  char key[256];
-  key[0] = '\0';
-  if (0 != ((VOXGIG_T_STRING) & pt)) {
-    if (voxgig_is_string(paramdef)) {
-      const char* s = voxgig_as_string(paramdef);
-      snprintf(key, sizeof(key), "%s", s);
-    }
-  } else {
-    const char* n = get_str(paramdef, "name");
-    if (n) snprintf(key, sizeof(key), "%s", n);
-  }
+voxgig_value* param_util(Context* ctx, const ParamDef* paramdef) {
+  const char* key = paramdef->name;
 
   const char* akey = param_alias(ctx->point, key);
   if (ctx->spec && akey &&

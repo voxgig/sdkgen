@@ -14,6 +14,9 @@ module ProjectNameUtilities
 
   # The transfer record a request carries: the fetch definition's mark, else
   # the call's own.
+  # @param ctx [ProjectNameContext, nil]
+  # @param fetchdef [Hash, nil]
+  # @return [Hash, nil]
   def self.transfer_of(ctx, fetchdef = nil)
     found = fetchdef.is_a?(Hash) ? fetchdef["transfer"] : nil
     found ||= ctx.transfer if ctx.respond_to?(:transfer)
@@ -21,6 +24,8 @@ module ProjectNameUtilities
     found
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   def self.binary_options(ctx)
     options = ctx.respond_to?(:options) ? ctx.options : nil
     options = ctx.client.options_map if !options.is_a?(Hash) && ctx.respond_to?(:client) &&
@@ -40,6 +45,10 @@ module ProjectNameUtilities
 
   # A numeric option: a whole number within MAX_SAFE, at least `min`;
   # anything else, a string included, takes the default and never "no limit".
+  # @param value [Object]
+  # @param fallback [Object]
+  # @param min [Integer]
+  # @return [Integer, Object]
   def self.numeric_option(value, fallback, min = 0)
     whole = value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.floor)
     whole && min <= value && value <= MAX_SAFE ? value.to_i : fallback
@@ -47,6 +56,9 @@ module ProjectNameUtilities
 
   # A numeric header, digits only: its value, nil when absent or not all
   # digits, UNFIT past MAX_SAFE.
+  # @param headers [Hash]
+  # @param name [String]
+  # @return [Integer, Symbol, nil]
   def self.header_integer(headers, name)
     text = header_value(headers, name).strip
     return nil unless text.match?(/\A\d+\z/)
@@ -56,6 +68,8 @@ module ProjectNameUtilities
 
   # `bytes <first>-<last>/<total or *>`, digits only and within MAX_SAFE,
   # first <= last < total; nil for anything else.
+  # @param header [String, nil]
+  # @return [Hash, nil]
   def self.content_range(header)
     m = header.to_s.strip.match(/\Abytes (\d+)-(\d+)\/(\d+|\*)\z/)
     return nil if m.nil?
@@ -69,6 +83,9 @@ module ProjectNameUtilities
 
   # A 206's range is the one asked for: `{ start, length }` from its start to
   # its end, or the file's end; `{ last }` the file's last bytes, all of them.
+  # @param asked [Hash, nil]
+  # @param answered [Hash, nil]
+  # @return [Boolean]
   def self.range_answered?(asked, answered)
     return false if asked.nil? || answered.nil?
     total = answered["total"]
@@ -81,6 +98,11 @@ module ProjectNameUtilities
 
   # A failure while a body was read, as the SDK's own: one it already coded
   # stands; anything else is a truncated transfer, the cause kept unseen.
+  # @param ctx [ProjectNameContext]
+  # @param err [Exception]
+  # @param count [Integer]
+  # @param total [Integer, nil]
+  # @return [ProjectNameError]
   def self.body_failure(ctx, err, count, total = nil)
     code = err.is_a?(ProjectNameError) ? err.code.to_s : ""
     return err if code.start_with?("binary_") || code == "timeout" || code == "request_aborted"
@@ -90,17 +112,24 @@ module ProjectNameUtilities
     failed
   end
 
+  # @param type [String, nil]
+  # @return [String]
   def self.essence(type)
     type.to_s.split(";").first.to_s.strip.downcase
   end
 
   # The codings an answer lists, "" where it lists none but identity.
+  # @param headers [Hash]
+  # @return [String]
   def self.content_coding(headers)
     header_value(headers, "content-encoding").split(",").map { |c| c.strip.downcase }
       .reject { |c| c.empty? || c == "identity" }.join(", ")
   end
 
   # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  # @param point [Hash, nil]
+  # @param answered [String]
+  # @return [Boolean]
   def self.declared_type?(point, answered)
     res = ProjectNameStruct.getprop(point, "response")
     alts = ProjectNameStruct.getprop(res, "alternatives")
@@ -114,6 +143,10 @@ module ProjectNameUtilities
 
   # What a file answer must be before a byte of it is taken: uncoded where
   # `identity` holds, and of a type the operation declares. Its essence.
+  # @param ctx [ProjectNameContext]
+  # @param headers [Hash]
+  # @param identity [Boolean]
+  # @return [String]
   def self.answered_file(ctx, headers, identity)
     coding = content_coding(headers)
     if !coding.empty? && identity
@@ -131,6 +164,11 @@ module ProjectNameUtilities
 
   # A body's count against its declared length: past it as it arrives, short
   # of it at the end.
+  # @param ctx [ProjectNameContext]
+  # @param count [Integer]
+  # @param length [Integer, nil]
+  # @param ended [Boolean]
+  # @return [ProjectNameError, nil]
   def self.length_failure(ctx, count, length, ended)
     return nil if length.nil?
     if length < count
@@ -143,6 +181,8 @@ module ProjectNameUtilities
   end
 
   # Zero switches a limit off.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash]
   def self.transfer_limits(ctx)
     opts = binary_options(ctx)
     {
@@ -151,12 +191,17 @@ module ProjectNameUtilities
     }
   end
 
+  # @param ctx [ProjectNameContext]
+  # @return [Array<String>]
   def self.transfer_hosts(ctx)
     hosts = binary_options(ctx)["hosts"]
     return [] unless hosts.is_a?(Array)
     hosts.select { |h| h.is_a?(String) && !h.empty? }.map { |h| h.strip.downcase }
   end
 
+  # @param transfer [Hash, nil]
+  # @param fetchdef [Hash, nil]
+  # @return [Boolean]
   def self.transfer_upload?(transfer, fetchdef)
     (transfer.is_a?(Hash) && transfer["direction"] == "write") ||
       (fetchdef.is_a?(Hash) && !fetchdef["body"].nil?)
@@ -164,6 +209,8 @@ module ProjectNameUtilities
 
   # The bytes a transfer moved, for a record of it; never the bytes themselves.
   # A stream handed to the caller is read after the record: it has no count.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
   def self.transfer_moved(ctx)
     transfer = transfer_of(ctx)
     return nil unless transfer.is_a?(Hash)
@@ -187,6 +234,9 @@ module ProjectNameUtilities
 
   # A capability URL on another origin is a secret from the moment it is
   # seen: the whole of it, and what its query carries.
+  # @param ctx [ProjectNameContext]
+  # @param uri [URI::Generic]
+  # @return [void]
   def self.register_capability(ctx, uri)
     add = ctx.respond_to?(:utility) && ctx.utility ? ctx.utility.clean_add : nil
     return unless add.respond_to?(:call)
@@ -203,6 +253,10 @@ module ProjectNameUtilities
   # A Location an answer gives on another origin than the request's names a
   # resource there, such as an upload session: a capability from the moment
   # the answer arrives.
+  # @param ctx [ProjectNameContext]
+  # @param requested [String]
+  # @param response [Hash, nil]
+  # @return [void]
   def self.register_location(ctx, requested, response)
     location = header_value(response.is_a?(Hash) ? response["headers"] : nil, "location")
     return if location.empty?
@@ -213,15 +267,25 @@ module ProjectNameUtilities
     nil
   end
 
+  # @param uri [URI::Generic]
+  # @return [Array]
   def self.transfer_origin(uri)
     [uri.scheme.to_s.downcase, uri.host.to_s.downcase, uri.port]
   end
 
+  # @param uri [URI::Generic]
+  # @return [Boolean]
   def self.loopback?(uri)
     TRANSFER_LOOPBACK.include?(uri.host.to_s.downcase)
   end
 
   # Why a file transfer may not take a redirect hop, or nil.
+  # @param ctx [ProjectNameContext]
+  # @param transfer [Hash, nil]
+  # @param fetchdef [Hash]
+  # @param from [URI::Generic]
+  # @param to [URI::Generic]
+  # @return [String, nil]
   def self.hop_refusal(ctx, transfer, fetchdef, from, to)
     return "it leaves http and https" unless ["http", "https"].include?(to.scheme.to_s.downcase)
     return "it leaves https for http" if from.scheme == "https" && to.scheme == "http"
@@ -241,6 +305,10 @@ module ProjectNameUtilities
     nil
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param status [Integer]
+  # @param why [String]
+  # @return [ProjectNameError]
   def self.redirect_refused(ctx, status, why)
     ctx.make_error("binary_redirect_refused", "The file transfer was answered by a redirect " \
       "(#{status}) that it does not follow: #{why}.")
@@ -248,6 +316,9 @@ module ProjectNameUtilities
 
   # A method whose request may be sent again with the same effect, or one the
   # idempotency feature keyed.
+  # @param ctx [ProjectNameContext]
+  # @param fetchdef [Hash]
+  # @return [Boolean]
   def self.idempotent?(ctx, fetchdef)
     method = (fetchdef["method"] || "GET").to_s.upcase
     return true if TRANSFER_IDEMPOTENT.include?(method)
@@ -256,12 +327,16 @@ module ProjectNameUtilities
     (fetchdef["headers"] || {}).keys.any? { |k| k.to_s.downcase == name }
   end
 
+  # @param body [Object]
+  # @return [Boolean]
   def self.stream_body?(body)
     !body.nil? && !body.is_a?(String) && (body.respond_to?(:read) || body.respond_to?(:each))
   end
 
   # The body for another attempt: a stream only from its reopen, never a
   # stream read twice and never one buffered to make it re-sendable.
+  # @param fetchdef [Hash]
+  # @return [Hash]
   def self.resend_body(fetchdef)
     body = fetchdef["body"]
     return { "body" => body, "spent" => false } unless stream_body?(body)
@@ -270,6 +345,9 @@ module ProjectNameUtilities
     { "spent" => true }
   end
 
+  # @param kind [String]
+  # @param ms [Integer]
+  # @return [ProjectNameError]
   def self.timeout_error(kind, ms)
     err = ProjectNameError.new("File transfer " + (kind == "connect" ?
       "did not start within its connect timeout" : "moved no byte within its idle timeout") +
@@ -285,6 +363,9 @@ module ProjectNameUtilities
   # applies to the next `times` answers (default 1) to a file transfer that
   # have a 2xx status and a body; any other answer passes untouched and
   # leaves the count as it was.
+  # @param spec [Hash, nil]
+  # @param sleep [#call]
+  # @return [Proc]
   def self.body_faults(spec, sleep)
     spec = nil unless spec.is_a?(Hash)
     left = {}
@@ -310,6 +391,11 @@ module ProjectNameUtilities
     end
   end
 
+  # @param ctx [ProjectNameContext]
+  # @param raw [Object]
+  # @param apply [Hash]
+  # @param sleep [#call]
+  # @return [Object]
   def self.faulty_body(ctx, raw, apply, sleep)
     cut = apply["cut"].nil? ? nil : numeric_option(apply["cut"]["after"], 0)
     stall = apply["stall"].nil? ? nil : numeric_option(apply["stall"]["after"], 0)
