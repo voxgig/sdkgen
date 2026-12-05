@@ -6,6 +6,8 @@ const component_1 = require("../helpers/component");
 const packageMeta_1 = require("../helpers/packageMeta");
 const applicability_1 = require("../helpers/applicability");
 const facts_1 = require("../helpers/facts");
+const station_1 = require("../helpers/station");
+const collectDeps_1 = require("../helpers/collectDeps");
 const types_1 = require("../types");
 // Targets where station.connect(SDK) is the idiomatic binding; everything
 // else uses inverted binding through the SDK's own constructor.
@@ -20,6 +22,13 @@ const UNTAGGED_TARGETS = ['dart', 'elixir', 'lua'];
 const ENV_SECRET_TARGETS = ['c', 'cpp', 'swift', 'dart', 'elixir', 'lua'];
 // The c payload looks up no station.json: the application passes its text.
 const NO_FILE_TARGETS = ['c'];
+// The station feature's own source carries the library in these targets.
+const VENDORED_TARGETS = ['perl', 'lua', 'c', 'cpp'];
+// Ports no registry carries yet, by their directory in a station checkout.
+const CHECKOUT_PORTS = {
+    py: 'python', rb: 'ruby', php: 'php', elixir: 'elixir',
+};
+const NPM_TARGETS = ['ts', 'js'];
 const ERROR_CATALOG_URL = 'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md';
 // The module station's loader imports for `package`: none in go, which links
 // what it imports, or in php, whose Composer autoloader loads the SDK first.
@@ -49,10 +58,10 @@ SDK only through station imports it blank:
 \`import _ "${(0, packageMeta_1.packageName)(model, target.name)}"\`.`;
     }
     if ('php' === origin) {
-        return `Loading this package is the whole bootstrap: its entry file registers
-its own factory (constructor plus embedded config) with the station
-library, and Composer's autoloader loads that file after the station
-library this package depends on. So \`station.sdk()\` needs no SDK import
+        return `Loading this package is the whole bootstrap: Composer's autoloader
+loads its entry file, which registers its own factory (constructor plus
+embedded config) with the station library, whether that file runs before
+the library's own or after it. So \`station.sdk()\` needs no SDK import
 in application code, and \`station.json\` needs no \`package\` key.`;
     }
     return `Loading this package is the whole bootstrap: it registers its own
@@ -62,6 +71,44 @@ code. That is what the \`package\` key above is for — it names the module
 for station to load, since nothing else in this example would execute
 it. An application that imports this SDK anyway can drop the key: that
 import is itself the bootstrap.`;
+}
+function install(model, origin, target) {
+    if (VENDORED_TARGETS.includes(origin)) {
+        return `This SDK carries its own copy of the station library, so there is
+nothing more to install.
+
+`;
+    }
+    const lib = (0, station_1.stationLibrary)(model, target.name);
+    if (null == lib) {
+        return '';
+    }
+    if (!(0, collectDeps_1.optionalDeps)(model, target.name, target.deps).some((dep) => lib === dep.name)) {
+        return `The station library is a dependency of this SDK: \`${lib}\`.
+
+`;
+    }
+    if (NPM_TARGETS.includes(origin)) {
+        return `Installing this SDK does not install the station library: it is an
+optional peer dependency, so an application that binds the SDK installs
+it too, with \`npm install ${lib}\`.
+
+`;
+    }
+    const dir = CHECKOUT_PORTS[origin];
+    if (null != dir) {
+        return `Installing this SDK does not install the station library, and no
+registry carries it for this language yet: an application that binds the
+SDK installs it from a checkout of
+[voxgig/station](https://github.com/voxgig/station), whose \`${dir}/\`
+directory holds the port.
+
+`;
+    }
+    return `Installing this SDK does not install the station library,
+\`${lib}\`: an application that binds the SDK installs it too.
+
+`;
 }
 function declarative(model, origin, target, slug) {
     // The untagged ports name an instance through connect(); csharp and swift
@@ -203,7 +250,7 @@ credentials, and observability move to one place. The feature is
 present ${(0, facts_1.fact)(station, 'on') ? 'and **on by default**.' :
         'but **off by default** — nothing changes until you bind.'}
 
-${declarative(model, origin, target, slug)}
+${install(model, origin, target)}${declarative(model, origin, target, slug)}
 
 ${secret}### Imperative: ${connect ? '`connect()`' : 'inverted binding'}${frontdoor ? ' — the retrofit path' : ''}
 

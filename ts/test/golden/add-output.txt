@@ -977,7 +977,7 @@ src/cmp/js/Entity_js.ts ff4e6a986877
 src/cmp/js/Gitignore_js.ts 7e1f5ab06113
 src/cmp/js/MainEntity_js.ts f00696d7bf80
 src/cmp/js/Main_js.ts c612326be525
-src/cmp/js/Package_js.ts 73ad4edc64b8
+src/cmp/js/Package_js.ts 9bc59b7dac74
 src/cmp/js/PrepareAuth_js.ts cc119f7b1dc3
 src/cmp/js/ReadmeEntity_js.ts f5cf8f2ab5fc
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
@@ -1585,7 +1585,7 @@ src/cmp/php/Entity_php.ts ee2b359cdb50
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
 src/cmp/php/MainEntity_php.ts 63d270027217
 src/cmp/php/Main_php.ts 47a8de7f58af
-src/cmp/php/Package_php.ts d6e54478a53a
+src/cmp/php/Package_php.ts 8eb0037c3e3e
 src/cmp/php/PrepareAuth_php.ts 2f202da4f8f9
 src/cmp/php/ReadmeEntity_php.ts f739b5a4df92
 src/cmp/php/ReadmeExamplesTest_php.ts 9b76ef67b36d
@@ -1613,7 +1613,7 @@ src/cmp/php/fragment/EntityPatchOp.fragment.php 166a154da72d
 src/cmp/php/fragment/EntityRemoveOp.fragment.php 26421642d8fc
 src/cmp/php/fragment/EntityUpdateOp.fragment.php 41bb224ad3a1
 src/cmp/php/fragment/Main.fragment.php 385ed92873b9
-src/cmp/php/fragment/MainStation.fragment.php 0e1da1056eda
+src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts c65bddbe5deb
 tm/php/Makefile 8f40f7c1e571
@@ -2404,7 +2404,7 @@ src/cmp/ts/Entity_ts.ts 4f5ff2d95c20
 src/cmp/ts/Gitignore_ts.ts e445d077a3ac
 src/cmp/ts/MainEntity_ts.ts 98bad12cdf9e
 src/cmp/ts/Main_ts.ts 69bb60e6542f
-src/cmp/ts/Package_ts.ts 02b0be2013fd
+src/cmp/ts/Package_ts.ts 265bd5032514
 src/cmp/ts/PrepareAuth_ts.ts e410cedc0d57
 src/cmp/ts/ReadmeEntity_ts.ts 1dc3d65a5bb5
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
