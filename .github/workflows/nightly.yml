@@ -4,7 +4,9 @@
 # every push. This installs them and runs the same suite once a night, on
 # ubuntu and macOS, which is where those lanes run, with the lanes that run
 # each generated SDK's whole suite in a full project (SDKGEN_WHOLE_SUITES),
-# too slow for every push.
+# too slow for every push. One job would outrun a hosted runner's job time
+# limit, so the suite runs in parts: ts/build/nightly-parts.js lists the
+# targets whose lanes each part runs, and its rest part runs everything else.
 
 name: nightly
 
@@ -28,6 +30,8 @@ env:
 jobs:
   toolchains:
 
+    name: toolchains ${{ matrix.part }} (${{ matrix.os }})
+
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +39,7 @@ jobs:
         # MSVC's on PATH, and the rust lanes then fail to link.
         os: [ubuntu-latest, macos-latest]
         node-version: [24.x]
+        part: [cpp, c-ocaml-swift, jvm-dotnet-beam, go-rust-zig-scripting, rest]
         # Every voxgig repository shares a small pool of macOS runners, so
         # macOS runs only on the schedule, or on a dispatch that sets macos.
         exclude:
@@ -157,6 +162,6 @@ jobs:
 
     - run: npm ci
     - run: npm run build --if-present
-    - run: npm test
+    - run: node build/nightly-parts.js ${{ matrix.part }}
       env:
         SDKGEN_WHOLE_SUITES: '1'
