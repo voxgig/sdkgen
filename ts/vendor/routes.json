@@ -44,7 +44,7 @@
   "generation substitutes): a top-level `VoxgigStruct` is one constant per",
   "process, so a second SDK, or the gem itself, reopened the first's copy."
  ],
- "tag": "sdk-20261204-2100-0",
+ "tag": "sdk-20261205-1346-0",
  "ignorenote": [
   "What a routed directory is EXPECTED to hold that is not vendored.",
   "--audit reports every OTHER unrouted file, so this list is what keeps a",
