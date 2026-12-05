@@ -2115,7 +2115,7 @@ src/cmp/scala/ReadmeTopHowto_scala.ts 2b1f648a4e90
 src/cmp/scala/ReadmeTopQuick_scala.ts 9b42211dfaf7
 src/cmp/scala/ReadmeTopTest_scala.ts a9ffb6404c1b
 src/cmp/scala/Schema_scala.ts bee963216e09
-src/cmp/scala/TestClean_scala.ts bc80f28491fb
+src/cmp/scala/TestClean_scala.ts 0e875335a944
 src/cmp/scala/TestDirect_scala.ts d5059def4dd6
 src/cmp/scala/TestEntity_scala.ts 35c0c79ceee8
 src/cmp/scala/Test_scala.ts d61c44d8daca

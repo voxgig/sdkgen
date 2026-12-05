@@ -1098,6 +1098,8 @@ object SdkCleanTestMain {
     val feature = diagnostics(sinks)
     feature.put("binary", om("active" -> B(false),
       "hosts" -> (if (listed) SdkTestSupport.jl(CAP_HOST) else SdkTestSupport.jl())))
+    // Live, a signing scheme is refused without its feature.
+    if (signs) feature.put("hmac", om("active" -> B(true)))
     val clean = new LinkedHashMap[String, Object]()
     clean.put("values", CANARY_VALUE)
     if (cleanopts != null) clean.putAll(cleanopts)
