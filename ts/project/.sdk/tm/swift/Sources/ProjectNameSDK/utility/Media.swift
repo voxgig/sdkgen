@@ -92,11 +92,9 @@ private let rawMaxBuffer: Int64 = 16777216
 
 func maxBuffer(_ ctx: Context) -> Int64 {
   for val in [gp(ctx.options, "maxBuffer"), gp(SdkSchema.optspec, "maxBuffer")] {
-    if let n = val.asInt, 0 <= n {
+    let n = numericOption(val, -1)
+    if 0 <= n {
       return n
-    }
-    if let d = val.asDouble, d.isFinite, 0 <= d {
-      return Int64(d)
     }
   }
   return rawMaxBuffer

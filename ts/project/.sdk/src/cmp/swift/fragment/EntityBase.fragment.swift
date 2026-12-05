@@ -17,6 +17,14 @@ open class ProjectNameEntityBase: Entity {
   // What the last transfer of each binary slot recorded: kept here, so it
   // lives exactly as long as the entity.
   var binaryInfo: [String: VMap] = [:]
+  // The resume token of each slot's last download kept partial.
+  var binaryTokens: [String: VMap] = [:]
+  // An upload session's record: where it is and how far it has gone, kept
+  // here, so it lives exactly as long as the entity.
+  var binarySessionState = VMap()
+
+  // An upload session entity's dialect and operations; nil for every other.
+  open var binarySession: VMap? { nil }
 
   // `active` is the one entity option; any other member of the accessor's
   // argument starts the match, so `client.Moon(VMap([("planet_id", ...)]))` names the parent.

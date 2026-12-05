@@ -8124,7 +8124,7 @@ const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
 // The targets whose sweep carries the capability canary.
-const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -13202,6 +13202,7 @@ const DOC_LANES: {
     // The Package.swift dependency entry is shown in a swift block.
     manifest: (block) => /^\s*dependencies:\s*\[/.test(block.code),
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const swift = toolchain('swift')
       if (null == swift) return null
@@ -13280,9 +13281,6 @@ const DOC_LANES: {
 ]
 
 
-// The targets whose pages show no file example yet.
-const DOC_FILES_PENDING = ['swift']
-
 // What the shared components put before each file example, by page.
 const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boolean, code?: RegExp }[]> = {
   'README.md': [
@@ -13299,12 +13297,6 @@ const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boo
 
 // The blocks a lane compiles hold every file example its pages show.
 function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void {
-  const leads = Object.values(DOC_FILE_LEADS).flat().map((l) => l.lead)
-  if (DOC_FILES_PENDING.includes(lane.target)) {
-    ok(!blocks.some((b) => leads.includes(b.lead)), lane.target +
-      ': the pages show file examples now, so take it off DOC_FILES_PENDING')
-    return
-  }
   for (const [doc, expected] of Object.entries(DOC_FILE_LEADS)) {
     for (const want of expected) {
       const found = blocks.filter((b) => b.doc === doc && b.lead === want.lead)
@@ -15570,7 +15562,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const RESUME_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
@@ -15582,7 +15574,7 @@ const NO_POSIX_LINE = /binary: fs cases skipped, this platform has no POSIX file
 
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
-const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 
@@ -15598,7 +15590,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -16002,6 +15994,10 @@ final class BinaryOffProbe: XCTestCase {
     attempt { _ = try handle?.stream(nil, nil) }
     attempt { _ = try BinarySource.path(client, "x") }
     attempt { _ = try BinarySource.stream(client, [Data]()) }
+    // An upload session's send, where the SDK has the session entity.
+    if let make = CodecEntities.entities["upload"], let session = CodecEntities.session(make(client)) {
+      attempt { _ = try session.send(Data("x".utf8), nil, nil) }
+    }
     print("BINARY-OFF " + codes.joined(separator: ","))
   }
 }
@@ -18848,7 +18844,7 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
 
 // The targets whose suites take any shape. Another joins as its suites are
 // ported; the others were written to the lanes' model alone.
-const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
 

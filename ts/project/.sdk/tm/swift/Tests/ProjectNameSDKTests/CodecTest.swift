@@ -43,6 +43,8 @@ final class CodecTest: XCTestCase {
     private var body = Data()
 
     init() {
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
@@ -126,18 +128,12 @@ final class CodecTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
-      let length = Int(headers["content-length"] ?? "") ?? 0
-      while got.count < at + 4 + length {
-        let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
-        if n <= 0 { break }
-        got.append(contentsOf: buf[0..<n])
-      }
+      let sent = CodecTest.requestBody(conn, headers, Array(got[(at + 4)...]))
       let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
 
       lock.lock()
       if target != "/codec-stop" {
-        arrivals.append(Arrived(headers: headers,
-          body: Data(got[(at + 4)..<min(got.count, at + 4 + length)])))
+        arrivals.append(Arrived(headers: headers, body: sent))
       }
       let reply = Data(("HTTP/1.1 200 X\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)" +
         "\r\nConnection: close\r\n\r\n").utf8) + body
@@ -145,6 +141,52 @@ final class CodecTest: XCTestCase {
 
       _ = reply.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
       return target == "/codec-stop"
+    }
+  }
+
+  // A request body as it arrives: within its declared length, or chunked, as
+  // a streamed upload of no declared size is sent. A client that waits for
+  // leave to send its body is given it.
+  static func requestBody(_ conn: Int32, _ headers: [String: String], _ rest: [UInt8]) -> Data {
+    if (headers["expect"] ?? "").lowercased() == "100-continue" {
+      let go = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+      _ = go.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
+    }
+    var got = rest
+    var buf = [UInt8](repeating: 0, count: 65536)
+    func more() -> Bool {
+      let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
+      if n <= 0 {
+        return false
+      }
+      got.append(contentsOf: buf[0..<n])
+      return true
+    }
+    if !(headers["transfer-encoding"] ?? "").lowercased().contains("chunked") {
+      let length = Int(headers["content-length"] ?? "") ?? 0
+      while got.count < length && more() {}
+      return Data(got.prefix(length))
+    }
+    var out = Data()
+    var at = 0
+    while true {
+      var end = find(got, [13, 10], at)
+      while end == nil && more() {
+        end = find(got, [13, 10], at)
+      }
+      guard let line = end else {
+        return out
+      }
+      let text = String(decoding: got[at..<line], as: UTF8.self)
+      let size = Int(text.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "",
+        radix: 16) ?? 0
+      at = line + 2
+      if size <= 0 {
+        return out
+      }
+      while got.count < at + size && more() {}
+      out.append(contentsOf: got[at..<Swift.min(got.count, at + size)])
+      at += size + 2
     }
   }
 
@@ -186,14 +228,30 @@ final class CodecTest: XCTestCase {
     return Data(("file:" + name).utf8) + Data([0x00, 0xFF, 0x0D, 0x0A, 0x2D, 0x2D])
   }
 
-  static func params(_ point: VMap) -> VMap {
+  // What a call on a point needs: a value for each path parameter and each
+  // field its selector requires (the match); with its action, the data.
+  static func needs(_ point: VMap) -> VMap {
     let out = VMap()
     for part in gp(point, "parts").asList?.items ?? [] {
       if let text = part.asString, text.hasPrefix("{"), text.hasSuffix("}"), 2 < text.count {
         out.entries[String(text.dropFirst().dropLast())] = .string("p1")
       }
     }
+    for arg in gpath(point, "args", "params").asList?.items ?? [] {
+      if let name = gp(arg, "name").asString {
+        out.entries[name] = .string("p1")
+      }
+    }
+    for field in gpath(point, "select", "exist").asList?.items ?? [] {
+      if let name = field.asString {
+        out.entries[name] = .string("p1")
+      }
+    }
     return out
+  }
+
+  static func needsData(_ point: VMap) -> VMap {
+    return merge(needs(point), select(point))
   }
 
   static func action(_ point: VMap) -> String? {
@@ -202,6 +260,34 @@ final class CodecTest: XCTestCase {
 
   static func select(_ point: VMap) -> VMap {
     return action(point).map { vm(("$action", .string($0))) } ?? VMap()
+  }
+
+  static func rawBinary(_ side: Value) -> Bool {
+    return gp(side, "kind").asString == "raw" && gp(side, "binary").asBool == true
+  }
+
+  // An entity's read slots, as the generator makes them: a raw binary load,
+  // by its action or ''.
+  static func slotReads(_ ops: VMap) -> [String: VMap] {
+    var reads: [String: VMap] = [:]
+    for pointv in gp(ops.entries["load"] ?? .noval, "points").asList?.items ?? [] {
+      guard let point = pointv.asMap, rawBinary(gp(point, "response")) else { continue }
+      let name = action(point) ?? ""
+      if reads[name] == nil {
+        reads[name] = point
+      }
+    }
+    return reads
+  }
+
+  // A raw binary write is a slot's by its action, and an unnamed one only
+  // beside an unnamed read. Any other is an operation's own body, or an upload
+  // session's append.
+  static func isSlotWrite(_ ops: VMap, _ point: VMap) -> Bool {
+    if !rawBinary(gp(point, "body")) {
+      return false
+    }
+    return action(point) != nil || slotReads(ops)[""] != nil
   }
 
   static func merge(_ maps: VMap...) -> VMap {
@@ -361,7 +447,7 @@ final class CodecTest: XCTestCase {
             out.append(Case(name: label + " sends a " + rbkind + " body") { net in
               let planned = plan(rb)
               net.answer("application/json", Data("{\"id\":\"p1\"}".utf8))
-              _ = try op(make(client(net)), opname, merge(params(point), select(point), planned.data))
+              _ = try op(make(client(net)), opname, merge(needsData(point), planned.data))
               guard let arrived = net.last() else { throw CheckFailed(description: "nothing arrived") }
               if rbkind == "form" {
                 try check(arrived.headers["content-type"] == gp(rb, "media").asString,
@@ -379,23 +465,33 @@ final class CodecTest: XCTestCase {
             })
           }
 
-          if rbkind == "raw" && writes {
+          // An upload session's append is its driver's, not a slot. A raw
+          // binary body that is no slot is the operation's own, sent as `$body`.
+          if rbkind == "raw" && writes && !session(make) {
             let binary = gp(rb, "binary").asBool == true
-            out.append(Case(name: label + " sends a raw " + (binary ? "binary" : "text") + " body") { net in
+            let slot = binary && isSlotWrite(ops, point)
+            let kind = binary ? "binary" : "text"
+            let through = binary && !slot ? " through its operation" : ""
+            out.append(Case(name: label + " sends a raw " + kind + " body" + through) { net in
               net.answer("application/json", Data("{\"id\":\"p1\"}".utf8))
               let ent = make(client(net))
-              _ = ent.data(Value.map(params(point)))
-              _ = ent.matchv(Value.map(params(point)))
-              if binary {
+              _ = ent.data(Value.map(needs(point)))
+              _ = ent.matchv(Value.map(needs(point)))
+              if slot {
                 guard let handle = CodecEntities.handle(ent, act) else {
                   throw CheckFailed(description: "no binary handle")
                 }
                 let got = try handle.put(BinarySource.bytes(content(label), type: gp(rb, "media").asString), nil, nil)
                 try check(got === ent, "put did not resolve to the entity")
                 try check(net.last()?.body == content(label), "the bytes did not arrive")
+              } else if binary {
+                let source = BinarySource.bytes(content(label), type: gp(rb, "media").asString)
+                let got = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(source)))))
+                try check((got.asNative as? ProjectNameEntityBase) === ent, opname + " did not resolve to the entity")
+                try check(net.last()?.body == content(label), "the bytes did not arrive")
               } else {
                 let text = "text \"" + label + "\"\n"
-                _ = try op(ent, opname, merge(select(point), vm(("$body", .string(text)))))
+                _ = try op(ent, opname, merge(needsData(point), vm(("$body", .string(text)))))
                 try check(net.last().map { String(decoding: $0.body, as: UTF8.self) } == text,
                   "the text did not arrive")
               }
@@ -416,11 +512,11 @@ final class CodecTest: XCTestCase {
                 return Data(count: 512)
               }
               let ent = make(small)
-              _ = ent.data(Value.map(params(point)))
-              _ = ent.matchv(Value.map(params(point)))
+              _ = ent.data(Value.map(needs(point)))
+              _ = ent.matchv(Value.map(needs(point)))
               var refused: ProjectNameError? = nil
               do {
-                _ = try op(ent, opname, merge(params(point), select(point), vm(("$body", .nat(reader)))))
+                _ = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(reader)))))
               } catch let err as ProjectNameError {
                 refused = err
               }
@@ -438,7 +534,7 @@ final class CodecTest: XCTestCase {
                 sent = true
                 return Data(count: 1024)
               }
-              _ = try op(ent, opname, merge(params(point), select(point), vm(("$body", .nat(whole)))))
+              _ = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(whole)))))
               try check(net.last()?.body.count == 1024, "the whole stream was not sent")
             })
           }
@@ -448,8 +544,8 @@ final class CodecTest: XCTestCase {
             let media = gp(rs, "media").asString ?? "application/octet-stream"
             out.append(Case(name: label + " reads a raw " + (binary ? "binary" : "text") + " body") { net in
               let ent = make(client(net))
-              _ = ent.data(Value.map(params(point)))
-              _ = ent.matchv(Value.map(params(point)))
+              _ = ent.data(Value.map(needs(point)))
+              _ = ent.matchv(Value.map(needs(point)))
               if binary {
                 net.answer(media, content(label))
                 guard let handle = CodecEntities.handle(ent, act) else {
@@ -459,7 +555,7 @@ final class CodecTest: XCTestCase {
                 try check(read == content(label), "the bytes read differ")
                 var code = ""
                 do {
-                  _ = try ent.load(merge(params(point), select(point)), nil)
+                  _ = try ent.load(needsData(point), nil)
                 } catch let err as ProjectNameError {
                   code = err.code
                 }
@@ -467,7 +563,7 @@ final class CodecTest: XCTestCase {
               } else {
                 net.answer(media, Data(("café " + label).utf8))
                 let explain = VMap()
-                let got = try ent.load(merge(params(point), select(point)), vm(("explain", .map(explain))))
+                let got = try ent.load(needsData(point), vm(("explain", .map(explain))))
                 try check((got.asNative as? ProjectNameEntityBase) === ent, "load did not resolve to the entity")
                 try check(gp(ent.data(nil), "$body").asString == "café " + label, "the text read differs")
                 try check(gp(explain.entries["result"] ?? .noval, "text").asString == "café " + label,
@@ -518,7 +614,7 @@ final class CodecTest: XCTestCase {
         out.append(Case(name: ename + ": a record created where nothing was seeded is kept") { _ in
           let client = ProjectNameSDK.testSDK(nil, nil)
           let made = make(client)
-          _ = try made.create(merge(params(plainCreate), vm(("title", .string("kept")))), nil)
+          _ = try made.create(merge(needs(plainCreate), vm(("title", .string("kept")))), nil)
           let id = gp(made.data(nil), "id")
           let again = make(client)
           _ = try again.load(vm(("id", id)), nil)
@@ -526,12 +622,7 @@ final class CodecTest: XCTestCase {
         })
       }
 
-      var reads: [String: VMap] = [:]
-      for point in points("load") where gpath(point, "response", "kind").asString == "raw" &&
-        gpath(point, "response", "binary").asBool == true
-      {
-        reads[action(point) ?? ""] = point
-      }
+      let reads = slotReads(ops)
 
       // A non-throwing data() keeps the record and holds the refusal for the
       // next operation to raise.
@@ -549,14 +640,14 @@ final class CodecTest: XCTestCase {
       }
 
       func seeded(_ point: VMap, _ binary: VMap?, _ headers: VMap? = nil) -> ProjectNameEntityBase {
-        let testopts = vm(("entity", .map(vm((ename, .map(vm(("p1", .map(params(point))))))))))
+        let testopts = vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(point))))))))))
         if let binary = binary {
           testopts.entries["binary"] = .map(binary)
         }
         let sdkopts = headers.map { vm(("headers", .map($0))) }
         let ent = make(ProjectNameSDK.testSDK(testopts, sdkopts))
-        _ = ent.data(.map(params(point)))
-        _ = ent.matchv(.map(params(point)))
+        _ = ent.data(.map(needs(point)))
+        _ = ent.matchv(.map(needs(point)))
         return ent
       }
 
@@ -580,7 +671,7 @@ final class CodecTest: XCTestCase {
         })
 
         let writePoint = ["update", "patch", "create"].flatMap { o in points(o).map { (op: o, point: $0) } }
-          .first { (action($0.point) ?? "") == slot && gpath($0.point, "body", "kind").asString == "raw" }
+          .first { (action($0.point) ?? "") == slot && isSlotWrite(ops, $0.point) }
 
         out.append(Case(name: ename + ": slot \"" + slot + "\" answers the store's table of conditions and ranges") { _ in
           let etag = "\"" + testEtag(Data("0123456789".utf8)) + "\""
@@ -598,13 +689,16 @@ final class CodecTest: XCTestCase {
               return String(err.status)
             }
           }
+          // The core read takes a 200 alone: a range a caller's header asks
+          // for is answered 206 and refused by its status. The partial
+          // bodies are the binary suite's store cases.
           let rows: [([(String, String)], String)] = [
             ([], "0123456789"),
-            ([("range", "bytes=2-4")], "234"),
-            ([("range", "bytes=7-")], "789"),
-            ([("range", "bytes=-3")], "789"),
-            ([("range", "bytes=8-20")], "89"),
-            ([("range", "bytes=-20")], "0123456789"),
+            ([("range", "bytes=2-4")], "206"),
+            ([("range", "bytes=7-")], "206"),
+            ([("range", "bytes=-3")], "206"),
+            ([("range", "bytes=8-20")], "206"),
+            ([("range", "bytes=-20")], "206"),
             ([("range", "bytes=10-")], "416"),
             ([("range", "bytes=-0")], "416"),
             ([("range", "bytes=4-2")], "0123456789"),
@@ -616,7 +710,7 @@ final class CodecTest: XCTestCase {
             ([("if-match", etag)], "0123456789"),
             ([("if-match", "W/" + etag)], "412"),
             ([("range", "bytes=0-0"), ("if-range", "\"other\"")], "0123456789"),
-            ([("range", "bytes=0-0"), ("if-range", etag)], "0"),
+            ([("range", "bytes=0-0"), ("if-range", etag)], "206"),
           ]
           for (headers, expected) in rows {
             let got = try read(headers)
@@ -647,15 +741,13 @@ final class CodecTest: XCTestCase {
       for opname in ["create", "update", "patch"] {
         for point in points(opname) {
           let slot = action(point) ?? ""
-          if gpath(point, "body", "kind").asString == "raw" && gpath(point, "body", "binary").asBool == true,
-            let readPoint = reads[slot]
-          {
+          if isSlotWrite(ops, point), let readPoint = reads[slot] {
             out.append(Case(name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record") { _ in
               let client = ProjectNameSDK.testSDK(
-                vm(("entity", .map(vm((ename, .map(vm(("p1", .map(params(readPoint)))))))))), nil)
+                vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(readPoint)))))))))), nil)
               let ent = make(client)
-              _ = ent.data(.map(params(readPoint)))
-              _ = ent.matchv(.map(params(readPoint)))
+              _ = ent.data(.map(needs(readPoint)))
+              _ = ent.matchv(.map(needs(readPoint)))
               let bytes = content("offline " + slot)
               guard let handle = CodecEntities.handle(ent, slot.isEmpty ? nil : slot) else {
                 throw CheckFailed(description: "no binary handle")
@@ -671,6 +763,28 @@ final class CodecTest: XCTestCase {
               try check(gp(described, "size").asInt == Int64(bytes.count), "size")
             })
           }
+          // A raw binary body that is no slot is the operation's own: in test
+          // mode the operation answers its record, and no bytes are kept.
+          if rawBinary(gp(point, "body")) && !isSlotWrite(ops, point) && !session(make) {
+            out.append(Case(name: ename + "." + opname + ": a plain raw binary body answers a record offline") { _ in
+              let client = ProjectNameSDK.testSDK(
+                vm(("entity", .map(vm((ename, .map(vm(("p1", .map(needs(point)))))))))), nil)
+              let ent = make(client)
+              if opname != "create" {
+                _ = ent.data(.map(needs(point)))
+                _ = ent.matchv(.map(needs(point)))
+              }
+              let source = BinarySource.bytes(content("plain " + opname), type: gpath(point, "body", "media").asString)
+              let got = try op(ent, opname, merge(needsData(point), vm(("$body", .nat(source)))))
+              try check((got.asNative as? ProjectNameEntityBase) === ent, opname + " did not resolve to the entity")
+              let record = ent.data(nil)
+              try check(!isNil(gp(record, "id")), "the record has no id: " + jsonify(record, indent: 0))
+              try check(!jsonify(record, indent: 0).contains("plain "), "the bytes reached the record")
+              let store = client.features.compactMap { $0 as? TestFeature }.first?.slots()
+              try check(gp(store, ename).asMap?.entries.isEmpty ?? true,
+                "the bytes were kept: " + jsonify(.map(store ?? VMap()), indent: 0))
+            })
+          }
           if gpath(point, "body", "kind").asString == "multipart" && opname == "create" {
             for field in (gpath(point, "body", "fields").asList?.items ?? []) where gp(field, "binary").asBool == true {
               guard let name = gp(field, "name").asString, let readPoint = reads[name] else { continue }
@@ -678,13 +792,13 @@ final class CodecTest: XCTestCase {
                 let client = ProjectNameSDK.testSDK(vm(("entity", .map(vm((ename, .map(VMap())))))), nil)
                 let bytes = content("part " + name)
                 let ent = make(client)
-                let args = merge(params(point), select(point),
+                let args = merge(needsData(point),
                   vm((name, .nat(BinarySource.bytes(bytes, type: gp(field, "media").asString)))))
                 _ = try ent.create(args, nil)
                 try check(!jsonify(ent.data(nil), indent: 0).contains("part "), "the bytes reached the record")
                 let made = ent.data(nil)
                 let match = VMap()
-                for (key, _) in params(readPoint).entries {
+                for (key, _) in needs(readPoint).entries {
                   match.entries[key] = isNil(gp(made, key)) ? gp(made, "id") : gp(made, key)
                 }
                 _ = ent.matchv(.map(match))
@@ -753,6 +867,8 @@ final class CodecTest: XCTestCase {
 
     init(_ host: String, _ respond: @escaping (Seen, Int32) -> Void) {
       self.respond = respond
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let sock = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else
@@ -852,18 +968,10 @@ final class CodecTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
-      let length = Int(headers["content-length"] ?? "") ?? 0
-      while got.count < at + 4 + length {
-        let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
-        if n <= 0 {
-          break
-        }
-        got.append(contentsOf: buf[0..<n])
-      }
       let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
       let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
       let request = Seen(method: method, target: target, headers: headers,
-        body: Data(got[(at + 4)..<min(got.count, at + 4 + length)]))
+        body: CodecTest.requestBody(conn, headers, Array(got[(at + 4)...])))
       lock.lock()
       seen.append(request)
       lock.unlock()
@@ -881,6 +989,13 @@ final class CodecTest: XCTestCase {
     }
   }
 
+  // The generated marker of an upload session entity.
+  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null)))
+
+  static func session(_ make: (ProjectNameSDK) -> ProjectNameEntityBase) -> Bool {
+    return make(probe).binarySession != nil
+  }
+
   static let originSecret = "ORIGIN-SECRET-w2e3r4t5"
   static let capability = "CAPSIG-q1w2e3r4t5"
 
@@ -889,15 +1004,14 @@ final class CodecTest: XCTestCase {
     var out: [(make: (ProjectNameSDK) -> ProjectNameEntityBase, slot: String, point: VMap, way: String)] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sorted(entities.entries.keys) {
-      guard let make = CodecEntities.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename], !session(make) else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in ["load", "update", "patch", "create"] {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
           guard let point = pointv.asMap else { continue }
           let read = opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
             gpath(point, "response", "binary").asBool == true
-          let write = opname != "load" && gpath(point, "body", "kind").asString == "raw" &&
-            gpath(point, "body", "binary").asBool == true
+          let write = opname != "load" && isSlotWrite(ops, point)
           if read || write {
             out.append((make: make, slot: action(point) ?? "", point: point, way: read ? "read" : "write"))
           }
@@ -911,9 +1025,23 @@ final class CodecTest: XCTestCase {
   // the API redirects, a second origin records what reaches it. A download
   // follows bare of every credential, an upload is refused, and the
   // Location's query never reaches a diagnostic.
-  func testOriginsAreTheTransfersToDecide() {
+  func testOriginsAreTheTransfersToDecide() throws {
     let slots = CodecTest.binarySlots()
-    XCTAssertTrue(0 < slots.count, "no binary slot was found")
+    if slots.isEmpty {
+      print("binary: origins skipped, this SDK declares no binary slot")
+      print("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")
+      throw XCTSkip("this SDK declares no binary slot")
+    }
+    var lack: [String] = []
+    if !slots.contains(where: { $0.way == "read" }) {
+      lack.append("no read slot to follow")
+    }
+    if !slots.contains(where: { $0.way == "write" }) {
+      lack.append("no write slot to refuse")
+    }
+    if !lack.isEmpty {
+      print("binary: origins has " + lack.joined(separator: " and "))
+    }
     var refused = 0
     var followed = 0
     var leaked = 0
@@ -950,8 +1078,8 @@ final class CodecTest: XCTestCase {
       let client = ProjectNameSDK(options)
       last = client
       let ent = make(client)
-      _ = ent.data(.map(CodecTest.params(point)))
-      _ = ent.matchv(.map(CodecTest.params(point)))
+      _ = ent.data(.map(CodecTest.needs(point)))
+      _ = ent.matchv(.map(CodecTest.needs(point)))
       return ent
     }
 
@@ -1081,8 +1209,8 @@ final class CodecTest: XCTestCase {
     func handle(_ limits: VMap) -> CodecEntities.AnyHandle? {
       let ent = read.make(ProjectNameSDK(vm(("base", .string(wire.base)), ("auth", .null),
         ("feature", .map(vm(("binary", .map(limits))))))))
-      _ = ent.data(.map(CodecTest.params(read.point)))
-      _ = ent.matchv(.map(CodecTest.params(read.point)))
+      _ = ent.data(.map(CodecTest.needs(read.point)))
+      _ = ent.matchv(.map(CodecTest.needs(read.point)))
       return CodecEntities.handle(ent, read.slot.isEmpty ? nil : read.slot)
     }
 
@@ -1099,5 +1227,130 @@ final class CodecTest: XCTestCase {
     mode.name = "trickle"
     XCTAssertEqual((try? handle(vm(("idle", .int(600))))?.bytes(nil, nil)).flatMap { $0 }.map { CodecTest.latin1($0) },
       "xxxxxxxx")
+  }
+
+  // The core read, the binary feature off, on a scripted system.fetch: a file
+  // answer is held to the rules the feature holds, by the feature's own
+  // functions (H1, H31).
+  static func fileAnswer(_ status: Int, _ headers: [(String, String)], _ reader: (() throws -> Data?)? = nil)
+    -> Value
+  {
+    let named = VMap()
+    for (name, value) in headers {
+      named.entries[name.lowercased()] = .string(value)
+    }
+    let res = vm(("status", .int(Int64(status))), ("statusText", .string(200 == status ? "OK" : "Status \(status)")),
+      ("headers", .map(named)))
+    if let reader = reader {
+      res.entries["stream"] = .nat(reader)
+    }
+    return .map(res)
+  }
+
+  static func once(_ data: Data) -> () throws -> Data? {
+    var pending: Data? = data
+    return {
+      let chunk = pending
+      pending = nil
+      return chunk
+    }
+  }
+
+  func testTheCoreReadHoldsTheFileRules() {
+    guard let read = CodecTest.binarySlots().first(where: { $0.way == "read" }) else {
+      print("codec: core read skipped, this SDK declares no binary read")
+      print("codec: core read ran 0 case(s), 0 failed")
+      return
+    }
+    let media = gpath(read.point, "response", "media").asString ?? "application/octet-stream"
+    let body = Data((0..<100).map { UInt8(truncatingIfNeeded: $0 * 7) })
+
+    final class Sent {
+      var defs: [VMap] = []
+    }
+
+    func handle(_ sent: Sent, _ answer: @escaping () -> Value) -> CodecEntities.AnyHandle? {
+      let fetch: SystemFetch = { _, def in
+        sent.defs.append(def)
+        return answer()
+      }
+      let ent = read.make(ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null),
+        ("system", .map(vm(("fetch", .nat(fetch))))))))
+      _ = ent.data(.map(CodecTest.needs(read.point)))
+      _ = ent.matchv(.map(CodecTest.needs(read.point)))
+      return CodecEntities.handle(ent, read.slot.isEmpty ? nil : read.slot)
+    }
+
+    func refusal(_ answer: @escaping () -> Value) -> ProjectNameError? {
+      return CodecTest.failure { _ = try handle(Sent(), answer)?.bytes(nil, nil) }
+    }
+
+    var cases: [(String, () throws -> Void)] = []
+    cases.append(("identity listed twice is identity, and identity is asked for", {
+      let sent = Sent()
+      let got = try handle(sent, {
+        CodecTest.fileAnswer(200, [("content-type", media), ("content-encoding", "identity, IDENTITY")],
+          CodecTest.once(body))
+      })?.bytes(nil, nil)
+      try CodecTest.check(got == body, "the bytes differ")
+      var asked: String? = nil
+      for (key, value) in gpath(sent.defs.first, "headers").asMap?.entries ?? [:] where key.lowercased() == "accept-encoding" {
+        asked = value.asString
+      }
+      try CodecTest.check(asked == "identity", "accept-encoding " + (asked ?? "none"))
+    }))
+    cases.append(("a coded answer is refused", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", media), ("content-encoding", "gzip")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_type_unexpected", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("content-encoding gzip") == true, err?.message ?? "none")
+    }))
+    cases.append(("an undeclared type is refused", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", "text/html")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_type_unexpected", err?.message ?? "none")
+    }))
+    cases.append(("a body short of its declared length is truncated", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", media), ("content-length", "200")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_truncated", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("100 of the 200 bytes") == true, err?.message ?? "none")
+    }))
+    cases.append(("a body whose read fails is truncated, the failure unseen", {
+      let err = refusal {
+        var given = false
+        let reader: () throws -> Data? = {
+          if given {
+            throw CheckFailed(description: "PLATFORM-TEXT socket gone")
+          }
+          given = true
+          return Data(count: 40)
+        }
+        return CodecTest.fileAnswer(200, [("content-type", media), ("content-length", "100")], reader)
+      }
+      try CodecTest.check(err?.code == "binary_truncated", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("PLATFORM-TEXT") == false, err?.message ?? "none")
+    }))
+    cases.append(("an answer that is not a 200 is its status error", {
+      for status in [206, 304, 204] {
+        let err = refusal {
+          CodecTest.fileAnswer(status, [("content-type", media), ("content-range", "bytes 0-99/100")],
+            304 == status || 204 == status ? nil : CodecTest.once(body))
+        }
+        try CodecTest.check(err?.code == "request_status" && err?.status == status, "\(status): " + (err?.message ?? "none"))
+      }
+    }))
+
+    var failures: [String] = []
+    for (name, run) in cases {
+      do {
+        try run()
+        print("ok core read: " + name)
+      } catch {
+        failures.append("core read: " + name + ": " + errMessage(error))
+      }
+    }
+    print("codec: core read ran \(cases.count) case(s), \(failures.count) failed")
+    for failure in failures {
+      print("FAILED " + failure)
+    }
+    XCTAssertEqual(failures, [])
   }
 }
