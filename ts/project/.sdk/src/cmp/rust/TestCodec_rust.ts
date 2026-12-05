@@ -1,6 +1,6 @@
 import {
   cmp, each, Folder, File, Content,
-  codecsUsed, entityClassName, entityCollection, entitySlots, entitySession, targetFeatures,
+  codecSuite, entityClassName, entityCollection, entitySlots, entitySession, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import { rustMethodName } from './utility_rust'
@@ -18,14 +18,13 @@ function codecPoints(entity: any): boolean {
 
 // The entities the shipped codec suite drives, by name. A template cannot
 // name an entity in rust, which dispatches statically, so this table is
-// generated beside it and only when the model uses a codec.
+// generated beside it and only where the codec suite ships.
 const TestCodec = cmp(function TestCodec(props: any) {
   const { model } = props.ctx$
   const { target, rustcrate } = props
 
-  const used = codecsUsed(model)
   const binary = null != targetFeatures(model, target).binary
-  if (!binary && !Object.values(used).some((u) => u)) {
+  if (!binary && !codecSuite(model)) {
     return
   }
 
