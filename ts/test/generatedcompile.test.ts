@@ -16565,6 +16565,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'java',
     runner: 'test/feature/binary/BinaryTest.java',
     needs: 'java and maven',
+    core: /^utility\/Binary\.java$/,
     prepare: (sdkroot) => {
       const classes = Path.join(sdkroot, 'zz-classes')
       Fs.mkdirSync(classes, { recursive: true })
@@ -16590,6 +16591,7 @@ const BINARY_LANES: BinaryLane[] = [
     target: 'kotlin',
     runner: 'test/feature/binary/BinaryTest.kt',
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    core: /^utility\/Binary\.kt$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('gradle')!, ['--console=plain', 'compileTestKotlin'], sdkroot)
       return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
