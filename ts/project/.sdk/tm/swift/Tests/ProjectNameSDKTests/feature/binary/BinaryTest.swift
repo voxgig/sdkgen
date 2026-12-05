@@ -2324,7 +2324,7 @@ final class BinaryTest: XCTestCase {
     // A session append reads its own share of a bytes source from an offset,
     // never a copy of the rest of it.
     add("a bytes source read from an offset hands back bounded chunks that sum to the rest") { _ in
-      let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")))).getRootCtx()
+      let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null))).getRootCtx()
       let size = 300_000
       let content = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 * 7 + 3) })
       for offset in [0, 1, 65_535, 65_536, 200_001, size - 1, size] {
