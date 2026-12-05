@@ -10,9 +10,9 @@ main: kit: target: perl: {
 
   # Applicability (docs/design/feature-tags.md): a vendored sekreto port
   # (tm/perl/feature/secrets/) and the hmac signer (`sign`) live here.
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256', 'sha512']
-  codec: tier: 'encoded'
+  codec: tier: 'resumable'
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner (t/runner.pm is

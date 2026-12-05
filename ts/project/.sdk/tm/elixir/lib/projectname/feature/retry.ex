@@ -49,17 +49,50 @@ defmodule ProjectName.Feature.Retry do
         e -> {nil, nil, e}
       end
 
-    if F.aborted?(fetchdef) or not retryable(opts, res, err, raised) or attempt >= retries do
-      if raised != nil, do: raise(raised), else: {res, err}
-    else
-      wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
-      track(f, ctx, attempt + 1, res, err, raised, wait)
-      if F.wait(f, wait, fetchdef) do
-        F.aborted(ctx)
-      else
-        loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
-      end
+    # A stream body is sent again only from its reopen, and only where the
+    # request may be repeated; nothing buffers it.
+    streamed = ProjectName.Transfer.streamed?(S.getprop(fetchdef, "body"))
+    reopen = S.getprop(fetchdef, "reopen")
+
+    cond do
+      F.aborted?(fetchdef) or not retryable(opts, res, err, raised) or attempt >= retries ->
+        if raised != nil, do: raise(raised), else: {res, err}
+
+      streamed and not ProjectName.Transfer.idempotent?(ctx, fetchdef) ->
+        if raised != nil, do: raise(raised), else: {res, err}
+
+      streamed and not is_function(reopen, 0) ->
+        {nil, spent(ctx, res, err || raised)}
+
+      true ->
+        wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
+        track(f, ctx, attempt + 1, res, err, raised, wait)
+
+        if F.wait(f, wait, fetchdef) do
+          F.aborted(ctx)
+        else
+          fetchdef =
+            if streamed do
+              again = S.clone(fetchdef)
+              S.setprop(again, "body", reopen.())
+              again
+            else
+              fetchdef
+            end
+
+          loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
+        end
     end
+  end
+
+  defp spent(ctx, res, failure) do
+    failed = if failure != nil, do: err_str(failure), else: "status #{S.getprop(res, "status")}"
+
+    err =
+      ProjectName.Context.make_error(ctx, "binary_source_spent", "The request failed (" <> to_string(failed) <>
+        ") and is not retried: its body is a stream, which cannot be sent again.")
+
+    %{err | cause: failure || res}
   end
 
   defp retryable(opts, res, err, raised) do

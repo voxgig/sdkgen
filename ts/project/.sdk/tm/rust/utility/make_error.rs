@@ -77,6 +77,8 @@ pub fn make_error_util(
         }
         text == crate::utility::clean::clean_str(ctx, &text)
     });
+    sdk_err.timeout = err.timeout.clone();
+    sdk_err.resume = err.resume.as_ref().map(|token| clean_token(ctx, token));
 
     ctrl.borrow_mut().err = Some(sdk_err.clone());
 
@@ -91,4 +93,21 @@ pub fn make_error_util(
     }
 
     Err(sdk_err)
+}
+
+fn clean_token(
+    ctx: &Rc<Context>,
+    token: &crate::core::control::ResumeToken,
+) -> crate::core::control::ResumeToken {
+    let clean = |text: &str| crate::utility::clean::clean_str(ctx, text);
+    crate::core::control::ResumeToken {
+        entity: clean(&token.entity),
+        matched: token.matched.iter().map(|(k, v)| (clean(k), clean(v))).collect(),
+        slot: clean(&token.slot),
+        part: clean(&token.part),
+        offset: token.offset,
+        size: token.size,
+        etag: clean(&token.etag),
+        sha256: clean(&token.sha256),
+    }
 }

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { crateIdent, rustVarName, rustMethodName, rustListMatch } from './utility_rust'
+import { fileLang } from './fileexample_rust'
 
 
 // Type names come from the shared canonToType 'rust' column (single source of truth).
@@ -336,12 +337,15 @@ ${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Field
               values: 'a string, or bytes as `bytes_value(&[u8])`',
               source: 'a source made by `client.binary().bytes(data, name, type)`, beside the ' +
                 'data in `OpWith::sources` to the operation\'s `_with` form',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

@@ -7,9 +7,9 @@ main: kit: target: java: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'encoded'
+  codec: tier: 'resumable'
 
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256', 'sha512']
 
   # Files earlier toolchains generated that this target has RETIRED

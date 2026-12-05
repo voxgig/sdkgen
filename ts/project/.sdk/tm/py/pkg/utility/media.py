@@ -4,8 +4,12 @@
 # Accept header, and `body` (the model's `rb`) for the request body.
 
 from __future__ import annotations
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.schema import OPTSPEC
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
 
 
 # The data key holding a raw request body. Like `$action`, it can never be a
@@ -129,10 +133,35 @@ def media_headers(point: dict[str, Any] | None, headers: dict[str, Any]) -> dict
 
 
 # Bytes, a file object or a string, sent as they are. A file object can be read
-# once, so it is read here, before the first attempt, and a retry sends the
-# same bytes again.
-def raw_body(sources: Any) -> Any:
+# once, so it is read here, before the first attempt, within maxBuffer, and a
+# retry sends the same bytes again.
+def raw_body(ctx: ProjectNameContext, sources: Any) -> Any:
     body = sources.get(RAW_BODY) if isinstance(sources, dict) else None
-    if body is not None and callable(getattr(body, "read", None)):
-        return body.read()
-    return body
+    if body is None or not callable(getattr(body, "read", None)):
+        return body, None
+    limit = _max_buffer(ctx)
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = body.read(min(65536, limit + 1 - total))
+        if not chunk:
+            return b"".join(chunks), None
+        chunk = chunk.encode("utf-8") if isinstance(chunk, str) else bytes(chunk)
+        chunks.append(chunk)
+        total += len(chunk)
+        if limit < total:
+            close = getattr(body, "close", None)
+            if callable(close):
+                close()
+            return None, ctx.make_error(
+                "binary_too_large", "A stream given as the body is read into memory before it is "
+                "sent, and this one is longer than maxBuffer (" + str(limit) + " bytes): send it "
+                "as client.binary.stream(...), which the binary feature streams.")
+
+
+def _max_buffer(ctx: ProjectNameContext) -> int:
+    for val in (vs.getprop(getattr(ctx, "options", None), "maxBuffer"),
+                vs.getprop(OPTSPEC, "maxBuffer")):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and 0 <= val:
+            return int(val)
+    return 16777216

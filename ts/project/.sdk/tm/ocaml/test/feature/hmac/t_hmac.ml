@@ -276,8 +276,8 @@ let () =
       check_int "cache: one request sent" (List.length !(w.sent)) 1;
       check_int "cache: signed once" (record c "signed") 1);
 
-  (* The value union carries no stream, so the body this signer cannot hash
-     without buffering is a multipart one. *)
+  (* A multipart body, and a function body the transport reads as it sends,
+     cannot be hashed without buffering. *)
   case "a multipart body is refused" no_scheme (fun () ->
       let h = getp scheme "hmac" in
       if not (contains (stringify (getp h "sign") ^ stringify (getp h "value")) "bodyhash") then
@@ -290,7 +290,17 @@ let () =
         check ("multipart: " ^ res_err res) (contains (res_err res) "a multipart body");
         check_int "multipart: nothing sent" (List.length !(w.sent)) 0;
         check_int "multipart: signed none" (record c "signed") 0;
-        check_int "multipart: refused once" (record c "refused") 1
+        check_int "multipart: refused once" (record c "refused") 1;
+        let reads = ref 0 in
+        let sc, sw = client (over ()) in
+        let sres = Sdk_client.direct sc (jo [("method", Str "PUT"); ("path", Str path);
+                                             ("body", Func (fun _ _ _ _ -> incr reads; Noval))]) in
+        check "stream: refused" (not (res_ok sres));
+        check ("stream: " ^ res_err sres) (contains (res_err sres) "a stream body");
+        check_int "stream: nothing sent" (List.length !(sw.sent)) 0;
+        check_int "stream: the body was not read" !reads 0;
+        check_int "stream: signed none" (record sc "signed") 0;
+        check_int "stream: refused once" (record sc "refused") 1
       end);
 
   case "the seams are read in test mode only" no_scheme (fun () ->

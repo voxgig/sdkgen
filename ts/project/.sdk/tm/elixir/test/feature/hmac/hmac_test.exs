@@ -441,6 +441,22 @@ defmodule ProjectName.HmacTest do
         assert String.contains?(Exception.message(err), "a stream body")
         assert sent.() == []
         assert counts(sdk) == {0, 1}
+
+        # Every body the transport reads while sending, as the runtime streams it.
+        carriers = [
+          struct(ProjectName.BodyStream, inner: Stream.map([<<1, 2, 3>>], & &1)),
+          File.stream!(Path.join(System.tmp_dir!(), "hmac-never-read")),
+          fn acc, _fun -> {:done, acc} end
+        ]
+
+        Enum.each(carriers, fn carrier ->
+          {sdk, sent} = client()
+          err = S.getprop(direct(sdk, "POST", carrier), "err")
+          assert err.code == "hmac_body"
+          assert String.contains?(Exception.message(err), "a stream body")
+          assert sent.() == []
+          assert counts(sdk) == {0, 1}
+        end)
       else
         IO.puts("SKIP hmac: this SDK's hmac scheme does not hash the body")
       end

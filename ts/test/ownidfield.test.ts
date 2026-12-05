@@ -43,6 +43,8 @@ const { ownIdField, ownIdFields } = loadTemplate('ts/src/feature/test/TestFeatur
   '../../types': {},
   '../../ProjectNameSDK': {},
   '../base/BaseFeature': { BaseFeature: class { } },
+  '../../utility/MediaUtility': {},
+  '../../utility/TransferUtility': {},
   '../../utility/ParamUtility': paramUtility,
 })
 

@@ -12,10 +12,22 @@
 local vs = require("utility.struct.struct")
 
 
+-- The module, or nil when it is absent; one that fails to load is raised.
+local function optional(modname)
+  local ok, mod = pcall(require, modname)
+  if ok then
+    return mod
+  end
+  if type(mod) == "string" and mod:find("module '" .. modname .. "' not found", 1, true) then
+    return nil
+  end
+  error(mod, 0)
+end
+
+
 -- True when this SDK was generated with the named feature.
 local function has_feature(name)
-  local ok = pcall(require, "feature." .. name .. "_feature")
-  return ok
+  return optional("feature." .. name .. "_feature") ~= nil
 end
 
 
@@ -23,8 +35,8 @@ end
 -- factory, falling back to the feature module directly (so this test also
 -- runs against the raw templates).
 local function make_feature(name)
-  local ok, factory = pcall(require, "features")
-  if ok and type(factory) == "table" and type(factory[name]) == "function" then
+  local factory = optional("features")
+  if type(factory) == "table" and type(factory[name]) == "function" then
     return factory[name]()
   end
   local mod = require("feature." .. name .. "_feature")
@@ -333,6 +345,8 @@ local function make_client(spec)
         -- Serialised, as make_fetch_def serialises a structured body.
         body = type(body) == "table" and vs.jsonify(body) or body,
         signal = ctx.ctrl.signal,
+        transfer = ctx.ctrl.transfer,
+        reopen = o.reopen,
       }
       ctx.out["fetchdef"] = fetchdef
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
@@ -460,6 +474,101 @@ describe("feature", function()
     it("no latency option delays nothing", function()
       local h = make_client({ features = { { name = "netsim", options = {} } } })
       assert.is_true(h.op({ op = "load" }).ok)
+    end)
+  end) end
+
+
+  -- body faults ---------------------------------------------------------
+  -- The body faults of netsim and of the test feature's net block, one
+  -- implementation behind both: each fetcher is driven on its own answers.
+  if has_feature("netsim") or has_feature("test") then describe("body faults", function()
+    local MOVING = { transfer = { slot = "", direction = "read" } }
+
+    local function fetchers(net, status, body)
+      local inner = function()
+        local chunks = { "abcde", "fghij" }
+        local res = make_response(status or 200, nil)
+        res.body = nil
+        if body ~= false then
+          res.stream = function() return table.remove(chunks, 1) end
+        end
+        return res, nil
+      end
+      local out = {}
+      if has_feature("netsim") then
+        local opts = {}
+        for k, v in pairs(net) do opts[k] = v end
+        local h = make_client({ server = inner, features = { { name = "netsim", options = opts } } })
+        out[#out + 1] = { "netsim", h.rootctx, h.utility.fetcher }
+      end
+      if has_feature("test") then
+        local h = make_client({ server = inner, features = {} })
+        out[#out + 1] = { "test", h.rootctx, make_feature("test"):make_netsim(net, inner) }
+      end
+      return out
+    end
+
+    local function drained(res)
+      local got = {}
+      while true do
+        local ok, chunk = pcall(res.stream)
+        if not ok then
+          return table.concat(got), chunk.code
+        end
+        if chunk == nil then
+          return table.concat(got), nil
+        end
+        got[#got + 1] = chunk
+      end
+    end
+
+    it("a cut fails the body once, after its bytes", function()
+      for _, f in ipairs(fetchers({ body = { cut = { after = 4, times = 1 } } })) do
+        local res = f[3](f[2], "u", MOVING)
+        assert.are.equal(200, res.status, f[1])
+        assert.are.same({ "abcd", "netsim_cut" }, { drained(res) }, f[1])
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+      end
+    end)
+
+    it("a corrupt byte is flipped in as many answers as times says", function()
+      local flipped = "abcdef" .. string.char(string.byte("g") ~ 0xff) .. "hij"
+      for _, f in ipairs(fetchers({ body = { corrupt = { at = 6, times = 2 } } })) do
+        assert.are.same({ flipped }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+        assert.are.same({ flipped }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+      end
+    end)
+
+    it("a stall waits through the injected sleep", function()
+      local slept = {}
+      local net = { sleep = function(ms) slept[#slept + 1] = ms end,
+        body = { stall = { after = 3, ms = 250 } } }
+      for _, f in ipairs(fetchers(net)) do
+        slept = {}
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+        assert.are.same({ 250 }, slept, f[1])
+      end
+    end)
+
+    it("an error answer and an answer with no body are untouched", function()
+      local net = { body = { cut = { after = 1 } } }
+      for _, f in ipairs(fetchers(net, 404)) do
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+      end
+      for _, f in ipairs(fetchers(net, 200, false)) do
+        local res = f[3](f[2], "u", MOVING)
+        assert.is_nil(res.stream, f[1])
+        assert.is_nil(res.body, f[1])
+      end
+    end)
+
+    it("H38: a body fault touches only a transfer, and times -1 counts as one", function()
+      for _, f in ipairs(fetchers({ body = { cut = { after = 2, times = -1 } } })) do
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", {})) }, f[1])
+        assert.are.same({ "ab", "netsim_cut" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+        assert.are.same({ "abcdefghij" }, { drained(f[3](f[2], "u", MOVING)) }, f[1])
+      end
     end)
   end) end
 
@@ -1248,6 +1357,156 @@ describe("feature", function()
       } })
       h.op({ op = "load" })
       assert.is_nil(h.client._audit)
+    end)
+  end) end
+
+
+  -- file transfers: retry, metrics, audit, validate ----------------------
+  -- A body reader as the binary feature sends one: a source answering chunks.
+  local function body_reader(text)
+    local left = { text }
+    return function() return table.remove(left) end
+  end
+
+  if has_feature("retry") then describe("retry of a file transfer", function()
+    local retry = { name = "retry", options = { retries = 3, minDelay = 0, jitter = false,
+      sleep = function() end } }
+
+    it("D1: a stream with reopen is retried, each attempt from a new stream", function()
+      local reopened, sent = 0, {}
+      local rec = recording_server(function(n, def)
+        local body = {}
+        while true do
+          local c = def.body()
+          if c == nil then break end
+          body[#body + 1] = c
+        end
+        sent[#sent + 1] = { table.concat(body), def.body }
+        return n < 3 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc"),
+        reopen = function() reopened = reopened + 1 return body_reader("abc") end })
+      assert.is_true(res.ok)
+      assert.are.equal(2, reopened)
+      assert.are.same({ "abc", "abc", "abc" }, { sent[1][1], sent[2][1], sent[3][1] })
+      assert.is_true(sent[1][2] ~= sent[2][2] and sent[2][2] ~= sent[3][2])
+    end)
+
+    it("D2: a stream without reopen is sent once, and spent", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "update", method = "PUT", body = body_reader("abc") })
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal("binary_source_spent", res.error and res.error.code)
+      assert.is_truthy(tostring(res.error.msg):find("status 503", 1, true))
+      assert.is_truthy(tostring(res.error.msg):find("cannot be sent again", 1, true))
+      assert.are.equal(503, res.error.cause and res.error.cause.status)
+    end)
+
+    it("D3: a POST stream is not retried", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = body_reader("abc"),
+        reopen = function() return body_reader("abc") end })
+      assert.are.equal(1, #rec.calls)
+      assert.are.equal(503, res.result and res.result.status)
+    end)
+
+    it("D4: a keyed POST stream is retried", function()
+      local rec = recording_server(function(n)
+        return n < 2 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = body_reader("abc"),
+        reopen = function() return body_reader("abc") end, headers = { ["Idempotency-Key"] = "k1" } })
+      assert.are.equal(2, #rec.calls)
+      assert.is_true(res.ok)
+    end)
+
+    it("D5: a POST of bytes keeps the retry it had", function()
+      local rec = recording_server(function(n)
+        return n < 3 and make_response(503) or make_response(200, { ok = true })
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ op = "create", method = "POST", body = "abc" })
+      assert.are.equal(3, #rec.calls)
+      assert.is_true(res.ok)
+    end)
+
+    it("D6: a download answered 200 is not requested again", function()
+      local half = 0
+      local rec = recording_server(function()
+        local res = make_response(200, nil, { ["content-type"] = "audio/wav" })
+        res.stream = function()
+          half = half + 1
+          if half > 1 then return nil, "the body broke after half" end
+          return "half"
+        end
+        return res
+      end)
+      local h = make_client({ features = { retry }, server = rec.server })
+      local res = h.op({ ctrl = { transfer = { direction = "read" } } })
+      assert.are.equal(1, #rec.calls)
+      local stream = res.ctx.response.stream
+      assert.are.equal("half", stream())
+      local chunk, err = stream()
+      assert.is_nil(chunk)
+      assert.is_truthy(err)
+    end)
+  end) end
+
+  if has_feature("metrics") and has_feature("audit") then
+    it("E1: metrics and audit count the bytes a transfer moved, never the bytes", function()
+      local h = make_client({ features = { { name = "metrics" }, { name = "audit" } } })
+      h.op({ ctrl = { transfer = { slot = "audio", direction = "read", count = 5 } } })
+      h.op({ ctrl = { transfer = { slot = "audio", direction = "read", bytes = "abc" } } })
+      h.op({ op = "update", body = "abcd", ctrl = { transfer = { slot = "audio", direction = "write" } } })
+      h.op({ op = "list" })
+      local m = h.client._metrics
+      assert.are.same({ read = 8, written = 4 }, m.total.bytes)
+      assert.are.same({ read = 8, written = 0 }, m.ops["widget.load"].bytes)
+      assert.is_nil(m.ops["widget.list"].bytes)
+      local recs = h.client._audit.records
+      assert.are.same({ { "audio", 5 }, { "audio", 3 }, { "audio", 4 } },
+        { { recs[1].slot, recs[1].bytes }, { recs[2].slot, recs[2].bytes }, { recs[3].slot, recs[3].bytes } })
+      assert.is_nil(recs[4].slot)
+      assert.is_nil(recs[4].bytes)
+      local text = require("dkjson").encode({ m, recs })
+      assert.is_nil(text:find('abcd?"'))
+    end)
+  end
+
+  if has_feature("validate") then describe("validate of lifted content", function()
+    local spec = { ["`$OPEN`"] = true, title = "`$STRING`", audio = "`$STRING`" }
+    local lift = getmetatable(make_feature("validate")).__index._lifted_content
+    local source = require("utility.binary").binary.bytes("RIFF-CANARY", { type = "audio/wav" })
+    local function lifted(value)
+      local payload = { title = "t" }
+      local checked, errs = lift({ sources = { audio = value } }, spec, payload)
+      return checked, errs, payload
+    end
+
+    it("F1, F5: a source is content, described in the payload", function()
+      local checked, errs, payload = lifted(source)
+      assert.are.same({}, errs)
+      assert.are.equal("`$ANY`", checked.audio)
+      assert.is_nil(require("dkjson").encode(payload):find("RIFF-CANARY", 1, true))
+    end)
+
+    it("F2: a list of content", function()
+      local _, errs = lifted({ source, "\0\1", "text" })
+      assert.are.same({}, errs)
+    end)
+
+    it("F3: a number is not content", function()
+      local _, errs = lifted(7)
+      assert.is_truthy(table.concat(errs, ";"):find("audio to be file content", 1, true))
+    end)
+
+    it("F4: nothing lifted keeps the spec", function()
+      local checked = lift({ sources = {} }, spec, {})
+      assert.are.equal("`$STRING`", checked.audio)
     end)
   end) end
 

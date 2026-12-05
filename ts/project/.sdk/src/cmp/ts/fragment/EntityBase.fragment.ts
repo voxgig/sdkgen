@@ -9,6 +9,8 @@ import {
   Utility
 } from './utility/Utility'
 
+import { sourceIn } from './utility/BinaryUtility'
+
 import type {
   Context,
 } from './types'
@@ -92,6 +94,13 @@ class ProjectNameEntityBase<D = any> {
     const featureHook = this._utility.featureHook
 
     if (null != data) {
+      // A record never holds bytes or a source: they move with an operation.
+      const stray = sourceIn(data)
+      if (null != stray) {
+        throw this._entctx.error('binary_source_refused', 'A binary source was passed to ' +
+          'data() in "' + stray + '": a record never holds one. Send it with the operation ' +
+          'that declares the field, or with entity.binary(slot).put().')
+      }
       this._data = struct.clone(data)
       featureHook(this._entctx, 'SetData')
     }

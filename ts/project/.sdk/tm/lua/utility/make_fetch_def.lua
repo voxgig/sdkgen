@@ -1,6 +1,30 @@
 -- ProjectName SDK utility: make_fetch_def
 
 local media = require("utility.media")
+local binary = require("utility.binary")
+
+
+-- A body streamed from its sources, as the transport contract's request
+-- reader: an ltn12 source, which luasocket reads as it sends. Sized where
+-- every part is, and opened again for another attempt only where every
+-- source can be read again.
+local function plan_body(ctx, plan, fetchdef)
+  fetchdef["body"] = plan:open(ctx)
+  local headers = {}
+  for name, value in pairs(fetchdef["headers"] or {}) do
+    if type(name) ~= "string" or string.lower(name) ~= "content-length" then
+      headers[name] = value
+    end
+  end
+  local size = plan:size()
+  if size ~= nil then
+    headers["content-length"] = tostring(size)
+  end
+  fetchdef["headers"] = headers
+  if plan:replayable() then
+    fetchdef["reopen"] = function() return plan:open(ctx) end
+  end
+end
 
 ---@param ctx ProjectNameContext
 ---@return table?
@@ -32,11 +56,33 @@ local function make_fetch_def_util(ctx)
     headers = spec.headers,
   }
 
+  if type(ctx.transfer) == "table" then
+    fetchdef["transfer"] = ctx.transfer
+  end
+  -- The core read, without the binary feature, asks for the bytes as stored.
+  local transfer = ctx.transfer
+  if type(transfer) == "table" and transfer.direction == "read"
+      and type(transfer.receive) ~= "function" then
+    local headers = {}
+    for k, v in pairs(fetchdef.headers or {}) do
+      if string.lower(tostring(k)) ~= "accept-encoding" then
+        headers[k] = v
+      end
+    end
+    headers["accept-encoding"] = "identity"
+    fetchdef.headers = headers
+  end
   if ctx.ctrl ~= nil and type(ctx.ctrl.signal) == "function" then
     fetchdef["signal"] = ctx.ctrl.signal
   end
 
-  if spec.body ~= nil then
+  if binary.is_plan(spec.body) then
+    if spec.body:spent() then
+      return nil, ctx:make_error("binary_source_spent", "A stream source is read once, and this " ..
+        "one has been: build a new one to send it again.")
+    end
+    plan_body(ctx, spec.body, fetchdef)
+  elseif spec.body ~= nil then
     fetchdef["body"] = media.request_body(ctx.point, spec.body)
   end
 

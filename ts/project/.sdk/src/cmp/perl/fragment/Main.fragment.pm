@@ -145,10 +145,13 @@ sub get_root_ctx {
   return $self->{_rootctx};
 }
 
-# Builds the file sources a binary field or a raw body takes:
-# `$client->binary->bytes($data, { name => ..., type => ... })`.
+# Builds the file sources a binary field or a raw body takes, per client:
+# `$client->binary->bytes($data, { name => ..., type => ... })`; `stream`
+# and `path` belong to the binary feature's plugins.
 sub binary {
-  return 'ProjectNameBinary';
+  my ($self) = @_;
+  return ref $self ? ($self->{_binary_sources} //= ProjectNameBinary->for_client($self))
+    : 'ProjectNameBinary';
 }
 
 # The options and the root context both hold the credential, so the

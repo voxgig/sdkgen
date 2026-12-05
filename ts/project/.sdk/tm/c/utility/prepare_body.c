@@ -97,9 +97,16 @@ static voxgig_value* encode_body(Context* ctx, const char* kind, voxgig_value* d
   return body;
 }
 
-// A raw body: a given source's bytes, else the lifted value as it is.
+// A raw body: a given source's bytes, else the lifted value as it is. A
+// stream or file source makes the body a plan.
 static voxgig_value* raw_body(Context* ctx) {
   const BinarySource* src = binary_lifted_source(ctx, "$body");
+  if (NULL != src && NULL != src->reader) {
+    BodyPlan* plan = body_plan_new(src->type);
+    body_plan_add_source(plan, *src);
+    if (NULL != ctx->spec) ctx->spec->plan = plan;
+    return voxgig_new_undef();
+  }
   if (NULL != src) return voxgig_new_string_n((const char*)src->data, src->len);
   return getp(ctx->lifted, "$body");
 }

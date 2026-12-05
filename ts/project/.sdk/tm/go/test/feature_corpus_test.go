@@ -2,14 +2,17 @@ package sdktest
 
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -782,7 +785,12 @@ func fcNum(v any) (float64, bool) {
 	return 0, false
 }
 
-func fcSubset(t *testing.T, actual any, expect any, path string) {
+type fcReporter interface {
+	Helper()
+	Errorf(format string, args ...any)
+}
+
+func fcSubset(t fcReporter, actual any, expect any, path string) {
 	t.Helper()
 
 	if em, ok := expect.(map[string]any); ok {
@@ -857,6 +865,367 @@ func fcMember(actual any, key string) (any, bool) {
 		return f.Interface(), true
 	}
 	return nil, false
+}
+
+// A binary slot the corpus can drive: the first read slot, by entity then
+// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+// is the media type its read declares.
+type fcSlotRef struct {
+	entity string
+	slot   string
+	media  string
+	params map[string]any
+}
+
+// The handle a slot's Binary method answers, as far as the corpus drives it.
+type fcBinaryHandle interface {
+	Bytes(gctx context.Context, opts map[string]any, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, source any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	Info() (map[string]any, error)
+}
+
+var fcParamRe = regexp.MustCompile(`^\{(.+)\}$`)
+
+func fcOpPoints(ops map[string]any, name string) []map[string]any {
+	op, _ := ops[name].(map[string]any)
+	list, _ := op["points"].([]any)
+	out := []map[string]any{}
+	for _, pt := range list {
+		if m, ok := pt.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func fcSlotOf(point map[string]any) string {
+	sel, _ := point["select"].(map[string]any)
+	if action, ok := sel["$action"]; ok && nil != action {
+		return fmt.Sprint(action)
+	}
+	return ""
+}
+
+func fcRawBinary(part any) bool {
+	m, _ := part.(map[string]any)
+	binary, _ := m["binary"].(bool)
+	return "raw" == m["kind"] && binary
+}
+
+func fcSlotFor(client *sdk.ProjectNameSDK) *fcSlotRef {
+	config := sdk.SharedConfig()
+	entities, _ := config["entity"].(map[string]any)
+	have := map[string]bool{}
+	for _, op := range fcCandidates(client) {
+		have[op.accessor] = true
+	}
+	names := []string{}
+	for name := range entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !have[name] {
+			continue
+		}
+		entity, _ := entities[name].(map[string]any)
+		ops, _ := entity["op"].(map[string]any)
+		writes := map[string]bool{}
+		for _, opname := range []string{"update", "patch", "create"} {
+			for _, pt := range fcOpPoints(ops, opname) {
+				if fcRawBinary(pt["body"]) {
+					writes[fcSlotOf(pt)] = true
+				}
+			}
+		}
+		reads := []map[string]any{}
+		for _, pt := range fcOpPoints(ops, "load") {
+			if fcRawBinary(pt["response"]) {
+				reads = append(reads, pt)
+			}
+		}
+		sort.SliceStable(reads, func(i, j int) bool { return fcSlotOf(reads[i]) < fcSlotOf(reads[j]) })
+		for _, read := range reads {
+			if !writes[fcSlotOf(read)] {
+				continue
+			}
+			params := map[string]any{}
+			parts, _ := read["parts"].([]any)
+			for _, part := range parts {
+				if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+					params[m[1]] = "p1"
+				}
+			}
+			response, _ := read["response"].(map[string]any)
+			return &fcSlotRef{entity: name, slot: fcSlotOf(read),
+				media: fmt.Sprint(response["media"]), params: params}
+		}
+	}
+	return nil
+}
+
+// The text a case states as a string or as a repeat rule.
+func fcCaseText(body any) string {
+	if text, ok := body.(string); ok {
+		return text
+	}
+	if m, ok := body.(map[string]any); ok && nil != m["repeat"] {
+		times, _ := fcNum(m["times"])
+		return strings.Repeat(fmt.Sprint(m["repeat"]), int(times))
+	}
+	return ""
+}
+
+// A scripted transport for byte bodies, answering as the real fetcher does:
+// a raw success body as a reader, anything else as text with a JSON thunk.
+// Every request is kept as it was sent.
+func fcBytesFetcher(res []any, sent *[]map[string]any) sdk.FetcherFunc {
+	n := -1
+	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		n++
+		headers := map[string]any{}
+		if h, ok := fetchdef["headers"].(map[string]any); ok {
+			for k, v := range h {
+				headers[strings.ToLower(k)] = fmt.Sprint(v)
+			}
+		}
+		body := ""
+		switch b := fetchdef["body"].(type) {
+		case string:
+			body = b
+		case []byte:
+			body = string(b)
+		case io.Reader:
+			whole, err := io.ReadAll(b)
+			if err != nil {
+				return nil, err
+			}
+			body = string(whole)
+		case nil:
+		default:
+			body = fmt.Sprint(b)
+		}
+		*sent = append(*sent, map[string]any{"headers": headers, "body": body})
+
+		spec := map[string]any{}
+		if 0 < len(res) {
+			i := n
+			if i >= len(res) {
+				i = len(res) - 1
+			}
+			spec, _ = res[i].(map[string]any)
+		}
+		status := 200
+		if s, ok := fcNum(spec["status"]); ok {
+			status = int(s)
+		}
+		statusText := "OK"
+		if status >= 400 {
+			statusText = "ERR"
+		}
+		answer := map[string]any{}
+		if h, ok := spec["headers"].(map[string]any); ok {
+			for k, v := range h {
+				answer[strings.ToLower(k)] = fmt.Sprint(v)
+			}
+		}
+		text := fcCaseText(spec["body"])
+		if nil != ctx && status < 400 {
+			if response, _ := ctx.Point["response"].(map[string]any); "raw" == response["kind"] {
+				return map[string]any{
+					"status":     status,
+					"statusText": statusText,
+					"headers":    answer,
+					"body":       io.NopCloser(bytes.NewReader([]byte(text))),
+				}, nil
+			}
+		}
+		var parsed any
+		unreadable := false
+		if "" != strings.TrimSpace(text) {
+			unreadable = nil != json.Unmarshal([]byte(text), &parsed)
+		}
+		return map[string]any{
+			"status":     status,
+			"statusText": statusText,
+			"headers":    answer,
+			"json":       (func() any)(func() any { return parsed }),
+			"body":       text,
+			"unreadable": unreadable,
+		}, nil
+	}
+}
+
+// fcEntity is the entity named, as its client accessor answers it.
+func fcEntity(client *sdk.ProjectNameSDK, name string) reflect.Value {
+	cv := reflect.ValueOf(client)
+	mapType := reflect.TypeOf(map[string]any{})
+	for i := 0; i < cv.Type().NumMethod(); i++ {
+		mt := cv.Type().Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0]
+		for reflect.Interface == ent.Kind() && !ent.IsNil() {
+			ent = ent.Elem()
+		}
+		gn := ent.MethodByName("GetName")
+		if gn.IsValid() && gn.Type().NumIn() == 0 && gn.Type().NumOut() == 1 &&
+			gn.Type().Out(0).Kind() == reflect.String && name == gn.Call(nil)[0].String() {
+			return ent
+		}
+	}
+	return reflect.Value{}
+}
+
+// A feature.binary case: one handle call on #SLOT1, and what it resolved to,
+// what it refused with, what the handle records, and what was sent. Every
+// failure names the case.
+func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
+	label := fmt.Sprint(kase["name"])
+	failed := []string{}
+	fail := func(format string, args ...any) {
+		failed = append(failed, label+": "+fmt.Sprintf(format, args...))
+	}
+
+	res, _ := kase["res"].([]any)
+	if 0 == len(res) {
+		res = []any{map[string]any{"status": 200, "body": ""}}
+	}
+	sent := []map[string]any{}
+	opts := map[string]any{}
+	if o, ok := kase["options"].(map[string]any); ok {
+		for k, v := range o {
+			opts[k] = v
+		}
+	}
+	opts["test"] = map[string]any{"active": true}
+	opts["feature"] = kase["feature"]
+	opts["utility"] = map[string]any{"fetcher": fcBytesFetcher(res, &sent)}
+	client, err := sdk.NewProjectNameSDK(opts)
+	if nil != err {
+		fail("client: %v", err)
+		return failed
+	}
+
+	ent := fcEntity(client, ref.entity)
+	if !ent.IsValid() {
+		fail("no entity %s", ref.entity)
+		return failed
+	}
+	for _, method := range []string{"Data", "Match"} {
+		ent.MethodByName(method).Call([]reflect.Value{reflect.ValueOf(any(ref.params))})
+	}
+	bm := ent.MethodByName("Binary")
+	if !bm.IsValid() || 1 < bm.Type().NumIn() || 1 != bm.Type().NumOut() {
+		fail("entity %s has no Binary handle", ref.entity)
+		return failed
+	}
+	args := []reflect.Value{}
+	if 1 == bm.Type().NumIn() {
+		args = append(args, reflect.ValueOf(ref.slot))
+	}
+	handle, ok := bm.Call(args)[0].Interface().(fcBinaryHandle)
+	if !ok {
+		fail("the Binary handle does not answer Bytes, Put and Info")
+		return failed
+	}
+
+	call, _ := kase["slot"].(map[string]any)
+	callOpts, _ := call["opts"].(map[string]any)
+	callCtrl, _ := call["ctrl"].(map[string]any)
+	var got []byte
+	if "put" == call["call"] {
+		_, err = handle.Put(context.Background(), fcCaseText(call["source"]), callOpts, callCtrl)
+	} else {
+		got, err = handle.Bytes(context.Background(), callOpts, callCtrl)
+	}
+
+	out, _ := kase["out"].(map[string]any)
+	if want, has := out["err"]; !has || nil == want {
+		if nil != err {
+			fail("failed unexpectedly: %v", err)
+		}
+	} else if nil == err {
+		fail("was expected to fail, and did not")
+	} else {
+		var sdkerr *sdk.ProjectNameError
+		errors.As(err, &sdkerr)
+		code := fmt.Sprint(want)
+		if strings.HasPrefix(code, "status:") {
+			status, _ := strconv.Atoi(strings.TrimPrefix(code, "status:"))
+			if nil == sdkerr || status != sdkerr.Status {
+				fail("wrong status: got %v, want %d", err, status)
+			}
+		} else if nil == sdkerr || code != sdkerr.Code {
+			fail("wrong error code: got %v, want %q", err, code)
+		}
+	}
+
+	sub := &fcFailures{}
+	if want, has := out["bytes"]; has {
+		if string(got) != fcCaseText(want) {
+			fail("bytes: got %q, want %q", string(got), fcCaseText(want))
+		}
+	}
+	if want, has := out["info"]; has {
+		info, ierr := handle.Info()
+		if nil != ierr {
+			fail("info: %v", ierr)
+		}
+		fcSubset(sub, info, want, label+": info")
+	}
+	if want, has := out["sent"]; has {
+		if count, isnum := fcNum(want); isnum {
+			if int(count) != len(sent) {
+				fail("requests sent: got %d, want %d", len(sent), int(count))
+			}
+		} else if 0 == len(sent) {
+			fail("nothing was sent")
+		} else {
+			fcSubset(sub, sent[len(sent)-1], want, label+": sent")
+		}
+	}
+	return append(failed, sub.msgs...)
+}
+
+// fcFailures collects what fcSubset reports, so a case's failures are
+// listed under the case.
+type fcFailures struct {
+	msgs []string
+}
+
+func (f *fcFailures) Helper() {}
+
+func (f *fcFailures) Errorf(format string, args ...any) {
+	f.msgs = append(f.msgs, fmt.Sprintf(format, args...))
+}
+
+// fcRunBinary runs the feature.binary section against the first slot found.
+func fcRunBinary(t *testing.T, cases []any) {
+	ref := fcSlotFor(fcClient(map[string]any{}))
+	if nil == ref {
+		t.Logf("feature.binary: this SDK has no binary slot to drive")
+		t.Skip("this SDK has no binary slot the corpus can drive")
+	}
+	tokens := map[string]string{"#SLOT1": ref.slot, "#MEDIA": ref.media}
+	ran := 0
+	failed := []string{}
+	for _, raw := range cases {
+		kase, _ := fcResolve(raw, tokens).(map[string]any)
+		if nil == kase {
+			continue
+		}
+		ran++
+		failed = append(failed, fcRunBinaryCase(kase, ref)...)
+	}
+	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
+	if 0 == ran {
+		t.Fatalf("every feature.binary case was skipped")
+	}
+	for _, msg := range failed {
+		t.Errorf("%s", msg)
+	}
 }
 
 func fcRecord(client *sdk.ProjectNameSDK, name string) any {
@@ -1011,6 +1380,11 @@ func TestFeatureCorpus(t *testing.T) {
 			if !fhHasFeature(name) {
 				t.Logf("feature.%s: inert (this SDK does not generate the feature)", name)
 				t.Skipf("this SDK was generated without the %s feature", name)
+			}
+
+			if "binary" == name {
+				fcRunBinary(t, cases)
+				return
 			}
 
 			ran := 0

@@ -34,6 +34,12 @@ let match_body (ctx : ctx) (fields : value list) : value =
       | _ -> ()) fields;
   body
 
+(* A body that streams from its sources travels on the spec, as sp_body is a
+ * value and holds no reader. *)
+let set_plan (ctx : ctx) (plan : body_plan) : value =
+  (match ctx.c_spec with Some sp -> sp.sp_plan <- Some plan | None -> ());
+  Noval
+
 (* The encoded body, with its content type replacing any the headers carry:
  * a multipart boundary is the encoder's alone to choose. *)
 let encode_body (ctx : ctx) (kind : string) (data : value) : value =
@@ -55,7 +61,30 @@ let encode_body (ctx : ctx) (kind : string) (data : value) : value =
            (keysof sp.sp_headers);
          setp sp.sp_headers "content-type" (Str ctype)
        | None -> ());
-      Str body
+      (match body with
+       | EBytes b -> Str b
+       | EPlan plan -> set_plan ctx plan)
+
+(* A caller's bare reader given as the raw body, not a stream source: read
+ * into memory before the first attempt, within maxBuffer, so that a retry
+ * sends the same bytes. Past the bound the read stops before any request. *)
+let read_within (ctx : ctx) (reader : value) : value =
+  let max = match getp ctx.c_options "maxBuffer" with
+    | Num n -> int_of_float n
+    | _ -> (match getp (Sdk_schema.opt_spec_value ()) "maxBuffer" with Num n -> int_of_float n | _ -> 16777216) in
+  let b = Buffer.create 1024 in
+  let rec go () =
+    match call_vfn reader Noval with
+    | Str c ->
+      Buffer.add_string b c;
+      if Buffer.length b > max then
+        raise (Body_error (mk_error "binary_too_large"
+                             ("A stream given as the body is read into memory before it is sent, and this one is longer than maxBuffer (" ^
+                              string_of_int max ^ " bytes): send it as Sdk_binary.stream client reader, which the binary feature streams.")));
+      go ()
+    | _ -> () in
+  go ();
+  Str (Buffer.contents b)
 
 (* A refusal raises Body_error, which make_spec turns into the operation's
  * error. *)
@@ -69,7 +98,9 @@ let prepare_body_util (ctx : ctx) : value =
     let lifted = Option.value ctx.c_sources ~default:[] in
     if is_raw_request ctx.c_point then
       (match List.assoc_opt raw_body_key lifted with
-       | Some (LSource s) -> Str s.bs_data
+       | Some (LSource s) when Sdk_binary.in_memory s -> Str s.bs_data
+       | Some (LSource s) -> set_plan ctx { bp_parts = [PSource s]; bp_type = s.bs_type; bp_failure = None }
+       | Some (LValue (Func _ as reader)) -> read_within ctx reader
        | Some (LValue v) -> v
        | None -> Noval)
     else begin

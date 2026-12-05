@@ -1,6 +1,6 @@
 
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import Path from 'node:path'
 
 import { transform } from 'sucrase'
@@ -48,6 +48,11 @@ function sandboxLoad(file: string, shims: Record<string, any>): any {
         return shims[key]
       }
     }
+    // A sibling template no shim names is loaded from the tree as well.
+    const sibling = Path.resolve(Path.dirname(file), p + Path.extname(file))
+    if (p.startsWith('.') && existsSync(sibling)) {
+      return sandboxLoad(sibling, shims)
+    }
     return require(p)
   }
 
@@ -68,6 +73,9 @@ const fetcherUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'FetcherUtility.t
   { '../types': {}, './MediaUtility': media })
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
+
+const binary: any = sandboxLoad(Path.join(UTILITY_DIR, 'BinaryUtility.ts'),
+  { '../types': {}, './MediaUtility': media })
 
 const paramUtility: any = sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} })
 
@@ -101,6 +109,7 @@ function loadFeatureModule(name: string, lang = 'ts'): any {
 
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
+    '../../utility/BinaryUtility': binary,
     '../../utility/ParamUtility': paramUtility,
     '../../utility/FetcherUtility': fetcherUtility,
     '../../utility/TransformRequestUtility': transformRequest,

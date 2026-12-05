@@ -14,6 +14,8 @@ class EntyClass(client0: SdkClient, entopts0: JMap[String, Object]) extends Enti
 
 // #BinarySlot
 
+// #SessionDriver
+
 // #LoadOp
 
 // #ListOp

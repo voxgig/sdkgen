@@ -61,7 +61,9 @@ defmodule ProjectName.MakeError do
     # A hook's own error supplies the code as well as the message.
     sdk_err =
       if match?(%ProjectName.Error{}, err) do
-        %{sdk_err | code: if(is_binary(err.code), do: Utility.clean(ctx, err.code), else: err.code)}
+        %{sdk_err | code: if(is_binary(err.code), do: Utility.clean(ctx, err.code), else: err.code),
+          timeout: err.timeout, cause: err.cause,
+          resume: if(err.resume == nil, do: nil, else: ProjectName.Transfer.plain(Utility.clean(ctx, err.resume)))}
       else
         sdk_err
       end

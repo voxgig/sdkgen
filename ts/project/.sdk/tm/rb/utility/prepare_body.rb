@@ -2,6 +2,7 @@
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
 require_relative 'binary'
+require_relative 'transfer'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   # @param ctx [ProjectNameContext]
@@ -27,8 +28,35 @@ module ProjectNameUtilities
   # @return [Object]
   def self.raw_source(ctx)
     raw = (ctx.sources || {})[RAW_BODY]
-    raw = raw.data if source?(raw)
-    raw.respond_to?(:read) && !raw.is_a?(String) ? raw.read : raw
+    raw = raw.data if raw.is_a?(ProjectNameBinarySource)
+    return ProjectNameBodyPlan.new([raw], raw.type) if source?(raw)
+    return bare_stream(ctx, raw) if stream_body?(raw) && !raw.is_a?(Hash) && !raw.is_a?(Array)
+    raw
+  end
+
+  # A caller's bare stream is read into memory before the first attempt, so
+  # that a retry sends the same bytes, and only within maxBuffer.
+  # @param ctx [ProjectNameContext]
+  # @param raw [IO, Enumerable]
+  # @return [String, ProjectNameError]
+  def self.bare_stream(ctx, raw)
+    max = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)
+    max = max.nil? || max.negative? ? 16777216 : max.floor
+    out = "".b
+    chunks = raw.respond_to?(:read) ? Enumerator.new { |y|
+      while (piece = raw.read(65536)) && !piece.empty?
+        y << piece
+      end
+    } : raw.each
+    chunks.each do |chunk|
+      out << to_bytes(chunk)
+      next if out.bytesize <= max
+      raw.close if raw.respond_to?(:close)
+      return ctx.make_error("binary_too_large", "A stream given as the body is read into memory " \
+        "before it is sent, and this one is longer than maxBuffer (#{max} bytes): send it as " \
+        "client.binary.stream(...), which the binary feature streams.")
+    end
+    out
   end
 
   # The encoded body, with its content type replacing any the headers carry:

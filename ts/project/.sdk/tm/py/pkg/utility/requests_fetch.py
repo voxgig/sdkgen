@@ -17,8 +17,8 @@ import requests
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
-    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of,
-    _request_data, _request_headers, _response)
+    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _request_data,
+    _request_headers, _response)
 
 
 _SESSION: _Session | None = None
@@ -76,15 +76,20 @@ class _Session(requests.Session):
 class _StreamBody:
     def __init__(self, resp: requests.Response) -> None:
         self._resp = resp
-        self._chunks = resp.iter_content(65536)
 
+    # What has arrived, up to size, without waiting for the rest of it; with
+    # no size, the whole of what is left.
     def read(self, size: int = -1) -> bytes:
-        out = b""
-        for chunk in self._chunks:
-            out += chunk
-            if 0 <= size <= len(out):
-                break
-        return out
+        raw = self._resp.raw
+        if size is None or size < 0:
+            out: bytes = raw.read(decode_content=True)
+            return out
+        read1 = getattr(raw, "read1", None)
+        if callable(read1):
+            got: bytes = read1(size, decode_content=True)
+            return got
+        part: bytes = raw.read(size, decode_content=True)
+        return part
 
     def close(self) -> None:
         self._resp.close()
@@ -121,6 +126,8 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     timeout = fetchdef.get("timeout")
     if isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
+    elif isinstance(fetchdef.get("limits"), tuple):
+        kwargs["timeout"] = fetchdef["limits"]
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     ctx = _SENDING.get()
@@ -142,6 +149,9 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     except _Refused as e:
         return None, e.err
     except Exception as e:
+        # The limits of a timed transfer read the kind of a timeout from it.
+        if fetchdef.get("timed") is True and "Timeout" in type(e).__name__:
+            return None, e
         return None, str(e)
 
     resp_headers = {k.lower(): v for k, v in resp.headers.items()}

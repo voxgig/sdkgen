@@ -46,6 +46,10 @@ object MakeError {
     sdkErr.result = Clean.clean(ctx, result)
     sdkErr.spec = Clean.clean(ctx, spec)
     sdkErr.status = result.status
+    err match {
+      case e: SdkError if e.resume != null => sdkErr.resume = Clean.clean(ctx, e.resume)
+      case _ =>
+    }
     val cause = MakeOptions.callerCause(ctx, err)
     if (cause != null) sdkErr.initCause(cause)
 
@@ -815,11 +819,50 @@ object MakeFetchDef {
     fetchdef.put("headers", spec.headers)
     if (ctx.ctrl != null && ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
-    if (spec.body != null) {
-      fetchdef.put("body", Media.requestBody(ctx.point, spec.body))
+    if (ctx.transfer != null) {
+      fetchdef.put("transfer", ctx.transfer)
+      // The core read asks for the bytes as stored; the feature's own read
+      // sets its headers itself.
+      if ("read" == ctx.transfer.get("direction") && !ctx.transfer.get("receive").isInstanceOf[Function2[_, _, _]]) {
+        val headers = new LinkedHashMap[String, Object]()
+        Helpers.toMapAny(fetchdef.get("headers")) match {
+          case null =>
+          case hm => hm.forEach((k, v) => if ("accept-encoding" != String.valueOf(k).toLowerCase(java.util.Locale.ROOT)) headers.put(k, v))
+        }
+        headers.put("accept-encoding", "identity")
+        fetchdef.put("headers", headers)
+      }
+    }
+
+    spec.body match {
+      case plan: BodyPlan =>
+        if (plan.spent) {
+          throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
+            "has been: build a new one to send it again.")
+        }
+        planBody(ctx, plan, fetchdef)
+      case null =>
+      case body => fetchdef.put("body", Media.requestBody(ctx.point, body))
     }
 
     fetchdef
+  }
+
+  // A body streamed from its sources: sized where every part is, and opened
+  // again for another attempt only where every source can be read again.
+  private def planBody(ctx: Context, plan: BodyPlan, fetchdef: JMap[String, Object]): Unit = {
+    fetchdef.put("body", plan.open(ctx))
+    val headers = new LinkedHashMap[String, Object]()
+    Helpers.toMapAny(fetchdef.get("headers")) match {
+      case null =>
+      case hm => hm.forEach((k, v) => if ("content-length" != k.toLowerCase(java.util.Locale.ROOT)) headers.put(k, v))
+    }
+    if (0 <= plan.size) headers.put("content-length", String.valueOf(plan.size))
+    fetchdef.put("headers", headers)
+    if (plan.replayable) {
+      val reopen: java.util.function.Supplier[java.io.InputStream] = () => plan.open(ctx)
+      fetchdef.put("reopen", reopen)
+    }
   }
 }
 
@@ -843,7 +886,14 @@ object MakeRequest {
         response.err = err; ctx.response = response; spec.step = "postrequest"; return response
     }
 
-    if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("fetchdef", fetchdef)
+    // The transfer record holds a read's bytes once it ends: explain is
+    // given the definition without it.
+    if (ctx.ctrl.explain != null) {
+      val shown = new LinkedHashMap[String, Object](fetchdef)
+      shown.remove("transfer")
+      shown.remove("reopen")
+      ctx.ctrl.explain.put("fetchdef", shown)
+    }
 
     // What the transport is handed, for the hooks after this step.
     ctx.out.put("fetchdef", fetchdef)
@@ -858,17 +908,35 @@ object MakeRequest {
       fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
     }
     catch { case err: RuntimeException => fetchErr = err }
+    finally spec.body match {
+      case plan: BodyPlan => plan.release()
+      case _ =>
+    }
 
     // A request that failed once its signal was done failed because of it,
-    // whatever the transport threw for it.
+    // whatever the transport threw for it. Otherwise a source that failed
+    // while the transport read it says why; the transport's own report names
+    // only itself.
     if (fetchErr != null && ctx.ctrl.cancelled) response.err = ctx.makeError("request_aborted", "request aborted")
-    else if (fetchErr != null) response.err = fetchErr
+    else if (fetchErr != null) {
+      response.err = spec.body match {
+        case plan: BodyPlan if plan.failure != null =>
+          plan.failure match {
+            case e: RuntimeException => e
+            case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
+              e.getClass.getSimpleName + ").")
+          }
+        case _ => fetchErr
+      }
+    }
     else if (fetched == null) {
       val resmap = new LinkedHashMap[String, Object]()
       resmap.put("err", ctx.makeError("request_no_response", "response: undefined"))
       response = new Response(resmap)
     } else fetched match {
-      case m: JMap[_, _] => response = new Response(m.asInstanceOf[JMap[String, Object]])
+      case m: JMap[_, _] =>
+        Transfer.registerLocation(ctx, url, m)
+        response = new Response(m.asInstanceOf[JMap[String, Object]])
       case _ => response.err = ctx.makeError("request_invalid_response", "response: invalid type")
     }
 

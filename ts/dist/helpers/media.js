@@ -31,8 +31,8 @@ function codeList(types) {
 }
 // The reference note for a body that is not JSON. `values` names what the
 // target accepts as `$body`, `once` the stream among them, `binary: false` a
-// target without bytes, `tier` its codec tier, and `source` how a caller
-// builds a file part.
+// target without bytes, `tier` its codec tier, `source` how a caller builds a
+// file part, and `feature: false` an SDK generated without the binary feature.
 function bodyNote(op, target) {
     const rb = opRequestBody(op);
     if (null == rb || 'string' !== typeof rb.media) {
@@ -53,6 +53,10 @@ function bodyNote(op, target) {
         .map((alt) => alt?.media).filter((m) => 'string' === typeof m);
     const encoded = encodes ? [] : opBodies(op).filter((b) => 'raw' !== b.kind)
         .map((b) => b.media).filter((m) => 'string' === typeof m);
+    const streams = true !== rb.binary || false === target.feature ? '' :
+        STREAMING_TIERS.includes(String(target.tier)) ?
+            ' With the `binary` feature, a stream or a file source is sent as it is read, at ' +
+                'constant memory.' : ' This SDK sends it from memory: it does not stream a body yet.';
     return 'Sends its body unencoded, as `' + rb.media + '`: pass it as `' + RAW_BODY +
         '`, ' + target.values + '.' +
         (null == target.once ? '' : ' ' + target.once.charAt(0).toUpperCase() + target.once.slice(1) +
@@ -61,9 +65,10 @@ function bodyNote(op, target) {
             ': a `content-type` header option that is not JSON replaces the declared one.' : '') +
         (0 < encoded.length ? ' Its other endpoints declare ' + codeList(encoded) +
             ' bodies, which this SDK sends as JSON.' : '') +
-        '\n\n';
+        streams + '\n\n';
 }
 const ENCODING_TIERS = ['encoded', 'streamed', 'resumable'];
+const STREAMING_TIERS = ['streamed', 'resumable'];
 function encodedNote(rb, target) {
     const fields = Array.isArray(rb.fields) ? rb.fields : [];
     const files = fields.filter((f) => true === f?.binary).map((f) => String(f.name));

@@ -19,16 +19,52 @@ export interface Download {
 
 export interface DownloadEvent {
   request: FastifyRequest
+  reply: FastifyReply
+  key: string
   slot: Slot
+  options: DownloadOptions
   download: Download
+  // Left unset, the body is read from the slot for the planned range.
   stream?: Readable
 }
 
-// The seam where a download can be altered before it is written, and a
-// request answered before its route runs. Both are absent by default.
+type Hook = (request: FastifyRequest, reply: FastifyReply) => Promise<boolean>
+
+// Where a request can be answered before the app does: `request` before the
+// body is read, `answer` after it, and `download` once a file download is
+// planned. A hook returns true, or `download` null, when it has answered.
 export interface Intercept {
-  request?(request: FastifyRequest, reply: FastifyReply): Promise<boolean>
-  download?(event: DownloadEvent): DownloadEvent | Promise<DownloadEvent>
+  request?: Hook
+  answer?: Hook
+  download?(event: DownloadEvent): DownloadEvent | null | Promise<DownloadEvent | null>
+}
+
+export function composeIntercepts(...all: (Intercept | undefined)[]): Intercept {
+  const list = all.filter((i): i is Intercept => undefined != i)
+  const hooks = (name: 'request' | 'answer'): Hook | undefined => {
+    const found = list.map((i) => i[name]).filter((h): h is Hook => undefined != h)
+    if (0 === found.length) return undefined
+    return async (request, reply) => {
+      for (const hook of found) if (await hook(request, reply)) return true
+      return false
+    }
+  }
+  const downloads = list.filter((i) => i.download)
+  return {
+    request: hooks('request'),
+    answer: hooks('answer'),
+    download:
+      0 === downloads.length
+        ? undefined
+        : async (event) => {
+            let next: DownloadEvent | null = event
+            for (const i of downloads) {
+              if (null == next) break
+              next = await i.download!(next)
+            }
+            return next
+          },
+  }
 }
 
 function displayType(type: string): string {
@@ -100,24 +136,30 @@ export function planDownload(
 export async function sendDownload(
   request: FastifyRequest,
   reply: FastifyReply,
+  key: string,
   slot: Slot,
   options: DownloadOptions,
   intercept: Intercept,
 ): Promise<FastifyReply> {
-  const download = planDownload(request.method, request.headers, slot, options)
-  let event: DownloadEvent = {
+  let event: DownloadEvent | null = {
     request,
+    reply,
+    key,
     slot,
-    download,
-    stream: download.body ? slot.content.read(download.start, download.end) : undefined,
+    options,
+    download: planDownload(request.method, request.headers, slot, options),
   }
-  if (intercept.download) event = await intercept.download(event)
+  if (intercept.download) {
+    event = await intercept.download(event)
+    if (null == event) return reply
+  }
 
-  const { status, headers } = event.download
+  const { status, headers, body, start, end } = event.download
   if (416 === status) {
     reply.code(416).headers(headers)
     return reply.send({ error: 'RangeNotSatisfiable', message: headers['content-range'] })
   }
   reply.code(status).headers(headers)
-  return event.stream ? reply.send(event.stream) : reply.send()
+  if (!body) return reply.send()
+  return reply.send(event.stream ?? event.slot.content.read(start, end))
 }

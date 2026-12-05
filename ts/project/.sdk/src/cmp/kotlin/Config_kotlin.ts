@@ -78,7 +78,8 @@ const Config = cmp(async function Config(props: any) {
     each(f.plugin, (plugin: any) => {
       if (false === plugin.active || null == plugin.active) return
       for (const [sym, one] of Object.entries(plugin.def?.kotlin || {})) {
-        const dir = String(one).replace(/\/[^/]+$/, '').replace(/\//g, '.')
+        // A package name has no hyphen: a plugin folder's becomes an underscore.
+        const dir = String(one).replace(/\/[^/]+$/, '').replace(/\//g, '.').replace(/-/g, '_')
         pluginImports.add(
           kotlinpackage + '.' + dir + '.' + String(sym).split('.')[0])
         syms.push(sym)

@@ -6,6 +6,7 @@ import {
   cmp,
   each,
   entitySlots,
+  entitySession,
 } from '@voxgig/sdkgen'
 
 
@@ -49,6 +50,12 @@ voxgig_value* ${evar}_stream(Entity* e, const char* action, voxgig_value* args, 
 `)
         if (0 < entitySlots(ent).length) {
           Content(`BinaryHandle ${evar}_binary(Entity* e, const char* slot);
+`)
+        }
+        if (null != entitySession(ent)) {
+          Content(`Entity* ${evar}_send(Entity* e, BinarySource source, voxgig_value* opts, voxgig_value* ctrl, PNError** err);
+BinarySessionToken* ${evar}_token(Entity* e, PNError** err);
+Entity* ${evar}_resume(Entity* e, const BinarySessionToken* token, PNError** err);
 `)
         }
       })

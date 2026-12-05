@@ -6,7 +6,9 @@ import re
 import secrets
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import body_items, is_bytes, is_source, is_stream, item_text, to_bytes
+from projectname_sdk.core.binary_source import (
+    BodyPlan, body_items, in_memory, is_bytes, is_source, is_stream, item_text, to_bytes,
+)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -45,7 +47,7 @@ def _file_part(ctx: ProjectNameContext, name: str, field: dict[str, Any],
     mtype = None
 
     if is_source(value):
-        content = value.data
+        content = value.data if in_memory(value) else value
         filename = base_name(value.name)
         mtype = value.type
 
@@ -57,7 +59,8 @@ def _file_part(ctx: ProjectNameContext, name: str, field: dict[str, Any],
     if mtype is None:
         mtype = field.get("media") if isinstance(field.get("media"), str) else OCTET_MEDIA
     return {"name": name, "filename": filename, "type": mtype,
-            "content": to_bytes(content) if is_bytes(content) else to_bytes(item_text(content))}, None
+            "content": content if is_source(content) else to_bytes(content) if is_bytes(content)
+            else to_bytes(item_text(content))}, None
 
 
 def _text_part(name: str, field: dict[str, Any], value: Any) -> dict[str, Any]:
@@ -98,4 +101,6 @@ def encode_multipart(ctx: ProjectNameContext, data: Any,
     media = vs.getprop(body, "media")
     declared = media.split(";")[0].strip() if isinstance(media, str) else ""
     mtype = (declared or MULTIPART_MEDIA) + "; boundary=" + boundary
+    if any(is_source(chunk) for chunk in chunks):
+        return {"type": mtype, "body": BodyPlan(chunks, mtype)}, None
     return {"type": mtype, "body": b"".join(chunks)}, None

@@ -51,6 +51,7 @@ FEATURE_SRC ?=
 FEATURE_TESTS ?=
 FEATURE_OBJ ?=
 FEATURE_LINK ?=
+BINARY_TESTS ?=
 -include $(wildcard feature/*/feature.mk)
 
 INC = -I utility -I codec -I . -I test -I test/vendor/omni $(FEATURE_INC)
@@ -90,11 +91,11 @@ UTILITY_SRC = sdk_media.ml sdk_prepare_method.ml sdk_clean.ml sdk_op_key.ml \
   sdk_prepare_body.ml sdk_graphql.ml sdk_transform_response.ml \
   sdk_result_basic.ml sdk_result_body.ml sdk_result_headers.ml \
   sdk_make_point.ml sdk_make_spec.ml sdk_make_url.ml sdk_make_fetch_def.ml \
-  sdk_make_request.ml sdk_make_response.ml sdk_make_result.ml sdk_fetcher.ml \
-  sdk_make_options.ml sdk_make_context.ml
+  sdk_transfer.ml sdk_make_request.ml sdk_make_response.ml sdk_make_result.ml \
+  sdk_fetcher.ml sdk_make_options.ml sdk_make_context.ml
 
 RUNTIME = utility/vregex.ml utility/voxgig_struct.ml sdk_json.ml \
-  sdk_types.ml sdk_helpers.ml sdk_schema.ml sdk_prepare_auth.ml \
+  sdk_types.ml sdk_helpers.ml sdk_sha2.ml sdk_schema.ml sdk_prepare_auth.ml \
   sdk_binary.ml $(CODEC_SRC) sdk_codec.ml \
   $(UTILITY_SRC) sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
 
@@ -116,8 +117,8 @@ CLEAN_TESTS = $(sort $(wildcard test/clean_test.ml))
 # Wildcard so an absent file is simply skipped, never a missing-target error.
 DOC_TESTS = $(sort $(wildcard test/readme_examples_test.ml))
 
-# Requests on several threads at once on one client. Only this executable
-# links the threads library; the SDK itself never does.
+# Requests on several threads at once on one client. Test executables link
+# the threads library; the SDK itself never does.
 CONCURRENCY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
   test/testutil.ml test/concurrency_test.ml
 
@@ -125,16 +126,20 @@ CONCURRENCY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.m
 # feature suites, summary last.
 SDK_TEST = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
   test/testutil.ml test/harness.ml \
-  test/t_pipeline.ml test/t_feature.ml test/custom_utility.ml \
-  $(ENTITY_TESTS) $(CLEAN_TESTS) $(DOC_TESTS) $(FEATURE_TESTS) test/t_main.ml
+  test/t_pipeline.ml test/t_feature.ml test/t_transfer.ml test/custom_utility.ml \
+  test/file_content.ml test/filecontent_test.ml $(ENTITY_TESTS) $(CLEAN_TESTS) $(DOC_TESTS) $(FEATURE_TESTS) test/t_main.ml
 
 # The feature suite alone.
 FEATURE_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
-  test/testutil.ml test/harness.ml test/t_feature.ml test/t_main.ml
+  test/testutil.ml test/harness.ml test/t_feature.ml test/t_transfer.ml test/t_main.ml
 
 # Every body point through a local listener, when the SDK has codecs.
 CODEC_TESTS = $(wildcard test/codec_test.ml)
 CODEC_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(CODEC_TESTS)
+
+# Every binary slot through the binary feature; its generated build fragment
+# names the suite when the SDK carries the feature.
+BINARY_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(BINARY_TESTS)
 
 # The struct corpus needs only the struct library and the corpus engine —
 # omni carries its own JSON reader and regex engine, so nothing of the SDK
@@ -151,9 +156,9 @@ PRIMARY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
 SMOKE_SRC = utility/vregex.ml utility/voxgig_struct.ml \
   $(OMNI) test/omni_smoke_test.ml
 
-.PHONY: test test-sdk test-feature test-omni test-corpus test-primary test-concurrency test-codec build lint clean
+.PHONY: test test-sdk test-feature test-omni test-corpus test-primary test-concurrency test-codec test-binary build lint clean
 
-test: test-sdk test-omni test-corpus test-primary test-concurrency $(if $(CODEC_TESTS),test-codec)
+test: test-sdk test-omni test-corpus test-primary test-concurrency $(if $(CODEC_TESTS),test-codec) $(if $(BINARY_TESTS),test-binary)
 
 test-sdk: run_sdk_test
 	./run_sdk_test
@@ -175,6 +180,9 @@ test-concurrency: run_concurrency_test
 
 test-codec: run_codec_test
 	./run_codec_test
+
+test-binary: run_binary_test
+	./run_binary_test
 
 # The sdk suite sets the GET-only flag with Unix.putenv; a feature tier that
 # links unix.cma already brings it.
@@ -206,6 +214,10 @@ run_codec_test: $(CODEC_SUITE) $(FEATURE_OBJ)
 	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
 	  $(CODEC_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_codec_test
 
+run_binary_test: $(BINARY_SUITE) $(FEATURE_OBJ)
+	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
+	  $(BINARY_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_test
+
 # Type-check the SDK library (a clean compile means it is sound).
 build: lint
 lint:
@@ -217,4 +229,5 @@ clean:
 	  test/vendor/omni/*.cmi test/vendor/omni/*.cmo \
 	  feature/*.cmi feature/*.cmo feature/*/*/*.cmi feature/*/*/*.cmo \
 	  feature/*/*/*.o test/feature/*/*.cmi test/feature/*/*.cmo \
-	  run_sdk_test run_feature_test run_omni_smoke run_struct_corpus run_primary_corpus run_concurrency_test run_codec_test a.out
+	  codec/*.cmi codec/*.cmo feature/*/*/*/*.cmi feature/*/*/*/*.cmo \
+	  run_sdk_test run_feature_test run_omni_smoke run_struct_corpus run_primary_corpus run_concurrency_test run_codec_test run_binary_test a.out

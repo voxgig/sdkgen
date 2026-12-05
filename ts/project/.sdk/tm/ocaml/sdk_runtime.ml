@@ -35,6 +35,7 @@ include Sdk_make_point
 include Sdk_make_spec
 include Sdk_make_url
 include Sdk_make_fetch_def
+include Sdk_transfer
 include Sdk_make_request
 include Sdk_make_response
 include Sdk_make_result

@@ -417,7 +417,7 @@ const BODY_SITES: Record<string, Site> = {
   kotlin: ['kotlin/utility/PrepareBody.kt', 'fun prepareBody('],
   scala: ['scala/utility/Prepare.scala', 'def prepareBody('],
   elixir: ['elixir/lib/projectname/prepare_body.ex', 'defp match_body('],
-  clojure: ['clojure/src/sdk/core.clj', '(defn u-prepare-body'],
+  clojure: ['clojure/src/sdk/core.clj', '(defn- match-body '],
   ocaml: ['ocaml/sdk_prepare_body.ml', 'let prepare_body_util '],
 }
 

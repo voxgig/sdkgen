@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import ENTITYSPEC
 from projectname_sdk.utility.transform_request import canonical_request
@@ -81,7 +82,9 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
         if opspec is None:
             return
 
-        errs = self._check(ctx, self._payload(ctx, opname), opspec, "request")
+        payload = self._payload(ctx, opname)
+        checked, prior = _lifted_content(ctx, opspec, payload)
+        errs = self._check(ctx, payload, checked, "request", prior)
         if len(errs) == 0 or self.mode == "report":
             return
 
@@ -202,7 +205,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
     # One validate call. Errors are COLLECTED, never raised: struct raises on
     # the first failure unless given an `errs` list, and a caller fixing a
     # payload wants every problem with it, not the first one.
-    def _check(self, ctx, data, spec, direction):
+    def _check(self, ctx, data, spec, direction, prior=None):
         errs = []
 
         try:
@@ -214,7 +217,7 @@ class ProjectNameValidateFeature(ProjectNameBaseFeature):
             if len(errs) == 0:
                 errs.append(str(e))
 
-        errs = [str(e) for e in errs]
+        errs = list(prior or []) + [str(e) for e in errs]
 
         if len(errs) > 0:
             on_invalid = self.options.get("onInvalid")
@@ -273,3 +276,42 @@ def _close(node):
         return {k: _close(v) for k, v in node.items() if k != _OPEN}
 
     return node
+
+
+# A binary field's value was lifted out of the data before this hook: it is
+# checked as file content and described in the payload, never typed as text.
+def _lifted_content(ctx, opspec, payload):
+    names = sorted(name for name in (getattr(ctx, "sources", None) or {}) if name != "$body")
+    if not names or not isinstance(opspec, dict):
+        return opspec, []
+    spec = dict(opspec)
+    errs = []
+    for name in names:
+        value = ctx.sources[name]
+        desc, ok = _describe(value)
+        if not ok:
+            errs.append("Expected field " + name + " to be file content (a binary source, bytes "
+                        "or a string), but found " + type(value).__name__ + ".")
+        spec[name] = chr(96) + "$ANY" + chr(96)
+        payload[name] = desc
+    return spec, errs
+
+
+def _describe(value):
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            if item is None:
+                continue
+            desc, ok = _describe(item)
+            if not ok:
+                return None, False
+            items.append(desc)
+        return items, True
+    if is_source(value):
+        return value.to_json(), True
+    if is_bytes(value) or isinstance(value, str):
+        return {"binary$": "bytes", "size": len(value)}, True
+    if is_stream(value):
+        return {"binary$": "stream"}, True
+    return None, False

@@ -11,10 +11,10 @@ main: kit: target: scala: {
   # lives in this target's feature container, so a feature that resolves
   # secrets through sekreto can apply here.
   # `sign`: it carries the hmac signer.
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256', 'sha512']
 
-  codec: tier: 'encoded'
+  codec: tier: 'resumable'
 
   superseded: []
 

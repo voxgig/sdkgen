@@ -349,6 +349,15 @@ defmodule ProjectName.Clean do
       is_struct(val, ProjectName.BinarySource) ->
         ProjectName.BinarySource.to_data(val)
 
+      is_struct(val, ProjectName.BodyPlan) ->
+        ProjectName.BodyPlan.to_data(val)
+
+      is_struct(val, ProjectName.BodyStream) ->
+        ProjectName.BodyStream.to_data(val)
+
+      is_struct(val, Stream) ->
+        S.jm(["binary$", "stream"])
+
       is_exception(val) ->
         S.jm(["message", clean_string(cfg, Exception.message(val))])
 
@@ -398,7 +407,8 @@ defmodule ProjectName.Clean do
       | code: clean_code(cfg, err.code),
         msg: clean_string(cfg, strof(err.msg)),
         result: clean_field(cfg, bin, err.result, "result"),
-        spec: clean_field(cfg, bin, err.spec, "spec")
+        spec: clean_field(cfg, bin, err.spec, "spec"),
+        resume: if(err.resume == nil, do: nil, else: ProjectName.Transfer.plain(clean_field(cfg, bin, err.resume, "resume")))
     }
   end
 

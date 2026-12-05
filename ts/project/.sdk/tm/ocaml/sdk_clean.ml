@@ -251,6 +251,15 @@ let clean_util (ctx : ctx) (v : value) : value =
        | Sentinel "clean_drop" -> Noval
        | c -> c)
 
+(* A token carried onto an error, cleaned like the rest. *)
+let clean_token (ctx : ctx) (t : resume_token) : resume_token =
+  let cfg = clean_config ctx in
+  if getp cfg "active" = Bool false then t
+  else
+    let c = clean_string cfg in
+    { t with tk_entity = c t.tk_entity; tk_slot = c t.tk_slot; tk_part = c t.tk_part;
+             tk_etag = c t.tk_etag; tk_match = List.map (fun (k, v) -> (k, c v)) t.tk_match }
+
 (* An exception is immutable and of any shape, so one that never passed
  * through make_error (a hook's, a fetcher's) leaves as a cleaned copy: a
  * standard string-carrying one keeps its constructor, and any other whose
@@ -262,7 +271,8 @@ let clean_exn (ctx : ctx) (e : exn) : exn =
   else match e with
     | Sdk_error_exc er ->
       Sdk_error_exc { err_code = clean_string cfg er.err_code; err_msg = clean_string cfg er.err_msg;
-                      err_result = clean_util ctx er.err_result; err_spec = clean_util ctx er.err_spec }
+                      err_result = clean_util ctx er.err_result; err_spec = clean_util ctx er.err_spec;
+                      err_resume = Option.map (clean_token ctx) er.err_resume }
     | Failure msg -> Failure (clean_string cfg msg)
     | Invalid_argument msg -> Invalid_argument (clean_string cfg msg)
     | Struct_error msg -> Struct_error (clean_string cfg msg)

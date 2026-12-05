@@ -47,6 +47,9 @@ pub const EntyClass = struct {
     entctx: ?*Context = null,
     // Set when a remove marks this instance deleted.
     deleted: bool = false,
+    binary_info: binmod.SlotInfos = .empty,
+    binary_tokens: binmod.SlotTokens = .empty,
+    // #SessionField
 
     // `active` is the one entity option; any other member of the accessor's
     // argument starts the match, so an argument holding `planet_id` names the parent.
@@ -287,6 +290,7 @@ pub const EntyClass = struct {
         .make = v_make,
         .data = v_data,
         .matchv = v_matchv,
+        // #SessionVtable
     };
 
     pub fn asEntity(self: *EntyClass) Entity {
@@ -334,4 +338,6 @@ pub const EntyClass = struct {
     // #RemoveOp
 
     // #BinarySlot
+
+    // #SessionDriver
 };

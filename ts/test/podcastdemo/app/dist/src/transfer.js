@@ -1,4 +1,34 @@
 import { ifRangeHolds, noneMatch, parseRange } from './content/conditional.js';
+export function composeIntercepts(...all) {
+    const list = all.filter((i) => undefined != i);
+    const hooks = (name) => {
+        const found = list.map((i) => i[name]).filter((h) => undefined != h);
+        if (0 === found.length)
+            return undefined;
+        return async (request, reply) => {
+            for (const hook of found)
+                if (await hook(request, reply))
+                    return true;
+            return false;
+        };
+    };
+    const downloads = list.filter((i) => i.download);
+    return {
+        request: hooks('request'),
+        answer: hooks('answer'),
+        download: 0 === downloads.length
+            ? undefined
+            : async (event) => {
+                let next = event;
+                for (const i of downloads) {
+                    if (null == next)
+                        break;
+                    next = await i.download(next);
+                }
+                return next;
+            },
+    };
+}
 function displayType(type) {
     return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
 }
@@ -56,22 +86,28 @@ export function planDownload(method, headers, slot, options) {
         body: isGet,
     };
 }
-export async function sendDownload(request, reply, slot, options, intercept) {
-    const download = planDownload(request.method, request.headers, slot, options);
+export async function sendDownload(request, reply, key, slot, options, intercept) {
     let event = {
         request,
+        reply,
+        key,
         slot,
-        download,
-        stream: download.body ? slot.content.read(download.start, download.end) : undefined,
+        options,
+        download: planDownload(request.method, request.headers, slot, options),
     };
-    if (intercept.download)
+    if (intercept.download) {
         event = await intercept.download(event);
-    const { status, headers } = event.download;
+        if (null == event)
+            return reply;
+    }
+    const { status, headers, body, start, end } = event.download;
     if (416 === status) {
         reply.code(416).headers(headers);
         return reply.send({ error: 'RangeNotSatisfiable', message: headers['content-range'] });
     }
     reply.code(status).headers(headers);
-    return event.stream ? reply.send(event.stream) : reply.send();
+    if (!body)
+        return reply.send();
+    return reply.send(event.stream ?? event.slot.content.read(start, end));
 }
 //# sourceMappingURL=transfer.js.map

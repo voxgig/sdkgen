@@ -121,9 +121,12 @@ class ProjectNameSDK
     @_rootctx
   end
 
+  # The active binary feature, set by its init; nil without it.
+  attr_accessor :_binary
+
   # Builds the file sources a binary field or a raw body takes.
   def binary
-    ProjectNameBinary
+    @binary ||= ProjectNameBinaryMaker.new(self)
   end
 
   # The options and the root context both hold the credential, so the

@@ -17,6 +17,9 @@ class ProjectNameError(Exception):
     status: int
     result: Any
     spec: Any
+    # A failed download's resume token, and a transfer timeout's kind and limit.
+    resume: Any
+    timeout: Any
 
     def __init__(self, code: str = "", msg: str = "", ctx: Any = None) -> None:
         super().__init__(msg)

@@ -62,6 +62,34 @@ function headerValue(headers, name) {
 }
 
 
+/**
+ * @param {Record<string, any>} headers
+ * @param {string} name
+ * @param {any} value
+ * @returns {void}
+ */
+function defineHeader(headers, name, value) {
+  Object.defineProperty(headers, name, { value, enumerable: true, writable: true, configurable: true })
+}
+
+
+// A numeric header, digits only: its value, undefined when absent or not all
+// digits, null when it does not fit a safe integer.
+/**
+ * @param {any} headers
+ * @param {string} name
+ * @returns {number | null | undefined}
+ */
+function headerInteger(headers, name) {
+  const text = headerValue(headers, name).trim()
+  if (!/^\d+$/.test(text)) {
+    return undefined
+  }
+  const n = Number(text)
+  return Number.isSafeInteger(n) ? n : null
+}
+
+
 // Every response type a point declares, in model order.
 /**
  * @param {Point | undefined} point
@@ -193,24 +221,37 @@ function isStream(value) {
  * @returns {Promise<Uint8Array>}
  */
 async function readStream(stream) {
+  return /** @type {Promise<Uint8Array>} */ (readStreamWithin(stream, Infinity))
+}
+
+
+// As readStream, but undefined once past `max` bytes, read no further.
+/**
+ * @param {any} stream
+ * @param {number} max
+ * @returns {Promise<Uint8Array | undefined>}
+ */
+async function readStreamWithin(stream, max) {
   const chunks = []
-  if ('undefined' !== typeof ReadableStream && stream instanceof ReadableStream) {
-    const reader = stream.getReader()
-    for (; ;) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      chunks.push(chunkBytes(value))
+  let count = 0
+  const reader = 'undefined' !== typeof ReadableStream && stream instanceof ReadableStream ?
+    stream.getReader() : undefined
+  const iterator = null == reader ? stream[Symbol.asyncIterator]() : undefined
+  for (; ;) {
+    const { done, value } = null != reader ? await reader.read() : await iterator.next()
+    if (done) {
+      break
     }
-  }
-  else {
-    for await (const chunk of stream) {
-      chunks.push(chunkBytes(chunk))
+    const chunk = chunkBytes(value)
+    count += chunk.byteLength
+    if (max < count) {
+      await (null != reader ? reader.cancel() : iterator.return?.())
+      return undefined
     }
+    chunks.push(chunk)
   }
 
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0))
+  const out = new Uint8Array(count)
   let at = 0
   for (const chunk of chunks) {
     out.set(chunk, at)
@@ -249,6 +290,7 @@ function isRawValue(value) {
 module.exports = {
   RAW_BODY,
   acceptOf,
+  headerInteger,
   chosenMedia,
   declaredMedia,
   headerValue,
@@ -260,6 +302,8 @@ module.exports = {
   isStream,
   isTextMedia,
   mediaHeaders,
+  defineHeader,
   rawBody,
   readStream,
+  readStreamWithin,
 }

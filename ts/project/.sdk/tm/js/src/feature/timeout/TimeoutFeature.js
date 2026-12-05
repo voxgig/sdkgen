@@ -1,6 +1,7 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { timedTransfer, transferOf } = require('../../utility/TransferUtility')
 
 
 // Per-request timeout. Wraps the active transport and races each attempt
@@ -37,6 +38,11 @@ class TimeoutFeature extends BaseFeature {
 
 
   async _withTimeout(ctx, url, fetchdef, inner) {
+    // A file transfer is bounded by its connect and idle limits instead.
+    if (null != transferOf(ctx, fetchdef)) {
+      return timedTransfer(ctx, fetchdef, (def) => inner(ctx, url, def))
+    }
+
     const ms = null == this._options.ms ? 30000 : this._options.ms
     if (0 >= ms) {
       return inner(ctx, url, fetchdef)

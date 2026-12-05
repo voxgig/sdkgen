@@ -186,6 +186,7 @@ defmodule ProjectName.Utility do
   defdelegate fetcher_impl(ctx, fullurl, fetchdef), to: Fetcher
   defdelegate getonly_error(ctx, method, url), to: Fetcher
   defdelegate lossy_text(body), to: Fetcher
+  defdelegate aborted(ctx), to: Fetcher
   defdelegate graphql_error_code(gqlerr), to: Graphql
   defdelegate graphql_body_impl(ctx), to: Graphql
   defdelegate graphql_errors_impl(ctx), to: Graphql

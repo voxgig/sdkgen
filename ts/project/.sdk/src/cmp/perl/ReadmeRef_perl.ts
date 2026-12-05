@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, entityClassName, entityCollection, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { perlListArgs, perlStringLiteral } from './utility_perl'
+import { fileLang } from './fileexample_perl'
 
 
 // A type-correct, executable Perl literal for a field's canonical type.
@@ -139,7 +140,7 @@ my $client = ${model.const.Name}SDK->test();
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${ent.Name}($data)\`
+      Content(`#### \`${ent.Name}($entopts)\`
 
 Create a new \`${ent.Name}\` entity instance. Pass \`undef\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -338,12 +339,15 @@ ${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields
               values: 'a byte string, a character string, sent as UTF-8, or a filehandle',
               once: 'a filehandle',
               source: 'a source made by `$client->binary->bytes($data, { name => ..., type => ... })`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

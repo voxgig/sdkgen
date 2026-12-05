@@ -16,6 +16,7 @@
 #include "../utility/op_key.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -89,6 +90,13 @@ private:
     }
     std::string action = util::opAction(ctx);
     if (!action.empty()) map_put(record, "action", Value(action));
+    std::string slot, direction;
+    int64_t bytes = 0;
+    if (util::transferMoved(ctx, slot, direction, bytes)) {
+      map_put(record, "slot", Value(slot));
+      if (0 <= bytes) map_put(record, "bytes", Value(static_cast<long long>(bytes)));
+      else map_put(record, "streamed", Value(true));
+    }
     record = ctx->utility->clean(ctx, record);
 
     records.as_list()->push_back(record);

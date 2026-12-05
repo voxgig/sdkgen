@@ -155,6 +155,20 @@ is not promised an MCP server, and a project with one target gets no note. A
 per-language file that exports a whole `ReadmeIntro` instead writes the
 introduction itself, unframed.
 
+#### `ReadmeRefFiles` and `ReadmeEntityFiles`
+
+An entity's binary slots in a target's documents. A per-language `ReadmeRef`
+calls `ReadmeRefFiles({ target, entity, lang })` inside the entity's section
+of `REFERENCE.md`: the slot table, the handle's methods and a read and a
+write example. A per-language `ReadmeEntity` calls
+`ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
+slot: the slots and one example. `lang` holds the target's own spelling: its
+code fence, the handle expression, a row per handle method, and the two
+examples. Both write nothing for an entity with no slot.
+`fileMethods(model, target)` answers which handle methods the target's SDK
+carries, as `{ feature, plugins, methods }`: the two of core, then what the
+`binary` feature and its active plugins add.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language
@@ -472,6 +486,9 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   bytes are the slot with the empty name. Each holds its `name`, the
   operation that reads it as `read`, and the one that writes it as `write`,
   where it has one.
+- **`slotMedia(entity, slot)`** — what a slot's points declare, as
+  `{ read?, write?, max? }`: the media type it answers, the one it takes,
+  and the smallest declared size bound.
 - **`CODECS`** — the codec names: `form`, `multipart`, `raw` and `handle`.
 - **`CODEC_DIR`** — `codec`, the directory a target keeps one source per
   codec in.
@@ -536,6 +553,19 @@ The typed-model subsystem (full picture:
   parameters in the `params` option under the model's names, because no other
   of them stands for the same placeholder on any route of the model; else an
   empty string.
+- **`opReachableAt(op, given, action) → boolean`** — whether a call that
+  gives these parameter names and names this action reaches a route of the
+  op; `''` is the plain route. A file flow's step is reached this way, since
+  its content travels through a slot or an action.
+  **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
+  hex, of the content a file flow step describes (`bytes` or `text`), by the
+  rule the model states. A generated test compares what it read with this.
+- **`activeArgs(g) → object`** — a point's arguments by kind, without those
+  the model switches off (`a: false`), such as the headers an upload
+  session's dialect sends itself. **`entitySession(entity)`** — the upload
+  session an entity is, by its model fact (`dialect`, the `append`
+  operation and the `offset` one), or `undefined` when it is none the
+  bundled plugins speak.
 
 ---
 

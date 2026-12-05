@@ -14,6 +14,16 @@ public final class MetricsBucket {
   public var err = 0
   public var totalMs: Int64 = 0
   public var maxMs: Int64 = 0
+
+  // Bytes the file transfers recorded here moved; nil until one is.
+  public var bytes: Bytes? = nil
+
+  public final class Bytes {
+    public var read: Int64 = 0
+    public var written: Int64 = 0
+    public init() {}
+  }
+
   public init() {}
 
   func record() -> VMap {
@@ -23,6 +33,12 @@ public final class MetricsBucket {
     out.entries["err"] = .int(Int64(err))
     out.entries["totalMs"] = .int(totalMs)
     out.entries["maxMs"] = .int(maxMs)
+    if let bytes = bytes {
+      let moved = VMap()
+      moved.entries["read"] = .int(bytes.read)
+      moved.entries["written"] = .int(bytes.written)
+      out.entries["bytes"] = .map(moved)
+    }
     return out
   }
 }
@@ -95,6 +111,19 @@ public final class MetricsFeature: BaseFeature {
 
     bump(total, ok, dur)
     bump(op, ok, dur)
+
+    // Bytes a file transfer moved, beside the counts; never the bytes.
+    if let moved = transferMoved(ctx) {
+      for bucket in [total, op] {
+        let bytes = bucket.bytes ?? MetricsBucket.Bytes()
+        if moved.direction == "read" {
+          bytes.read += moved.bytes
+        } else {
+          bytes.written += moved.bytes
+        }
+        bucket.bytes = bytes
+      }
+    }
 
     // A sink may throw; its failure never changes the operation's outcome.
     if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {

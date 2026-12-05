@@ -219,6 +219,12 @@ text, leaves `text` unset. `graphql()` returns the same `text`.
 `text`. The field is new, and nothing that read the other fields
 changes.
 
+A file transfer is not a separate path. Each call of an entity's binary
+handle is one run of this pipeline, on the slot's own operation and
+endpoint, so it fires each hook once like any other call;
+[Files in the entity model](./files-in-the-entity-model.md) shows where the
+bytes move inside it.
+
 ## See also
 
 - [Operation pipeline and feature hooks — reference](../reference/hooks.md)

@@ -36,6 +36,16 @@ object RunnerSupport {
   private var cachedTestSpec: Map<String, Any?>? = null
 
   // loadEnvLocal reads SDKREL/.env.local (if present) into an overlay map.
+  // A file flow's content: k = (seed + 7 * floor(i / 2)) mod n; bytes take
+  // k (n = 256), text takes the character 32 + k, or a line feed at k = 95 (n = 96).
+  fun fileContent(content: String, size: Int, seed: Int): Any {
+    val text = "text" == content
+    val n = if (text) 96 else 256
+    val ks = IntArray(size) { i -> (seed + 7 * (i / 2)) % n }
+    return if (text) String(CharArray(size) { i -> if (95 == ks[i]) '\n' else (32 + ks[i]).toChar() })
+    else ByteArray(size) { i -> ks[i].toByte() }
+  }
+
   @Synchronized
   fun loadEnvLocal() {
     if (envLocalLoaded) {

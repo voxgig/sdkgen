@@ -11,6 +11,7 @@ const std = @import("std");
 const h = @import("../core/helpers.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -25,7 +26,11 @@ pub const MetricsBucket = struct {
     err: i64 = 0,
     total_ms: i64 = 0,
     max_ms: i64 = 0,
+    // Bytes file transfers moved; none until one is recorded.
+    bytes: ?Bytes = null,
 };
+
+pub const Bytes = struct { read: u64 = 0, written: u64 = 0 };
 
 pub const MetricsFeature = struct {
     name: []const u8 = "metrics",
@@ -77,6 +82,18 @@ pub const MetricsFeature = struct {
         const gop = self.ops.getOrPut(key) catch return;
         if (!gop.found_existing) gop.value_ptr.* = .{};
         bump(gop.value_ptr, ok, dur);
+
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        if (transfer.transferMoved(ctx)) |moved| {
+            // A stream handed to its caller has no count: the totals are left.
+            const n = moved.bytes orelse 0;
+            for ([_]*MetricsBucket{ &self.total, gop.value_ptr }) |bucket| {
+                if (moved.bytes == null) break;
+                var b = bucket.bytes orelse Bytes{};
+                if (std.mem.eql(u8, moved.direction, "read")) b.read += n else b.written += n;
+                bucket.bytes = b;
+            }
+        }
 
         const sink = h.getp(self.options, "sink");
         if (sink == .function) {
@@ -147,13 +164,18 @@ pub const MetricsFeature = struct {
 };
 
 fn bucket_value(b: MetricsBucket) Value {
-    return h.jo(&.{
+    const out = h.jo(&.{
         .{ "count", h.vnum(b.count) },
         .{ "ok", h.vnum(b.ok) },
         .{ "err", h.vnum(b.err) },
         .{ "totalMs", h.vnum(b.total_ms) },
         .{ "maxMs", h.vnum(b.max_ms) },
     });
+    if (b.bytes) |bytes| h.setp(out, "bytes", h.jo(&.{
+        .{ "read", h.vnum(@intCast(bytes.read)) },
+        .{ "written", h.vnum(@intCast(bytes.written)) },
+    }));
+    return out;
 }
 
 fn bump(bucket: *MetricsBucket, ok: bool, dur: i64) void {

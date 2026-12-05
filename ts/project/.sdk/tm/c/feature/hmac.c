@@ -302,6 +302,8 @@ static const char* body_bytes(Context* ctx, voxgig_value* fetchdef, Bytes* out) 
     return "multipart";
   }
   voxgig_value* body = getp(fetchdef, "body");
+  // A function body is read by the transport as it sends (a body plan).
+  if (voxgig_is_func(body)) return "stream";
   if (voxgig_is_string(body)) {
     *out = copied(voxgig_as_string(body), voxgig_string_len(body));
   } else if (v_is_noval(body) || v_is_null(body)) {

@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -54,8 +55,18 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.Authenticator;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -67,8 +78,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Flow;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -77,6 +92,10 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSession;
 
 import org.junit.jupiter.api.Test;
 
@@ -548,6 +567,30 @@ public class CleanTest {
 
   static Map<String, Object> makeOpts(Scenario scenario, List<Sink> sinks,
       Map<String, Object> cleanopts, BaseFeature... extra) {
+    Map<String, Object> feature = diagnostics(sinks);
+
+    Map<String, Object> clean = jm("values", CANARY_VALUE);
+    if (cleanopts != null) {
+      clean.putAll(cleanopts);
+    }
+
+    List<Object> extend = new ArrayList<>();
+    extend.add(new CaptureFeature(sinks));
+    extend.addAll(Arrays.asList(extra));
+
+    Map<String, Object> opts = jm(
+        "apikey", CANARY_APIKEY,
+        "secret", CANARY_SECRET,
+        "headers", jm("X-Custom-Token", CANARY_HEADER),
+        "clean", clean,
+        "feature", feature,
+        "extend", extend,
+        "utility", jm("fetcher", scenario.respond));
+    return opts;
+  }
+
+  // Every diagnostic feature this SDK ships, on, with a capturing sink.
+  static Map<String, Object> diagnostics(List<Sink> sinks) {
     Map<String, Object> feature = new LinkedHashMap<>();
     if (hasFeature("log")) {
       feature.put("log", jm("active", true));
@@ -570,25 +613,7 @@ public class CleanTest {
     if (hasFeature("clienttrack")) {
       feature.put("clienttrack", jm("active", true));
     }
-
-    Map<String, Object> clean = jm("values", CANARY_VALUE);
-    if (cleanopts != null) {
-      clean.putAll(cleanopts);
-    }
-
-    List<Object> extend = new ArrayList<>();
-    extend.add(new CaptureFeature(sinks));
-    extend.addAll(Arrays.asList(extra));
-
-    Map<String, Object> opts = jm(
-        "apikey", CANARY_APIKEY,
-        "secret", CANARY_SECRET,
-        "headers", jm("X-Custom-Token", CANARY_HEADER),
-        "clean", clean,
-        "feature", feature,
-        "extend", extend,
-        "utility", jm("fetcher", scenario.respond));
-    return opts;
+    return feature;
   }
 
   // Every log line the log feature emits, whichever level it chooses.
@@ -787,6 +812,12 @@ public class CleanTest {
               }
             }
           }
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
           Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
           if (action != null) {
             match.put("$action", action);
@@ -859,6 +890,406 @@ public class CleanTest {
       forms(sinks, "explain:held", held);
     }
     return err;
+  }
+
+  // A capability URL: another origin's presigned address, with a marker in
+  // its path and in a query value.
+  static final String CAP_HOST = "files.example.net";
+  static final String CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
+  static final String CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
+  static final String CAPABILITY =
+      "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
+
+  static final String NO_SLOT = "this SDK declares no binary slot";
+
+  static boolean slotSkipSaid = false;
+
+  static final List<String> CAP_FORMS = new ArrayList<>();
+
+  static {
+    for (String v : List.of(CAP_PATH, CAP_SIG)) {
+      CAP_FORMS.add(v);
+      CAP_FORMS.add(base64(v));
+      CAP_FORMS.add(URLEncoder.encode(v, StandardCharsets.UTF_8));
+    }
+  }
+
+  static List<String> capabilityLeaks(String text) {
+    List<String> out = new ArrayList<>();
+    for (String f : CAP_FORMS) {
+      if (text.contains(f)) {
+        out.add(f);
+      }
+    }
+    return out;
+  }
+
+  /** One transfer this SDK can make: a slot's read or a slot's write. */
+  static final class Slot {
+    final Method accessor;
+    final String slot;
+    final String way;
+    final Map<String, Object> match;
+    final String media;
+
+    Slot(Method accessor, String slot, String way, Map<String, Object> match, String media) {
+      this.accessor = accessor;
+      this.slot = slot;
+      this.way = way;
+      this.match = match;
+      this.media = media;
+    }
+  }
+
+  static List<Slot> binarySlots() {
+    ${sdk} probe = construct(jm("apikey", CANARY_APIKEY));
+    List<Slot> out = new ArrayList<>();
+    for (Map.Entry<String, Method> e : accessors(probe).entrySet()) {
+      boolean handled;
+      try {
+        handled = Arrays.stream(e.getValue().invoke(probe, new Object[] {null})
+            .getClass().getMethods()).anyMatch((m) -> "binary".equals(m.getName()));
+      }
+      catch (Exception ex) {
+        continue;
+      }
+      Map<String, Object> opdefs = Helpers.toMapAny(Struct.getpath(Config.sharedConfig(),
+          List.of("entity", e.getKey(), "op")));
+      if (!handled || opdefs == null) {
+        continue;
+      }
+      // As the generator defines a slot: an unnamed write is one only beside an
+      // unnamed read, and a slot is written by its first writer.
+      List<String> reads = new ArrayList<>();
+      List<String> written = new ArrayList<>();
+      for (String opname : List.of("load", "update", "patch", "create")) {
+        Object points = Struct.getprop(opdefs.get(opname), "points");
+        if (!(points instanceof List)) {
+          continue;
+        }
+        for (Object point : (List<Object>) points) {
+          Object res = Struct.getprop(point, "response");
+          Object body = Struct.getprop(point, "body");
+          Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
+          String slotname = action instanceof String ? (String) action : "";
+          boolean read = "load".equals(opname) && "raw".equals(Struct.getprop(res, "kind"))
+              && Boolean.TRUE.equals(Struct.getprop(res, "binary"));
+          boolean write = !"load".equals(opname) && "raw".equals(Struct.getprop(body, "kind"))
+              && Boolean.TRUE.equals(Struct.getprop(body, "binary"))
+              && !written.contains(slotname) && (!"".equals(slotname) || reads.contains(""));
+          if (read) {
+            reads.add(slotname);
+          }
+          if (write) {
+            written.add(slotname);
+          }
+          if (!read && !write) {
+            continue;
+          }
+          Map<String, Object> match = new LinkedHashMap<>();
+          Object params = Struct.getpath(point, List.of("args", "params"));
+          if (params instanceof List) {
+            for (Object param : (List<Object>) params) {
+              Object name = Struct.getprop(param, "name");
+              if (name instanceof String) {
+                match.put((String) name, "p1");
+              }
+            }
+          }
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
+          Object media = Struct.getprop(read ? res : body, "media", null);
+          out.add(new Slot(e.getValue(), slotname, read ? "read" : "write", match,
+              media instanceof String ? (String) media : null));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** What the other origin answers once the redirect is followed. */
+  static final class Far {
+    final String name;
+    final int status;
+
+    Far(String name, int status) {
+      this.name = name;
+      this.status = status;
+    }
+  }
+
+  static final List<Far> FAR = List.of(new Far("ok", 200), new Far("denied", 403),
+      new Far("transport", 0));
+
+  // The JDK client, scripted: the API redirects every transfer to the
+  // capability URL, and that origin answers as far does. The redirect is
+  // followed only by the SDK's own transport, which reaches the network
+  // through this client, so it stands in for it.
+  static final class StubClient extends HttpClient {
+    final Far far;
+    final Slot slot;
+    final List<String> hops;
+
+    StubClient(Far far, Slot slot, List<String> hops) {
+      this.far = far;
+      this.slot = slot;
+      this.hops = hops;
+    }
+
+    @Override
+    public <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler)
+        throws IOException {
+      String href = req.uri().toString();
+      this.hops.add(href);
+      int status;
+      Map<String, List<String>> headers = new TreeMap<>();
+      byte[] body = new byte[0];
+      if (!href.startsWith("https://" + CAP_HOST + "/")) {
+        status = "GET".equals(req.method()) ? 302 : 307;
+        headers.put("location", List.of(CAPABILITY));
+      }
+      else if (0 == this.far.status) {
+        throw new IOException("fetch failed (URL was: " + href + ")");
+      }
+      else {
+        status = this.far.status;
+        boolean bytes = 200 == status && "read".equals(this.slot.way);
+        headers.put("content-type", List.of(bytes && this.slot.media != null
+            ? this.slot.media : "application/json"));
+        headers.put("content-location", List.of(href));
+        body = (bytes ? CONTENT : 200 == status ? Struct.jsonify(jm("id", "p1"))
+            : Struct.jsonify(jm("error", "signature expired", "url", href)))
+            .getBytes(StandardCharsets.UTF_8);
+      }
+      HttpHeaders hh = HttpHeaders.of(headers, (k, v) -> true);
+      final int code = status;
+      HttpResponse.BodySubscriber<T> sub = handler.apply(new HttpResponse.ResponseInfo() {
+        public int statusCode() {
+          return code;
+        }
+
+        public HttpHeaders headers() {
+          return hh;
+        }
+
+        public HttpClient.Version version() {
+          return HttpClient.Version.HTTP_1_1;
+        }
+      });
+      final byte[] content = body;
+      sub.onSubscribe(new Flow.Subscription() {
+        boolean done;
+
+        public void request(long n) {
+          if (this.done) {
+            return;
+          }
+          this.done = true;
+          if (0 < content.length) {
+            sub.onNext(List.of(ByteBuffer.wrap(content)));
+          }
+          sub.onComplete();
+        }
+
+        public void cancel() {
+          this.done = true;
+        }
+      });
+      T value = sub.getBody().toCompletableFuture().join();
+      return new HttpResponse<T>() {
+        public int statusCode() {
+          return code;
+        }
+
+        public HttpRequest request() {
+          return req;
+        }
+
+        public Optional<HttpResponse<T>> previousResponse() {
+          return Optional.empty();
+        }
+
+        public HttpHeaders headers() {
+          return hh;
+        }
+
+        public T body() {
+          return value;
+        }
+
+        public Optional<SSLSession> sslSession() {
+          return Optional.empty();
+        }
+
+        public URI uri() {
+          return req.uri();
+        }
+
+        public HttpClient.Version version() {
+          return HttpClient.Version.HTTP_1_1;
+        }
+      };
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest req,
+        HttpResponse.BodyHandler<T> handler) {
+      try {
+        return CompletableFuture.completedFuture(send(req, handler));
+      }
+      catch (IOException | RuntimeException e) {
+        return CompletableFuture.failedFuture(e);
+      }
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest req,
+        HttpResponse.BodyHandler<T> handler, HttpResponse.PushPromiseHandler<T> push) {
+      return sendAsync(req, handler);
+    }
+
+    public Optional<CookieHandler> cookieHandler() {
+      return Optional.empty();
+    }
+
+    public Optional<Duration> connectTimeout() {
+      return Optional.empty();
+    }
+
+    public HttpClient.Redirect followRedirects() {
+      return HttpClient.Redirect.NEVER;
+    }
+
+    public Optional<ProxySelector> proxy() {
+      return Optional.empty();
+    }
+
+    public SSLContext sslContext() {
+      return null;
+    }
+
+    public SSLParameters sslParameters() {
+      return new SSLParameters();
+    }
+
+    public Optional<Authenticator> authenticator() {
+      return Optional.empty();
+    }
+
+    public HttpClient.Version version() {
+      return HttpClient.Version.HTTP_1_1;
+    }
+
+    public Optional<Executor> executor() {
+      return Optional.empty();
+    }
+  }
+
+  // The transport's client for a request with no proxy and no TLS trust.
+  static final String DIRECT_CLIENT = "\\n\\n";
+
+  static Exception withClient(HttpClient client, Supplier<Exception> fn) throws Exception {
+    Field field = Class.forName("${jp}.utility.Fetcher").getDeclaredField("CLIENTS");
+    field.setAccessible(true);
+    Map<String, HttpClient> clients = (Map<String, HttpClient>) field.get(null);
+    HttpClient was = clients.put(DIRECT_CLIENT, client);
+    try {
+      return fn.get();
+    }
+    finally {
+      if (was == null) {
+        clients.remove(DIRECT_CLIENT);
+      }
+      else {
+        clients.put(DIRECT_CLIENT, was);
+      }
+    }
+  }
+
+  // A live client, as a transfer's redirect is followed only live; the other
+  // origin is one a write may follow to when listed.
+  static ${sdk} capabilitySdk(List<Sink> sinks, boolean listed, Map<String, Object> cleanopts) {
+    Map<String, Object> feature = diagnostics(sinks);
+    feature.put("binary", jm("active", false,
+        "hosts", new ArrayList<Object>(listed ? List.of(CAP_HOST) : List.of())));
+    // Live, a signing scheme is refused without its feature.
+    if (SIGNS) {
+      feature.put("hmac", jm("active", true));
+    }
+    Map<String, Object> clean = jm("values", CANARY_VALUE);
+    if (cleanopts != null) {
+      clean.putAll(cleanopts);
+    }
+    List<Object> extend = new ArrayList<>();
+    extend.add(new CaptureFeature(sinks));
+    return new ${sdk}(jm(
+        "base", "https://api.example.test",
+        "apikey", CANARY_APIKEY,
+        "secret", CANARY_SECRET,
+        "feature", feature,
+        "extend", extend,
+        "clean", clean));
+  }
+
+  static Exception transfer(${sdk} sdk, Slot slot, Map<String, Object> ctrl, List<Sink> sinks) {
+    Object held = ctrl.get("explain");
+    Entity ent = null;
+    Object out = null;
+    Exception err = null;
+    try {
+      ent = (Entity) slot.accessor.invoke(sdk, new Object[] {null});
+      ent.data(new LinkedHashMap<String, Object>(slot.match));
+      ent.match(new LinkedHashMap<String, Object>(slot.match));
+      // Reached by reflection: an SDK with no slot has no handle class.
+      Object handle = "".equals(slot.slot)
+          ? ent.getClass().getMethod("binary").invoke(ent)
+          : ent.getClass().getMethod("binary", String.class).invoke(ent, slot.slot);
+      out = "read".equals(slot.way)
+          ? handle.getClass().getMethod("bytes", Map.class, Map.class).invoke(handle, null, ctrl)
+          : handle.getClass().getMethod("put", Object.class, Map.class, Map.class)
+              .invoke(handle, CONTENT_BYTES.clone(), null, ctrl);
+    }
+    catch (InvocationTargetException ite) {
+      err = ite.getCause() instanceof Exception ? (Exception) ite.getCause() : ite;
+    }
+    catch (Exception e) {
+      err = e;
+    }
+    if (err != null) {
+      forms(sinks, "error", err);
+    }
+    if (out != null) {
+      forms(sinks, "result", out);
+    }
+    if (ent != null) {
+      forms(sinks, "match", ent.match());
+    }
+    if (ctrl.get("explain") != null) {
+      forms(sinks, "explain", ctrl.get("explain"));
+    }
+    if (held != null && held != ctrl.get("explain")) {
+      forms(sinks, "explain:held", held);
+    }
+    forms(sinks, "sdk", sdk);
+    return err;
+  }
+
+  // No slot is a visible skip, said once, with the capability line at zero.
+  static List<Slot> slotsOrSkip() {
+    List<Slot> slots = binarySlots();
+    if (slots.isEmpty()) {
+      if (!slotSkipSaid) {
+        slotSkipSaid = true;
+        System.out.println("clean: capability skipped, " + NO_SLOT);
+        System.out.println("clean: capability swept 0 surface(s), 0 leak(s)");
+      }
+    }
+    assumeTrue(!slots.isEmpty(), NO_SLOT);
+    return slots;
   }
 
   @Test
@@ -1308,6 +1739,96 @@ public class CleanTest {
     assertEquals(jm("my_zzsens", MASK, "other", "y"),
         utility.clean.apply(ctx, jm("my_zzsens", "x", "other", "y")));
     assertEquals("CONFIG-SEEDED-1", cfgclean.get("values"));
+  }
+
+  @Test
+  public void noCapabilityUrlLeavesTheSdkInAnyForm() throws Exception {
+    List<Slot> slots = slotsOrSkip();
+
+    List<Sink> sinks = new ArrayList<>();
+    List<String> hops = new ArrayList<>();
+    Map<String, Exception> errors = new LinkedHashMap<>();
+
+    Handler handler = capture(sinks);
+    try {
+      for (Slot slot : slots) {
+        // A write follows to another origin only where its host is listed.
+        for (boolean listed : "write".equals(slot.way) ? List.of(true, false) : List.of(false)) {
+          for (Far far : FAR) {
+            for (String variant : List.of("throw", "explain", "nothrow")) {
+              Map<String, Object> ctrl = new LinkedHashMap<>();
+              if (!"throw".equals(variant)) {
+                ctrl.put("explain", new LinkedHashMap<String, Object>());
+              }
+              if ("nothrow".equals(variant)) {
+                ctrl.put("throw", false);
+              }
+              String key = slot.way + "/" + slot.slot + "/" + (listed ? "listed" : "unlisted")
+                  + "/" + far.name + "/" + variant;
+              Exception err = withClient(new StubClient(far, slot, hops),
+                  () -> transfer(capabilitySdk(sinks, listed, null), slot, ctrl, sinks));
+              if (err != null) {
+                errors.put(key, err);
+              }
+            }
+          }
+        }
+      }
+    }
+    finally {
+      release(handler);
+    }
+
+    List<String> leaked = new ArrayList<>();
+    for (Sink s : sinks) {
+      List<String> found = capabilityLeaks(s.text);
+      if (!found.isEmpty()) {
+        leaked.add(s.name + " [" + String.join(", ", found) + "]");
+      }
+    }
+
+    System.out.println("clean: capability swept " + sinks.size() + " surface(s), "
+        + leaked.size() + " leak(s)");
+
+    assertEquals(0, leaked.size(), "a capability URL leaked through: " + String.join("; ", leaked));
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    assertTrue(hops.contains(CAPABILITY),
+        "no transfer reached the other origin: the sweep followed nothing");
+    for (Slot slot : slots) {
+      if ("write".equals(slot.way)) {
+        Exception refused = errors.get("write/" + slot.slot + "/unlisted/ok/throw");
+        assertTrue(refused instanceof SdkError
+            && "binary_redirect_refused".equals(((SdkError) refused).code),
+            "an unlisted write must refuse the redirect: " + refused);
+      }
+    }
+  }
+
+  @Test
+  public void theSweepCanSeeACapabilityUrlCleanSwitchedOffShowsIt() throws Exception {
+    Slot slot = slotsOrSkip().get(0);
+    Far far = FAR.get(2);
+
+    List<Sink> sinks = new ArrayList<>();
+    Handler handler = capture(sinks);
+    Exception err;
+    try {
+      err = withClient(new StubClient(far, slot, new ArrayList<>()),
+          () -> transfer(capabilitySdk(sinks, true, jm("active", false)), slot,
+              jm("explain", new LinkedHashMap<String, Object>()), sinks));
+    }
+    finally {
+      release(handler);
+    }
+    assertNotNull(err, "a transport failure at the other origin must fail the transfer");
+    int leaked = 0;
+    for (Sink s : sinks) {
+      if (!capabilityLeaks(s.text).isEmpty()) {
+        leaked++;
+      }
+    }
+    assertTrue(0 < leaked, "with clean off, nothing showed the capability URL: the sweep is blind");
   }
 }
 `

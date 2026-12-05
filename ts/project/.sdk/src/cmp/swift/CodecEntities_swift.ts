@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots,
 } from '@voxgig/sdkgen'
 
 import {
@@ -11,16 +11,14 @@ import {
 import { swiftString } from './utility_swift'
 
 
-// The codec suite is a template, and swift cannot find an accessor or a
-// method by name at run time, so the entities it drives and their binary
-// handles are generated beside it, as an extension of its test case. Emitted
-// exactly when the suite ships.
+// The codec and binary suites are templates, and swift cannot find an
+// accessor or a method by name at run time, so the entities they drive and
+// their binary handles are generated beside them. A type of its own, and
+// always emitted: either suite ships without the other, and the binary
+// suite ships wherever the model does not switch the feature off.
 const CodecEntities = cmp(function CodecEntities(props: any) {
   const { model } = props.ctx$
   const { target } = props
-
-  const used = codecsUsed(model)
-  if (!Object.values(used).some((u: any) => true === u)) return
 
   const Name = model.const.Name
   const entityColl = entityCollection(model)
@@ -37,25 +35,41 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
     return [
       `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
       `      let handle = ent.${call}`,
-      '      return (bytes: { try handle.bytes() }, put: { try handle.put($0) as ' + Name + 'EntityBase })',
+      '      return AnyHandle(',
+      '        bytes: { try handle.bytes($0, $1) },',
+      '        put: { try handle.put($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        stream: { try handle.stream($0, $1) },',
+      '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        info: { handle.info() })',
       '    }',
     ].join('\n')
   })
 
   File({ name: 'CodecEntities.' + target.ext }, () => {
-    Content(`// The entities the codec suite drives, and their binary handles; generated per model.
+    Content(`// The entities the codec and binary suites drive, and their binary handles; generated per model.
 
 import Foundation
 
 @testable import ${Name}Sdk
 
-extension CodecTest {
+enum CodecEntities {
+  // An entity's binary handle, whatever the entity's class.
+  struct AnyHandle {
+    let bytes: (VMap?, VMap?) throws -> Data
+    let put: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
+    let stream: (VMap?, VMap?) throws -> BinaryReadStream
+    let pipe: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
+    let save: (String, VMap?, VMap?) throws -> ${Name}EntityBase
+    let saveInto: (String, VMap?, VMap?) throws -> ${Name}EntityBase
+    let info: () -> VMap?
+  }
+
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :
     '[\n' + accessors.join('\n') + '\n  ]'}
 
-  static func handle(_ entity: ${Name}EntityBase, _ slot: String?)
-    -> (bytes: () throws -> Data, put: (Any) throws -> ${Name}EntityBase)?
-  {
+  static func handle(_ entity: ${Name}EntityBase, _ slot: String?) -> AnyHandle? {
 ${handles.join('\n')}${0 < handles.length ? '\n' : ''}    return nil
   }
 }

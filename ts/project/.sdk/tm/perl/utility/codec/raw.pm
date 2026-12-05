@@ -11,6 +11,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../binary.pm"));
 require(Cwd::abs_path("$__dir/../media.pm"));
+require(Cwd::abs_path("$__dir/../transfer.pm"));
 require(Cwd::abs_path("$__dir/../../schema.pm"));
 
 package ProjectNameUtilities;
@@ -20,12 +21,8 @@ my $CHUNK = 65536;
 # (ProjectNameContext $ctx) -> Int
 sub max_buffer {
   my ($ctx) = @_;
-  for my $val (ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
-    ProjectNameSchema::optspec()->{maxBuffer}) {
-    return int($val) if defined $val && !ref $val
-      && Scalar::Util::looks_like_number($val) && 0 <= $val;
-  }
-  return 16777216;
+  return numeric_option(ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
+    numeric_option(ProjectNameSchema::optspec()->{maxBuffer}, 16777216));
 }
 
 sub _too_large {
@@ -35,24 +32,26 @@ sub _too_large {
 }
 
 sub _close_body {
-  my ($body) = @_;
+  my ($body, $response) = @_;
   close($body) if ref $body && Scalar::Util::openhandle($body);
+  $response->{cancel}->()
+    if 'HASH' eq (Scalar::Util::reftype($response) // '') && ref $response->{cancel} eq 'CODE';
   return;
 }
 
 # The whole body, refused past the bound: by its declared length before a
-# byte is read, else by the count as it arrives. A body is a string, a
-# filehandle, or a coderef answering the next chunk and undef at the end.
-# Answers (bytes, undef) or (undef, error).
-# (ProjectNameContext $ctx, ProjectNameResponse|undef $response, Int $max, Str $code) -> (Str|undef, ProjectNameError|undef)
+# byte is read, else by the count as it arrives. A file is held to its
+# declared length as well, and a failed read of it is the SDK's. A body is a
+# string, a filehandle, or a coderef answering the next chunk and undef at
+# the end. Answers (bytes, undef) or (undef, error).
+# (ProjectNameContext $ctx, ProjectNameResponse|undef $response, Int $max, Str $code, Bool $file) -> (Str|undef, ProjectNameError|undef)
 sub read_bounded {
-  my ($ctx, $response, $max, $code) = @_;
-  my $body = $response->{body};
-  my $length = header_value($response->{headers}, 'content-length');
-  $length =~ s/^\s+|\s+$//g;
+  my ($ctx, $response, $max, $code, $file) = @_;
+  my $body = defined $response->{stream} ? $response->{stream} : $response->{body};
+  my ($length, $unfit) = header_integer($response->{headers}, 'content-length');
 
-  if ($length =~ /\A\d+\z/ && $max < $length) {
-    _close_body($body);
+  if ($unfit || (defined $length && $max < $length)) {
+    _close_body($body, $response);
     return (undef, _too_large($ctx, $code, $max, $length));
   }
 
@@ -73,14 +72,23 @@ sub read_bounded {
   }
 
   my $out = '';
-  while (defined(my $chunk = $next->())) {
+  while (1) {
+    my $chunk = eval { $next->() };
+    if (my $err = $@) {
+      _close_body($body, $response);
+      return (undef, $file ? body_failure($ctx, $err, length $out, $length) : $err);
+    }
+    last unless defined $chunk;
     $out .= ProjectNameBinary::to_bytes($chunk);
-    if ($max < length $out) {
-      _close_body($body);
-      return (undef, _too_large($ctx, $code, $max));
+    my $over = $max < length $out ? _too_large($ctx, $code, $max)
+      : $file ? length_failure($ctx, length $out, $length, 0) : undef;
+    if ($over) {
+      _close_body($body, $response);
+      return (undef, $over);
     }
   }
-  return ($out, undef);
+  my $short = $file ? length_failure($ctx, length $out, $length, 1) : undef;
+  return $short ? (undef, $short) : ($out, undef);
 }
 
 # A raw success body: text into the record under `$body`, and as the result's
@@ -97,13 +105,26 @@ sub read_raw {
   if (ProjectNameHelpers::is_true(
     ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))) {
     $result->{body} = undef;
-    if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')) {
-      my ($bytes, $err) = read_bounded($ctx, $response, $max, 'binary_too_large');
+    if (ref $transfer eq 'HASH' && ref $transfer->{receive} eq 'CODE') {
+      my $ok = eval { $transfer->{receive}->($ctx, $response); 1 };
+      return $ok ? undef : $@;
+    }
+    elsif (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')) {
+      # A file is a 200's body; any other answer is its status's error.
+      my $refused = 200 != ($response->{status} // 0)
+        ? $ctx->make_error('request_status', "request: $response->{status}: "
+          . ($response->{status_text} // ''))
+        : eval { answered_file($ctx, $response->{headers}, 1); undef } // $@;
+      if ($refused) {
+        _close_body($response->{body}, $response);
+        return $refused;
+      }
+      my ($bytes, $err) = read_bounded($ctx, $response, $max, 'binary_too_large', 1);
       return $err if $err;
       $transfer->{bytes} = $bytes;
     }
     else {
-      _close_body($response->{body});
+      _close_body($response->{body}, $response);
     }
     return undef;
   }

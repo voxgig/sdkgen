@@ -15,13 +15,20 @@ export interface Download {
 }
 export interface DownloadEvent {
     request: FastifyRequest;
+    reply: FastifyReply;
+    key: string;
     slot: Slot;
+    options: DownloadOptions;
     download: Download;
     stream?: Readable;
 }
+type Hook = (request: FastifyRequest, reply: FastifyReply) => Promise<boolean>;
 export interface Intercept {
-    request?(request: FastifyRequest, reply: FastifyReply): Promise<boolean>;
-    download?(event: DownloadEvent): DownloadEvent | Promise<DownloadEvent>;
+    request?: Hook;
+    answer?: Hook;
+    download?(event: DownloadEvent): DownloadEvent | null | Promise<DownloadEvent | null>;
 }
+export declare function composeIntercepts(...all: (Intercept | undefined)[]): Intercept;
 export declare function planDownload(method: string, headers: Record<string, string | string[] | undefined>, slot: Slot, options: DownloadOptions): Download;
-export declare function sendDownload(request: FastifyRequest, reply: FastifyReply, slot: Slot, options: DownloadOptions, intercept: Intercept): Promise<FastifyReply>;
+export declare function sendDownload(request: FastifyRequest, reply: FastifyReply, key: string, slot: Slot, options: DownloadOptions, intercept: Intercept): Promise<FastifyReply>;
+export {};

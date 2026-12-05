@@ -23,7 +23,7 @@ const UTILITIES = [
   'MakeRequest', 'MakeResponse', 'MakeResult', 'MakeSpec', 'MakeUrl', 'Media',
   'OpKey', 'Param', 'PrepareAuth', 'PrepareBody', 'PrepareHeaders', 'PrepareMethod',
   'PrepareParams', 'PreparePath', 'PrepareQuery', 'ResultBasic', 'ResultBody',
-  'ResultHeaders', 'TransformRequest', 'TransformResponse',
+  'ResultHeaders', 'Transfer', 'TransformRequest', 'TransformResponse',
 ]
 
 
@@ -64,11 +64,12 @@ const allBut = (...has: string[]) => UTILITIES.filter((name) => !has.includes(na
 const PENDING: Record<string, { missing: string[], reason: string }> = {
   clojure: { missing: allBut('Binary', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
-  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth'),
+  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth',
+    'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
-    'OpKey', 'PrepareAuth'),
+    'OpKey', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
   zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
 }

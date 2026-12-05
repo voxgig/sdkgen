@@ -1,4 +1,4 @@
--- ProjectName SDK utility: binary
+-- ProjectName SDK utility: binary sources
 
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
@@ -9,50 +9,263 @@ local MAXDEPTH = 32
 local NULLMARK = "__NULL__"
 
 
--- File content a caller hands the SDK. A string is the only carrier of
--- bytes here, so a source is a table of its own type, which tells file
--- content from any other string: nothing here reads a path.
-local BinarySource = {}
-BinarySource.__index = BinarySource
+-- What every source answers: its size when known, whether it can be read
+-- again for another attempt, and a fresh reader of its content. A string is
+-- the only carrier of bytes here, so a source is a table whose metatable
+-- marks it one, which tells file content from any other string. Lua's reader
+-- idiom is an ltn12 source: a function answering the next chunk, nil at the
+-- end, or nil and an error. A source serialised anywhere is described, never
+-- copied, and never names a path.
+local SourceBase = { binary_source = true }
+SourceBase.__index = SourceBase
+M.SourceBase = SourceBase
+
+
+-- A source class: its instances share these methods, and the marker.
+---@param kind string
+---@return table
+function M.source_class(kind)
+  local class = setmetatable({ binary_source = true, kind = kind }, { __index = SourceBase })
+  class.__index = class
+  class.to_record = function(self) return self:describe() end
+  class.__tojson = function(self) return require("dkjson").encode(self:describe()) end
+  class.__tostring = function(self) return "BinarySource " .. kind end
+  return class
+end
+
+
+function SourceBase:size() return nil end
+function SourceBase:replayable() return false end
+
+-- A source that is not replayable and has been read.
+function SourceBase:spent() return false end
+
+function SourceBase:describe()
+  return { ["binary$"] = self.kind, size = self:size(), type = self.type }
+end
+
+function SourceBase:named(opts)
+  opts = type(opts) == "table" and opts or {}
+  if type(opts.name) == "string" then
+    self.name = opts.name
+  end
+  if type(opts.type) == "string" and opts.type ~= "" then
+    self.type = opts.type
+  end
+  return self
+end
+
+
+-- File content a caller hands the SDK, held as given: nothing here reads a
+-- path.
+local BinarySource = M.source_class("bytes")
 M.BinarySource = BinarySource
 
+function BinarySource:size() return #self.data end
+function BinarySource:replayable() return true end
 
--- A source serialised anywhere is described, never copied.
-local function describe(self)
-  return { ["binary$"] = "bytes", size = #self.data, type = self.type }
+function BinarySource:open(ctx)
+  return self:open_at(ctx, 0)
 end
 
-BinarySource.to_record = describe
-BinarySource.__tojson = function(self)
-  return require("dkjson").encode(describe(self))
-end
-BinarySource.__tostring = function(self)
-  return "BinarySource " .. tostring(#self.data) .. " bytes"
+-- From an offset, at most `length` bytes where given.
+function BinarySource:open_at(_ctx, offset, length)
+  local data = string.sub(self.data, offset + 1, length ~= nil and offset + length or -1)
+  return function()
+    local out = data
+    data = nil
+    return out
+  end
 end
 
 
 ---@param value any
 ---@return boolean
 function M.is_source(value)
+  local mt = getmetatable(value)
+  return type(mt) == "table" and mt.binary_source == true
+end
+
+
+-- A source read from memory: core sends its bytes as they are.
+---@param value any
+---@return boolean
+function M.in_memory(value)
   return getmetatable(value) == BinarySource
 end
 
 
+local function bytes(data, opts)
+  local self = setmetatable({ kind = "bytes" }, BinarySource)
+  self.data = data == nil and "" or tostring(data)
+  return self:named(opts)
+end
+
+
 -- The one source core builds: `client.binary.bytes(data, { name =, type = })`.
-M.binary = {
-  bytes = function(data, opts)
-    opts = type(opts) == "table" and opts or {}
-    local self = setmetatable({ kind = "bytes" }, BinarySource)
-    self.data = data == nil and "" or tostring(data)
-    if type(opts.name) == "string" then
-      self.name = opts.name
+M.binary = { bytes = bytes }
+
+
+-- A client's source constructors. Those beyond bytes belong to a plugin of
+-- the binary feature, reached through the client while it is active.
+---@param client table
+---@return table
+function M.make_binary(client)
+  local function make(plugin, kind, ...)
+    local feature = rawget(client, "_binary")
+    local source = feature ~= nil and feature:source(kind) or nil
+    if type(source) ~= "function" then
+      error(client:get_root_ctx():make_error("binary_feature_inactive", "client.binary." .. kind ..
+        "() needs the binary feature's " .. plugin .. ", which this SDK does not have active."), 0)
     end
-    if type(opts.type) == "string" and opts.type ~= "" then
-      self.type = opts.type
+    return source(client:get_root_ctx(), ...)
+  end
+  return {
+    bytes = bytes,
+    stream = function(...) return make("stream plugin", "stream", ...) end,
+    path = function(...) return make("fs plugin", "path", ...) end,
+  }
+end
+
+
+-- A body that streams from its sources, read part by part per attempt: only
+-- a source of the binary feature's plugins makes one. Parts are literal
+-- bytes and sources, in wire order.
+local BodyPlan = {}
+BodyPlan.__index = BodyPlan
+M.BodyPlan = BodyPlan
+
+---@param parts table
+---@param mtype string?
+---@return table
+function M.plan(parts, mtype)
+  -- `failure`: what a source raised while the transport read it, which the
+  -- transport reports as its own failure.
+  return setmetatable({ parts = parts, type = mtype }, BodyPlan)
+end
+
+-- Text cut to at most `max` bytes of UTF-8, before a lead byte: never inside
+-- a character.
+---@param text string
+---@param max integer
+---@return string
+function M.cut_utf8(text, max)
+  if #text <= max then
+    return text
+  end
+  local at = max
+  while 0 < at and (string.byte(text, at + 1) & 0xC0) == 0x80 do
+    at = at - 1
+  end
+  return string.sub(text, 1, at)
+end
+
+---@param value any
+---@return boolean
+function M.is_plan(value)
+  return getmetatable(value) == BodyPlan
+end
+
+function BodyPlan:size()
+  local size = 0
+  for _, part in ipairs(self.parts) do
+    local n = type(part) == "string" and #part or part:size()
+    if n == nil then
+      return nil
     end
-    return self
-  end,
-}
+    size = size + n
+  end
+  return size
+end
+
+function BodyPlan:replayable()
+  for _, part in ipairs(self.parts) do
+    if type(part) ~= "string" and not part:replayable() then
+      return false
+    end
+  end
+  return true
+end
+
+function BodyPlan:spent()
+  for _, part in ipairs(self.parts) do
+    if type(part) ~= "string" and part:spent() then
+      return true
+    end
+  end
+  return false
+end
+
+-- One attempt's body, as an ltn12 source counted into the transfer. A
+-- source's failure is kept, and the transport told only that the body
+-- failed.
+function BodyPlan:open(ctx)
+  local plan = self
+  local at = 1
+  local reader = nil
+  local transfer = ctx.transfer
+  if type(transfer) == "table" then
+    transfer.attempt = (transfer.attempt or 0) + 1
+    transfer.count = 0
+  end
+  local function next_chunk()
+    while true do
+      if reader ~= nil then
+        local chunk = reader()
+        if chunk ~= nil and chunk ~= "" then
+          return chunk
+        end
+        if chunk == nil then
+          reader = nil
+        end
+      else
+        local part = plan.parts[at]
+        if part == nil then
+          return nil
+        end
+        at = at + 1
+        if type(part) == "string" then
+          if part ~= "" then
+            return part
+          end
+        else
+          reader = part:open(ctx)
+        end
+      end
+    end
+  end
+  return function()
+    local ok, chunk = pcall(next_chunk)
+    if not ok then
+      plan.failure = chunk
+      return nil, "the request body failed"
+    end
+    if chunk ~= nil and type(transfer) == "table" then
+      transfer.count = transfer.count + #chunk
+      if type(transfer.tick) == "function" then
+        transfer.tick()
+      end
+    end
+    return chunk
+  end
+end
+
+-- Every source of the plan let go: a caller's stream not read to its end is
+-- closed, whatever ended the request.
+function BodyPlan:release()
+  for _, part in ipairs(self.parts) do
+    if type(part) == "table" and type(part.release) == "function" then
+      pcall(part.release, part)
+    end
+  end
+end
+
+function BodyPlan:describe()
+  return { ["binary$"] = "stream", size = self:size(), type = self.type }
+end
+
+BodyPlan.to_record = BodyPlan.describe
+BodyPlan.__tojson = function(self) return require("dkjson").encode(self:describe()) end
 
 
 local function sorted_keys(tbl)
@@ -87,6 +300,13 @@ local function source_at(value, path, depth, seen)
     end
   end
   return nil
+end
+
+
+---@param value any
+---@return string?
+function M.source_in(value)
+  return source_at(value, "", 0, {})
 end
 
 

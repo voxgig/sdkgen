@@ -28,8 +28,8 @@ sub form_escape {
 
 sub _form_value {
   my ($ctx, $name, $value) = @_;
-  my $content = is_source($value) ? $value->data : $value;
-  if (is_stream_value($content)) {
+  my $content = in_memory($value) ? $value->data : $value;
+  if (is_stream_value($content) || is_source($content)) {
     return (undef, $ctx->make_error('binary_source_refused', 'The form field "' . $name
       . '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.'));
   }

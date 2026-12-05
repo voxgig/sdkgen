@@ -21,8 +21,9 @@ defmodule ProjectName.PrepareBody do
 
         kind == "raw" ->
           case Map.get(S.getprop(ctx, "sources") || %{}, Media.raw_body_key()) do
-            %ProjectName.BinarySource{data: data} -> data
-            raw -> raw
+            %ProjectName.BinarySource{kind: "bytes", data: data} -> data
+            %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
+            raw -> if ProjectName.Transfer.streamed?(raw), do: read_within(ctx, raw), else: raw
           end
 
         kind in ["form", "multipart"] ->
@@ -31,6 +32,29 @@ defmodule ProjectName.PrepareBody do
         true ->
           Utility.transform_request(ctx)
       end
+    end
+  end
+
+  # A caller's bare stream as the body is read into memory before the first
+  # attempt, so a retry sends the same bytes; past maxBuffer the read stops
+  # there and the call fails before any request.
+  defp read_within(ctx, stream) do
+    max = ProjectName.Transfer.max_buffer(ctx)
+
+    stream
+    |> Enum.reduce_while({[], 0}, fn chunk, {acc, n} ->
+      chunk = if is_binary(chunk), do: chunk, else: IO.iodata_to_binary(chunk)
+      n = n + byte_size(chunk)
+      if n > max, do: {:halt, :over}, else: {:cont, {[acc, chunk], n}}
+    end)
+    |> case do
+      :over ->
+        Context.make_error(ctx, "binary_too_large", "A stream given as the body is read into memory before " <>
+          "it is sent, and this one is longer than maxBuffer (#{max} bytes): send it as " <>
+          "ProjectName.Binary.stream(client, stream), which the binary feature streams.")
+
+      {acc, _} ->
+        IO.iodata_to_binary(acc)
     end
   end
 

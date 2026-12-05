@@ -1,6 +1,7 @@
 package KOTLINPACKAGE.utility
 
 import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.EncodeFn
 import KOTLINPACKAGE.utility.struct.Struct
@@ -11,7 +12,9 @@ fun prepareBody(ctx: Context): Any? {
 
     if (Media.isRawRequest(ctx.point)) {
       val raw = ctx.sources?.get(Media.RAW_BODY)
-      return Media.rawBody(if (raw is BinarySource) raw.data else raw)
+      if (raw is BinarySource) return raw.data
+      if (raw is BinarySourceBase) return BodyPlan(listOf(raw), raw.type)
+      return Media.rawBody(ctx, raw)
     }
 
     val body = ctx.utility!!.transformRequest(ctx)

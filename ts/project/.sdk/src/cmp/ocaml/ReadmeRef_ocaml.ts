@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { fileLang } from './fileexample_ocaml'
 
 
 // A type-correct OCaml `value` literal. Strings render the quoted placeholder.
@@ -342,11 +343,15 @@ let result_data = result.e_data_get ()
               tier: codecTier(target),
               values: 'a `Str` holding the bytes',
               source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common fields

@@ -3,6 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.utility.Transfer
 
 // Automatic retry of transient failures with exponential backoff and jitter.
 class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
@@ -30,15 +31,31 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     val factor = FeatureOptions.foptNum(this.options, "factor", 2)
 
     var attempt = 0
+    var def0 = fetchdef
     while (true) {
       var res: Object = null
       var err: RuntimeException = null
-      try res = inner(ctx, url, fetchdef)
+      try res = inner(ctx, url, def0)
       catch { case e: RuntimeException => err = e }
 
       if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err != null) throw err
         return res
+      }
+
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      val streamed = def0.get("body").isInstanceOf[java.io.InputStream]
+      if (streamed && !Transfer.idempotent(ctx, def0)) {
+        if (err != null) throw err
+        return res
+      }
+      if (streamed && !def0.get("reopen").isInstanceOf[java.util.function.Supplier[_]]) {
+        throw spent(ctx, res, err)
+      }
+      if (streamed) {
+        def0 = new LinkedHashMap[String, Object](def0)
+        def0.put("body", Transfer.resendBody(fetchdef)._1)
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
@@ -47,6 +64,15 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       attempt += 1
     }
     null
+  }
+
+  private def spent(ctx: Context, res: Object, err: RuntimeException): RuntimeException = {
+    val failed = if (err != null) String.valueOf(err.getMessage) else "status " + FeatureOptions.fresStatus(res)
+    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
+      ") and is not retried: its body is a stream, which cannot be sent again.")
+    if (err != null) out.initCause(err)
+    else out.initCause(new RuntimeException("status " + FeatureOptions.fresStatus(res)))
+    out
   }
 
   private def retryable(res: Object, err: RuntimeException): Boolean = {

@@ -8,9 +8,9 @@ main: kit: target: csharp: {
   srcfeature: false
 
   # `sign`: it carries the hmac signer.
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256', 'sha512']
-  codec: tier: 'encoded'
+  codec: tier: 'resumable'
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct corpus engine. Runner.cs (class

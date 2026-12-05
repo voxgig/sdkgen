@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -14,7 +15,9 @@ type Response struct {
 	Headers    any
 	JsonFunc   func() any
 	Body       any
-	Err        error
+	// A reader of the body, its headers readable before the first byte.
+	Stream io.Reader
+	Err    error
 	// Set by a transport that could not read a non-blank body as JSON.
 	Unreadable bool
 }
@@ -52,12 +55,18 @@ func NewResponse(resmap map[string]any) *Response {
 
 	unreadable, _ := vs.GetProp(resmap, "unreadable").(bool)
 
+	stream, _ := vs.GetProp(resmap, "stream").(io.Reader)
+	if nil == stream {
+		stream, _ = body.(io.Reader)
+	}
+
 	return &Response{
 		Status:     status,
 		StatusText: statusText,
 		Headers:    headers,
 		JsonFunc:   jsonFunc,
 		Body:       body,
+		Stream:     stream,
 		Err:        err,
 		Unreadable: unreadable,
 	}

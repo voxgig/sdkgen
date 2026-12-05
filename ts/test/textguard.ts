@@ -113,7 +113,41 @@ function overlay(src: string): string {
   return out
 }
 
-const API = overlay(API_MODEL)
+// An entity with a binary slot read and written by its action, so the
+// documents of an entity's files are generated under every variation.
+const SLOT_ENTITY = `
+main: kit: entity: zqzz: {
+  alias: field: {}
+  name: "zqzz"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "z01" } ] }
+      m: "GET", o: "/zqzz/{id}/clip", s: [{ lit: "zqzz" }, { var: "id" }, { lit: "clip" }]
+      q: { "$action": "clip", exist: ["id"] }
+      rs: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    update: { name: "update", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "z01" } ] }
+      m: "PUT", o: "/zqzz/{id}/clip", s: [{ lit: "zqzz" }, { var: "id" }, { lit: "clip" }]
+      q: { "$action": "clip", exist: ["id"] }
+      rb: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicZqzzFlow: { entity: "zqzz", kind: "basic", name: "BasicZqzzFlow", step: [] }
+`
+
+const API = overlay(API_MODEL) + SLOT_ENTITY
+
+// Entities the guard adds to the harness fixture, which the empty and lone
+// variations switch off with the rest.
+const ADDED_ENTITIES = ['zqzz']
 
 // The SDK targets, which share one document layout; a consumer switches
 // every phase off and is a different product.
@@ -141,7 +175,11 @@ function targetWords(name: string, model: any): RegExp[] {
 function featureWords(name: string, model: any): RegExp[] {
   const f = model.main[KIT].feature[name] || {}
   const out = [word('`' + name + '`'), word(pascal(name) + 'Feature')]
-  if ('string' === typeof f.title && '' !== f.title) out.push(word(f.title))
+  // A title straight after a dot is a member of that name, as an accessor
+  // called `Binary` is, and not the feature.
+  if ('string' === typeof f.title && '' !== f.title) {
+    out.push(new RegExp('(?<!\\.)' + word(f.title).source))
+  }
   return out
 }
 
@@ -216,11 +254,12 @@ function variations(): Variation[] {
   with_('targets-lone', 'lone', { targets: [lead] })
   with_('features-empty', 'empty', { features: required })
   with_('features-lone', 'lone', { features: [optional[0], ...required] })
+  const added = ADDED_ENTITIES.map((e: string) => `\nmain: kit: entity: ${e}: active: false`).join('')
   with_('entities-empty', 'empty', {
-    extra: base.extra + ENTITIES.map((e: string) => `\nmain: kit: entity: ${TOKEN[e]}: active: false`).join(''),
+    extra: base.extra + ENTITIES.map((e: string) => `\nmain: kit: entity: ${TOKEN[e]}: active: false`).join('') + added,
   })
   with_('entities-lone', 'lone', {
-    extra: base.extra + ENTITIES.slice(1).map((e: string) => `\nmain: kit: entity: ${TOKEN[e]}: active: false`).join(''),
+    extra: base.extra + ENTITIES.slice(1).map((e: string) => `\nmain: kit: entity: ${TOKEN[e]}: active: false`).join('') + added,
   })
 
   for (const [id, auth] of Object.entries(AUTH)) {

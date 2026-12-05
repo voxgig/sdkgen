@@ -237,7 +237,8 @@ function render(model: any, entity: any[], auth: {
                       (.getMessage e))
                  e)))))
 
-(defn- sdk-opts [scenario sinks cleanopts extra]
+;; Every diagnostic feature this SDK ships, each with a capturing sink.
+(defn- diagnostics [sinks]
   (let [capture (fn [name] (fn [rec] (swap! sinks into (forms name rec))))
         feature (vs/jm)
         on (fn [name & kvs] (when (feature/feature-present? name)
@@ -249,14 +250,20 @@ function render(model: any, entity: any[], auth: {
     (on "cost" "sink" (capture "cost"))
     (on "metrics")
     (on "clienttrack")
-    (let [clean (vs/jm "values" (:value CANARY))]
-      (doseq [[k v] (or cleanopts {})] (.put ^java.util.Map clean k v))
-      (vs/jm "apikey" (:apikey CANARY) "secret" (:secret CANARY)
-             "headers" (vs/jm "X-Custom-Token" (:header CANARY))
-             "clean" clean
-             "feature" feature
-             "extend" (apply vs/jt (capture-feature sinks) extra)
-             "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd)))))))
+    feature))
+
+(defn- clean-opts [cleanopts]
+  (let [clean (vs/jm "values" (:value CANARY))]
+    (doseq [[k v] (or cleanopts {})] (.put ^java.util.Map clean k v))
+    clean))
+
+(defn- sdk-opts [scenario sinks cleanopts extra]
+  (vs/jm "apikey" (:apikey CANARY) "secret" (:secret CANARY)
+         "headers" (vs/jm "X-Custom-Token" (:header CANARY))
+         "clean" (clean-opts cleanopts)
+         "feature" (diagnostics sinks)
+         "extend" (apply vs/jt (capture-feature sinks) extra)
+         "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd)))))
 
 ;; A signing scheme places no credential in the request: its signature is
 ;; written on the transport's own copy, which no diagnostic reads.
@@ -376,6 +383,135 @@ ${candidates(entity)}
     (when (some? explain) (swap! sinks into (forms "explain" explain)))
     (when (and (some? held) (not (identical? held explain))) (swap! sinks into (forms "explain:held" held)))
     err))
+
+;; A capability URL: another origin's presigned address, with a marker in its
+;; path and in a query value.
+(def CAP-HOST "files.example.net")
+(def CAP-PATH "CANARY-CAPPATH-r6t1y8u3i5")
+(def CAP-SIG "CANARY-CAPSIG-o2p7a4s9d3")
+(def CAPABILITY (str "https://" CAP-HOST "/" CAP-PATH "/object.bin?sig=" CAP-SIG "&x=1"))
+
+(def CAP-FORMS (vec (mapcat (fn [v] [v (b64 v) (vs/escurl v)]) [CAP-PATH CAP-SIG])))
+
+(defn- capability-leaks [^String text] (filterv (fn [^String f] (.contains text f)) CAP-FORMS))
+
+;; Every transfer this SDK can make: a slot's read and a slot's write, by the
+;; table the generator writes on each entity namespace, with each path
+;; parameter and each field its point's selector requires. The handle is
+;; reached by name, as an SDK with no slot has none.
+(defn- binary-slots []
+  (let [plain (construct (vs/jm "apikey" (:apikey CANARY)))
+        entities (vs/getprop (core/oget (core/client-root-ctx plain) :config) "entity")
+        raw? (fn [side] (and (vs/ismap side) (= "raw" (vs/getprop side "kind")) (true? (vs/getprop side "binary"))))
+        named (fn [l] (filterv string? (map #(if (string? %) % (vs/getprop % "name")) (if (vs/islist l) (vec l) []))))]
+    (vec
+     (for [ename (sort (map str (or (vs/keysof entities) [])))
+           :let [entns (find-ns (symbol (str "sdk.entity." ename)))
+                 binary (some-> entns (ns-resolve 'binary))
+                 table (some-> entns (ns-resolve 'BINARY-SLOTS) deref)
+                 accessor (ns-resolve 'sdk.api (symbol ename))]
+           :when (and binary accessor)
+           [slot ops] (sort-by key table)
+           [way op side] [["read" (get ops "read") "response"] ["write" (get ops "write") "body"]]
+           :when op
+           :let [points (vs/getpath entities (str ename ".op." op ".points"))
+                 point (some #(when (and (raw? (vs/getprop % side))
+                                         (= slot (let [a (vs/getprop (vs/getprop % "select") "$action")] (if (string? a) a ""))))
+                                %)
+                             (if (vs/islist points) (vec points) []))]
+           :when point]
+       {:accessor (fn [sdk] (@accessor sdk nil))
+        :binary @binary
+        :slot slot
+        :way way
+        :media (vs/getprop (vs/getprop point side) "media")
+        :match (into {} (map (fn [n] [n "p1"])
+                             (distinct (concat (named (vs/getprop (vs/getprop point "args") "params"))
+                                               (named (vs/getprop (vs/getprop point "select") "exist"))))))}))))
+
+;; What the other origin answers once the redirect is followed, in the shape
+;; the transport hands it on: a 2xx file read as a stream, anything else read
+;; whole; a request that gets no answer fails beneath it.
+(defn- far-head [url ctype] (vs/jm "content-type" ctype "content-location" url))
+
+(defn- far-whole [status ^String text data url]
+  (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR") "url" url
+         "headers" (far-head url "application/json")
+         "json" (fn [] data) "body" text "bytes" (fn [] (.getBytes text "UTF-8")) "unreadable" false))
+
+(def FAR
+  [{:name "ok"
+    :answer (fn [url slot streamed]
+              (cond
+                (= "write" (:way slot)) [(far-whole 200 "{\\"id\\":\\"p1\\"}" (vs/jm "id" "p1") url) nil]
+                streamed (let [in (java.io.ByteArrayInputStream. (content-bytes))]
+                           [(vs/jm "status" 200 "statusText" "OK" "url" url
+                                   "headers" (far-head url (or (:media slot) "application/octet-stream"))
+                                   "json" (fn [] nil) "stream" in "cancel" (fn [] (.close in))) nil])
+                :else [(vs/jm "status" 200 "statusText" "OK" "url" url
+                              "headers" (far-head url (or (:media slot) "application/octet-stream"))
+                              "json" (fn [] nil) "body" CONTENT "bytes" (fn [] (content-bytes)) "unreadable" true) nil]))}
+   {:name "denied"
+    ;; Written unescaped, so the URL appears in the body exactly as it is.
+    :answer (fn [url _slot _streamed]
+              [(far-whole 403 (str "{\\"error\\":\\"signature expired\\",\\"url\\":\\"" url "\\"}")
+                          (vs/jm "error" "signature expired" "url" url) url) nil])}
+   {:name "transport"
+    :answer (fn [url _slot _streamed]
+              [nil (core/make-error-obj "fetch_transport"
+                                        (str "java.net.ConnectException: Connection refused (URL was: \\"" url "\\")"))])}])
+
+;; The client's own system.fetch, beneath its redirect loop: the API redirects
+;; every request to the capability URL, and that origin answers as far does.
+(defn- scripted-fetch [far slot hops]
+  (fn [url fetchdef]
+    (swap! hops conj url)
+    (let [method (str/upper-case (str (or (vs/getprop fetchdef "method") "GET")))]
+      (if (str/starts-with? url (str "https://" CAP-HOST "/"))
+        (let [transfer (vs/getprop fetchdef "transfer")]
+          ((:answer far) url slot (and (= "GET" method) (vs/ismap transfer)
+                                       (= "read" (vs/getprop transfer "direction")))))
+        [(vs/jm "status" (if (= "GET" method) 302 307) "statusText" "Found"
+                "headers" (vs/jm "location" CAPABILITY)
+                "json" (fn [] nil) "body" "" "bytes" (fn [] (byte-array 0)) "unreadable" false) nil]))))
+
+;; A live client, as a transfer's redirect is followed only live; the other
+;; origin is one a write may follow to when listed.
+(defn- capability-sdk [sinks listed fetch cleanopts]
+  (let [feature (diagnostics sinks)]
+    (.put ^java.util.Map feature "binary"
+          (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
+    ;; Live, a signing scheme is refused without its feature.
+    (when @SIGNS (.put ^java.util.Map feature "hmac" (vs/jm "active" true)))
+    (api/make-sdk (vs/jm "base" "https://api.example.test"
+                         "apikey" (:apikey CANARY)
+                         "secret" (:secret CANARY)
+                         "feature" feature
+                         "extend" (vs/jt (capture-feature sinks))
+                         "clean" (clean-opts cleanopts)
+                         "system" (vs/jm "fetch" fetch)))))
+
+(defn- transfer [sdk slot ctrl sinks]
+  (let [held (vs/getprop ctrl "explain")
+        ent ((:accessor slot) sdk)
+        _ ((:data-set ent) (args (:match slot)))
+        _ ((:match-set ent) (args (:match slot)))
+        h (if (= "" (:slot slot)) ((:binary slot) ent) ((:binary slot) ent (:slot slot)))
+        [out err] (try [(if (= "read" (:way slot))
+                          ((requiring-resolve 'sdk.codec.handle/bytes) h nil ctrl)
+                          ((requiring-resolve 'sdk.codec.handle/put) h (content-bytes) nil ctrl))
+                        nil]
+                       (catch Throwable e [nil e]))
+        explain (vs/getprop ctrl "explain")]
+    (when err (swap! sinks into (forms "error" err)))
+    (when (some? out) (swap! sinks into (forms "result" out)))
+    (swap! sinks into (forms "match" ((:match-get ent))))
+    (when (some? explain) (swap! sinks into (forms "explain" explain)))
+    (when (and (some? held) (not (identical? held explain))) (swap! sinks into (forms "explain:held" held)))
+    (swap! sinks into (forms "sdk" sdk))
+    err))
+
+(def ^:private NO-SLOT "no slot of this SDK moves bytes; nothing to sweep")
 
 (def ^:private NO-TARGET "no operation of this SDK completes against a plain 200; nothing to sweep")
 (def ^:private NO-BINARY "no operation of this SDK sends a binary body; nothing to sweep")
@@ -668,6 +804,50 @@ ${candidates(entity)}
           (t/is-true (some (fn [s] (seq (content-leaks (:text s) RESPONSE))) @sinks)
                      "with clean off, nothing showed the response: the sweep is blind"))
         (println (str "SKIP clean-the-sweep-can-see-a-response: " NO-TARGET)))))
+
+  (t/run-check rec "clean-no-capability-url-leaves-the-sdk"
+    (fn []
+      (let [slots (binary-slots)]
+        (if (empty? slots)
+          (do (println "clean: capability skipped, this SDK declares no binary slot")
+              (println "clean: capability swept 0 surface(s), 0 leak(s)")
+              (println (str "SKIP clean-no-capability-url-leaves-the-sdk: " NO-SLOT)))
+          (let [sinks (atom []) hops (atom []) errors (atom {})]
+            (doseq [slot slots
+                    ;; A write follows to another origin only where its host is listed.
+                    listed (if (= "write" (:way slot)) [true false] [false])
+                    far FAR
+                    variant [{:name "throw" :ctrl (fn [] (vs/jm))}
+                             {:name "explain" :ctrl (fn [] (vs/jm "explain" (vs/jm)))}
+                             {:name "nothrow" :ctrl (fn [] (vs/jm "throw" false "explain" (vs/jm)))}]]
+              (let [key (str/join "/" [(:way slot) (:slot slot) (if listed "listed" "unlisted") (:name far) (:name variant)])
+                    sdk (capability-sdk sinks listed (scripted-fetch far slot hops) nil)
+                    err (transfer sdk slot ((:ctrl variant)) sinks)]
+                (when err (swap! errors assoc key err))))
+            (let [leaked (filterv (fn [s] (seq (capability-leaks (:text s)))) @sinks)]
+              (println (str "clean: capability swept " (count @sinks) " surface(s), " (count leaked) " leak(s)"))
+              (t/is-eq (count leaked) 0
+                       (str "a capability URL leaked through: "
+                            (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (capability-leaks (:text s))) "]"))
+                                                leaked)))))
+            ;; The positive half: the redirect was followed, and what was refused says so.
+            (t/is-true (boolean (some #(= CAPABILITY %) @hops))
+                       "no transfer reached the other origin: the sweep followed nothing")
+            (doseq [slot (filter #(= "write" (:way %)) slots)]
+              (t/is-eq (:code (core/ex->sdk (get @errors (str "write/" (:slot slot) "/unlisted/ok/throw"))))
+                       "binary_redirect_refused" "an unlisted write must refuse the redirect")))))))
+
+  (t/run-check rec "clean-the-sweep-can-see-a-capability-url"
+    (fn []
+      (if-let [slot (first (binary-slots))]
+        (let [sinks (atom [])
+              far (first (filter #(= "transport" (:name %)) FAR))
+              err (transfer (capability-sdk sinks true (scripted-fetch far slot (atom [])) {"active" false})
+                            slot (vs/jm "explain" (vs/jm)) sinks)]
+          (t/is-some err "a transport failure at the other origin must fail the transfer")
+          (t/is-true (some (fn [s] (seq (capability-leaks (:text s)))) @sinks)
+                     "with clean off, nothing showed the capability URL: the sweep is blind"))
+        (println (str "SKIP clean-the-sweep-can-see-a-capability-url: " NO-SLOT)))))
   nil)
 `
 }

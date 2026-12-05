@@ -82,18 +82,33 @@ jobs:
           -r ../.github/zig-requirements.txt
         python -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
 
+    # c's secrets suite links libcurl and OpenSSL, and skips without their
+    # headers; the luasec rock below builds against OpenSSL's.
+    - name: libcurl and OpenSSL headers
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+
     - name: Lua
       uses: leafo/gh-actions-lua@6919171ccf181b826f44b9bca76307b577217377 # v13
       with:
         luaVersion: '5.4'
     - name: LuaRocks
       uses: leafo/gh-actions-luarocks@35d062def313a7699a0d513e996bcf4352f05389 # v6
-    # The lanes run `lua5.4`, the name Debian and Homebrew install.
-    - name: busted, dkjson and lua5.4
+    # The lanes run `lua5.4`, the name Debian and Homebrew install. LuaSocket
+    # is the lua SDK's transport and LuaSec its https: the redirect tests are
+    # pending without the first, and the tls lanes skip without the second.
+    # LuaRocks reads no CPATH, so on macOS it is told where OpenSSL is.
+    - name: busted, dkjson, luasocket, luasec and lua5.4
       shell: bash
       run: |
         luarocks install busted
         luarocks install dkjson
+        luarocks install luasocket
+        if [ "$RUNNER_OS" = macOS ]; then
+          luarocks install luasec OPENSSL_DIR="$(brew --prefix openssl@3)"
+        else
+          luarocks install luasec
+        fi
         ln -sf lua "$(dirname "$(command -v lua)")/lua5.4"
 
     # setup-beam has no macOS build.

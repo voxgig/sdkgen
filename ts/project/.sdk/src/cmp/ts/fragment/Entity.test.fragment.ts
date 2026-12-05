@@ -2,6 +2,7 @@
 
 import Path from 'node:path'
 import * as Fs from 'node:fs'
+import { createHash } from 'node:crypto'
 
 import { test, describe, afterEach } from 'node:test'
 import assert from 'node:assert'
@@ -13,6 +14,7 @@ import { ProjectNameSDK, BaseFeature, config, stdutil } from '../../..'
 
 import {
   envOverride,
+  fileContent,
   liveClientOptions,
   liveDelay,
   loadEnvLocal,
@@ -46,6 +48,8 @@ describe('EntityNameEntity', async () => {
   test('basic', async (t) => {
     // <[SLOT:basic]>
   })
+
+  // <[SLOT:file]>
 })
 
 

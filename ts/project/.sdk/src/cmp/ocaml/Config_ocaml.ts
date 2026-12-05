@@ -112,6 +112,44 @@ function secretsBuild(model: Model, target: any): SecretsBuild | null {
 }
 
 
+type BinaryBuild = {
+  plugins: string[]
+  syms: string[]
+  files: string[]
+  dirs: string[]
+  unix: boolean
+}
+
+
+// The binary feature's active plugins for this target: their constructors,
+// in the order Config lists them, and the modules and folders the build
+// compiles. The fs plugin is the one that links unix.
+function binaryBuild(model: Model, target: any): BinaryBuild | null {
+  const feature = targetFeatures(model, target)
+  if (null == (feature as any).binary) return null
+
+  const declared = getModelPath(model,
+    `main.${KIT}.feature.binary.plugin`,
+    { required: false, only_active: false }) || {}
+
+  const out: BinaryBuild = { plugins: [], syms: [], files: [], dirs: [], unix: false }
+  each(declared, (plugin: any) => {
+    if (true !== plugin.active) return
+    const defs: Record<string, string> = plugin.def?.[target.name] || {}
+    if (0 === Object.keys(defs).length) return
+    out.plugins.push(plugin.name)
+    if ('fs' === plugin.name) out.unix = true
+    for (const [sym, path] of Object.entries(defs)) {
+      out.syms.push(sym)
+      out.files.push(String(path))
+      const dir = String(path).replace(/\/[^/]+$/, '')
+      if (!out.dirs.includes(dir)) out.dirs.push(dir)
+    }
+  })
+  return out
+}
+
+
 // sdk_config.ml: make_config () builds the embedded API model as a value;
 // make_feature name is the N-feature-safe factory the client uses to
 // instantiate features named in the options (mirrors go/rust Config).
@@ -215,6 +253,16 @@ let secrets_transport (url : string) (fetchdef : value) : value =
 `)
       }
     }
+    const binary = binaryBuild(model, target)
+    if (null != binary) {
+      Content(`
+(* The binary feature's plugins the model selected (${0 === binary.plugins.length ? 'none' : binary.plugins.join(', ')}). A typed list of
+ * its own: secrets' table holds secrets' definitions, and the two types
+ * differ. *)
+let binary_plugins () : binary_plugin list = [${binary.syms.map((sym: string) => sym + ' ()').join('; ')}]
+`)
+    }
+
     // The factory, AFTER the definitions it names: OCaml binds top to bottom.
     Content(`
 let make_feature (name : string) : feature =
@@ -233,6 +281,11 @@ let make_feature (name : string) : feature =
 `)
       }
     })
+
+    if (null != binary) {
+      Content(`  | "binary" -> BinaryFeature.make ~plugins:(binary_plugins ()) ()
+`)
+    }
 
     if (null != (feature as any).hmac) {
       Content(`  | "hmac" -> Hmac_feature.make ()
@@ -253,5 +306,6 @@ let make_feature (name : string) : feature =
 
 export {
   Config,
+  binaryBuild,
   secretsBuild,
 }

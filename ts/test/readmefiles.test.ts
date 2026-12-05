@@ -1,0 +1,288 @@
+import { test, describe } from 'node:test'
+import { strictEqual, deepStrictEqual, ok } from 'node:assert'
+
+import { Jostraca, Project, Folder, File, names } from 'jostraca'
+import { memfs } from 'memfs'
+
+import {
+  ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fileMethods, slotMedia, entitySlots,
+  fileExampleVarName,
+} from '../dist/sdkgen.js'
+import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
+import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
+
+import { makeModel } from './generateharness'
+import { CODEC_MODEL, SESSION_MODEL } from './codeccases'
+
+
+const PLUGINS = ['digest', 'fs', 'stream']
+
+const withPlugins = (plugins: string[], extra = '') =>
+  CODEC_MODEL + '\n' + extra + '\n' +
+  plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+
+// A stand-in for a target's own spelling, so a test can tell which of its
+// parts the shared component wrote.
+const LANG: any = {
+  fence: 'zz',
+  data: '`DATA`',
+  handle: (slot: string) => 'HANDLE(' + slot + ')',
+  control: 'CONTROL.',
+  read: 'READ-EXAMPLE',
+  write: 'WRITE-EXAMPLE',
+  methods: Object.fromEntries(['bytes', 'put', 'info', 'stream', 'open', 'pipe', 'save', 'saveInto']
+    .map((m) => [m, { name: m.toUpperCase(), sig: m + '-sig', returns: 'R|' + m, desc: m + '-desc' }])),
+}
+
+
+// The same, with the rows and examples of a resumed download and an upload
+// session.
+const RESUMING: any = {
+  ...LANG,
+  methods: { ...LANG.methods, token: { name: 'TOKEN', sig: 'token-sig', returns: 'R|token', desc: 'token-desc' } },
+  resumeOption: { keep: 'KEEP', resume: 'RESUME-OPT', error: 'ERR-TOKEN' },
+  resume: 'RESUME-EXAMPLE',
+  session: Object.fromEntries(['send', 'token', 'resume']
+    .map((m) => ['s' + m, m]).map(([k, m]) =>
+      [m, { name: k.toUpperCase(), sig: k + '-sig', returns: 'R|' + k, desc: k + '-desc' }])),
+  sessionExample: 'SESSION-EXAMPLE',
+}
+
+
+async function render(model: any, fn: () => void): Promise<string> {
+  const { fs, vol } = memfs({})
+  const log: any = { info() {}, warn() {}, debug() {}, trace() {}, error() {}, fatal() {} }
+  log.child = () => log
+  await Jostraca().generate({ fs: () => fs, folder: '/x', model, log }, () => {
+    Project({ folder: 'p' }, () => Folder({ name: 'd' }, () => File({ name: 'out.md' }, fn)))
+  })
+  return String(vol.toJSON()['/x/p/d/out.md'] ?? '')
+}
+
+
+function entity(model: any, name: string): any {
+  const ent = model.main.kit.entity[name]
+  names(ent, ent.name)
+  return ent
+}
+
+
+describe('readme files', () => {
+
+  test('slotMedia reads each direction\'s media type and the smallest size bound', () => {
+    const ent = {
+      op: {
+        load: { points: [
+          { q: { $action: 'audio' }, rs: { kind: 'raw', media: 'audio/wav', binary: true }, bn: { max: 900 } },
+          { q: { $action: 'other' }, rs: { kind: 'raw', media: 'image/png', binary: true } },
+          { a: false, q: { $action: 'audio' }, rs: { kind: 'raw', media: 'audio/off', binary: true } },
+        ] },
+        update: { points: [
+          { q: { $action: 'audio' }, rb: { kind: 'raw', media: 'audio/x-wav', binary: true }, bn: { max: 500 } },
+        ] },
+      },
+    }
+    const audio = entitySlots(ent).find((s: any) => 'audio' === s.name) as any
+    deepStrictEqual(slotMedia(ent, audio), { read: 'audio/wav', write: 'audio/x-wav', max: 500 })
+    deepStrictEqual(slotMedia(ent, entitySlots(ent).find((s: any) => 'other' === s.name) as any),
+      { read: 'image/png' })
+  })
+
+
+  test('bodyNote names the binary feature only where the SDK has it', () => {
+    const op = { points: [{ rb: { kind: 'raw', media: 'audio/wav', binary: true } }] }
+    ok(bodyNote(op, { values: 'x', tier: 'streamed' }).includes('`binary` feature'))
+    ok(bodyNote(op, { values: 'x', tier: 'streamed', feature: true }).includes('`binary` feature'))
+    const without = bodyNote(op, { values: 'x', tier: 'streamed', feature: false })
+    ok(!without.includes('binary'), without)
+    ok(without.startsWith('Sends its body unencoded'), without)
+  })
+
+
+  test('the handle carries core\'s methods, then the feature\'s and its plugins\'', () => {
+    const plain = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    deepStrictEqual(fileMethods(plain, plain.main.kit.target.ts),
+      { feature: false, plugins: [], methods: ['bytes', 'put'] })
+
+    const bare = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log', 'binary'])
+    deepStrictEqual(fileMethods(bare, bare.main.kit.target.ts),
+      { feature: true, plugins: [], methods: ['bytes', 'put', 'info'] })
+
+    const full = makeModel(['ts'], undefined, withPlugins(PLUGINS), ['test', 'log', 'binary'])
+    deepStrictEqual(fileMethods(full, full.main.kit.target.ts), {
+      feature: true, plugins: PLUGINS,
+      methods: ['bytes', 'put', 'info', 'save', 'saveInto', 'stream', 'open', 'pipe'],
+    })
+  })
+
+
+  test('the reference shows the slots, the methods and both examples, and no feature without it', async () => {
+    const model = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    const audio = model.main.kit.entity.episode.op.load.points
+      .find((pt: any) => 'audio' === pt.q?.$action)
+    audio.bn = { max: 4096 }
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'episode'), lang: LANG }))
+
+    ok(out.startsWith('### Files\n'), out)
+    ok(out.includes('| `audio` | `load` | `update` | `audio/wav` | 4096 |'), out)
+    ok(out.includes('Size bound (bytes)'), out)
+    ok(out.includes('`HANDLE(audio)`'), out)
+    ok(out.includes('| `bytes-sig` | `R\\|bytes` | bytes-desc |'), out)
+    ok(out.includes('| `put-sig` | `R\\|put` | put-desc |'), out)
+    ok(!out.includes('info-sig') && !out.includes('stream-sig'), out)
+    ok(out.includes('```zz\nREAD-EXAMPLE\n```') && out.includes('```zz\nWRITE-EXAMPLE\n```'), out)
+    ok(out.includes('CONTROL.'), out)
+    ok(!/`binary`|Binary/.test(out), 'the feature is named in an SDK without it:\n' + out)
+
+    const none = await render(model, () =>
+      ReadmeRefFiles({ target, entity: { name: 'plain', op: {} }, lang: LANG }))
+    strictEqual(none, '')
+  })
+
+
+  test('with the feature, the reference lists what its plugins add', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['stream']), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'artwork'), lang: LANG }))
+
+    ok(out.includes('| (unnamed) | `load` | `update` | `image/png` |'), out)
+    ok(!out.includes('Size bound'), out)
+    for (const m of ['bytes', 'put', 'info', 'stream', 'open', 'pipe']) {
+      ok(out.includes(m + '-sig'), m + ':\n' + out)
+    }
+    ok(!out.includes('save-sig'), out)
+    ok(out.includes('While the `binary` feature is inactive, BYTES reads the whole content'), out)
+    ok(out.includes('This SDK carries the `stream` plugin of the feature.'), out)
+  })
+
+
+  test('the README names an entity\'s slots and shows one call', async () => {
+    const model = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    const target = model.main.kit.target.ts
+    const episode = await render(model, () =>
+      ReadmeEntityFiles({ target, entity: entity(model, 'episode'), lang: LANG }))
+    ok(episode.includes('`Episode` keeps file content beside its record, in its binary slot `audio`.'),
+      episode)
+    ok(episode.includes('Read the slot:\n\n```zz\nREAD-EXAMPLE\n```'), episode)
+
+    const artwork = await render(model, () =>
+      ReadmeEntityFiles({ target, entity: entity(model, 'artwork'), lang: { ...LANG, read: undefined } }))
+    ok(artwork.includes('in its unnamed binary slot.'), artwork)
+    ok(artwork.includes('Write the slot:\n\n```zz\nWRITE-EXAMPLE\n```'), artwork)
+  })
+
+
+  test('the features section names the entities with files, only with the feature', async () => {
+    const on = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log', 'binary'])
+    const target = on.main.kit.target.ts
+    const out = await render(on, () => ReadmeFeatures({ target }))
+    ok(out.includes('In this SDK, `Artwork` and `Episode` keep file content in\nbinary slots'), out)
+
+    const off = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
+    const without = await render(off, () => ReadmeFeatures({ target: off.main.kit.target.ts }))
+    ok(!without.includes('file content'), without)
+  })
+
+
+  test('the resume plugin adds the handle\'s token', () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    deepStrictEqual(fileMethods(model, model.main.kit.target.ts), {
+      feature: true, plugins: ['fs', 'resume'],
+      methods: ['bytes', 'put', 'info', 'save', 'saveInto', 'token'],
+    })
+  })
+
+
+  test('with the resume plugin, the reference shows the token, how a download resumes, and an example', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'episode'), lang: RESUMING }))
+    const flat = out.replace(/\s+/g, ' ')
+
+    ok(out.includes('| `token-sig` | `R\\|token` | token-desc |'), out)
+    ok(flat.includes('INFO and TOKEN answer nothing, and every other method fails'), out)
+    ok(flat.includes('With the `resume` plugin, a SAVE whose download breaks asks again'), out)
+    ok(flat.includes('With KEEP, a SAVE that fails for good'), out)
+    ok(flat.includes('which TOKEN returns and ERR-TOKEN carries'), out)
+    ok(flat.includes('to SAVE as its RESUME-OPT option, from this client or another'), out)
+    ok(out.includes('Resume a download:\n\n```zz\nRESUME-EXAMPLE\n```'), out)
+    ok(!out.includes('Upload session'), out)
+  })
+
+
+  test('a target that resumes by a call of its own names the call, and no option of save', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const lang = { ...RESUMING, resumeOption: { keep: 'KEEP', call: 'RESUME-CALL', error: 'ERR-TOKEN' } }
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'episode'), lang }))
+    const flat = out.replace(/\s+/g, ' ')
+
+    ok(flat.includes('carries. Passed to RESUME-CALL, from this client or another, the token continues'), out)
+    ok(!flat.includes('as its'), out)
+  })
+
+
+  test('without the resume plugin, or a target\'s rows for it, the reference says nothing of resuming', async () => {
+    const without = makeModel(['ts'], undefined, withPlugins(['fs']), ['test', 'log', 'binary'])
+    const off = await render(without, () =>
+      ReadmeRefFiles({ target: without.main.kit.target.ts, entity: entity(without, 'episode'), lang: RESUMING }))
+    ok(!/token|TOKEN|resum|RESUME|KEEP/.test(off), off)
+
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const unported = await render(model, () =>
+      ReadmeRefFiles({ target: model.main.kit.target.ts, entity: entity(model, 'episode'), lang: LANG }))
+    const before = await render(without, () =>
+      ReadmeRefFiles({ target: without.main.kit.target.ts, entity: entity(without, 'episode'), lang: LANG }))
+    strictEqual(unported.replace('`fs` and `resume` plugins', '`fs` plugin'), before)
+  })
+
+
+  test('a session entity gets its upload session section, only with its dialect\'s plugin', async () => {
+    const model = makeModel(['ts'], undefined,
+      withPlugins(['fs', 'resume', 'session-tus'], SESSION_MODEL), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const upload = await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'upload'), lang: RESUMING }))
+    ok(upload.startsWith('### Upload session\n'), upload)
+    strictEqual(await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'upload'), lang: RESUMING })), upload)
+    ok(upload.replace(/\s+/g, ' ').includes('an upload that survives a broken connection, in `tus` 1.0.0.'), upload)
+    for (const m of ['ssend', 'stoken', 'sresume']) {
+      ok(upload.includes('| `' + m + '-sig` | `R\\|' + m + '` | ' + m + '-desc |'), m + ':\n' + upload)
+    }
+    ok(upload.includes('SSEND finishes only when the server confirms'), upload)
+    ok(upload.includes('```zz\nSESSION-EXAMPLE\n```'), upload)
+
+    // The IETF dialect's plugin is not active, so its entity gets nothing.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'part'), lang: RESUMING })), '')
+    // An entity with a slot is no session.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'episode'), lang: RESUMING })), '')
+    // A target that supplies no session rows shows none.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'upload'), lang: LANG })), '')
+
+    const without = makeModel(['ts'], undefined, withPlugins(['fs'], SESSION_MODEL),
+      ['test', 'log', 'binary'])
+    strictEqual(await render(without, () => ReadmeRefSession({
+      target: without.main.kit.target.ts, entity: entity(without, 'upload'), lang: RESUMING })), '')
+  })
+
+  // An entity called what an example calls its handle or its content would be
+  // declared again by the example that shows it.
+  test('a file example names its entity apart from its own variables', () => {
+    const locals = ['client', 'client_', 'handle', 'content']
+    strictEqual(fileExampleVarName('artwork', 'ts', locals), 'artwork')
+    strictEqual(fileExampleVarName('content', 'ts', locals), 'content_')
+    strictEqual(fileExampleVarName('handle', 'go', locals), 'handle_')
+    strictEqual(fileExampleVarName('client', 'ts', locals), 'client__')
+    strictEqual(fileExampleVarName('content', 'ts', []), 'content')
+  })
+})

@@ -31,6 +31,8 @@ public class Context
     public Dictionary<string, object?> Reqmatch = new();
     // The values of the point's binary fields, lifted out of Reqdata.
     public Dictionary<string, object?>? Sources;
+    // A binary handle's transfer: the control's own record, counted in place.
+    public Dictionary<string, object?>? Transfer;
     public IEntity? Entity;
     public Dictionary<string, object?>? Shared;
 
@@ -87,6 +89,10 @@ public class Context
             {
                 Ctrl.Transfer = trm;
             }
+            if (cm.TryGetValue("progress", out var pg) && pg is Action<Dictionary<string, object?>> pga)
+            {
+                Ctrl.Progress = pga;
+            }
             if (cm.TryGetValue("signal", out var s) && s is CancellationToken token)
             {
                 Ctrl.Signal = token;
@@ -100,6 +106,8 @@ public class Context
         {
             Ctrl = basectx.Ctrl;
         }
+
+        Transfer = Ctrl.Transfer;
 
         // Meta
         Meta = new Dictionary<string, object?>();

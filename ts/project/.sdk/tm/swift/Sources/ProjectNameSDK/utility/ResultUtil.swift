@@ -33,7 +33,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   if let result = result {
     if let resp = response, result.err == nil, resp.err == nil, result.status < 400,
       gpath(ctx.point, "response", "kind").asString == "raw",
-      let readRaw = ctx.utility?.codec["raw"] as? (Context) throws -> Void
+      let readRaw = ctx.utility?.codec["raw"] as? ((Context) throws -> Void)
     {
       do {
         try readRaw(ctx)
@@ -640,8 +640,11 @@ private func cleanNative(
   if let ctx = any as? Context {
     return cleanSnapshot(cfg, bin, .map(ctx.rawRecord()), key, depth, &seen)
   }
-  if let source = any as? BinarySource {
+  if let source = any as? BinarySourceBase {
     return cleanSensitiveKey(cfg, key) ? .string(cfg.mask) : .map(source.describe())
+  }
+  if let plan = any as? BodyPlan {
+    return cleanSensitiveKey(cfg, key) ? .string(cfg.mask) : .map(plan.describe())
   }
   if let ent = any as? Entity {
     return .string(ent.getName())

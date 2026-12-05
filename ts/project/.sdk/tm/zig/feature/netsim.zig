@@ -11,6 +11,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -63,7 +64,7 @@ pub const NetsimFeature = struct {
 
         const util = ctx.util();
         const w = h.A().create(WrapCtx) catch unreachable;
-        w.* = .{ .inner = util.fetcher, .options = options, .track = self.track };
+        w.* = .{ .inner = util.fetcher, .options = options, .track = self.track, .faults = transfer.BodyFaults.make(h.getp(options, "body"), options) };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
     }
     fn vdispatch(p: *anyopaque, name: []const u8, ctx: *Context) void {
@@ -85,11 +86,12 @@ const WrapCtx = struct {
     inner: Fetcher,
     options: Value,
     track: *NetsimTrack,
+    faults: *transfer.BodyFaults,
 };
 
 fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *WrapCtx = @ptrCast(@alignCast(p));
-    return simulate(w.track, w.options, ctx, url, fetchdef, w.inner);
+    return w.faults.apply(ctx, try simulate(w.track, w.options, ctx, url, fetchdef, w.inner));
 }
 
 fn lcg_rand(track: *NetsimTrack) f64 {

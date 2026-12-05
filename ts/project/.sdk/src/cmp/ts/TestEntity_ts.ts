@@ -1,6 +1,6 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -127,13 +127,29 @@ const TestEntity = cmp(function TestEntity(props: any) {
       }, () => {
 
         const basicflow = getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
+        const fileflow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
 
         const dobasic = basicflow && true === basicflow.active
+        const dofile = fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+          (null == (entity as any).session || false === (entity as any).session.active)
         const liveFacts = Object.fromEntries(Object.values(entity.op || {}).flatMap((op: any) =>
           (op.points || []).map((point: any) => [point.m + ' ' + point.o, boundedFacts(pointFacts(ctx$, point))])))
 
-        if (!dobasic) {
+        if (!dobasic && !dofile) {
           return;
+        }
+
+        if (dofile) {
+          Slot({ name: 'file' }, () => {
+            Content(fileFlowTest(model, entity, fileflow, ENVVAR))
+          })
+        }
+
+        if (!dobasic) {
+          Slot({ name: 'basicSetup' }, () => Content(basicSetupSource(ctx$, model, target, entity,
+            fileflow, ENVVAR, PROJENVNAME, apikeyEnvEntry, apikeyLiveField, serverEnvEntry,
+            serverLiveField, 2)))
+          return
         }
 
         Slot({ name: 'failure' }, () => {
@@ -146,10 +162,219 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
         const indent = 2
 
-        const idlist = buildIdNames(entity, basicflow)
+        Slot({ name: 'basicSetup' }, () => Content(basicSetupSource(ctx$, model, target, entity,
+          basicflow, ENVVAR, PROJENVNAME, apikeyEnvEntry, apikeyLiveField, serverEnvEntry,
+          serverLiveField, indent, dofile ? fileflow : undefined)))
 
-        Slot({ name: 'basicSetup' }, () => {
+
+        Slot({ name: 'basic' }, () => {
+          const flowHasCreate = Object.values(flowSteps(basicflow)).some(
+            (s: any) => s.o === 'create'
+          )
+
+          // The basic test exercises a flow with one or more ops (load,
+          // list, create, update, remove, ...). The control file lets users
+          // skip per-op for an entity. Since the flow is sequential and
+          // dependent (e.g. update needs prior load), skipping ANY op the
+          // flow exercises skips the whole basic test.
+          const flowOps = Array.from(new Set(
+            (flowSteps(basicflow) as any[]).map((s: any) => s.o).filter(Boolean)
+          ))
+          const flowOpsLiteral = '[' + flowOps.map((o: any) => `'${o}'`).join(', ') + ']'
+
           Content(`
+    const live = 'TRUE' === process.env.${ENVVAR.live}
+    for (const op of ${flowOpsLiteral}) {
+      if (!live && maybeSkipControl(t, 'entityOp', '${entity.name}.' + op, live)) return
+    }
+
+    ${hasLiveScenarios(model) ? `if (live) { t.skip('Covered by live operation scenarios'); return }` : ''}
+    const setup = basicSetup()
+    if (setup.live) {
+      return runLiveEntity(setup, ${templateSafe('ts', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('ts', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('ts', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+    }
+    const client = setup.client
+    const struct = setup.struct
+
+    const isempty = struct.isempty
+    const select = struct.select
+
+`)
+
+          // When the flow has no create step, bootstrap the entity data variable
+          // from existing test data so that subsequent update/load/remove steps
+          // can reference it.
+          if (!flowHasCreate) {
+            const ref01 = entity.name + '_ref01'
+            Content(`    let ${ref01}_data = Object.values(setup.data.existing.${entity.name})[0] as any
+`)
+          }
+
+          const genCtx: GenCtx = {
+            model, entity, flow: basicflow, PROJUPPER: PROJENVNAME,
+          }
+          each(flowSteps(basicflow), (step: ModelEntityFlowStep, index: number) => {
+            // Never emit a REMOVE (or its removed-item verify LIST) without a
+            // preceding CREATE: a coherent CRUD flow only removes what it made,
+            // so a create-less remove would mutate pre-existing (live) data.
+            if (!flowHasCreate) {
+              if ('remove' === step.o) { return }
+              if ('list' === step.o &&
+                (step.v || []).some((v: any) => 'ItemNotExists' === v.apply)) { return }
+            }
+            const opgen = GENERATE_OP[step.o]
+            if (null != opgen) {
+              opgen(genCtx, step, index)
+              Content('\n')
+            }
+          })
+        })
+      })
+    })
+  })
+})
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. Steps switched off are left
+// out, as in a basic flow.
+function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
+  const Name = nom(entity, 'Name')
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const recid = (rec: string) => null == entity.id ? rec + '.id' : rid(entity, rec)
+  const content = (file: any) =>
+    `fileContent('${file.content}', ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.binary.bytes(${content(file)} as Uint8Array)` : `${content(file)} as string`
+  const select = (file: any) => '' === (file.action ?? '') ? '' :
+    ` $action: ${JSON.stringify(file.action)},`
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
+    `binary(${JSON.stringify(file.action)})`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const match = '{ ' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => `${jsKey(k)}: ` + ('id' === k && created ? recid('record') :
+        `setup.idmap[${JSON.stringify(v)}] ?? setup.idmap[${JSON.stringify(k)}]`))
+      .join(', ') + ' }'
+
+    lines.push(`
+    // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      lines.push(`    const create${step.i?.suffix ?? ''}: any = { ...setup.data.new.${entity.name}[${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')}] }`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`    create${step.i?.suffix ?? ''}[${JSON.stringify(k)}] = setup.idmap[${JSON.stringify(v)}]`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    create${step.i?.suffix ?? ''}[${JSON.stringify(key)}] = ${source(file)}`)
+        if ('' !== (file.action ?? '')) lines.push(`    create${step.i?.suffix ?? ''}.$action = ${JSON.stringify(file.action)}`)
+      }
+      lines.push(`    record = (await client.${Name}().create(create${step.i?.suffix ?? ''})).data()
+    assert(null != ${recid('record')})
+    moved += ${files.length}`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    await at(${match}).remove(${match})`)
+      continue
+    }
+
+    for (const file of files) {
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    await at(${match}).${handle(file)}.put(${source(file)})`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`    if (setup.live) {
+      await at(${match}).${step.o}({ ...${match},${select(file)} $body: ${source(file)} })
+    }`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? JSON.stringify(file.field) : '$body'
+        lines.push(`    await at(${match}).${step.o}({ ...${match},${select(file)} ${key}: ${source(file)} })`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`    if (!setup.live) seed(${match}, ${JSON.stringify(file.action ?? '')})`)
+        }
+        lines.push(`    const got${step.i?.suffix ?? ''} = await at(${match}).${handle(file)}.bytes()`)
+        lines.push(null == file.size ? `    assert(0 < got${step.i?.suffix ?? ''}.length)` :
+          `    assert.deepStrictEqual(Buffer.from(got${step.i?.suffix ?? ''}), Buffer.from(${content(file)} as Uint8Array))
+    assert.strictEqual(sha256(got${step.i?.suffix ?? ''}), ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))})`)
+      }
+      else {
+        const got = 'got' + (step.i?.suffix ?? '')
+        lines.push(`    if (setup.live) {
+      const ${got} = (await at(${match}).load({ ...${match},${select(file)} })).data().$body
+      ${null == file.size ? `assert('string' === typeof ${got} && 0 < ${got}.length)` :
+          `assert.strictEqual(${got}, ${content(file)})
+      assert.strictEqual(sha256(Buffer.from(String(${got}), 'latin1')), ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))})`}
+    }`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? '    if (setup.live) moved++\n    else offline++' : '    moved++')
+    }
+  }
+
+  return `
+  test('file', async (t) => {
+    const live = 'TRUE' === process.env.${ENVVAR.live}
+    for (const op of ${JSON.stringify(ops)}) {
+      if (!live && maybeSkipControl(t, 'entityOp', '${entity.name}.' + op, live)) return
+    }
+${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
+      t.skip('GET-only live run: the ${flow.name} flow writes')
+      return
+    }
+` : ''}${hasLiveScenarios(model) ? `    if (live) { t.skip('Covered by live operation scenarios'); return }
+` : ''}    const setup = basicSetup()
+    const client: any = setup.client
+    let record: any = {}
+    let moved = 0
+    let offline = 0
+
+    // Each step addresses its record afresh: a read of text replaces an entity's data.
+    const at = (match: any) => {
+      const ent = client.${Name}()
+      ent.data({ ...record, ...match })
+      ent.match(match)
+      return ent
+    }
+
+    // The model's digest of what a read must return, independent of fileContent.
+    const sha256 = (data: any) => createHash('sha256').update(data).digest('hex')
+
+    // Offline, a read of content the flow did not write reads what the mock is seeded with.
+    const seed = (match: any, slot: string) => client._features
+      .find((f: any) => 'test' === f.name)?._seedSlots({
+        ${JSON.stringify(entity.name)}: { [match.id]: { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) } },
+      })
+${lines.join('\n')}
+
+    console.log('file: ${flow.name} moved ' + moved + ' transfer(s), ' + offline + ' left to a live run')
+  })
+`
+}
+
+
+// The setup every flow test of the entity shares: the test client over the
+// fixture's records, or the live client when the live switch is on.
+function basicSetupSource(ctx$: any, model: any, target: any, entity: any, basicflow: any,
+  ENVVAR: any, PROJENVNAME: string, apikeyEnvEntry: string, apikeyLiveField: string,
+  serverEnvEntry: string, serverLiveField: string, indent: number, fileflow?: any): string {
+  const idlist = [...new Set([...buildIdNames(entity, basicflow),
+    ...(null == fileflow ? [] : buildIdNames(entity, fileflow))])]
+  return `
 ${liveStrictNote(liveStrict(model, target.name), '//')}
 const LIVE_STRICT = ${liveStrict(model, target.name)}
 
@@ -232,76 +457,8 @@ ${fixtureIdentity(entity)}
 
   return setup
 }
-  `)
-        })
-
-
-        Slot({ name: 'basic' }, () => {
-          const flowHasCreate = Object.values(flowSteps(basicflow)).some(
-            (s: any) => s.o === 'create'
-          )
-
-          // The basic test exercises a flow with one or more ops (load,
-          // list, create, update, remove, ...). The control file lets users
-          // skip per-op for an entity. Since the flow is sequential and
-          // dependent (e.g. update needs prior load), skipping ANY op the
-          // flow exercises skips the whole basic test.
-          const flowOps = Array.from(new Set(
-            (flowSteps(basicflow) as any[]).map((s: any) => s.o).filter(Boolean)
-          ))
-          const flowOpsLiteral = '[' + flowOps.map((o: any) => `'${o}'`).join(', ') + ']'
-
-          Content(`
-    const live = 'TRUE' === process.env.${ENVVAR.live}
-    for (const op of ${flowOpsLiteral}) {
-      if (!live && maybeSkipControl(t, 'entityOp', '${entity.name}.' + op, live)) return
-    }
-
-    ${hasLiveScenarios(model) ? `if (live) { t.skip('Covered by live operation scenarios'); return }` : ''}
-    const setup = basicSetup()
-    if (setup.live) {
-      return runLiveEntity(setup, ${templateSafe('ts', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('ts', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('ts', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
-    }
-    const client = setup.client
-    const struct = setup.struct
-
-    const isempty = struct.isempty
-    const select = struct.select
-
-`)
-
-          // When the flow has no create step, bootstrap the entity data variable
-          // from existing test data so that subsequent update/load/remove steps
-          // can reference it.
-          if (!flowHasCreate) {
-            const ref01 = entity.name + '_ref01'
-            Content(`    let ${ref01}_data = Object.values(setup.data.existing.${entity.name})[0] as any
-`)
-          }
-
-          const genCtx: GenCtx = {
-            model, entity, flow: basicflow, PROJUPPER: PROJENVNAME,
-          }
-          each(flowSteps(basicflow), (step: ModelEntityFlowStep, index: number) => {
-            // Never emit a REMOVE (or its removed-item verify LIST) without a
-            // preceding CREATE: a coherent CRUD flow only removes what it made,
-            // so a create-less remove would mutate pre-existing (live) data.
-            if (!flowHasCreate) {
-              if ('remove' === step.o) { return }
-              if ('list' === step.o &&
-                (step.v || []).some((v: any) => 'ItemNotExists' === v.apply)) { return }
-            }
-            const opgen = GENERATE_OP[step.o]
-            if (null != opgen) {
-              opgen(genCtx, step, index)
-              Content('\n')
-            }
-          })
-        })
-      })
-    })
-  })
-})
+  `
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {

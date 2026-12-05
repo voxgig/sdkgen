@@ -11,12 +11,15 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/binary.pm"));
 
 package ProjectNameUtilities;
 
 our %REGISTRY;
 
-# (ProjectNameContext $ctx) -> ProjectNameResult|undef
+# What an error answer to a file point is read to.
+my $ERROR_BODY_MAX = 65536;
+
 $REGISTRY{result_body} = sub {
   my ($ctx) = @_;
   my $response = $ctx->{response};
@@ -28,6 +31,25 @@ $REGISTRY{result_body} = sub {
     && !$result->{err} && !$response->{err} && ($result->{status} // 0) < 400) {
     my $err = $raw->($ctx);
     $result->{err} = $err if $err;
+    return $result;
+  }
+  # An error answer to a file point is read to a bound, the rest cancelled.
+  if ($result && $response && !$response->{err} && 400 <= ($result->{status} // 0)
+    && ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))
+    && ref $response->{stream} eq 'CODE') {
+    my $text = '';
+    while (length($text) < $ERROR_BODY_MAX) {
+      my $chunk = eval { $response->{stream}->() };
+      last unless defined $chunk;
+      $text .= ProjectNameBinary::to_bytes($chunk);
+    }
+    $response->{cancel}->() if ref $response->{cancel} eq 'CODE';
+    $text = substr($text, 0, $ERROR_BODY_MAX);
+    # A body that is not JSON is no record; the parser's own complaint about
+    # it is not the caller's to read.
+    my $parsed = $text =~ /\S/
+      ? eval { local $SIG{__WARN__} = sub { }; Voxgig::Struct::parse_json($text) } : undef;
+    $result->{body} = $parsed if defined $parsed;
     return $result;
   }
   if ($result && $response && $response->{json_func}

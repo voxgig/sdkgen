@@ -353,4 +353,16 @@ function runner.live_observe(pending, err, setup, strict)
 end
 
 
+-- The content a file flow moves, by the rule apidef writes its steps with.
+function runner.file_content(content, size, seed)
+  local n = content == "text" and 96 or 256
+  local out = {}
+  for i = 0, size - 1 do
+    local k = (seed + 7 * (i // 2)) % n
+    out[#out + 1] = content == "text" and (k == 95 and "\n" or string.char(32 + k)) or string.char(k)
+  end
+  return table.concat(out)
+end
+
+
 return runner

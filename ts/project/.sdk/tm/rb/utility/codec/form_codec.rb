@@ -28,8 +28,8 @@ module ProjectNameUtilities
   # @param value [Object]
   # @return [Array(String, nil), Array(nil, ProjectNameError)]
   def self.form_value(ctx, name, value)
-    content = source?(value) ? value.data : value
-    if stream?(content)
+    content = value.is_a?(ProjectNameBinarySource) ? value.data : value
+    if stream?(content) || source?(content)
       return ctx.make_error("binary_source_refused",
         "The form field \"#{name}\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.")
     end

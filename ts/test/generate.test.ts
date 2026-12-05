@@ -6047,14 +6047,16 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       'ocaml: feature.mk lists the modules OUT of dependency order (ocamlc cannot reorder):\n' + mk)
     ok(!/(gcpsecrets|azuresecrets|aws|onepassword|doppler|infisical|secretspec)\.ml/.test(mk!),
       'ocaml: an inactive group reached feature.mk:\n' + mk)
+    // A fragment adds to the build variables: another feature's is included
+    // beside it.
     ok(/^FEATURE_INC \+= -I \+unix /m.test(mk!) &&
       /^FEATURE_LIB := \$\(filter-out unix\.cma,\$\(FEATURE_LIB\)\) unix\.cma$/m.test(mk!),
       'ocaml: feature.mk must link unix.cma for the dotenv/file built-ins')
     ok(/^FEATURE_TESTS \+= test\/feature\/secrets\/t_secrets\.ml$/m.test(mk!),
       'ocaml: feature.mk does not list the gated suite')
     ok(/plugin groups: vault\)/.test(mk!) &&
-      /^FEATURE_LINK = -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&
-      /^FEATURE_OBJ = feature\/secrets\/plugins\/tls_stubs\.o$/m.test(mk!) &&
+      /^FEATURE_LINK \+= -custom -cclib -lssl -cclib -lcrypto$/m.test(mk!) &&
+      /^FEATURE_OBJ \+= feature\/secrets\/plugins\/tls_stubs\.o$/m.test(mk!) &&
       /tail -n \+4 \$< \| \$\(CC\)/.test(mk!),
       'ocaml: feature.mk does not name the group, link OpenSSL with -custom and ' +
       'skip the provenance header on the stub:\n' + mk)
@@ -6115,7 +6117,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(null != specmk &&
       /^SECRETS_HELPERS = feature\/secrets\/plugins\/runcmd\.ml$/m.test(specmk) &&
       /^SECRETS_KINDS = feature\/secrets\/plugins\/secretspec\.ml$/m.test(specmk) &&
-      /^FEATURE_LINK =$/m.test(specmk) && /^FEATURE_OBJ =$/m.test(specmk) &&
+      !/^FEATURE_(LINK|OBJ)\b/m.test(specmk) &&
       !/-custom|tls_stubs/.test(specmk),
       'ocaml: a secretspec-only model must compile runcmd.ml and no TLS:\n' + specmk)
     const specconfig = findFile(spec, 'ocaml/sdk_config.ml')
@@ -6130,7 +6132,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ['test', 'log', 'secrets'])
     const baremk = findFile(bare, 'ocaml/feature/secrets/feature.mk')
     ok(null != baremk && /^SECRETS_HELPERS =$/m.test(baremk) && /^SECRETS_KINDS =$/m.test(baremk) &&
-      /^FEATURE_LINK =$/m.test(baremk) && /the built-in kinds alone/.test(baremk),
+      !/^FEATURE_(LINK|OBJ)\b/m.test(baremk) && /the built-in kinds alone/.test(baremk),
       'ocaml: a built-ins-only model must compile no helper and no kind:\n' + baremk)
     ok(/let feature_plugins \(name : string\) : Defs\.definition list =\n  match name with\n  \| "secrets" -> \[\]/
       .test(findFile(bare, 'ocaml/sdk_config.ml')!),

@@ -43,6 +43,7 @@ class Feature;
 class Utility;
 class Context;
 class SdkClient;
+struct BinaryApi;
 
 using SdkErrorPtr = std::shared_ptr<SdkError>;
 using ControlPtr = std::shared_ptr<Control>;
@@ -93,6 +94,171 @@ SdkErrorPtr unsupportedOp(const std::string& opname, const std::string& entityna
 
 } // namespace Helpers
 
+// ---- the resume token -------------------------------------------------
+
+// A kept partial download's token: plain data, never bytes or a path.
+// `part` is the partial's base name beside the destination; `sha256` binds
+// its content; `match` holds the record's match, each value as its text.
+// Request data is a closed value union, so the token is a record of its own,
+// and its value and JSON forms are helpers.
+struct BinaryResumeToken {
+  std::string entity;
+  std::map<std::string, std::string> match;
+  std::string slot;
+  std::string part;
+  int64_t offset = 0;
+  int64_t size = 0;
+  std::string etag;
+  std::string sha256;
+
+  bool operator==(const BinaryResumeToken& o) const {
+    return entity == o.entity && match == o.match && slot == o.slot && part == o.part &&
+      offset == o.offset && size == o.size && etag == o.etag && sha256 == o.sha256;
+  }
+  bool operator!=(const BinaryResumeToken& o) const { return !(*this == o); }
+
+  // A match's value as the token holds it.
+  static std::string matchText(const Value& v) {
+    return v.is_string() ? v.as_string() : vs::jsonify(v, 0);
+  }
+
+  static std::map<std::string, std::string> matchOf(const Value& match) {
+    std::map<std::string, std::string> out;
+    if (match.is_map()) {
+      for (const auto& kv : *match.as_map()) {
+        if (!kv.second.is_undef()) out[kv.first] = matchText(kv.second);
+      }
+    }
+    return out;
+  }
+
+  Value toValue() const {
+    Value m = vmap();
+    for (const auto& kv : match) map_put(m, kv.first, Value(kv.second));
+    return vmap({ { "binary$", Value("resume") }, { "entity", Value(entity) }, { "match", m },
+      { "slot", Value(slot) }, { "part", Value(part) }, { "offset", Value(offset) },
+      { "size", Value(size) }, { "etag", Value(etag) }, { "sha256", Value(sha256) } });
+  }
+
+  std::string json() const { return vs::jsonify(toValue(), 0); }
+
+  // A token read back from its value form: nothing where the value is not a
+  // resume token's. A number that is not a whole one reads as -1, which no
+  // check passes.
+  static std::optional<BinaryResumeToken> fromValue(const Value& v) {
+    if (!v.is_map() || "resume" != as_str(getp(v, "binary$"))) return std::nullopt;
+    auto whole = [](const Value& n) -> int64_t {
+      if (n.is_int()) return n.as_int();
+      if (n.is_double() && n.as_double() == static_cast<double>(static_cast<int64_t>(n.as_double())) &&
+          n.as_double() < 9007199254740992.0 && -9007199254740992.0 < n.as_double()) {
+        return static_cast<int64_t>(n.as_double());
+      }
+      return -1;
+    };
+    BinaryResumeToken t;
+    t.entity = as_str(getp(v, "entity"));
+    t.match = matchOf(getp(v, "match"));
+    t.slot = as_str(getp(v, "slot"));
+    t.part = as_str(getp(v, "part"));
+    t.offset = whole(getp(v, "offset"));
+    t.size = whole(getp(v, "size"));
+    t.etag = as_str(getp(v, "etag"));
+    t.sha256 = as_str(getp(v, "sha256"));
+    return t;
+  }
+
+  static std::optional<BinaryResumeToken> parse(const std::string& json) {
+    return fromValue(vs::parse_json(json));
+  }
+};
+
+// An upload session's token: plain data, and a capability. `size` is -1
+// where it is not known; an empty `url` or `sha256` is none. Request data is
+// a closed value union, so the token is a record of its own.
+struct BinarySessionToken {
+  std::string entity;
+  std::string dialect;
+  std::map<std::string, std::string> match;
+  int64_t offset = 0;
+  int64_t size = -1;
+  std::string url;
+  std::string sha256;
+
+  Value toValue() const {
+    Value m = vmap();
+    for (const auto& kv : match) map_put(m, kv.first, Value(kv.second));
+    Value v = vmap({ { "binary$", Value("session") }, { "entity", Value(entity) },
+      { "dialect", Value(dialect) }, { "match", m }, { "offset", Value(offset) } });
+    if (0 <= size) map_put(v, "size", Value(size));
+    if (!url.empty()) map_put(v, "url", Value(url));
+    if (!sha256.empty()) map_put(v, "sha256", Value(sha256));
+    return v;
+  }
+
+  std::string json() const { return vs::jsonify(toValue(), 0); }
+
+  // A token read back from its value form: nothing where the struct cannot
+  // hold it (not a session's, a match that is not a map of scalars, a number
+  // that is not whole, a size below zero). An offset below zero is held, and
+  // resume() refuses it.
+  static std::optional<BinarySessionToken> fromValue(const Value& v) {
+    if (!v.is_map() || "session" != as_str(getp(v, "binary$"))) return std::nullopt;
+    auto whole = [](const Value& n, int64_t& out) {
+      if (n.is_int()) {
+        out = n.as_int();
+        return true;
+      }
+      if (n.is_double() && n.as_double() == static_cast<double>(static_cast<int64_t>(n.as_double())) &&
+          n.as_double() < 9007199254740992.0 && -9007199254740992.0 < n.as_double()) {
+        out = static_cast<int64_t>(n.as_double());
+        return true;
+      }
+      return false;
+    };
+    auto text = [](const Value& t) { return t.is_undef() || t.is_string(); };
+    Value entity = getp(v, "entity"), dialect = getp(v, "dialect"), match = getp(v, "match");
+    Value url = getp(v, "url"), sha = getp(v, "sha256"), size = getp(v, "size");
+    if (!entity.is_string() || !dialect.is_string() || !match.is_map() || !text(url) || !text(sha)) {
+      return std::nullopt;
+    }
+    BinarySessionToken t;
+    for (const auto& kv : *match.as_map()) {
+      if (kv.second.is_map() || kv.second.is_list()) return std::nullopt;
+      if (!is_nullish(kv.second)) t.match[kv.first] = BinaryResumeToken::matchText(kv.second);
+    }
+    if (!whole(getp(v, "offset"), t.offset)) return std::nullopt;
+    if (!is_nullish(size) && (!whole(size, t.size) || t.size < 0)) return std::nullopt;
+    t.entity = entity.as_string();
+    t.dialect = dialect.as_string();
+    t.url = as_str(url);
+    t.sha256 = as_str(sha);
+    return t;
+  }
+
+  static std::optional<BinarySessionToken> parse(const std::string& json) {
+    return fromValue(vs::parse_json(json));
+  }
+};
+
+// What the SDK knows of one upload session, kept on its entity instance for
+// as long as that lives: where the create said it is, and how far it has
+// gone. -1 and "" are not known.
+struct BinarySessionState {
+  std::string location;
+  std::string origin;
+  int64_t size = -1;
+  int64_t offset = -1;
+  std::string sha256;
+  bool resumed = false;
+};
+
+// A session entity's model fact: its dialect and the operations it runs.
+struct BinarySessionDef {
+  std::string dialect;
+  std::string append;
+  std::string offset;
+};
+
 // ---- SdkError ---------------------------------------------------------
 
 class SdkError : public std::runtime_error {
@@ -108,6 +274,13 @@ public:
   // never mask the pipeline's own request.
   Value result = Value::undef();
   Value spec = Value::undef();
+  // A file transfer's lapsed limit, {kind, ms}; undef otherwise.
+  Value timeout = Value::undef();
+  // The failure this error reports, else null.
+  std::shared_ptr<SdkError> cause;
+  // A failed save()'s token, where it kept its partial; never named `token`,
+  // which the clean sweep masks whole.
+  std::shared_ptr<BinaryResumeToken> resume;
 
   SdkError(const std::string& code_, const std::string& msg_, Context* ctx_)
       : std::runtime_error(msg_), code(code_), msg(msg_), ctx(ctx_) {}
@@ -126,6 +299,7 @@ public:
     map_put(o, "status", Value(status));
     if (!result.is_undef()) map_put(o, "result", result);
     if (!spec.is_undef()) map_put(o, "spec", spec);
+    if (resume) map_put(o, "resume", resume->toValue());
     return o;
   }
 
@@ -182,21 +356,50 @@ inline Value cancelSignal(std::shared_ptr<std::atomic<bool>> flag) {
 // source travels as a typed argument BESIDE the data (createWith and its
 // siblings), never inside it. A string is content, never a path.
 
+// The content of a stream or path source, read one attempt at a time. A
+// failure is thrown as an SdkErrorPtr.
+class BinaryReader {
+public:
+  virtual ~BinaryReader() = default;
+  std::string kind;     // "stream" | "path"
+  int64_t size = -1;    // -1: not known
+  bool replayable = false;
+  bool spent = false;   // not replayable, and read
+  virtual void start(const CtxPtr& ctx) = 0;
+  // An attempt from `offset`: a source that can be read again opens there; a
+  // stream reads past the bytes before it, once. start() is startAt(0).
+  virtual void startAt(const CtxPtr& ctx, int64_t offset) {
+    if (0 != offset) {
+      throw std::make_shared<SdkError>("binary_source_refused", "This source cannot be opened at "
+        "an offset.", ctx.get());
+    }
+    start(ctx);
+  }
+  // The next chunk, empty at the end.
+  virtual std::string read(const CtxPtr& ctx) = 0;
+  virtual void close() {}
+};
+
 // File content a caller hands the SDK, owned. The bytes are a std::string,
-// the byte container the request body and system.fetch already carry.
+// the byte container the request body and system.fetch already carry. A
+// stream or path source carries its reader instead.
 class BinarySource {
 public:
   std::string data;
   std::optional<std::string> name;
   std::optional<std::string> type;
+  std::shared_ptr<BinaryReader> reader;
 
-  std::size_t size() const { return data.size(); }
+  int64_t size() const {
+    return reader ? reader->size : static_cast<int64_t>(data.size());
+  }
 
-  // A source serialised anywhere is described, never copied.
+  // A source serialised anywhere is described, never copied, and never
+  // names a path or a name.
   Value describe() const {
     Value desc = vmap();
-    map_put(desc, "binary$", Value("bytes"));
-    map_put(desc, "size", Value(static_cast<long long>(data.size())));
+    map_put(desc, "binary$", Value(reader ? reader->kind : std::string("bytes")));
+    if (0 <= size()) map_put(desc, "size", Value(static_cast<long long>(size())));
     if (type) map_put(desc, "type", Value(*type));
     return desc;
   }
@@ -226,6 +429,167 @@ inline BinarySource bytes(const std::vector<uint8_t>& data,
 }
 
 }  // namespace binary
+
+// What the server said of a transfer: plain data.
+struct BinaryInfo {
+  int status = -1;
+  std::optional<std::string> name;
+  int64_t size = -1;
+  std::optional<std::string> type;
+  std::optional<std::string> etag;
+  std::optional<std::string> digest; // the algorithm offered
+  // "coded" when the answer's coding kept the digest unverified.
+  std::optional<std::string> digestReason;
+  bool verified = false;
+  bool ranged = false;
+  int64_t start = 0;
+  int64_t end = 0;
+  int64_t total = -1;
+};
+
+// The transfer record: the handle's call, as the operation's own pipeline
+// sees it (ctx->transfer), shared by the handle's call.
+struct BinaryTransfer {
+  std::string slot;
+  std::string direction;
+  int64_t count = 0;
+  int64_t total = -1;
+  int attempt = 0;
+  int status = -1;
+  bool ranged = false;
+  int64_t start = 0;
+  int64_t length = 0;
+  int64_t last = 0; // > 0: the last bytes
+  std::optional<std::string> ifMatch;
+  std::optional<std::string> ifNoneMatch;
+  bool acceptWhole = false;
+  std::optional<std::string> reprDigest;
+  std::optional<BinaryInfo> info;
+  // A resume's own fields: If-Range on a read, the partial kept on a final
+  // failure, whether the last answer restarted the file, and the token a
+  // save() continues.
+  std::optional<std::string> ifRange;
+  bool keepPartial = false;
+  std::optional<bool> restarted;
+  std::optional<BinaryResumeToken> resumeFrom;
+  // An upload session's run: the dialect's headers, lowercase, which the
+  // feature sends, and the answer's headers, which it records.
+  struct Session {
+    std::string dialect;
+    std::string phase; // "offset" | "append"
+    std::map<std::string, std::string> headers;
+    std::optional<std::map<std::string, std::string>> answer;
+  };
+  std::optional<Session> session;
+  // A stream() handed to the caller: its bytes are read after the record,
+  // so it carries no count.
+  bool streamed = false;
+  // The feature's copy of a response body, called by the raw reader.
+  std::function<void(const CtxPtr&)> receive;
+  std::function<void(bool)> tick;
+  const void* owner = nullptr;
+};
+using BinaryTransferPtr = std::shared_ptr<BinaryTransfer>;
+
+// The record as a function value for ctrl.transfer, and back.
+struct BinaryTransferBox {
+  BinaryTransferPtr transfer;
+  Value operator()(vs::Injection&, const Value&, const std::string&, const Value&) const {
+    return Value::undef();
+  }
+};
+
+inline Value binaryTransferValue(const BinaryTransferPtr& t) {
+  return Value(vs::Injector(BinaryTransferBox{ t }));
+}
+
+inline BinaryTransferPtr binaryTransferOf(const Value& v) {
+  if (!v.is_injector()) return nullptr;
+  const BinaryTransferBox* box = v.as_injector().target<BinaryTransferBox>();
+  return nullptr == box ? nullptr : box->transfer;
+}
+
+// A cancellation flag for ctrl.signal: the transfer stops at its next chunk
+// once it is set. The flag is shared with the caller.
+inline Value binarySignal(std::shared_ptr<std::atomic<bool>> flag) {
+  return Value(vs::Injector([flag](vs::Injection&, const Value&, const std::string&,
+                                   const Value&) -> Value { return Value(flag->load()); }));
+}
+
+// A download as it arrives (the stream plugin). Its last read verifies the
+// length and the digest; an empty chunk is the end.
+class BinaryReadStream {
+public:
+  std::function<std::string()> next;
+  std::function<std::optional<BinaryInfo>()> info;
+  std::function<void()> cancel;
+};
+using BinaryReadStreamPtr = std::shared_ptr<BinaryReadStream>;
+
+// A body streamed from its parts, part by part per attempt (7.4).
+class BodyPlan {
+public:
+  struct Part {
+    std::string data;
+    BinarySource source; // reader set: a source part
+  };
+  std::vector<Part> parts;
+  std::optional<std::string> type;
+  // What a source failed with while the transport read it.
+  SdkErrorPtr failure;
+
+  void addBytes(const std::string& data) {
+    if (!data.empty()) parts.push_back({ data, BinarySource() });
+  }
+  void addSource(const BinarySource& src) {
+    if (src.reader) parts.push_back({ std::string(), src });
+    else addBytes(src.data);
+  }
+  int64_t size() const {
+    int64_t n = 0;
+    for (const auto& p : parts) {
+      int64_t one = p.source.reader ? p.source.reader->size : static_cast<int64_t>(p.data.size());
+      if (one < 0) return -1;
+      n += one;
+    }
+    return n;
+  }
+  bool replayable() const {
+    for (const auto& p : parts) {
+      if (p.source.reader && !p.source.reader->replayable) return false;
+    }
+    return true;
+  }
+  bool spent() const {
+    for (const auto& p : parts) {
+      if (p.source.reader && p.source.reader->spent) return true;
+    }
+    return false;
+  }
+  Value describe() const {
+    Value desc = vmap({ { "binary$", Value("stream") } });
+    if (0 <= size()) map_put(desc, "size", Value(static_cast<long long>(size())));
+    if (type) map_put(desc, "type", Value(*type));
+    return desc;
+  }
+  // One attempt: counts into ctx->transfer as it reads.
+  void begin(const CtxPtr& ctx);
+  // The next chunk, empty at the end; a source's failure is kept and thrown.
+  std::string read();
+  // Closes the reader an attempt left open: a request answered before its
+  // body was read lets its source go.
+  void release() {
+    if (opened_ && at_ < parts.size() && parts[at_].source.reader) parts[at_].source.reader->close();
+    opened_ = false;
+  }
+
+private:
+  // Weak: the context holds the spec that holds this plan.
+  std::weak_ptr<Context> ctx_;
+  std::size_t at_ = 0;
+  bool opened_ = false;
+};
+using BodyPlanPtr = std::shared_ptr<BodyPlan>;
 
 // A slot the entity component derived from the model: the action whose
 // points move its bytes ("" for the entity's own), and the operations that
@@ -257,6 +621,8 @@ public:
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   std::vector<std::string> authquery;
+  // A body that streams from its sources, in place of `body`.
+  BodyPlanPtr plan;
 
   Spec() {
     headers = vmap();
@@ -307,7 +673,8 @@ public:
     map_put(o, "headers", headers);
     map_put(o, "params", params);
     map_put(o, "query", query);
-    if (!body.is_undef()) map_put(o, "body", body);
+    if (plan) map_put(o, "body", plan->describe());
+    else if (!body.is_undef()) map_put(o, "body", body);
     return o;
   }
 };
@@ -327,8 +694,27 @@ public:
   SdkErrorPtr err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable = false;
+  // The transport contract's reader of the body (a function value: each
+  // call answers the next chunk, undef at the end; called with "cancel" it
+  // releases the body), else undef.
+  Value stream = Value::undef();
 
   Response() = default;
+
+  // The next chunk of the body as it arrives: from `stream`, else the whole
+  // body once. Empty at the end.
+  std::string readChunk(const CtxPtr& ctx);
+
+  void cancelBody() {
+    if (stream.is_injector()) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      stream.as_injector()(inj, Value("cancel"), std::string(""), Value::undef());
+    }
+    stream = Value::undef();
+    bodyTaken = true;
+  }
+
+  bool bodyTaken = false;
 
   explicit Response(const Value& m) {
     if (!m.is_map()) return;
@@ -352,6 +738,8 @@ public:
     body = getp(m, "body");
     Value ur = getp(m, "unreadable");
     unreadable = ur.is_bool() && ur.as_bool();
+    Value reader = mapget(m, "stream");
+    if (reader.is_injector()) stream = reader;
   }
 };
 
@@ -645,6 +1033,8 @@ public:
   // `lifted` then maps each name lifted from the data to its value.
   bool sourcesLifted = false;
   Value lifted = Value::undef();
+  // A binary feature transfer's record (ctrl.transfer), else null.
+  BinaryTransferPtr transfer;
 
   Context(const CtxSpec& cs, const CtxPtr& basectx);
 
@@ -804,6 +1194,11 @@ public:
   Value options = Value::undef();
   UtilityPtr utility;
   CtxPtr rootctx;
+  // The active binary feature's answers, else null.
+  std::shared_ptr<BinaryApi> binary;
+  // A signing feature's signer, which the hop rule asks to sign each redirect
+  // hop it follows; empty where none is installed.
+  std::function<Value(CtxPtr, const std::string&, const Value&)> signer;
 
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
@@ -863,7 +1258,93 @@ public:
                                  const Value& ctrl) = 0;
   // The entity's binary slots, sorted by name; empty when it has none.
   virtual std::vector<BinarySlotDef> binarySlots() const { return {}; }
+  // The client the entity is bound to.
+  virtual SdkClient* sdkClient() { return nullptr; }
+  // What the last completed transfer of each slot recorded: it lives exactly
+  // as long as the entity.
+  std::map<std::string, BinaryInfo> binaryInfo;
+  // Each slot's last kept partial's token, for as long as the entity lives.
+  std::map<std::string, BinaryResumeToken> binaryToken;
+  // An upload session entity's record: a member, where ts keeps a WeakMap,
+  // so it goes with the instance.
+  BinarySessionState binarySession;
 };
+
+// The mark of an upload session entity, and its surface: send() moves a
+// whole source through the entity's own operations, token() is what resumes
+// the session elsewhere, resume() a new instance from a token.
+class BinarySessionEntity {
+public:
+  virtual ~BinarySessionEntity() = default;
+  virtual const BinarySessionDef& sessionDef() const = 0;
+  virtual SdkEntityPtr send(BinarySource source, const Value& opts = Value::undef(),
+                            const Value& ctrl = Value::undef()) = 0;
+  virtual BinarySessionToken token() = 0;
+  virtual SdkEntityPtr resume(const BinarySessionToken& token) = 0;
+};
+
+// An entity as a session, or null.
+inline BinarySessionEntity* binarySessionOf(SdkEntity* entity) {
+  return dynamic_cast<BinarySessionEntity*>(entity);
+}
+
+// A session's call, as the binary feature receives it.
+struct BinarySessionCall {
+  SdkEntityPtr entity;
+  BinarySessionDef def;
+};
+
+// A handle's call, as the binary feature receives it.
+struct BinaryCall {
+  SdkEntityPtr entity;
+  std::string slot;
+  std::string op;
+  Value select;
+  std::string direction; // "read" | "write"
+};
+
+// What the active binary feature answers on the client. `opts` and `ctrl`
+// are maps: opts range, acceptWhole, ifMatch, ifNoneMatch, overwrite, name,
+// digest; ctrl the caller's explain and throw, `progress` and `signal`.
+struct BinaryApi {
+  std::function<bool(const std::string& plugin)> has;
+  std::function<BinarySource(std::function<std::optional<std::string>()> read, int64_t size,
+                             std::optional<std::string> name, std::optional<std::string> type)>
+      streamSource;
+  std::function<BinarySource(const std::string& path, std::optional<std::string> name,
+                             std::optional<std::string> type)>
+      pathSource;
+  std::function<std::vector<uint8_t>(const BinaryCall&, const Value& opts, const Value& ctrl)> bytes;
+  std::function<SdkEntityPtr(const BinaryCall&, BinarySource, const Value& opts, const Value& ctrl)> put;
+  std::function<BinaryReadStreamPtr(const BinaryCall&, const Value& opts, const Value& ctrl)> stream;
+  std::function<SdkEntityPtr(const BinaryCall&, std::function<void(const std::string&)> sink,
+                             const Value& opts, const Value& ctrl)> pipe;
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& path, const Value& opts,
+                             const Value& ctrl)> save;
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& dir, const Value& opts,
+                             const Value& ctrl)> saveInto;
+  std::function<std::optional<BinaryInfo>(const SdkEntity* entity, const std::string& slot)> info;
+  // save() continuing the partial a token names (resume plugin).
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& path, const BinaryResumeToken& token,
+                             const Value& opts, const Value& ctrl)> saveResume;
+  std::function<std::optional<BinaryResumeToken>(const SdkEntity* entity, const std::string& slot)> token;
+  // An upload session's driver.
+  std::function<SdkEntityPtr(const BinarySessionCall&, BinarySource, const Value& opts,
+                             const Value& ctrl)> sessionSend;
+  std::function<BinarySessionToken(const BinarySessionCall&)> sessionToken;
+  std::function<SdkEntityPtr(const BinarySessionCall&, const BinarySessionToken&)> sessionResume;
+};
+
+// The binary feature's API for a session entity, or binary_feature_inactive.
+inline BinaryApi* binarySessionApi(SdkEntity* entity) {
+  SdkClient* client = entity->sdkClient();
+  BinaryApi* api = nullptr == client ? nullptr : client->binary.get();
+  if (nullptr == api) {
+    throw std::make_shared<SdkError>("binary_feature_inactive", "Entity \"" + entity->getName() +
+      "\" is an upload session: send(), token() and resume() need the binary feature.", nullptr);
+  }
+  return api;
+}
 
 // ---- EntityBase (shared entity runtime + runOp) -----------------------
 
@@ -883,6 +1364,8 @@ public:
   EntityBase(const std::string& name, SdkClient* client_, const Value& entopts_);
 
   std::string getName() override { return name_; }
+
+  SdkClient* sdkClient() override { return client; }
 
   void markDeleted() override { deleted_ = true; }
   bool deleted() override { return deleted_; }
@@ -952,8 +1435,9 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (a.is_string()) ctrl->actor = a.as_string();
     Value p = getp(cs.ctrlMap, "paging");
     if (p.is_map()) ctrl->paging = p;
-    Value tr = getp(cs.ctrlMap, "transfer");
+    Value tr = mapget(cs.ctrlMap, "transfer");
     if (tr.is_map()) ctrl->transfer = tr;
+    transfer = binaryTransferOf(tr);
     Value s = getp(cs.ctrlMap, "signal");
     if (s.is_injector()) ctrl->signal = s;
     Value acc = getp(cs.ctrlMap, "accept");
@@ -1477,6 +1961,100 @@ inline Value EntityBase::match(const Value& arg) {
   }
   utility->featureHook(entctx, "GetMatch");
   return Struct::clone(match_);
+}
+
+namespace binary {
+
+// The client's constructors beyond bytes, each a plugin's of the binary
+// feature: binary_feature_inactive unless the feature and plugin are active.
+inline BinarySource stream(SdkClient& client, std::function<std::optional<std::string>()> read,
+                           int64_t size = -1, std::optional<std::string> name = std::nullopt,
+                           std::optional<std::string> type = std::nullopt) {
+  if (!client.binary || !client.binary->has("stream")) {
+    throw client.rootctx->makeError("binary_feature_inactive", "binary::stream() needs the "
+      "binary feature's stream plugin, which this SDK does not have active.");
+  }
+  return client.binary->streamSource(std::move(read), size, std::move(name), std::move(type));
+}
+
+inline BinarySource path(SdkClient& client, const std::string& p,
+                         std::optional<std::string> name = std::nullopt,
+                         std::optional<std::string> type = std::nullopt) {
+  if (!client.binary || !client.binary->has("fs")) {
+    throw client.rootctx->makeError("binary_feature_inactive", "binary::path() needs the "
+      "binary feature's fs plugin, which this SDK does not have active.");
+  }
+  return client.binary->pathSource(p, std::move(name), std::move(type));
+}
+
+} // namespace binary
+
+// ---- BodyPlan, Response ----
+inline void BodyPlan::begin(const CtxPtr& ctx) {
+  if (opened_ && at_ < parts.size() && parts[at_].source.reader) parts[at_].source.reader->close();
+  ctx_ = ctx;
+  at_ = 0;
+  opened_ = false;
+  failure = nullptr;
+  if (ctx && ctx->transfer) {
+    ctx->transfer->attempt += 1;
+    ctx->transfer->count = 0;
+  }
+}
+
+inline std::string BodyPlan::read() {
+  CtxPtr ctx = ctx_.lock();
+  while (at_ < parts.size()) {
+    Part& part = parts[at_];
+    std::string chunk;
+    if (!part.source.reader) {
+      chunk = part.data;
+      at_ += 1;
+    } else {
+      try {
+        if (!opened_) {
+          part.source.reader->start(ctx);
+          opened_ = true;
+        }
+        chunk = part.source.reader->read(ctx);
+      } catch (const SdkErrorPtr& err) {
+        failure = err;
+        part.source.reader->close();
+        opened_ = false;
+        throw;
+      }
+      if (chunk.empty()) {
+        part.source.reader->close();
+        opened_ = false;
+        at_ += 1;
+        continue;
+      }
+    }
+    if (ctx && ctx->transfer) {
+      ctx->transfer->count += static_cast<int64_t>(chunk.size());
+      if (ctx->transfer->tick) ctx->transfer->tick(false);
+    }
+    return chunk;
+  }
+  return std::string();
+}
+
+inline std::string Response::readChunk(const CtxPtr& ctx) {
+  if (stream.is_injector()) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    Value chunk = stream.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    if (chunk.is_map()) {
+      Value why = getp(chunk, "error");
+      Value code = getp(chunk, "code");
+      throw ctx->makeError(code.is_string() ? code.as_string() : std::string("response_body_read"),
+        why.is_string() ? why.as_string() : std::string("response: body could not be read"));
+    }
+    return chunk.is_string() ? chunk.as_string() : std::string();
+  }
+  if (bodyTaken) return std::string();
+  bodyTaken = true;
+  if (body.is_string()) return body.as_string();
+  return is_nullish(body) ? std::string() : vs::jsonify(body, 0);
 }
 
 inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone) {

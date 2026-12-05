@@ -2,6 +2,7 @@ package SCALAPACKAGE.feature
 
 import java.util.{LinkedHashMap, Map => JMap}
 import SCALAPACKAGE.core.{Context, Helpers, SdkClient}
+import SCALAPACKAGE.utility.Transfer
 
 // Public per-bucket aggregate (mirrors the java static nested MetricsBucket).
 // Tests read `f.total.count`, `bucket.totalMs`, etc.
@@ -11,6 +12,8 @@ class MetricsBucket {
   var err: Int = 0
   var totalMs: Long = 0
   var maxMs: Long = 0
+  // `{ read, written }`, from the first file transfer recorded here; null before.
+  var bytes: JMap[String, Object] = null
 
   def record(): JMap[String, Object] = {
     val out = new LinkedHashMap[String, Object]()
@@ -19,6 +22,7 @@ class MetricsBucket {
     out.put("err", java.lang.Integer.valueOf(err))
     out.put("totalMs", java.lang.Long.valueOf(totalMs))
     out.put("maxMs", java.lang.Long.valueOf(maxMs))
+    if (bytes != null) out.put("bytes", new LinkedHashMap[String, Object](bytes))
     out
   }
 }
@@ -93,6 +97,21 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
 
     bump(this.total, ok, dur)
     bump(op, ok, dur)
+
+    // Bytes a file transfer moved, beside the counts; never the bytes.
+    val moved = Transfer.moved(ctx)
+    if (moved != null && 0 <= moved._3) {
+      val way = if ("read" == moved._2) "read" else "written"
+      for (bucket <- Seq(this.total, op)) {
+        if (bucket.bytes == null) {
+          bucket.bytes = new LinkedHashMap[String, Object]()
+          bucket.bytes.put("read", java.lang.Long.valueOf(0L))
+          bucket.bytes.put("written", java.lang.Long.valueOf(0L))
+        }
+        bucket.bytes.put(way, java.lang.Long.valueOf(
+          bucket.bytes.get(way).asInstanceOf[java.lang.Long].longValue + moved._3))
+      }
+    }
 
     this.options.get("sink") match {
       case c: java.util.function.Consumer[_] =>

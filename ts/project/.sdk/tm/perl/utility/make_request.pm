@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -12,6 +13,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/response.pm"));
 require(Cwd::abs_path("$__dir/../core/result.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/fetcher.pm"));
 
 package ProjectNameUtilities;
 
@@ -20,7 +22,11 @@ our %REGISTRY;
 # (ProjectNameContext $ctx) -> (ProjectNameResponse|undef, ProjectNameError|undef)
 $REGISTRY{make_request} = sub {
   my ($ctx) = @_;
-  return ($ctx->{out}{request}, undef) if $ctx->{out}{request};
+  my $preset = $ctx->{out}{request};
+  # A PreRequest hook (binary's read and write switches) refuses the request
+  # by placing its error here.
+  return (undef, $preset) if Scalar::Util::blessed($preset) && $preset->isa('ProjectNameError');
+  return ($preset, undef) if $preset;
 
   my $spec = $ctx->{spec};
   my $utility = $ctx->{utility};
@@ -39,7 +45,12 @@ $REGISTRY{make_request} = sub {
     return ($response, undef);
   }
 
-  $ctx->{ctrl}{explain}{fetchdef} = $fetchdef if $ctx->{ctrl}{explain};
+  # Not the transfer record, which later holds an in-memory read's bytes.
+  if ($ctx->{ctrl}{explain}) {
+    my %shown = %$fetchdef;
+    delete @shown{qw(transfer reopen)};
+    $ctx->{ctrl}{explain}{fetchdef} = \%shown;
+  }
 
   # What the transport is handed, for the hooks after this step.
   $ctx->{out}{fetchdef} = $fetchdef;
@@ -64,10 +75,19 @@ $REGISTRY{make_request} = sub {
     });
   }
   elsif (Voxgig::Struct::ismap($fetched)) {
+    ProjectNameUtilities::register_location($ctx, $url, $fetched);
     $response = ProjectNameResponse->new($fetched);
   }
   else {
     $response->{err} = $ctx->make_error('request_invalid_response', 'response: invalid type');
+  }
+
+  # A source that failed while the transport read it says why; the
+  # transport's own report names only itself.
+  my $plan = $spec->{body};
+  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')) {
+    $response->{err} = $plan->failure if defined $plan->failure && defined $response->{err};
+    $plan->release;
   }
 
   $spec->{step} = 'postrequest';

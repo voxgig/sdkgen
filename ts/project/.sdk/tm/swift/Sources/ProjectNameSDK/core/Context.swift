@@ -36,6 +36,8 @@ public final class Context {
   public var reqmatch: VMap = VMap()
   // The values of the point's binary fields, lifted out of reqdata.
   public var sources: VMap? = nil
+  // A binary handle's transfer: the control's own record, counted in place.
+  public var transfer: VMap? = nil
   public var entity: Entity?
   public var shared: VMap?
 
@@ -62,10 +64,12 @@ public final class Context {
       if let s = cm.entries["signal"]?.asNative as? () -> Bool { ctrl.signal = s }
       if let p = cm.entries["paging"]?.asMap { ctrl.paging = p }
       if let tr = cm.entries["transfer"]?.asMap { ctrl.transfer = tr }
+      if let pg = cm.entries["progress"]?.asNative as? ((VMap) -> Void) { ctrl.progress = pg }
       if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
     }
+    transfer = ctrl.transfer
 
     // Meta
     meta = VMap()

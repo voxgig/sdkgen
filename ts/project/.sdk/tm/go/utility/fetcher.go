@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -155,7 +156,7 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 
 	// A shallow copy shares the pooled Transport; only CheckRedirect differs.
 	policy := *client
-	policy.CheckRedirect = followRedirect(ctx)
+	policy.CheckRedirect = followRedirect(ctx, fetchdef)
 	// A bound in milliseconds, for a caller beneath the timeout feature.
 	if ms := core.ToInt(fetchdef["timeout"]); 0 < ms {
 		policy.Timeout = time.Duration(ms) * time.Millisecond
@@ -197,6 +198,9 @@ func (t *trustedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 const maxRedirects = 5
 
+// What an error answer to a file point is read to; the rest is never read.
+const errorBodyMax = 65536
+
 var credentialHeaders = []string{"authorization", "cookie", "proxy-authorization"}
 
 // What another origin is not sent: the names every client drops, and
@@ -221,12 +225,12 @@ func originOf(u *url.URL) string {
 	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
-// Each redirect passes the GET-only guard before it is sent; past
-// maxRedirects hops, or where a body would go on to another origin, the last
-// 3xx is the answer. net/http copies the first request's headers onto every
-// hop, its Authorization and Cookie too while the host is the same: so once
-// a chain has left its first origin, no request in it keeps a credential.
-func followRedirect(ctx *core.Context) func(req *http.Request, via []*http.Request) error {
+// Each redirect passes the GET-only guard; past maxRedirects hops, or where a
+// body would go on to another origin, the last 3xx is the answer. net/http
+// copies the first request's headers onto every hop, so once a chain has left
+// its first origin no request in it keeps a credential. A file transfer is
+// decided by followRedirects instead.
+func followRedirect(ctx *core.Context, fetchdef map[string]any) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
 			return http.ErrUseLastResponse
@@ -262,6 +266,195 @@ func followRedirect(ctx *core.Context) func(req *http.Request, via []*http.Reque
 		}
 		return signHop(ctx, req)
 	}
+}
+
+var redirectStatus = map[int]bool{301: true, 302: true, 303: true, 307: true, 308: true}
+
+var fileRedirect = map[int]bool{301: true, 302: true, 307: true, 308: true}
+
+// A transfer, or a request whose body was built from a binary source.
+func governed(ctx *core.Context, fetchdef map[string]any) bool {
+	return nil != transferOf(ctx, fetchdef) || carriesFile(ctx)
+}
+
+func carriesFile(ctx *core.Context) bool {
+	return nil != ctx && 0 < len(ctx.Sources)
+}
+
+// A body that is not read is let go.
+func cancelBody(res map[string]any) {
+	for _, body := range []any{res["stream"], res["body"]} {
+		if closer, ok := body.(io.Closer); ok {
+			closer.Close()
+		}
+	}
+}
+
+// Followed here, whatever fetch sends the request, for a transfer or a
+// request carrying a file: each hop passes the transfer's rule and the
+// GET-only guard; a redirect the fetch followed itself is refused, and one
+// that leaves a file behind is never the answer.
+func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any, error),
+	fullurl string, fetchdef map[string]any) (any, error) {
+	current := fullurl
+	def := map[string]any{}
+	for k, v := range fetchdef {
+		def[k] = v
+	}
+	def["redirect"] = "manual"
+	left := false
+
+	for hops := 0; ; hops++ {
+		got, err := fetch(current, def)
+		if nil != err {
+			return got, err
+		}
+		res, ok := got.(map[string]any)
+		if !ok {
+			return got, nil
+		}
+		status := core.ToInt(res["status"])
+		refuse := func(why string) (any, error) {
+			cancelBody(res)
+			return nil, redirectRefused(ctx, status, why)
+		}
+
+		final, _ := res["url"].(string)
+		if true == res["redirected"] || ("" != final && originText(final) != originText(current)) {
+			return refuse("the transport followed a redirect itself")
+		}
+
+		filed := nil == transferOf(ctx, def) && carriesFile(ctx) && fileRedirect[status]
+		location := core.HeaderValue(res["headers"], "location")
+		if "" == location || !redirectStatus[status] || maxRedirects <= hops {
+			if !filed {
+				return res, nil
+			}
+			if "" == location {
+				return refuse("it names no location")
+			}
+			return refuse("it is past the redirect limit")
+		}
+
+		from, _ := url.Parse(current)
+		next, perr := url.Parse(location)
+		if nil == from || nil != perr {
+			if !filed {
+				return res, nil
+			}
+			return refuse("its location is not a URL")
+		}
+		next = from.ResolveReference(next)
+
+		// As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+		method, _ := def["method"].(string)
+		method = strings.ToUpper(method)
+		if "" == method {
+			method = "GET"
+		}
+		toget := "POST" == method && 307 != status && 308 != status
+		if 303 == status {
+			toget = "HEAD" != method && "GET" != method
+		}
+		cross := originOf(from) != originOf(next)
+		body := def["body"]
+		if toget {
+			body = nil
+		}
+
+		if toget && 303 != status && carriesFile(ctx) {
+			return refuse("it would send the request again without its file")
+		}
+
+		transfer := transferOf(ctx, def)
+		if nil == transfer && nil != body && carriesFile(ctx) {
+			transfer = &core.Transfer{Direction: "write"}
+		}
+		if nil != transfer {
+			if cross {
+				registerCapability(ctx, next)
+			}
+			spent := false
+			if nil != body {
+				body, spent = resendBody(def)
+			}
+			why := hopRefusal(ctx, transfer, def, from, next)
+			if "" == why && spent {
+				why = "its body, a stream, cannot be sent again"
+			}
+			if "" != why {
+				return refuse(why)
+			}
+		} else if _, streamed := body.(io.Reader); nil != body && (cross || streamed) {
+			return res, nil
+		}
+
+		headers := map[string]any{}
+		given, _ := def["headers"].(map[string]any)
+		for name, value := range given {
+			dropped := (toget && strings.HasPrefix(strings.ToLower(name), "content-")) ||
+				(cross && isCredential(ctx, name, fmt.Sprint(value)))
+			if !dropped {
+				headers[name] = value
+			}
+		}
+
+		nextdef := map[string]any{}
+		for k, v := range def {
+			nextdef[k] = v
+		}
+		nextdef["method"] = method
+		if toget {
+			nextdef["method"] = "GET"
+		}
+		nextdef["headers"] = headers
+		if nil == body {
+			delete(nextdef, "body")
+			delete(nextdef, "reopen")
+		} else {
+			nextdef["body"] = body
+		}
+
+		if refused := GetOnlyRefusal(next.String(), nextdef["method"].(string)); nil != refused {
+			cancelBody(res)
+			return nil, refused
+		}
+
+		// As followRedirect: a hop is signed afresh while the chain is on its first origin.
+		left = left || cross
+		if !left && nil != ctx.Client && nil != ctx.Client.Signer {
+			signed, serr := ctx.Client.Signer(ctx, next.String(), nextdef)
+			if nil != serr {
+				cancelBody(res)
+				return nil, serr
+			}
+			nextdef = signed
+		}
+
+		cancelBody(res)
+		current = next.String()
+		def = nextdef
+	}
+}
+
+func originText(text string) string {
+	parsed, err := url.Parse(text)
+	if nil != err {
+		return ""
+	}
+	return originOf(parsed)
+}
+
+// The body for another attempt: a stream only from its reopen, never a
+// stream read twice and never one buffered to make it re-sendable.
+func resendBody(def map[string]any) (any, bool) {
+	if _, streamed := def["body"].(io.Reader); !streamed {
+		return def["body"], false
+	}
+	if reopen, ok := def["reopen"].(func() io.Reader); ok {
+		return reopen(), false
+	}
+	return nil, true
 }
 
 // The hop as a fetch definition, signed, and its headers set from the result.
@@ -337,12 +530,30 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	}
 
 	signal, _ := fetchdef["signal"].(context.Context)
+	if signal == nil && nil != ctx && nil != ctx.Ctrl {
+		signal = ctx.Ctrl.Signal
+	}
 	if signal == nil {
 		signal = context.Background()
 	}
 	req, err := http.NewRequestWithContext(signal, method, fullurl, bodyReader)
 	if err != nil {
 		return nil, err
+	}
+	// A stream is sent again on a hop only from a fresh body, never buffered.
+	// Under a manual redirect the SDK's hop loop sends it again itself.
+	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok && "manual" != fetchdef["redirect"] {
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(reopen()), nil }
+	}
+	// A streamed body is sent with its declared length, else chunked.
+	if _, streamed := fetchdef["body"].(io.Reader); streamed {
+		if headers, ok := fetchdef["headers"].(map[string]any); ok {
+			for k, v := range headers {
+				if n, perr := strconv.ParseInt(fmt.Sprint(v), 10, 64); strings.EqualFold(k, "content-length") && nil == perr {
+					req.ContentLength = n
+				}
+			}
+		}
 	}
 
 	hasUA := false
@@ -374,6 +585,9 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if nil != signal.Err() {
+			return nil, abortError(ctx)
+		}
 		return nil, err
 	}
 
@@ -389,6 +603,20 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	statusText := resp.Status
 	if idx := strings.Index(statusText, " "); idx >= 0 {
 		statusText = statusText[idx+1:]
+	}
+
+	// An error answer to a file point is read to errorBodyMax; the rest is
+	// never read.
+	if ctx != nil && true == vs.GetPath(ctx.Point, []any{"response", "binary"}) &&
+		400 <= resp.StatusCode {
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyMax))
+		resp.Body.Close()
+		return map[string]any{
+			"status":     resp.StatusCode,
+			"statusText": statusText,
+			"headers":    headers,
+			"stream":     bytes.NewReader(head),
+		}, nil
 	}
 
 	// A raw success body is left unread: the raw codec reads it to maxBuffer.
@@ -495,6 +723,11 @@ func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
 	return body, nil
 }
 
+// A request its caller's context cancelled.
+func abortError(ctx *core.Context) error {
+	return ctx.MakeError("request_aborted", "request: aborted by the caller's context")
+}
+
 // Fetcher is the SDK's own transport, for a feature that must send beneath
 // the wrappers installed over it.
 func Fetcher(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {
@@ -517,13 +750,29 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 
 	sysFetch := vs.GetPath(options, []any{"system", "fetch"})
 
-	if sysFetch == nil {
-		return defaultHTTPFetch(ctx, fullurl, fetchdef)
+	fetch := func(target string, def map[string]any) (any, error) {
+		if sysFetch == nil {
+			return defaultHTTPFetch(ctx, target, def)
+		}
+		if fetchFunc, ok := sysFetch.(func(string, map[string]any) (map[string]any, error)); ok {
+			return fetchFunc(target, def)
+		}
+		return nil, ctx.MakeError("fetch_invalid", "system.fetch is not a valid function")
 	}
 
-	if fetchFunc, ok := sysFetch.(func(string, map[string]any) (map[string]any, error)); ok {
-		return fetchFunc(fullurl, fetchdef)
+	// A transfer, or a request carrying a file, is held to the hop rule
+	// whatever fetch sends it; a supplied fetch is asked not to follow.
+	redirect, _ := fetchdef["redirect"].(string)
+	follows := governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect)
+	send := func(def map[string]any) (any, error) {
+		if follows {
+			return followRedirects(ctx, fetch, fullurl, def)
+		}
+		return fetch(fullurl, def)
 	}
 
-	return nil, ctx.MakeError("fetch_invalid", "system.fetch is not a valid function")
+	if nil == transferOf(ctx, fetchdef) {
+		return send(fetchdef)
+	}
+	return timedTransfer(ctx, fetchdef, send)
 }

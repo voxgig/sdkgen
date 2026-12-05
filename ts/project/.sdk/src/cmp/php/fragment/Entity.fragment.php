@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../utility/struct/Struct.php';
 require_once __DIR__ . '/../core/Helpers.php';
+require_once __DIR__ . '/../utility/Binary.php';
 // #BinaryRequire
 
 use Voxgig\Struct\Struct;
@@ -61,7 +62,14 @@ class EntyClass
         return $this->_name;
     }
 
+    public function get_client(): mixed
+    {
+        return $this->_client;
+    }
+
     // #BinarySlot
+
+    // #SessionDriver
 
     // What print_r shows: the record, cleaned. The client and utility this
     // instance holds print every feature's state through their closures,
@@ -111,6 +119,12 @@ class EntyClass
      */
     public function data_set($args): void
     {
+        $stray = ProjectNameBinaryUtility::sourceIn($args);
+        if (null !== $stray) {
+            throw new ProjectNameError('binary_source_refused', "A binary source was passed to data() in " .
+                "\"{$stray}\": a record never holds one. Send it with the operation that declares the " .
+                'field, or with $entity->binary($slot)->put().');
+        }
         if ($args !== null) {
             $data = Struct::clone($args);
             $this->_data = $data instanceof \stdClass ? (array)$data : $data;

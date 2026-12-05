@@ -63,6 +63,29 @@ object SdkTestSupport {
     case _ => a.equals(b)
   }
 
+  def merge(a: JMap[String, Object], b: JMap[String, Object]): JMap[String, Object] = {
+    val m = new LinkedHashMap[String, Object]()
+    if (a != null) m.putAll(a)
+    if (b != null) m.putAll(b)
+    m
+  }
+
+  // The content a file flow moves: k = (seed + 7 * floor(i / 2)) mod n; bytes
+  // take byte k of 256, text character 32 + k of 96, with k = 95 a line feed.
+  def fileContent(content: String, size: Int, seed: Int): Object =
+    if ("text" == content) {
+      val out = new StringBuilder()
+      for (i <- 0 until size) {
+        val k = Math.floorMod(seed + 7 * (i / 2), 96)
+        out.append(if (95 == k) '\n' else (32 + k).toChar)
+      }
+      out.toString
+    }
+    else Array.tabulate[Byte](size)(i => Math.floorMod(seed + 7 * (i / 2), 256).toByte)
+
+  def sha256(data: Array[Byte]): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(data).map(b => "%02x".format(b & 0xff)).mkString
+
   // Read a JSON file into the runtime's map/list/scalar shapes.
   def readJson(path: String): Object = {
     val src = new String(

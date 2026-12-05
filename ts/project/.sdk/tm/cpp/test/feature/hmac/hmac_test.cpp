@@ -385,8 +385,8 @@ static void t_cache_never_signed() {
   ASSERT_EQ(signedOf(sdk), 1, "cache: signed once");
 }
 
-// The value union carries no stream, so the body this signer cannot hash
-// without buffering is a multipart one.
+// A body the transport reads while sending reaches the signer as a reader,
+// as a file source's does; neither it nor multipart is hashed.
 static void t_multipart_refused() {
   if (skipped(noScheme())) return;
   Value h = getp(scheme(), "hmac");
@@ -404,6 +404,28 @@ static void t_multipart_refused() {
   ASSERT_EQ(w->sent.size(), size_t(0), "multipart: nothing sent");
   ASSERT_EQ(signedOf(sdk), 0, "multipart: signed none");
   ASSERT_EQ(refusedOf(sdk), 1, "multipart: refused once");
+
+  auto util = sdk->getRootCtx()->utility;
+  auto signing = util->fetcher;
+  auto read = std::make_shared<int>(0);
+  util->fetcher = [signing, read](CtxPtr ctx, const std::string& url, const Value& def) -> Value {
+    Value streamed = vmap();
+    for (const auto& kv : *def.as_map()) map_put(streamed, kv.first, kv.second);
+    vs::Injector reader = [read](vs::Injection&, const Value&, const std::string&,
+                                 const Value&) -> Value {
+      ++*read;
+      return Value(std::string(POSTED_BODY));
+    };
+    map_put(streamed, "body", Value(reader));
+    return signing(ctx, url, streamed);
+  };
+  res = direct(sdk, "POST", POSTED_BODY);
+  ASSERT_FALSE(okOf(res), "stream: refused");
+  ASSERT_TRUE(contains(errOf(res), "a stream body"), errOf(res));
+  ASSERT_EQ(*read, 0, "stream: never read");
+  ASSERT_EQ(w->sent.size(), size_t(0), "stream: nothing sent");
+  ASSERT_EQ(signedOf(sdk), 0, "stream: signed none");
+  ASSERT_EQ(refusedOf(sdk), 2, "stream: refused once more");
 }
 
 static void t_seam_in_test_mode_only() {

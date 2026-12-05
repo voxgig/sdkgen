@@ -37,6 +37,12 @@ class ProjectNameResponse:
 
         self.body = vs.getprop(resmap, "body")
 
+        # A reader of the body, its headers readable before the first byte.
+        self.stream = vs.getprop(resmap, "stream")
+        if self.stream is None and not isinstance(self.body, type) and \
+                callable(getattr(self.body, "read", None)):
+            self.stream = self.body
+
         # Set by a transport that could not read a non-blank body as JSON.
         self.unreadable = vs.getprop(resmap, "unreadable") is True
 

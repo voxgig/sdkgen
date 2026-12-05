@@ -11,6 +11,7 @@ import {
   entityCollection,
   targetFeatures,
   fact,
+  codecsUsed,
 } from '@voxgig/sdkgen'
 
 import {
@@ -70,7 +71,7 @@ const TestClean = cmp(function TestClean(props: any) {
   })
 
   File({ name: 'clean_test.c' }, () => {
-    Content(render({ Name, ident, auth, features, candidates }))
+    Content(render({ Name, ident, auth, features, candidates, handled: codecsUsed(model).handle }))
   })
 })
 
@@ -97,8 +98,20 @@ function render(spec: {
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
   features: string[],
   candidates: Candidate[],
+  handled: boolean,
 }): string {
-  const { Name, ident, auth, features, candidates } = spec
+  const { Name, ident, auth, features, candidates, handled } = spec
+
+  const capability = handled ? capabilityCode(Name, ident) : `// This SDK ships no binary handle: no slot moves bytes.
+static void build_cap_forms(void) {
+}
+
+static void capability_sweep(void) {
+  printf("clean: capability skipped, this SDK declares no binary slot\\n");
+  printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
+}
+
+`
 
   const drivers = candidates.map((c) => 'list' === c.op
     ? `static PNError* ${c.fn}(${Name}SDK* sdk, voxgig_value* mtch, voxgig_value* ctrl, voxgig_value** out,
@@ -474,8 +487,8 @@ static bool signs(void) {
   return false;
 }
 
-static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra,
-    voxgig_value* auth) {
+// The diagnostic features, each with a capturing sink.
+static voxgig_value* diagnostics(void) {
   voxgig_value* feature = v_map();
   for (size_t i = 0; FEATURES[i]; i++) {
     const char* name = FEATURES[i];
@@ -490,7 +503,10 @@ static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra
     else if (0 == strcmp(name, "cost")) setp(fopts, "sink", vfn(capture_fn, (void*)"cost"));
     setp(feature, name, fopts);
   }
+  return feature;
+}
 
+static voxgig_value* clean_block(voxgig_value* cleanopts) {
   voxgig_value* clean = cmap(1, "values", v_str(CANARY_VALUE));
   if (voxgig_is_map(cleanopts)) {
     voxgig_map* m = voxgig_as_map(cleanopts);
@@ -498,6 +514,22 @@ static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra
       setp(clean, m->entries[i].key, voxgig_retain(m->entries[i].value));
     }
   }
+  return clean;
+}
+
+static void extend(${Name}SDK* sdk, Feature* extra) {
+  // C options are pure data, so the extension feature is added after
+  // construction (the \`extend\` option of the ts client).
+  CaptureFeature* cf = (CaptureFeature*)calloc(1, sizeof(CaptureFeature));
+  cf->base.vt = &CAPTURE_VT;
+  sdk_features_push(sdk, (Feature*)cf);
+  if (extra) sdk_features_push(sdk, extra);
+}
+
+static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra,
+    voxgig_value* auth) {
+  voxgig_value* feature = diagnostics();
+  voxgig_value* clean = clean_block(cleanopts);
 
   voxgig_value* opts = cmap(6,
     "apikey", v_str(CANARY_APIKEY),
@@ -508,14 +540,7 @@ static ${Name}SDK* make_sdk_with(int sc, voxgig_value* cleanopts, Feature* extra
     "system", cmap(1, "fetch", vfn(transport_fn, (void*)(intptr_t)sc)));
   if (auth) setp(opts, "auth", auth);
   ${Name}SDK* sdk = ${ident}_sdk_new(offline(opts), NULL);
-
-  // C options are pure data, so the extension feature is added after
-  // construction (the \`extend\` option of the ts client).
-  CaptureFeature* cf = (CaptureFeature*)calloc(1, sizeof(CaptureFeature));
-  cf->base.vt = &CAPTURE_VT;
-  sdk_features_push(sdk, (Feature*)cf);
-  if (extra) sdk_features_push(sdk, extra);
-
+  extend(sdk, extra);
   return sdk;
 }
 
@@ -568,6 +593,25 @@ static bool usable_op(Target* target) {
   return false;
 }
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
+static voxgig_value* call_match(voxgig_value* point) {
+  voxgig_value* mtch = v_map();
+  voxgig_value* params = getp(getp(point, "args"), "params");
+  for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
+    const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
+    if (pname) setp(mtch, pname, v_str("p1"));
+  }
+  voxgig_value* exist = getp(getp(point, "select"), "exist");
+  for (size_t a = 0; v_is_list(exist) && a < voxgig_as_list(exist)->len; a++) {
+    voxgig_value* f = voxgig_as_list(exist)->items[a];
+    if (voxgig_is_string(f) && v_is_noval(getp(mtch, voxgig_as_string(f)))) {
+      setp(mtch, voxgig_as_string(f), v_str("p1"));
+    }
+  }
+  return mtch;
+}
+
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
@@ -588,12 +632,7 @@ static bool binary_op(Target* target, const char** media) {
       if (!v_str_eq(getp(body, "kind"), "raw") || !get_bool(body, "binary", &binary) || !binary) {
         continue;
       }
-      voxgig_value* mtch = v_map();
-      voxgig_value* params = getp(getp(pl->items[p], "args"), "params");
-      for (size_t a = 0; v_is_list(params) && a < voxgig_as_list(params)->len; a++) {
-        const char* pname = get_str(voxgig_as_list(params)->items[a], "name");
-        if (pname) setp(mtch, pname, v_str("p1"));
-      }
+      voxgig_value* mtch = call_match(pl->items[p]);
       voxgig_value* action = getp(getp(pl->items[p], "select"), "$action");
       if (!v_is_noval(action) && !v_is_null(action)) setp(mtch, "$action", action);
       target->fn = CANDIDATES[i].fn;
@@ -826,14 +865,16 @@ static void response_sweep(Target* op) {
         "with clean off a carried response of bytes stays");
 }
 
-int main(void) {
+${capability}int main(void) {
   build_forms();
   build_content_forms();
+  build_cap_forms();
 
   Target target;
   if (!usable_op(&target)) {
     printf("SKIP: no operation of this SDK completes against a plain 200; nothing to sweep\\n");
     sweep_content();
+    capability_sweep();
     TEST_SUMMARY("clean");
   }
   Target* op = &target;
@@ -1103,8 +1144,285 @@ int main(void) {
   // Nor a response of bytes.
   response_sweep(op);
 
+  // Nor a capability URL a transfer was redirected to.
+  capability_sweep();
+
   TEST_SUMMARY("clean");
 }
+`
+}
+
+
+// The capability canary, for an SDK that ships the binary handle.
+function capabilityCode(Name: string, ident: string): string {
+  return `// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+#define CAP_HOST "files.example.net"
+#define CAP_PATH "CANARY-CAPPATH-r6t1y8u3i5"
+#define CAP_SIG "CANARY-CAPSIG-o2p7a4s9d3"
+static const char* CAPABILITY = "https://" CAP_HOST "/" CAP_PATH "/object.bin?sig=" CAP_SIG "&x=1";
+
+static const char* CAP_FORMS[6];
+
+static void build_cap_forms(void) {
+  const char* markers[2] = { CAP_PATH, CAP_SIG };
+  for (int i = 0; i < 2; i++) {
+    CAP_FORMS[3 * i] = markers[i];
+    CAP_FORMS[3 * i + 1] = b64(markers[i]);
+    CAP_FORMS[3 * i + 2] = pct(markers[i]);
+  }
+}
+
+static size_t cap_leaks(const char* text, char* found, size_t cap) {
+  size_t n = 0;
+  found[0] = '\\0';
+  for (size_t i = 0; i < 6; i++) {
+    if (strstr(text, CAP_FORMS[i])) {
+      if (n) strncat(found, ", ", cap - strlen(found) - 1);
+      strncat(found, CAP_FORMS[i], cap - strlen(found) - 1);
+      n++;
+    }
+  }
+  return n;
+}
+
+// Every transfer this SDK can make, from its config: a slot's read and a
+// slot's write.
+typedef struct {
+  const char* entity;
+  const char* slot;
+  bool read;
+  voxgig_value* match;
+  const char* media;
+} CapSlot;
+
+static CapSlot* CAP_SLOTS = NULL;
+static size_t NCAP = 0;
+
+static bool slotted(Entity* inst, const char* op, const char* action) {
+  size_t n = 0;
+  const BinarySlotDef* defs = NULL == inst->vt->binary_slots ? NULL : inst->vt->binary_slots(inst, &n);
+  for (size_t i = 0; NULL != defs && i < n; i++) {
+    const char* way = 0 == strcmp(op, "load") ? defs[i].read : defs[i].write;
+    if (0 == strcmp(defs[i].action, action) && NULL != way && 0 == strcmp(way, op)) return true;
+  }
+  return false;
+}
+
+static void binary_slots(void) {
+  static const char* OPS[4] = { "load", "update", "patch", "create" };
+  ${Name}SDK* plain = ${ident}_sdk_new(offline(cmap(1, "apikey", v_str(CANARY_APIKEY))), NULL);
+  voxgig_value* entities = getp(sdk_get_root_ctx(plain)->config, "entity");
+  if (!voxgig_is_map(entities)) return;
+  voxgig_map* em = voxgig_as_map(entities);
+  for (size_t e = 0; e < em->len; e++) {
+    const char* entity = em->entries[e].key;
+    Entity* inst = sdk_entity(plain, entity, NULL);
+    if (NULL == inst) continue;
+    for (int o = 0; o < 4; o++) {
+      voxgig_value* points = getp(getp(getp(em->entries[e].value, "op"), OPS[o]), "points");
+      if (!v_is_list(points)) continue;
+      voxgig_list* pl = voxgig_as_list(points);
+      for (size_t p = 0; p < pl->len; p++) {
+        bool rb = false;
+        bool wb = false;
+        voxgig_value* res = getp(pl->items[p], "response");
+        voxgig_value* body = getp(pl->items[p], "body");
+        bool read = 0 == o && v_str_eq(getp(res, "kind"), "raw") && get_bool(res, "binary", &rb) && rb;
+        bool write = 0 != o && v_str_eq(getp(body, "kind"), "raw") &&
+          get_bool(body, "binary", &wb) && wb;
+        if (!read && !write) continue;
+        voxgig_value* mtch = call_match(pl->items[p]);
+        const char* slot = get_str(getp(pl->items[p], "select"), "$action");
+        // A slot is the entity's own table's: a raw write it does not name
+        // is a plain body or a session's append.
+        if (!slotted(inst, OPS[o], NULL == slot ? "" : slot)) continue;
+        CAP_SLOTS = (CapSlot*)realloc(CAP_SLOTS, (NCAP + 1) * sizeof(CapSlot));
+        CAP_SLOTS[NCAP].entity = entity;
+        CAP_SLOTS[NCAP].slot = NULL == slot ? "" : slot;
+        CAP_SLOTS[NCAP].read = read;
+        CAP_SLOTS[NCAP].match = mtch;
+        CAP_SLOTS[NCAP].media = get_str(read ? res : body, "media");
+        NCAP++;
+      }
+    }
+  }
+}
+
+// What the other origin answers once the redirect is followed.
+enum { FAR_OK = 0, FAR_DENIED, FAR_TRANSPORT, FAR_COUNT };
+
+typedef struct {
+  int far;
+  const CapSlot* slot;
+} CapScript;
+
+static bool CAP_REACHED = false;
+
+// The SDK's own transport seam, scripted: the API redirects every transfer
+// to the capability URL, and that origin answers as the script says. The
+// SDK's redirect loop runs around it, as around its own sender.
+static voxgig_value* capability_fn(void* ud, voxgig_value* args) {
+  CapScript* s = (CapScript*)ud;
+  voxgig_list* al = voxgig_as_list(args);
+  const char* url = voxgig_as_string(al->items[0]);
+  if (0 == strcmp(url, CAPABILITY)) CAP_REACHED = true;
+  if (0 != strncmp(url, "https://" CAP_HOST "/", strlen("https://" CAP_HOST "/"))) {
+    const char* method = get_str(al->items[1], "method");
+    bool get = NULL == method || 0 == strcasecmp(method, "GET");
+    return cmap(4,
+      "status", v_num(get ? 302 : 307),
+      "statusText", v_str("Found"),
+      "headers", cmap(1, "location", v_str(CAPABILITY)),
+      "body", v_str(""));
+  }
+  voxgig_value* headers = cmap(1, "content-location", v_str(url));
+  if (FAR_TRANSPORT == s->far) {
+    char msg[2048];
+    snprintf(msg, sizeof(msg), "fetch failed (URL was: \\"%s\\")", url);
+    return cmap(1, "__err__", v_str(msg));
+  }
+  if (FAR_OK == s->far && s->slot->read) {
+    setp(headers, "content-type", v_str(s->slot->media ? s->slot->media : "application/octet-stream"));
+    return cmap(5,
+      "status", v_num(200),
+      "statusText", v_str("OK"),
+      "headers", headers,
+      "body", v_str(CONTENT),
+      "url", v_str(url));
+  }
+  setp(headers, "content-type", v_str("application/json"));
+  voxgig_value* data = FAR_OK == s->far ? cmap(1, "id", v_str("p1")) :
+    cmap(2, "error", v_str("signature expired"), "url", v_str(url));
+  // Written unescaped: the URL stands in the body exactly as it is.
+  char text[2048];
+  if (FAR_OK == s->far) snprintf(text, sizeof(text), "{\\"id\\":\\"p1\\"}");
+  else snprintf(text, sizeof(text), "{\\"error\\":\\"signature expired\\",\\"url\\":\\"%s\\"}", url);
+  return cmap(6,
+    "status", v_num(FAR_OK == s->far ? 200 : 403),
+    "statusText", v_str(FAR_OK == s->far ? "OK" : "Forbidden"),
+    "headers", headers,
+    "body", v_str(text),
+    "json", json_thunk(data),
+    "url", v_str(url));
+}
+
+// A live client, built the ordinary way: a transfer's redirect is followed
+// only on the SDK's own transport. The other origin is one a write may
+// follow to when listed.
+static ${Name}SDK* capability_sdk(int far, const CapSlot* slot, bool listed,
+    voxgig_value* cleanopts) {
+  CapScript* s = (CapScript*)calloc(1, sizeof(CapScript));
+  s->far = far;
+  s->slot = slot;
+  voxgig_value* feature = diagnostics();
+  setp(feature, "binary", cmap(2,
+    "active", v_bool(false),
+    "hosts", listed ? clist(1, v_str(CAP_HOST)) : v_list()));
+  if (signs()) setp(feature, "hmac", cmap(1, "active", v_bool(true)));
+  PNError* err = NULL;
+  ${Name}SDK* sdk = ${ident}_sdk_new(cmap(6,
+    "base", v_str("https://api.example.test"),
+    "apikey", v_str(CANARY_APIKEY),
+    "secret", v_str(CANARY_SECRET),
+    "clean", clean_block(cleanopts),
+    "feature", feature,
+    "system", cmap(1, "fetch", vfn(capability_fn, s))), &err);
+  if (NULL == sdk) {
+    fprintf(stderr, "the capability client was refused: %s\\n", err ? err->msg : "");
+    exit(1);
+  }
+  extend(sdk, NULL);
+  return sdk;
+}
+
+static PNError* transfer(${Name}SDK* sdk, const CapSlot* slot, voxgig_value* ctrl) {
+  voxgig_value* held = ctrl ? getp(ctrl, "explain") : NULL;
+  Entity* e = sdk_entity(sdk, slot->entity, NULL);
+  e->vt->data(e, voxgig_clone(slot->match));
+  e->vt->matchv(e, voxgig_clone(slot->match));
+  BinaryHandle h = entity_binary(e, '\\0' == slot->slot[0] ? NULL : slot->slot);
+  PNError* err = NULL;
+  if (slot->read) {
+    size_t n = 0;
+    uint8_t* got = binary_handle_bytes(&h, NULL, ctrl, &n, &err);
+    if (got) push_value("result", voxgig_new_string_n((const char*)got, n));
+    free(got);
+  } else {
+    Entity* r = binary_handle_put(&h, binary_bytes(CONTENT, strlen(CONTENT), NULL, slot->media),
+                                  NULL, ctrl, &err);
+    if (r) push_value("result", r->vt->data(r, NULL));
+  }
+  for (PNError* x = err; x; x = x->cause) {
+    push_error("error", x);
+    push("error:code", strdup(x->code ? x->code : ""));
+  }
+  push_value("match", e->vt->matchv(e, NULL));
+  voxgig_value* explain = ctrl ? getp(ctrl, "explain") : NULL;
+  if (v_is_map(explain)) push_value("explain", explain);
+  if (v_is_map(held) && held != explain) push_value("explain:held", held);
+  return err;
+}
+
+// The fourth sweep: every slot's transfer redirected to a capability URL on
+// another origin, every surface searched for its markers, then the control.
+static void capability_sweep(void) {
+  binary_slots();
+  if (0 == NCAP) {
+    printf("clean: capability skipped, this SDK declares no binary slot\\n");
+    printf("clean: capability swept 0 surface(s), 0 leak(s)\\n");
+    return;
+  }
+  size_t first = NSINKS;
+  CAP_REACHED = false;
+  for (size_t i = 0; i < NCAP; i++) {
+    const CapSlot* slot = &CAP_SLOTS[i];
+    // A write follows to another origin only where its host is listed.
+    for (int l = slot->read ? 1 : 0; l < 2; l++) {
+      bool listed = 0 == l;
+      for (int far = 0; far < FAR_COUNT; far++) {
+        for (int variant = 0; variant < 3; variant++) {
+          voxgig_value* ctrl = NULL;
+          if (1 == variant) ctrl = cmap(1, "explain", v_map());
+          if (2 == variant) ctrl = cmap(2, "throw", v_bool(false), "explain", v_map());
+          PNError* err = transfer(capability_sdk(far, slot, listed, NULL), slot, ctrl);
+          if (!slot->read && !listed && FAR_OK == far && 0 == variant) {
+            char label[256];
+            snprintf(label, sizeof(label), "an unlisted write of %s/%s must refuse the redirect",
+                     slot->entity, slot->slot);
+            CHECK_STR_EQ(err ? err->code : NULL, "binary_redirect_refused", label);
+          }
+        }
+      }
+    }
+  }
+
+  size_t nleaks = 0;
+  char found[512];
+  for (size_t i = first; i < NSINKS; i++) {
+    if (cap_leaks(SINKS[i].text, found, sizeof(found))) {
+      fprintf(stderr, "a capability URL leaked through: %s [%s]\\n", SINKS[i].name, found);
+      nleaks++;
+    }
+  }
+  printf("clean: capability swept %zu surface(s), %zu leak(s)\\n", NSINKS - first, nleaks);
+  CHECK(0 == nleaks, "a capability URL leaked (see above)");
+  CHECK(CAP_REACHED, "no transfer reached the other origin: the sweep followed nothing");
+
+  // The negative control: with clean switched off the markers MUST show, or
+  // the sweep is blind.
+  size_t before = NSINKS;
+  PNError* rawerr = transfer(capability_sdk(FAR_TRANSPORT, &CAP_SLOTS[0], true,
+                                            cmap(1, "active", v_bool(false))),
+                             &CAP_SLOTS[0], cmap(1, "explain", v_map()));
+  CHECK(rawerr != NULL, "a transport failure at the other origin must fail the transfer");
+  size_t shown = 0;
+  for (size_t i = before; i < NSINKS; i++) {
+    if (cap_leaks(SINKS[i].text, found, sizeof(found))) shown++;
+  }
+  CHECK(0 < shown, "with clean off, nothing showed the capability URL: the sweep is blind");
+}
+
 `
 }
 

@@ -4,7 +4,7 @@ import {
   File, Content, Copy, Folder,
   entityCollection, entityOps, entityIdField, canonToDtype, matchArg, dataArg, idLiteral,
   collectDeps, pkgDescription, tomlString, keywords, repoInfo, apiName,
-  packageName, registryState, consumedTarget, fact, targetFeatures,
+  packageName, registryState, consumedTarget, fact, targetFeatures, entitySlots, slotMedia,
   packageVersion,
   TargetLicense,
   LICENSE_EXCLUDE,
@@ -55,6 +55,7 @@ const Main = cmp(function Main(props: any) {
     entityOps(e).includes(SERIES_OP) && null != entityIdField(e))
 
   const write = writeCall(ents)
+  const files = fileSlots(model, sdk.name, ents)
 
   log.info({
     point: 'py-data-entities', target: target.name,
@@ -70,10 +71,11 @@ const Main = cmp(function Main(props: any) {
   Folder({ name: dataModule }, () => {
     Copy({
       from: 'tm/' + target.name + '/pkg',
+      exclude: 0 < files.slotted.length ? [] : [/files\.py$/],
       replace: { ...ctx$.stdrep },
     })
     DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, write, paging })
-    EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging })
+    EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
   Gitignore({})
@@ -81,12 +83,34 @@ const Main = cmp(function Main(props: any) {
   Package({ target, model, lower, dataModule, sdk })
   EntityFramesTest({ frameEnts, seriesEnts, lower, sdkModule, sdkClass, dataModule, keyed, secret, needsBase,
     paging })
+  if (0 < files.slotted.length) {
+    FilesTest({ files, dataModule, keyed, secret })
+  }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
-    paging })
+    paging, files })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
     paging })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, sdk, write, paging })
 })
+
+
+// The slots this package saves: each active entity's slots the API reads,
+// where the SDK it wraps ships the binary feature with its fs plugin on.
+// needsFs: the model has such a slot and the fs plugin is off.
+function fileSlots(model: any, sdkName: string, ents: any[]) {
+  const binary = targetFeatures(model, sdkName).binary
+  const shipped = null != binary && false !== binary.active
+  const read = ents.filter((ent: any) => null != entityIdField(ent))
+    .map((ent: any) => ({ ent, slots: entitySlots(ent).filter((slot: any) => null != slot.read) }))
+    .filter((item: any) => 0 < item.slots.length)
+  const fsOn = shipped && true === binary.plugin?.fs?.active
+  return { slotted: fsOn ? read : [], needsFs: shipped && !fsOn && 0 < read.length }
+}
+
+
+function saveMethod(ent: any): string {
+  return 'save_' + String(ent.name).toLowerCase().replace(/[^A-Za-z0-9_]/g, '_') + '_slot'
+}
 
 
 // The pip arguments that install this package and the Python SDK it wraps
@@ -257,9 +281,10 @@ class ${name}Data(EntityFrames):
     cover (writes, non-entity endpoints, per-call control).
     """
 
-    def __init__(self, sdk: ${sdkClass}, base_url: str | None = None):
+    def __init__(self, sdk: ${sdkClass}, base_url: str | None = None, options: dict | None = None):
         self.sdk = sdk
         self.base_url = base_url
+        self._options = None if options is None else dict(options)
 
     # ---- escape hatches ---------------------------------------------------
 
@@ -313,7 +338,7 @@ ${paging ? `    feature = opts.get("feature")
         feature.setdefault("paging", {"active": True})
         opts["feature"] = feature
 ` : ''}
-    return ${name}Data(${sdkClass}(opts), base_url)
+    return ${name}Data(${sdkClass}(opts), base_url, opts)
 `))
 })
 
@@ -321,7 +346,7 @@ ${paging ? `    feature = opts.get("feature")
 // The generated per-entity surface. One DataFrame accessor per entity with a
 // `list` op; one Series accessor per entity with a keyed `load`.
 const EntityFrames = cmp(function EntityFrames(props: any) {
-  const { frameEnts, seriesEnts, lower, paging } = props
+  const { frameEnts, seriesEnts, lower, paging, files, sdkModule } = props
 
   const accessorNames = frameEnts.map((e: any) => pluralAccessor(e))
     .concat(seriesEnts.map((e: any) => singularAccessor(e)))
@@ -340,7 +365,10 @@ import pandas as pd
 
 from .fetch import drain, MAX_PAGES_DEFAULT
 from .frames import build_frame, to_series, FLATTEN_DEFAULT
+${0 < files.slotted.length ? `from .files import save_slots, slot_frame
 
+from ${sdkModule}.feature.binary.BinaryFeature import safe_name
+` : ''}
 
 class EntityFrames:
     """Mixin carrying the generated accessors. Mixed into <Name>Data."""
@@ -354,10 +382,16 @@ class EntityFrames:
     for (const ent of seriesEnts) {
       Content(seriesAccessor(ent))
     }
+    if (0 < files.slotted.length) {
+      Content(slotsMethod(files.slotted))
+      for (const item of files.slotted) {
+        Content(saveSlotMethod(item.ent, item.slots))
+      }
+    }
 
     // An SDK whose entities expose no list/load ops still needs a valid,
     // importable module — better an honest empty mixin than a syntax error.
-    if (0 === accessorNames.length) {
+    if (0 === accessorNames.length && 0 === files.slotted.length) {
       Content(`
     # This API exposes no list or load operations, so there are no frame
     # accessors. Use ad.sdk for its write operations and ad.frame(result)
@@ -538,6 +572,62 @@ ${fieldDoc(fields, '        ')}
 }
 
 
+// The slots this package can save, as a frame: entity, slot, media type and
+// the method that saves it.
+function slotsMethod(slotted: any[]): string {
+  const rows = slotted.flatMap((item: any) => item.slots.map((slot: any) => {
+    const media = slotMedia(item.ent, slot).read
+    return `            {"entity": ${JSON.stringify(item.ent.name)}, "slot": ${JSON.stringify(slot.name)}, ` +
+      `"type": ${null == media ? 'None' : JSON.stringify(media)}, "method": "${saveMethod(item.ent)}"},`
+  }))
+  return `
+    def slots(self) -> pd.DataFrame:
+        """The file slots each entity has, described: never their bytes.
+        A slot of "" is the entity's own."""
+        return slot_frame([
+${rows.join('\n')}
+        ])
+`
+}
+
+
+function saveSlotMethod(ent: any, slots: any[]): string {
+  const idField = entityIdField(ent)
+  const names = slots.map((slot: any) => slot.name)
+  const own = names.every((name: string) => '' === name)
+  const shown = names.map((name: string) => '' === name ? 'its own ("")' : `"${name}"`).join(', ')
+  return `
+    def ${saveMethod(ent)}(
+        self,
+        ids,
+        directory: str,
+        *,
+        slot: str | None = None,
+        overwrite: bool = False,
+        errors: str = "record",
+    ) -> pd.DataFrame:
+        """Save one slot of each ${ent.name} named into \`directory\`, one file per ${idField}.
+
+        Slots: ${shown}; \`slot=\` may be left out when there is one.
+        \`ids\` is an iterable of ${idField} values, a Series of them, or a
+        DataFrame with a "${idField}" column. Each file takes the name the
+        server gives, made safe, else the ${idField}. A name the server gives
+        never replaces a file; \`overwrite=True\` replaces only a file named by
+        the ${idField}. Returns one row per ${idField}: its path, size, type,
+        etag and verified digest, or with \`errors="record"\` the SDK's error
+        code; \`errors="raise"\` raises the first failure instead.
+        """
+        def handle(client, value, slot):
+            ent = client.${ent.Name}({"${idField}": value})
+            ent.match_set({"${idField}": value})
+            return ent.binary(${own ? '' : 'slot'})
+
+        return save_slots(self, "${ent.name}", handle, safe_name, "${idField}", ${JSON.stringify(names)},
+                          ids, directory, slot, overwrite, errors)
+`
+}
+
+
 // ---------------------------------------------------------------------------
 // Generated tests for the generated accessors
 // ---------------------------------------------------------------------------
@@ -661,9 +751,121 @@ class TestPagingOption:
 // README, agent guide, quickstart notebook
 // ---------------------------------------------------------------------------
 
+// Drives the first slot this package saves against a local server whose
+// file name tries to leave the directory.
+const FilesTest = cmp(function FilesTest(props: any) {
+  const { files, dataModule, keyed, secret } = props
+  const item = files.slotted[0]
+  const ent = item.ent
+  const idField = entityIdField(ent)
+  const slot = item.slots[0].name
+  const method = saveMethod(ent)
+  const media = slotMedia(ent, item.slots[0]).read ?? 'application/octet-stream'
+  const given = [...(keyed ? ['token="k"'] : []), ...(secret ? ['secret="s"'] : []), 'base_url=base'].join(', ')
+
+  File({ name: 'test/test_files.py' }, () => Content(`# Generated file-saving tests, against a local server: a slot is saved
+# whole, under a safe name, never over a file, and never into a cell.
+
+from __future__ import annotations
+
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pandas as pd
+import pytest
+
+from ${dataModule} import data
+
+SLOT = ${JSON.stringify(slot)}
+MEDIA = ${JSON.stringify(media)}
+
+
+class FileApi(BaseHTTPRequestHandler):
+    seen: list = []
+
+    def do_GET(self):
+        FileApi.seen.append(self.path)
+        body = ("FILE " + self.path).encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", MEDIA)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("content-disposition", 'attachment; filename="../../escape.bin"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def base():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FileApi)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    FileApi.seen = []
+    yield "http://127.0.0.1:%d" % server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_slot_is_saved_under_a_safe_name_and_described(base, tmp_path):
+    ad = data(${given})
+    into = tmp_path / "into"
+    into.mkdir()
+    df = ad.${method}(["r01"], str(into), slot=SLOT)
+    assert df["error"].isna().all(), df.to_dict("records")
+    path = df.loc[0, "path"]
+    assert path == os.path.join(str(into), "escape.bin")
+    content = open(path, "rb").read()
+    assert content.startswith(b"FILE /")
+    assert int(df.loc[0, "size"]) == len(content)
+    assert not (tmp_path / "escape.bin").exists()
+    assert all(not isinstance(v, (bytes, bytearray)) for v in df.to_numpy().ravel())
+
+
+def test_a_name_the_server_gives_never_replaces_a_file(base, tmp_path):
+    ad = data(${given})
+    (tmp_path / "escape.bin").write_bytes(b"MINE")
+    df = ad.${method}(["r01"], str(tmp_path), slot=SLOT, overwrite=True)
+    assert df.loc[0, "error"] == "binary_exists"
+    assert (tmp_path / "escape.bin").read_bytes() == b"MINE"
+
+
+def test_a_slot_it_does_not_have_is_refused_before_any_request(base, tmp_path):
+    ad = data(${given})
+    with pytest.raises(ValueError, match="no slot"):
+        ad.${method}(["r01"], str(tmp_path), slot="no-such-slot")
+    assert FileApi.seen == []
+
+
+def test_errors_raise_raises_the_first_failure(base, tmp_path):
+    ad = data(${given})
+    (tmp_path / "escape.bin").write_bytes(b"MINE")
+    with pytest.raises(Exception) as caught:
+        ad.${method}(["r01"], str(tmp_path), slot=SLOT, errors="raise")
+    assert "binary_exists" == getattr(caught.value, "code", None)
+
+
+def test_ids_come_from_a_frame_column(base, tmp_path):
+    ad = data(${given})
+    frame = pd.DataFrame({"${idField}": ["r01"]})
+    df = ad.${method}(frame, str(tmp_path), slot=SLOT)
+    assert list(df["id"]) == ["r01"]
+
+
+def test_the_slots_are_described(base):
+    ad = data(${given})
+    slots = ad.slots()
+    assert list(slots.columns) == ["entity", "slot", "type", "method"]
+    assert ${JSON.stringify(method)} in list(slots["method"])
+`))
+})
+
+
 const Readme = cmp(function Readme(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging } =
-    props
+  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging,
+    files } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -801,7 +1003,7 @@ Every frame accessor takes the same keyword arguments:
 
 ${columnSections || '_No entities with declared fields._'}
 
-## How it works
+${filesSection(files)}## How it works
 
 ${paging ? `- **Every page, eagerly.** Analysts want the whole table, not an iterator. The
   SDK's paging feature already normalises \`Link: rel="next"\`, \`X-Next-Page\`
@@ -849,6 +1051,57 @@ MIT licensed. Unofficial: not
 affiliated with or endorsed by the upstream API provider.
 `))
 })
+
+
+// Bytes are never a cell: a slot is saved to a directory, and the frame that
+// comes back describes each file.
+function filesSection(files: any): string {
+  if (files.needsFs) {
+    return `## Files
+
+The API model has file slots, but the SDK's binary feature has its \`fs\`
+plugin off, so this package saves none. Turn it on with
+\`main: kit: feature: binary: plugin: fs: active: true\` and regenerate.
+
+`
+  }
+  if (0 === files.slotted.length) {
+    return ''
+  }
+  const first = files.slotted[0]
+  const idField = entityIdField(first.ent)
+  const slot = first.slots.length < 2 ? '' : `, slot=${JSON.stringify(first.slots[0].name)}`
+  const rows = files.slotted.flatMap((item: any) => item.slots.map((one: any) =>
+    `| \`${saveMethod(item.ent)}\` | \`${item.ent.name}\` | ${'' === one.name ? 'its own' : '`' + one.name + '`'} |`))
+  return `## Files
+
+A file never becomes a cell. Each method saves one slot of many records into
+a directory that must exist, one file per record, and returns a frame that
+describes them: \`id\`, \`slot\`, \`path\`, \`size\`, \`type\`, \`etag\`,
+\`digest\` and \`error\`.
+
+\`\`\`python
+saved = ad.${saveMethod(first.ent)}([${idLiteral(first.ent, 'load', idField)}], "downloads"${slot})
+ad.slots()      # every slot this package can save
+\`\`\`
+
+| Method | Entity | Slot |
+|---|---|---|
+${rows.join('\n')}
+
+- **Safe names.** A file takes the name the server gives, made safe, else the
+  record's \`${idField}\`; it always lands inside the directory.
+- **No replacing.** A name the server gives never replaces a file, and
+  \`overwrite=True\` replaces only a file named by the \`${idField}\`.
+- **Whole or nothing.** A transfer that fails leaves no partial file, and a
+  digest the server offers is verified.
+- **Failures are rows.** With \`errors="record"\` (the default) a failed
+  record keeps its SDK error code in \`error\`; \`errors="raise"\` raises
+  the first failure.
+- **No uploads.** Send a file with the SDK: \`ad.sdk\`.
+
+`
+}
 
 
 const AgentGuide = cmp(function AgentGuide(props: any) {

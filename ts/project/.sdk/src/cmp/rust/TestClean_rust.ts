@@ -11,6 +11,7 @@ import {
   entityCollection,
   targetFeatures,
   fact,
+  entitySlots,
 } from '@voxgig/sdkgen'
 
 import {
@@ -69,14 +70,37 @@ const TestClean = cmp(function TestClean(props: any) {
     }
   })
 
+  // Each slot's transfer through its entity's own handle; an SDK with no
+  // slot names no handle.
+  const slots: Slot[] = []
+  each(entities, (entity: ModelEntity) => {
+    const found = entitySlots(entity)
+    const only = 1 === found.length && '' === found[0].name
+    for (const s of found) {
+      for (const way of ['read', 'write']) {
+        const op = (s as any)[way]
+        if (null == op) continue
+        slots.push({
+          entity: entity.name, method: rustMethodName(entity.name), slot: s.name, way, op,
+          fn: 'transfer_' + rustMethodName(entity.name) + '_' + (s.name || 'body').replace(/[^A-Za-z0-9_]/g, '_') + '_' + way,
+          handle: only ? '' : '"' + ruststr(s.name) + '"',
+        })
+      }
+    }
+  })
+
   File({ name: 'clean_test.' + target.ext }, () => {
-    Content(render({ Name, rustcrate, auth, features, candidates }))
+    Content(render({ Name, rustcrate, auth, features, candidates, slots }))
   })
 })
 
 
 type Candidate = {
   name: string, fn: string, sfn: string, method: string, op: string, params: string[]
+}
+
+type Slot = {
+  entity: string, method: string, slot: string, way: string, op: string, fn: string, handle: string
 }
 
 
@@ -99,8 +123,24 @@ function render(spec: {
   auth: { suppressed: boolean, where: string, name: string, basic: boolean },
   features: string[],
   candidates: Candidate[],
+  slots: Slot[],
 }): string {
-  const { Name, rustcrate, auth, features, candidates } = spec
+  const { Name, rustcrate, auth, features, candidates, slots } = spec
+
+  const transfers = slots.map((t) => `fn ${t.fn}(sdk: &Rc<${Name}SDK>, mtch: Value, ctrl: Value) -> (Result<Value, ${Name}Error>, Value) {
+    let ent = sdk.${t.method}(Value::Noval);
+    ent.data(Some(&vs::clone(&mtch)));
+    ent.matchv(Some(&mtch));
+    let out = ${'read' === t.way
+      ? `ent.binary(${t.handle}).bytes(Value::Noval, ctrl).map(|b| bytes_value(&b))`
+      : `ent.binary(${t.handle})
+        .put(sdk.binary().bytes(CONTENT.as_bytes().to_vec(), None, None), Value::Noval, ctrl)
+        .map(|e| e.data(None))`};
+    (out, ent.matchv(None))
+}
+`).join('\n')
+
+  const slotTable = slots.map((t) => `    ("${ruststr(t.entity)}", "${ruststr(t.slot)}", "${t.way}", "${t.op}", ${t.fn}),`).join('\n')
 
   const drivers = candidates.map((c) => 'list' === c.op
     ? `fn ${c.fn}(sdk: &Rc<${Name}SDK>, mtch: Value, ctrl: Value) -> (Result<Value, ${Name}Error>, Value) {
@@ -489,7 +529,10 @@ fn signs() -> bool {
 // A client the sweep cannot build leaves nothing swept: a harness error, not
 // a leak.
 fn construct(opts: Value) -> Rc<${Name}SDK> {
-    let opts = offline(opts);
+    construct_live(offline(opts))
+}
+
+fn construct_live(opts: Value) -> Rc<${Name}SDK> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ${Name}SDK::new(opts))) {
         Ok(Ok(sdk)) => sdk,
         Ok(Err(err)) => panic!(
@@ -533,6 +576,14 @@ fn make_sdk_fetch(
     extra: Vec<FeatureRef>,
     auth: Option<Value>,
 ) -> Rc<${Name}SDK> {
+    let sdk = construct(sweep_options(fetch, sinks, cleanopts, auth));
+    extend(&sdk, sinks, extra);
+    sdk
+}
+
+// The canary credentials, the diagnostic features with capturing sinks,
+// and the transport.
+fn sweep_options(fetch: Value, sinks: &Sinks, cleanopts: Option<Value>, auth: Option<Value>) -> Value {
     let feature = Value::empty_map();
     for name in FEATURES {
         let fopts = jo(vec![("active", Value::Bool(true))]);
@@ -568,15 +619,15 @@ fn make_sdk_fetch(
     if let Some(auth) = auth {
         setp(&opts, "auth", auth);
     }
-    let sdk = construct(opts);
+    opts
+}
 
-    // Rust options are pure data, so the extension feature is added after
-    // construction (the \`extend\` option of the ts client).
+// Rust options are pure data, so the extension feature is added after
+// construction (the \`extend\` option of the ts client).
+fn extend(sdk: &Rc<${Name}SDK>, sinks: &Sinks, extra: Vec<FeatureRef>) {
     let f: FeatureRef = Rc::new(RefCell::new(CaptureFeature { sinks: sinks.clone() }));
     sdk.features.borrow_mut().push(f);
     sdk.features.borrow_mut().extend(extra);
-
-    sdk
 }
 
 // What the operation returned, and the match its entity then holds.
@@ -1327,6 +1378,306 @@ fn clean_describes_a_response_of_bytes_a_hook_carries() {
         ("type", Value::str("audio/wav")),
     ]);
     assert_eq!(carried("audio/wav", true, bytes_value(RESPONSE.as_bytes())), sized);
+}
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+const CAP_HOST: &str = "files.example.net";
+const CAP_PATH: &str = "CANARY-CAPPATH-r6t1y8u3i5";
+const CAP_SIG: &str = "CANARY-CAPSIG-o2p7a4s9d3";
+
+fn capability() -> String {
+    format!("https://{}/{}/object.bin?sig={}&x=1", CAP_HOST, CAP_PATH, CAP_SIG)
+}
+
+const NO_SLOT: &str = "SKIP: no slot of this SDK moves bytes; nothing to sweep";
+
+fn cap_leaks(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for v in [CAP_PATH, CAP_SIG] {
+        for f in [v.to_string(), b64(v), pct(v)] {
+            if text.contains(f.as_str()) {
+                found.push(f);
+            }
+        }
+    }
+    found
+}
+
+type Transfer = fn(&Rc<${Name}SDK>, Value, Value) -> (Result<Value, ${Name}Error>, Value);
+
+${transfers}
+// Generated: each slot's read and write (entity, slot, way, operation).
+const SLOTS: &[(&str, &str, &str, &str, Transfer)] = &[
+${slotTable}
+];
+
+// The path parameters of the slot's point, and the media type it moves.
+fn slot_point(entity: &str, op: &str, slot: &str, way: &str) -> (Value, Value) {
+    let plain = construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))]));
+    let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
+    let opdef = getp(&getp(&getp(&entities, entity), "op"), op);
+    let side = if "read" == way { "response" } else { "body" };
+    if let Value::List(points) = getp(&opdef, "points") {
+        for point in points.borrow().iter() {
+            let part = getp(point, side);
+            if getp(&part, "kind") != Value::str("raw") || getp(&part, "binary") != Value::Bool(true) {
+                continue;
+            }
+            let action = match getp(&getp(point, "select"), "$action") {
+                Value::Str(s) => s,
+                _ => String::new(),
+            };
+            if action != slot {
+                continue;
+            }
+            let mtch = Value::empty_map();
+            if let Value::List(params) = getp(&getp(point, "args"), "params") {
+                for p in params.borrow().iter() {
+                    if let Value::Str(pname) = getp(p, "name") {
+                        setp(&mtch, &pname, Value::str("p1"));
+                    }
+                }
+            }
+            // The fields the point's selector requires to exist.
+            if let Value::List(exist) = getp(&getp(point, "select"), "exist") {
+                for name in exist.borrow().iter() {
+                    if let Value::Str(name) = name {
+                        if getp(&mtch, name).is_noval() {
+                            setp(&mtch, name, Value::str("p1"));
+                        }
+                    }
+                }
+            }
+            return (mtch, getp(&part, "media"));
+        }
+    }
+    (Value::empty_map(), Value::Noval)
+}
+
+// What the other origin answers once the redirect is followed.
+#[derive(Clone, Copy, PartialEq)]
+enum Far {
+    Ok,
+    Denied,
+    Transport,
+}
+
+const FARS: [Far; 3] = [Far::Ok, Far::Denied, Far::Transport];
+
+impl Far {
+    fn name(&self) -> &'static str {
+        match self {
+            Far::Ok => "ok",
+            Far::Denied => "denied",
+            Far::Transport => "transport",
+        }
+    }
+
+    // Each answer carries its own URL, as the platform's would.
+    fn answer(&self, url: &str, way: &str, media: &Value) -> Value {
+        let answered = |status: f64, ctype: &str, body: Value, json: Value| {
+            jo(vec![
+                ("status", Value::Num(status)),
+                ("statusText", Value::str(if status < 400.0 { "OK" } else { "Forbidden" })),
+                ("headers", jo(vec![
+                    ("content-type", Value::str(ctype)),
+                    ("content-location", Value::str(url)),
+                ])),
+                ("url", Value::str(url)),
+                ("body", body),
+                ("json", json_thunk(json)),
+            ])
+        };
+        match self {
+            Far::Ok if "read" == way => {
+                let ctype = match media {
+                    Value::Str(m) => m.clone(),
+                    _ => "application/octet-stream".to_string(),
+                };
+                answered(200.0, &ctype, bytes_value(CONTENT.as_bytes()), Value::Noval)
+            }
+            Far::Ok => {
+                let data = jo(vec![("id", Value::str("p1"))]);
+                answered(200.0, "application/json", Value::str(vs::jsonify(&data, None)), data)
+            }
+            Far::Denied => {
+                // Written unescaped, as the reference writes it.
+                let body = format!(r#"{{"error":"signature expired","url":"{}"}}"#, url);
+                let data = jo(vec![("error", Value::str("signature expired")), ("url", Value::str(url))]);
+                answered(403.0, "application/json", Value::str(body), data)
+            }
+            Far::Transport => jo(vec![(
+                "__err__",
+                Value::str(format!("connection reset (URL was: {:?})", url)),
+            )]),
+        }
+    }
+}
+
+// The transport beneath the hop rule: the API redirects every transfer to
+// the capability URL, and that origin answers as far does.
+fn cap_fetch(far: Far, way: &str, media: Value, hops: Rc<RefCell<Vec<String>>>) -> Value {
+    let way = way.to_string();
+    Value::func(move |_inj, args, _r, _st| {
+        let url = match vs::get_elem(args, &Value::Num(0.0), Value::Noval) {
+            Value::Str(s) => s,
+            _ => String::new(),
+        };
+        let def = vs::get_elem(args, &Value::Num(1.0), Value::Noval);
+        hops.borrow_mut().push(url.clone());
+        if !url.starts_with(&format!("https://{}/", CAP_HOST)) {
+            let get = match getp(&def, "method") {
+                Value::Str(m) => m.eq_ignore_ascii_case("GET"),
+                _ => true,
+            };
+            return jo(vec![
+                ("status", Value::Num(if get { 302.0 } else { 307.0 })),
+                ("statusText", Value::str("Redirect")),
+                ("headers", jo(vec![("location", Value::str(capability()))])),
+                ("body", Value::str("")),
+                ("json", json_thunk(Value::Noval)),
+            ]);
+        }
+        far.answer(&url, &way, &media)
+    })
+}
+
+// A live client, as a transfer's redirect is followed only live; the other
+// origin is one a write may follow to when listed.
+fn capability_sdk(fetch: Value, sinks: &Sinks, listed: bool, cleanopts: Option<Value>) -> Rc<${Name}SDK> {
+    let opts = sweep_options(fetch, sinks, cleanopts, None);
+    setp(&opts, "base", Value::str("https://api.example.test"));
+    let hosts = Value::list(if listed { vec![Value::str(CAP_HOST)] } else { Vec::new() });
+    setp(&getp(&opts, "feature"), "binary", jo(vec![("active", Value::Bool(false)), ("hosts", hosts)]));
+    // Live, a signing scheme is refused without its feature.
+    if signs() {
+        setp(&getp(&opts, "feature"), "hmac", jo(vec![("active", Value::Bool(true))]));
+    }
+    let sdk = construct_live(opts);
+    extend(&sdk, sinks, Vec::new());
+    sdk
+}
+
+fn cap_transfer(
+    sdk: &Rc<${Name}SDK>,
+    slot: &(&str, &str, &str, &str, Transfer),
+    mtch: &Value,
+    ctrl: Value,
+    sinks: &Sinks,
+) -> Option<${Name}Error> {
+    let held = getp(&ctrl, "explain");
+    let (res, matched) = (slot.4)(sdk, vs::clone(mtch), ctrl.clone());
+    let out = match res {
+        Ok(out) => {
+            push_value(sinks, "result", &out);
+            None
+        }
+        Err(err) => {
+            push_error(sinks, "error", &err);
+            Some(err)
+        }
+    };
+    push_value(sinks, "match", &matched);
+    push_value(sinks, "ctrl", &ctrl);
+    let explain = getp(&ctrl, "explain");
+    if let Value::Map(_) = explain {
+        push_value(sinks, "explain", &explain);
+    }
+    if let Value::Map(_) = held {
+        if !same_node(&held, &explain) {
+            push_value(sinks, "explain:held", &held);
+        }
+    }
+    push(sinks, "sdk:debug", format!("{:?}", sdk));
+    push(sinks, "sdk:display", format!("{}", sdk));
+    out
+}
+
+#[test]
+fn clean_no_capability_url_leaves_the_sdk_in_any_form() {
+    if SLOTS.is_empty() {
+        println!("clean: capability skipped, this SDK declares no binary slot");
+        println!("clean: capability swept 0 surface(s), 0 leak(s)");
+        return;
+    }
+
+    let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+    let hops: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut errors: Vec<(String, ${Name}Error)> = Vec::new();
+
+    for slot in SLOTS {
+        let (mtch, media) = slot_point(slot.0, slot.3, slot.1, slot.2);
+        // A write follows to another origin only where its host is listed.
+        let listings: &[bool] = if "write" == slot.2 { &[true, false] } else { &[false] };
+        for listed in listings {
+            for far in FARS {
+                for variant in ["throw", "explain", "nothrow"] {
+                    let ctrl = match variant {
+                        "explain" => jo(vec![("explain", Value::empty_map())]),
+                        "nothrow" => jo(vec![("throw", Value::Bool(false)), ("explain", Value::empty_map())]),
+                        _ => Value::Noval,
+                    };
+                    let key = format!("{}/{}/{}/{}/{}/{}", slot.0, slot.1, slot.2,
+                        if *listed { "listed" } else { "unlisted" }, far.name(), variant);
+                    let fetch = cap_fetch(far, slot.2, media.clone(), hops.clone());
+                    let sdk = capability_sdk(fetch, &sinks, *listed, None);
+                    if let Some(err) = cap_transfer(&sdk, slot, &mtch, ctrl, &sinks) {
+                        errors.push((key, err));
+                    }
+                }
+            }
+        }
+    }
+
+    let leaked: Vec<String> = sinks
+        .borrow()
+        .iter()
+        .filter_map(|s| {
+            let found = cap_leaks(&s.text);
+            if found.is_empty() {
+                None
+            } else {
+                Some(format!("{} [{}]", s.name, found.join(", ")))
+            }
+        })
+        .collect();
+
+    println!(
+        "clean: capability swept {} surface(s), {} leak(s)",
+        sinks.borrow().len(),
+        leaked.len()
+    );
+
+    assert!(leaked.is_empty(), "a capability URL leaked through: {}", leaked.join("; "));
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    let cap = capability();
+    assert!(
+        hops.borrow().iter().any(|h| *h == cap),
+        "no transfer reached the other origin: the sweep followed nothing"
+    );
+    for slot in SLOTS.iter().filter(|s| "write" == s.2) {
+        let key = format!("{}/{}/write/unlisted/ok/throw", slot.0, slot.1);
+        let code = errors.iter().find(|(k, _)| *k == key).map(|(_, e)| e.code.clone());
+        assert_eq!(code.as_deref(), Some("binary_redirect_refused"), "an unlisted write must refuse the redirect: {}", key);
+    }
+}
+
+#[test]
+fn clean_the_sweep_can_see_a_capability_url() {
+    let Some(slot) = SLOTS.first() else {
+        println!("{}", NO_SLOT);
+        return;
+    };
+
+    let sinks: Sinks = Rc::new(RefCell::new(Vec::new()));
+    let (mtch, media) = slot_point(slot.0, slot.3, slot.1, slot.2);
+    let fetch = cap_fetch(Far::Transport, slot.2, media, Rc::new(RefCell::new(Vec::new())));
+    let sdk = capability_sdk(fetch, &sinks, true, Some(jo(vec![("active", Value::Bool(false))])));
+    let err = cap_transfer(&sdk, slot, &mtch, jo(vec![("explain", Value::empty_map())]), &sinks);
+    assert!(err.is_some(), "a transport failure at the other origin must fail the transfer");
+    let leaked = sinks.borrow().iter().filter(|s| !cap_leaks(&s.text).is_empty()).count();
+    assert!(0 < leaked, "with clean off, nothing showed the capability URL: the sweep is blind");
 }
 `
 }

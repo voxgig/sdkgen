@@ -46,7 +46,13 @@ module ProjectName
       @_name
     end
 
+    def get_client
+      @_client
+    end
+
     # #BinarySlot
+
+    # #SessionDriver
 
     # The entity serialises and prints as its data (clean honours `to_h`),
     # never as the client it holds or the match it absorbed: a query
@@ -81,6 +87,12 @@ module ProjectName
     end
 
     def data_set(args)
+      stray = ProjectNameUtilities.source_at(args, "", 0, [])
+      unless stray.nil?
+        raise ProjectNameError.new("A binary source was passed to data() in \"#{stray}\": a record never " \
+          "holds one. Send it with the operation that declares the field, or with " \
+          "entity.binary(slot).put.", code: "binary_source_refused")
+      end
       unless args.nil?
         @_data = ProjectNameStruct.clone(args)
         @_utility.feature_hook.call(@_entctx, "SetData")

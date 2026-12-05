@@ -90,7 +90,9 @@ fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.
 
 fn with_timeout(track: *TimeoutTrack, options: Value, ctx: *Context, url: []const u8, fetchdef: Value, inner: Fetcher) err.E!Value {
     const ms = sup.fopt_int(options, "ms", 30000);
-    if (ms <= 0) return inner.invoke(ctx, url, fetchdef);
+    // A file transfer is held to its connect and idle limits by the core
+    // fetcher, never to a deadline on the whole exchange.
+    if (ms <= 0 or ctx.transfer() != null) return inner.invoke(ctx, url, fetchdef);
 
     const start = sup.fopt_now(options);
     const out = inner.invoke(ctx, url, fetchdef);

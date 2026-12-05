@@ -123,7 +123,7 @@ its entity, named for the action. An entity whose own `load` answers bytes
 has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
-`update`, or its `create` where that is the only writer, and resolves to the
+`update`, else its `patch`, else its `create`, and resolves to the
 entity. A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.
@@ -135,6 +135,19 @@ name there that the point does not declare binary is refused. A target with
 no type for a file's content, such as a `Blob`, builds a source from bytes or
 a string alone.
 
+Every bundled SDK target is also at the `streamed` tier, and carries the
+[`binary` feature](./features.md#binary). With it on, the same handle reads
+a range, streams, saves to a file and uploads from a stream or a file at
+constant memory, and verifies what it downloads. A target below `streamed`
+sends a binary body from memory, and its reference says it does not stream
+a body yet.
+
+Every bundled SDK target but `swift` is at the `resumable` tier as well:
+with the feature's `resume` plugin, `save()` continues a download
+that broke, and with a session dialect plugin, an upload session's `send()`
+continues an upload from the offset the server holds. Another target
+reaches the tier when it carries both.
+
 | `err.code` | Meaning |
 | --- | --- |
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
@@ -143,6 +156,38 @@ a string alone.
 | `response_too_large` | A raw text body past `maxBuffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Files: what a project declares and reads
+
+Everything a generated SDK knows about files comes from these model keys.
+The task-first guide is [Move files with a generated SDK](../how-to/move-files.md).
+
+| Key | Where | Meaning |
+| --- | --- | --- |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
+| `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
+| `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
+| `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
+| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
+| `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
+| `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
+| `plugin.<p>.needs` | `main.kit.feature.binary` | What the plugin's files require of the platform: `fs` for `fs`, `crypto` for `digest`. Recorded; generation gates nothing on it in this release. |
+| `main.kit.flow.File<Name>Flow` | the model | A flow of `kind: file`, which apidef writes beside the basic flow for an entity with file routes. Its steps carry `f`, the content each step moves (`via`, `action`, `field`, `dir`, `content`, `size`, `seed`). |
+| `config.optspec.binary` | `main.kit.feature.test` | The `test` feature's `binary` option: bytes to seed per entity, record and slot. See [the `test` feature](./features.md#test). |
+
+A project turns the feature's plugins on in its own model:
+
+```aontu
+main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, digest: active: true }
+```
+
+The `ts` and `js` targets turn an active file flow into a generated entity
+test named `file`. Each step's content is checked against a SHA-256 the
+generator computes from the same rule, and the test prints
+`file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step
+that moves text runs live only and is counted in `M`. Pinned by the file
+flow lane of `ts/test/generatedcompile.test.ts`.
 
 ## `.aontu` / aontu syntax primer
 
@@ -407,7 +452,7 @@ files in `ts/project/.sdk/model/target/`:
 | `origname` | string | `''` | **Provenance.** The name in the SOURCE, when it differs — i.e. this was installed as `<origname>~<name>`. What makes an alias checkable. |
 | `package` | string | `''` | **Provenance.** The sdkgen package that supplied it, when the source declares a manifest. What `package update` and `package list` act on. |
 | `surface` | string | `''` | What the target is: `sdk`, `cli`, `mcp`, `data` or `seneca-provider`. The bundled `go-cli`, `go-mcp` and `py-data` declare theirs, so a project overlay that declares another word fails to compile. `''` leaves the answer to the origin for a copy or an alias of one of those three made before they declared it, makes a target that generates entities an SDK, and otherwise leaves it unknown, so the documents name the target by its title. A word this release does not know reads as unknown and fails nothing; `package check` warns about it, and notes the release that first reads a known word when `engines.sdkgen` admits older ones, which ignore the slot. |
-| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them. |
+| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them, and that a target at `streamed` carries the `binary` feature, every one of its plugins, its suite and its lane, and declares `provides.binary`; a target at `resumable` also carries the `resume` and session dialect plugins, and its suite prints the resume line its lane requires. |
 | `consumes` | string | `''` | The origin of the target this one builds on, such as `go` for `go-cli`. Generation stops when the model has no active target from that origin. When two installed targets come from it, name one by its installed name in this target's own model file. |
 | `srcfeature` | boolean | `true` | Whether per-feature source is copied into `src/feature/`. |
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |

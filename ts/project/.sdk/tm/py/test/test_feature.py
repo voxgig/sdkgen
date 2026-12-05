@@ -103,6 +103,112 @@ class TestNetsimFeature:
         assert (time.time() - start) * 1000 >= 8
 
 
+# --- faults inside a body ----------------------------------------------------
+class _FaultCtx:
+    ctrl = None
+
+    def make_error(self, code, msg):
+        from projectname_sdk.core.error import ProjectNameError
+        return ProjectNameError(code, msg, self)
+
+
+class _Chunks:
+    def __init__(self):
+        self.parts = [b"abcde", b"fghij"]
+
+    def read(self, size=-1):
+        if not self.parts:
+            return b""
+        part = self.parts[0]
+        n = len(part) if size < 0 else min(size, len(part))
+        self.parts[0] = part[n:]
+        if not self.parts[0]:
+            self.parts.pop(0)
+        return part[:n]
+
+
+def _fault_answer(status=200, body=True):
+    out = {"status": status, "statusText": "OK", "headers": {}}
+    if body:
+        out["body"] = _Chunks()
+    return out
+
+
+def _fault_read(res):
+    body = res.get("stream") or res.get("body")
+    got = b""
+    if body is None:
+        return got, None
+    try:
+        while True:
+            chunk = body.read(3)
+            if not chunk:
+                return got, None
+            got += chunk
+    except Exception as err:
+        return got, err
+
+
+# The wrappers that carry the faults: netsim's, and the test feature's net.
+def _fault_wrappers(opts, inner):
+    from types import SimpleNamespace
+    from projectname_sdk.feature.netsim_feature import ProjectNameNetsimFeature
+    from projectname_sdk.feature.test_feature import ProjectNameTestFeature
+    ctx = SimpleNamespace(client=SimpleNamespace(), utility=SimpleNamespace(fetcher=inner))
+    ProjectNameNetsimFeature().init(ctx, dict(opts, active=True))
+    return {"netsim": ctx.utility.fetcher,
+            "test": ProjectNameTestFeature().make_netsim(opts, inner)}
+
+
+_MOVING = {"transfer": {"slot": "", "direction": "read"}}
+
+
+@pytest.mark.parametrize("via", ["netsim", "test"])
+class TestBodyFaults:
+
+    def test_a_cut_ends_the_body_after_n_bytes_k_times(self, via):
+        f = _fault_wrappers({"body": {"cut": {"after": 4, "times": 1}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        res, err = f(_FaultCtx(), "u", _MOVING)
+        assert err is None and res["status"] == 200
+        got, failed = _fault_read(res)
+        assert got == b"abcd" and getattr(failed, "code", None) == "netsim_cut"
+        assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (b"abcdefghij", None)
+
+    def test_corrupt_flips_the_byte_at_an_offset(self, via):
+        f = _fault_wrappers({"body": {"corrupt": {"at": 6, "times": 2}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        flipped = b"abcdef" + bytes([ord("g") ^ 0xFF]) + b"hij"
+        for want in (flipped, flipped, b"abcdefghij"):
+            assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (want, None)
+
+    def test_a_stall_waits_through_the_injected_sleep(self, via):
+        slept = []
+        f = _fault_wrappers({"sleep": slept.append,
+                             "body": {"stall": {"after": 3, "ms": 250}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        assert _fault_read(f(_FaultCtx(), "u", _MOVING)[0]) == (b"abcdefghij", None)
+        assert slept == [250]
+
+    def test_a_failure_no_body_or_a_record_request_is_untouched(self, via):
+        for status, body, fetchdef, want in ((404, True, _MOVING, b"abcdefghij"),
+                                             (200, False, _MOVING, b""),
+                                             (200, True, {}, b"abcdefghij")):
+            f = _fault_wrappers({"body": {"cut": {"after": 1}}},
+                                lambda c, u, d, s=status, b=body: (_fault_answer(s, b), None))[via]
+            assert _fault_read(f(_FaultCtx(), "u", fetchdef)[0]) == (want, None)
+            if 200 == status and body:
+                got, failed = _fault_read(f(_FaultCtx(), "u", _MOVING)[0])
+                assert getattr(failed, "code", None) == "netsim_cut", \
+                    "the fault was spent on an answer it does not touch"
+
+    def test_a_negative_times_counts_as_one(self, via):
+        f = _fault_wrappers({"body": {"cut": {"after": 2, "times": -1}}},
+                            lambda c, u, d: (_fault_answer(), None))[via]
+        got, failed = _fault_read(f(_FaultCtx(), "u", _MOVING)[0])
+        assert got == b"ab" and getattr(failed, "code", None) == "netsim_cut"
+
+
 # --- retry ------------------------------------------------------------------
 @pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
 class TestRetryFeature:
@@ -1194,3 +1300,270 @@ def test_cache_plus_netsim_a_hit_skips_the_simulated_failure():
     assert h.op(op="load", path="/w")["ok"] is True
     assert h.op(op="load", path="/w")["ok"] is True
     assert h.client._netsim["calls"] == 1
+
+
+# --- file transfers ------------------------------------------------------
+
+# A body read whole by the transport, as a server would.
+def _sent(fetchdef):
+    body = fetchdef.get("body")
+    if callable(getattr(body, "read", None)):
+        return body.read()
+    return body
+
+
+def _statuses(*statuses):
+    sent = []
+    defs = []
+
+    def server(_ctx, _url, fetchdef):
+        defs.append(fetchdef)
+        sent.append(_sent(fetchdef))
+        status = statuses[min(len(defs), len(statuses)) - 1]
+        return make_response(status, {}), None
+    return server, sent, defs
+
+
+def _retry():
+    return {"name": "retry", "options": {"retries": 3, "minDelay": 0, "jitter": False,
+                                         "sleep": lambda _ms: None}}
+
+
+@pytest.mark.skipif(not has_feature("retry"), reason="retry not in this SDK")
+class TestRetryStream:
+
+    def test_d1_a_stream_with_reopen_is_sent_again_from_a_fresh_body(self):
+        import io
+        server, sent, defs = _statuses(503, 503, 200)
+        reopened = []
+
+        def reopen():
+            reopened.append(1)
+            return io.BytesIO(b"STREAM")
+        res = make_client([_retry()], server=server).op(
+            op="update", method="PUT", body=io.BytesIO(b"STREAM"), fetchdef={"reopen": reopen})
+        assert res["ok"] is True and 2 == len(reopened) and 3 == len(defs)
+        assert [b"STREAM"] * 3 == sent
+        assert len({id(d["body"]) for d in defs}) == 3
+
+    def test_d2_a_stream_with_no_reopen_is_spent(self):
+        import io
+        server, _sent_, defs = _statuses(503)
+        res = make_client([_retry()], server=server).op(
+            op="update", method="PUT", body=io.BytesIO(b"STREAM"))
+        err = res["error"]
+        assert 1 == len(defs) and "binary_source_spent" == getattr(err, "code", None), err
+        assert "status 503" in str(err) and "cannot be sent again" in str(err)
+        assert 503 == getattr(err.__cause__, "status", None)
+
+    def test_d3_a_stream_on_a_method_that_may_not_repeat_is_not_retried(self):
+        import io
+        server, _sent_, defs = _statuses(503)
+        res = make_client([_retry()], server=server).op(
+            op="create", method="POST", body=io.BytesIO(b"STREAM"),
+            fetchdef={"reopen": lambda: io.BytesIO(b"STREAM")})
+        assert 1 == len(defs) and 503 == res["result"].status
+
+    def test_d4_an_idempotency_key_makes_a_post_repeatable(self):
+        import io
+        server, _sent_, defs = _statuses(503, 200)
+        res = make_client([_retry()], server=server).op(
+            op="create", method="POST", body=io.BytesIO(b"STREAM"),
+            headers={"Idempotency-Key": "k1"}, fetchdef={"reopen": lambda: io.BytesIO(b"STREAM")})
+        assert res["ok"] is True and 2 == len(defs)
+
+    def test_d5_a_body_that_is_not_a_stream_keeps_its_retry(self):
+        server, _sent_, defs = _statuses(503, 503, 200)
+        res = make_client([_retry()], server=server).op(op="create", method="POST", body=b"BYTES")
+        assert res["ok"] is True and 3 == len(defs)
+
+    def test_d6_a_download_failing_inside_its_body_is_not_requested_again(self):
+        calls = []
+
+        class Broken:
+            def __init__(self):
+                self.first = True
+
+            def read(self, _size=-1):
+                if self.first:
+                    self.first = False
+                    return b"half"
+                raise OSError("the body broke")
+        body = Broken()
+
+        def server(_ctx, _url, _fetchdef):
+            calls.append(1)
+            res = make_response(200, None)
+            res["body"] = body
+            return res, None
+        res = make_client([_retry()], server=server).op(
+            op="load", ctrl={"transfer": {"slot": "audio", "direction": "read"}})
+        assert res["ok"] is True and 1 == len(calls)
+        body.read()
+        with pytest.raises(OSError):
+            body.read()
+
+
+def _transfer_ops(h):
+    audio = {"$action": "audio", "id": "e1"}
+    h.op(op="load", entity="episode", reqmatch=audio,
+         ctrl={"transfer": {"slot": "audio", "direction": "read", "count": 5}})
+    h.op(op="load", entity="episode", reqmatch=audio,
+         ctrl={"transfer": {"slot": "audio", "direction": "read", "bytes": b"abc"}})
+    h.op(op="update", entity="episode", reqdata=audio, body=b"abcd",
+         ctrl={"transfer": {"slot": "audio", "direction": "write"}})
+    h.op(op="list", entity="episode")
+
+
+class TestTransferBytes:
+
+    @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
+    def test_e1_metrics_counts_the_bytes_a_transfer_moved(self):
+        h = make_client([{"name": "metrics", "options": {}}])
+        _transfer_ops(h)
+        metrics = h.client._metrics
+        assert {"read": 8, "written": 4} == metrics["total"]["bytes"]
+        assert {"read": 8, "written": 0} == metrics["ops"]["episode.load:audio"]["bytes"]
+        assert "bytes" not in metrics["ops"]["episode.list"]
+        assert "abc" not in json.dumps(metrics, default=str)
+
+    @pytest.mark.skipif(not has_feature("audit"), reason="audit not in this SDK")
+    def test_e1_audit_records_the_slot_and_bytes_of_a_transfer(self):
+        h = make_client([{"name": "audit", "options": {}}])
+        _transfer_ops(h)
+        records = h.client._audit["records"]
+        assert [["load", "audio", 5], ["load", "audio", 3], ["update", "audio", 4]] == \
+            [[r["op"], r.get("slot"), r.get("bytes")] for r in records[:3]]
+        assert "list" == records[3]["op"] and "slot" not in records[3] and "bytes" not in records[3]
+        assert "abc" not in json.dumps(records, default=str)
+
+    @pytest.mark.skipif(not (has_feature("metrics") and has_feature("audit")),
+                        reason="metrics or audit not in this SDK")
+    def test_a6_a_streamed_transfer_is_recorded_as_handed_over_with_no_byte_count(self):
+        h = make_client([{"name": "metrics", "options": {}}, {"name": "audit", "options": {}}])
+        h.op(op="load", entity="episode", reqmatch={"$action": "audio", "id": "e1"},
+             ctrl={"transfer": {"slot": "audio", "direction": "read", "count": 0, "streamed": True}})
+        assert "bytes" not in h.client._metrics["total"]
+        record = h.client._audit["records"][0]
+        assert True is record.get("streamed") and "bytes" not in record and "audio" == record["slot"]
+
+
+@pytest.mark.skipif(not has_feature("validate"), reason="validate not in this SDK")
+class TestValidateContent:
+
+    @pytest.fixture(autouse=True)
+    def spec(self, monkeypatch):
+        import projectname_sdk.feature.validate_feature as validate
+        monkeypatch.setattr(validate, "ENTITYSPEC", {"episode": {"op": {"create": {
+            chr(96) + "$OPEN" + chr(96): True,
+            "title": chr(96) + "$STRING" + chr(96), "audio": chr(96) + "$STRING" + chr(96)}}}})
+
+    def _create(self, options=None, sources=None, reqdata=None):
+        return make_client([{"name": "validate", "options": options or {}}]).op(
+            op="create", entity="episode", reqdata=reqdata or {"title": "t"}, sources=sources)
+
+    def _source(self):
+        from projectname_sdk import ProjectNameSDK
+        return ProjectNameSDK.test().binary.bytes(b"SECRET-CONTENT")
+
+    def test_f1_a_lifted_source_is_file_content(self):
+        for options in ({}, {"strict": True}):
+            res = self._create(options, {"audio": self._source()})
+            assert res["ok"] is True, (options, res["error"])
+
+    def test_f2_a_list_of_content_is_file_content(self):
+        res = self._create(None, {"audio": [self._source(), b"\x01\x02", "text"]})
+        assert res["ok"] is True, res["error"]
+
+    def test_f3_anything_else_is_not(self):
+        res = self._create(None, {"audio": 7})
+        assert "validate_failed" == getattr(res["error"], "code", None), res["error"]
+        assert "audio to be file content" in str(res["error"])
+
+    def test_f4_a_required_binary_field_left_out_still_fails(self):
+        res = self._create()
+        assert "validate_failed" == getattr(res["error"], "code", None), res["error"]
+        assert "audio" in str(res["error"])
+
+    def test_f5_on_invalid_never_receives_the_content(self):
+        seen = []
+        res = self._create({"onInvalid": seen.append}, {"audio": b"SECRET-CONTENT"}, {"title": 5})
+        assert res["ok"] is False and 1 == len(seen)
+        assert {"binary$": "bytes", "size": 14} == seen[0]["data"]["audio"]
+        assert "SECRET" not in json.dumps(seen, default=str) and "SECRET" not in repr(seen)
+
+
+@pytest.mark.skipif(not has_feature("timeout"), reason="timeout not in this SDK")
+def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():
+    import http.server
+    import threading
+    from projectname_sdk import ProjectNameSDK
+
+    quit = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if "/silent" == self.path:
+                quit.wait(5)
+                return
+            if "/late" == self.path:
+                time.sleep(0.12)
+            self.send_response(200)
+            self.send_header("content-type", "application/octet-stream")
+            self.end_headers()
+            if "/late" == self.path:
+                self.wfile.write(b"late")
+            elif "/trickle" == self.path:
+                for _ in range(8):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.025)
+            else:
+                self.wfile.write(b"abc")
+                self.wfile.flush()
+                quit.wait(5)
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:" + str(server.server_address[1])
+    # An idle limit well above the trickle's pace, so a loaded machine cannot
+    # read a slow tick as a stall.
+    client = ProjectNameSDK({"base": base, "auth": None, "feature": {
+        "timeout": {"active": True, "ms": 50}, "binary": {"idle": 400}}})
+
+    def fetch(path, transfer):
+        ctx = client.get_utility().make_context({"opname": "load", "ctrl": {}}, client.get_root_ctx())
+        fetchdef = {"method": "GET", "headers": {}}
+        if transfer:
+            fetchdef["transfer"] = {"slot": "file", "direction": "read"}
+            ctx.point = {"response": {"kind": "raw", "binary": True}}
+        return ctx.utility.fetcher(ctx, base + path, fetchdef)
+
+    def read_all(res):
+        body = res["body"]
+        if callable(getattr(body, "read", None)):
+            return b"".join(iter(lambda: body.read(65536), b""))
+        return body.encode("utf-8")
+
+    try:
+        for path, want in (("/trickle", b"xxxxxxxx"), ("/late", b"late")):
+            res, err = fetch(path, True)
+            assert err is None, (path, err)
+            assert want == read_all(res)
+        res, err = fetch("/stall-body", True)
+        if err is None:
+            with pytest.raises(Exception) as stalled:
+                read_all(res)
+            err = stalled.value
+        assert "timeout" == getattr(err, "code", None) and "idle" == err.timeout["kind"], err
+        _res, err = fetch("/silent", False)
+        assert "timeout" == getattr(err, "code", None) and getattr(err, "timeout", None) is None, err
+    finally:
+        quit.set()
+        server.shutdown()
+        server.server_close()

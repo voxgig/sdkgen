@@ -6,7 +6,9 @@ import {
   Content,
   entityClassName,
   entityCollection,
+  entitySlots,
   fact,
+  slotMedia,
 } from '@voxgig/sdkgen'
 
 import {
@@ -51,12 +53,53 @@ const TestClean = cmp(function TestClean(props: any) {
         }))
     })
 
-  File({ name: 'clean_test.' + target.ext }, () => Content(render(auth, candidates)))
+  // Every transfer this SDK can make, a slot's read and a slot's write: zig
+  // dispatches statically, so each is a function generated beside the table.
+  const transfers: Transfer[] = []
+  each(entityColl)
+    .filter((e: any) => false !== e.active)
+    .forEach((e: any) => {
+      for (const slot of entitySlots(e)) {
+        for (const way of ['read', 'write'] as const) {
+          const op = slot[way]
+          if (null == op) continue
+          transfers.push({
+            name: e.name + '.' + ('' === slot.name ? '$body' : slot.name) + '.' + way,
+            method: zigVarName(e.name), slot: slot.name, way,
+            media: slotMedia(e, slot)[way],
+            params: slotParams(configEntity[e.name]?.op?.[op], slot.action),
+          })
+        }
+      }
+    })
+
+  File({ name: 'clean_test.' + target.ext }, () => Content(render(auth, candidates, transfers)))
 })
 
 
 type Candidate = {
   name: string, method: string, mod: string, cls: string, op: string, params: string[]
+}
+
+
+type Transfer = {
+  name: string, method: string, slot: string, way: 'read' | 'write', media?: string,
+  params: string[]
+}
+
+
+// What a call on the points that move a slot's bytes must carry: their path
+// parameters, and the fields their selector requires.
+function slotParams(opdef: any, action: string): string[] {
+  const points = (opdef?.points || []).filter((p: any) => (p?.select?.$action ?? '') === action)
+  const chosen = 0 < points.length ? points : (opdef?.points || [])
+  const names = pointParams({ points: chosen })
+  for (const point of chosen) {
+    for (const f of point?.select?.exist || []) {
+      if ('string' === typeof f && !names.includes(f)) names.push(f)
+    }
+  }
+  return names
 }
 
 
@@ -121,9 +164,31 @@ fn stream_${c.method}_${c.op}(client: *sdk.SDK, mtch: Value, callopts: Value) sd
 }
 
 
+function transferFn(t: Transfer, i: number): string {
+  const ids = 0 === t.params.length ? 'h.omap()' :
+    'h.jo(&.{' + t.params.map((p) => '.{ ' + zigstr(p) + ', h.vstr("p1") }').join(', ') + '})'
+  const call = 'read' === t.way ? `switch (handle.bytes(vnull(), .{ .ctrl = ctrl })) {
+        .ok => |b| return .{ .err = null, .result = h.vstr(b), .match = ent.asEntity().matchv(null) },` :
+    `switch (handle.put(sdk.BinarySource.bytes(CONTENT, null, ${null == t.media ? 'null' : zigstr(t.media)}), vnull(), .{ .ctrl = ctrl })) {
+        .ok => |r| return .{ .err = null, .result = r.asEntity().data(null), .match = ent.asEntity().matchv(null) },`
+  return `
+fn transfer_${i}(client: *sdk.SDK, ctrl: Value) Moved {
+    const ent = client.${t.method}(vnull());
+    const ids = ${ids};
+    _ = ent.asEntity().data(h.clone(ids));
+    _ = ent.asEntity().matchv(h.clone(ids));
+    const handle = ent.binary(${zigstr(t.slot)});
+    ${call}
+        .err => |e| return .{ .err = e, .result = vnull(), .match = ent.asEntity().matchv(null) },
+    }
+}
+`
+}
+
+
 function render(auth: {
   suppressed: boolean, where: string, name: string, basic: boolean
-}, candidates: Candidate[]): string {
+}, candidates: Candidate[], transfers: Transfer[]): string {
   return `// The canary sweep: every credential slot holds a distinctive value, every
 // diagnostic feature this SDK ships is switched on with a capturing sink, a
 // real operation runs through every outcome, and every string that leaves
@@ -504,7 +569,8 @@ fn makeSdk(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sdk.Fe
     return makeSdkWith(scenario, sinks, clean_active, extra, vnull());
 }
 
-fn makeSdkWith(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sdk.Feature, auth: Value) *sdk.SDK {
+// Every diagnostic feature this SDK ships, switched on with a capturing sink.
+fn diagnostics(sinks: *Sinks) Value {
     const feature = h.omap();
     if (fh.fh_has_feature("log")) h.setp(feature, "log", h.jo(&.{.{ "active", h.vbool(true) }}));
     if (fh.fh_has_feature("debug")) h.setp(feature, "debug", h.jo(&.{
@@ -526,7 +592,11 @@ fn makeSdkWith(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sd
     }));
     if (fh.fh_has_feature("metrics")) h.setp(feature, "metrics", h.jo(&.{.{ "active", h.vbool(true) }}));
     if (fh.fh_has_feature("clienttrack")) h.setp(feature, "clienttrack", h.jo(&.{.{ "active", h.vbool(true) }}));
+    return feature;
+}
 
+fn makeSdkWith(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sdk.Feature, auth: Value) *sdk.SDK {
+    const feature = diagnostics(sinks);
     const clean = h.jo(&.{.{ "values", h.vstr(CANARY_VALUE) }});
     if (!clean_active) h.setp(clean, "active", h.vbool(false));
 
@@ -616,6 +686,12 @@ fn binaryOp() ?BinaryTarget {
                     if (h.get_str(p, "name")) |pname| h.setp(mtch, pname, h.vstr("p1"));
                 }
             }
+            const exist = h.getp(h.getp(point, "select"), "exist");
+            if (exist == .array) {
+                for (exist.array.data.items) |f| {
+                    if (f == .string and h.is_noval(h.getp(mtch, f.string))) h.setp(mtch, f.string, h.vstr("p1"));
+                }
+            }
             const action = h.getp(h.getp(point, "select"), "$action");
             if (!h.is_noval(action)) h.setp(mtch, "$action", action);
             return .{
@@ -703,6 +779,165 @@ fn ctrlFor(v: Variant) Value {
         .explain => h.jo(&.{.{ "explain", h.omap() }}),
         .nothrow => h.jo(&.{ .{ "throw", h.vbool(false) }, .{ "explain", h.omap() } }),
     };
+}
+
+// ---- a capability URL: the Location of a redirect to another origin -----
+
+// Another origin's presigned address, with a marker in its path and in a
+// query value.
+const CAP_HOST = "files.example.net";
+const CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
+const CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
+const CAPABILITY = "https://" ++ CAP_HOST ++ "/" ++ CAP_PATH ++ "/object.bin?sig=" ++ CAP_SIG ++ "&x=1";
+
+fn capabilityLeaks(text: []const u8) [][]const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ CAP_PATH, CAP_SIG }) |v| {
+        for ([_][]const u8{ v, base64_std(v), h.esc_url(v) }) |f| {
+            if (std.mem.indexOf(u8, text, f) != null) found.append(h.A(), f) catch {};
+        }
+    }
+    return found.toOwnedSlice(h.A()) catch &.{};
+}
+
+const Moved = struct { err: ?*sdk.h.SdkError, result: Value, match: Value };
+
+const TransferDef = struct {
+    name: []const u8,
+    read: bool,
+    media: []const u8,
+    run: *const fn (client: *sdk.SDK, ctrl: Value) Moved,
+};
+${transfers.map(transferFn).join('')}
+// Generated: every slot's read and write, each made through the entity's own
+// handle with the slot's path parameters set on the entity.
+const TRANSFERS = [_]TransferDef{${transfers.map((t, i) => '\n    .{ .name = ' + zigstr(t.name) +
+    ', .read = ' + zigbool('read' === t.way) + ', .media = ' + zigstr(t.media || 'application/octet-stream') +
+    ', .run = transfer_' + i + ' },').join('')}
+};
+
+const NO_SLOT = "SKIP: no slot of this SDK moves bytes; nothing to sweep\\n";
+
+// What the other origin answers once the redirect is followed.
+const Far = enum { ok, denied, transport };
+
+// Every URL the scripted fetch was asked for.
+var hops: std.ArrayList([]const u8) = .empty;
+
+const Chunks = struct {
+    data: []const u8,
+    done: bool = false,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Chunks = @ptrCast(@alignCast(p));
+        if (self.done) return h.vstr("");
+        self.done = true;
+        return h.vstr(self.data);
+    }
+};
+
+// An answer from that origin, as a transport hands one on: it says where it
+// came from.
+fn farAnswer(status: i64, ctype: []const u8, url: []const u8, data: Value) Value {
+    return h.jo(&.{
+        .{ "status", h.vnum(status) },
+        .{ "statusText", h.vstr(if (status < 400) "OK" else "ERR") },
+        .{ "headers", h.jo(&.{ .{ "content-type", h.vstr(ctype) }, .{ "content-location", h.vstr(url) } }) },
+        .{ "json", h.json_thunk(data) },
+        .{ "url", h.vstr(url) },
+    });
+}
+
+// The fetch seam, scripted: the API redirects every transfer to the
+// capability URL, and that origin answers as far says. The SDK's own hop rule
+// decides whether the redirect is followed.
+const CapTransport = struct {
+    far: Far,
+    def: TransferDef,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *CapTransport = @ptrCast(@alignCast(p));
+        const url = h.scalar_str(h.get_elem(arg, h.vnum(0), vnull()));
+        const fetchdef = h.get_elem(arg, h.vnum(1), vnull());
+        hops.append(h.A(), url) catch {};
+        if (!std.mem.startsWith(u8, url, "https://" ++ CAP_HOST ++ "/")) {
+            const get = std.ascii.eqlIgnoreCase(h.get_str(fetchdef, "method") orelse "GET", "GET");
+            return h.jo(&.{
+                .{ "status", h.vnum(if (get) 302 else 307) },
+                .{ "statusText", h.vstr("Found") },
+                .{ "headers", h.jo(&.{.{ "location", h.vstr(CAPABILITY) }}) },
+                .{ "json", h.json_thunk(vnull()) },
+                .{ "body", h.vstr("") },
+            });
+        }
+        switch (self.far) {
+            .ok => {
+                if (self.def.read) {
+                    const out = farAnswer(200, self.def.media, url, vnull());
+                    const c = h.A().create(Chunks) catch unreachable;
+                    c.* = .{ .data = CONTENT };
+                    h.setp(out, "stream", h.callable(@ptrCast(c), Chunks.call));
+                    return out;
+                }
+                const out = farAnswer(200, "application/json", url, h.jo(&.{.{ "id", h.vstr("p1") }}));
+                h.setp(out, "body", h.vstr("{\\"id\\":\\"p1\\"}"));
+                return out;
+            },
+            .denied => {
+                const out = farAnswer(403, "application/json", url, h.jo(&.{
+                    .{ "error", h.vstr("signature expired") },
+                    .{ "url", h.vstr(url) },
+                }));
+                // Written unescaped: the URL stands in the body exactly as it is.
+                h.setp(out, "body", h.vstr(fmt("{{\\"error\\":\\"signature expired\\",\\"url\\":\\"{s}\\"}}", .{url})));
+                return out;
+            },
+            .transport => return h.jo(&.{.{ "__err__", h.vstr(fmt("fetch failed (URL was: \\"{s}\\")", .{url})) }}),
+        }
+    }
+
+    fn make(far: Far, def: TransferDef) Value {
+        const s = h.A().create(CapTransport) catch unreachable;
+        s.* = .{ .far = far, .def = def };
+        return h.callable(@ptrCast(s), call);
+    }
+};
+
+// A live client: no test feature, the fetch seam scripted, a plain base. The
+// other origin is one a write may follow to where listed.
+fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value) *sdk.SDK {
+    const feature = diagnostics(sinks);
+    h.setp(feature, "binary", h.jo(&.{
+        .{ "active", h.vbool(false) },
+        .{ "hosts", if (listed) h.ja(&.{h.vstr(CAP_HOST)}) else h.olist() },
+    }));
+    const clean = h.jo(&.{.{ "values", h.vstr(CANARY_VALUE) }});
+    if (!clean_active) h.setp(clean, "active", h.vbool(false));
+    const options = offline(h.jo(&.{
+        .{ "base", h.vstr("https://api.example.test") },
+        .{ "apikey", h.vstr(CANARY_APIKEY) },
+        .{ "secret", h.vstr(CANARY_SECRET) },
+        .{ "clean", clean },
+        .{ "feature", feature },
+        .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
+    }));
+    return sdk.SDK.new_with(options, &.{CaptureFeature.make(sinks)}).ok;
+}
+
+fn transfer(client: *sdk.SDK, def: TransferDef, ctrl: Value, sinks: *Sinks) ?*sdk.h.SdkError {
+    const held = h.getp(ctrl, "explain");
+    const out = def.run(client, ctrl);
+    if (out.err) |e| sinks.err("error", e);
+    if (out.result != .null) sinks.value("result", out.result);
+    sinks.value("match", out.match);
+    const explain = h.getp(ctrl, "explain");
+    if (explain == .object) sinks.value("explain", explain);
+    if (held == .object and (explain != .object or held.object != explain.object)) {
+        sinks.value("explain:held", held);
+    }
+    sinks.value("sdk:options", client.options_map());
+    sinks.ctx("sdk:root", client.get_root_ctx());
+    return out.err;
 }
 
 test "clean: no credential leaves the SDK in any form" {
@@ -1085,6 +1320,81 @@ test "clean: the sweep can see a response: clean switched off shows the bytes" {
     for (sinks.items.items) |s| {
         if (0 < contentLeaks(s.text, RESPONSE).len) seen += 1;
     }
+    try testing.expect(0 < seen);
+}
+
+test "clean: no capability URL leaves the SDK in any form" {
+    if (0 == TRANSFERS.len) {
+        std.debug.print("clean: capability skipped, this SDK declares no binary slot\\n", .{});
+        std.debug.print("clean: capability swept 0 surface(s), 0 leak(s)\\n", .{});
+        return error.SkipZigTest;
+    }
+
+    var sinks = Sinks{};
+    hops = .empty;
+    var refused: usize = 0;
+    var writes: usize = 0;
+
+    for (TRANSFERS) |def| {
+        // A write follows to another origin only where its host is listed.
+        const listings: []const bool = if (def.read) &.{false} else &.{ true, false };
+        for (listings) |listed| {
+            for ([_]Far{ .ok, .denied, .transport }) |far| {
+                for ([_]Variant{ .throw, .explain, .nothrow }) |variant| {
+                    const client = capabilitySdk(&sinks, listed, true, CapTransport.make(far, def));
+                    const err = transfer(client, def, ctrlFor(variant), &sinks);
+                    if (!def.read and !listed and far == .ok and variant == .throw) {
+                        writes += 1;
+                        if (err) |e| {
+                            if (std.mem.eql(u8, e.code, "binary_redirect_refused")) refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var leaked: usize = 0;
+    for (sinks.items.items) |s| {
+        const found = capabilityLeaks(s.text);
+        if (0 < found.len) {
+            leaked += 1;
+            std.debug.print("clean: a capability URL leaked through {s}: {s}\\n", .{ s.name, found[0] });
+        }
+    }
+
+    std.debug.print("clean: capability swept {d} surface(s), {d} leak(s)\\n", .{ sinks.items.items.len, leaked });
+
+    try testing.expect(0 < sinks.items.items.len);
+    try testing.expect(leaked == 0);
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    var reached = false;
+    for (hops.items) |u| {
+        if (std.mem.eql(u8, u, CAPABILITY)) reached = true;
+    }
+    if (!reached) std.debug.print("clean: no transfer reached the other origin: the sweep followed nothing\\n", .{});
+    try testing.expect(reached);
+    try testing.expectEqual(writes, refused);
+}
+
+test "clean: the sweep can see a capability URL: clean switched off shows it" {
+    if (0 == TRANSFERS.len) {
+        std.debug.print(NO_SLOT, .{});
+        return error.SkipZigTest;
+    }
+
+    var sinks = Sinks{};
+    const def = TRANSFERS[0];
+    const client = capabilitySdk(&sinks, true, false, CapTransport.make(.transport, def));
+    const err = transfer(client, def, h.jo(&.{.{ "explain", h.omap() }}), &sinks);
+    try testing.expect(err != null);
+
+    var seen: usize = 0;
+    for (sinks.items.items) |s| {
+        if (0 < capabilityLeaks(s.text).len) seen += 1;
+    }
+    if (0 == seen) std.debug.print("clean: with clean off, nothing showed the capability URL: the sweep is blind\\n", .{});
     try testing.expect(0 < seen);
 }
 `

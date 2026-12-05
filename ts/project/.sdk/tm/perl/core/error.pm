@@ -81,6 +81,9 @@ sub to_h {
     'status'  => $self->{status},
     'result'  => $self->{result},
     'spec'    => $self->{spec},
+    # A failed download's resume token, where its partial was kept. Not under
+    # `token`, a key name clean masks whole.
+    (defined $self->{resume} ? ('resume' => $self->{resume}) : ()),
   };
 }
 

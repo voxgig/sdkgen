@@ -22,6 +22,7 @@ import {
 
 import {
   formatZigValue,
+  zigVarName,
 } from './utility_zig'
 
 
@@ -184,6 +185,11 @@ const FeaturePlugins = cmp(async function FeaturePlugins(props: any) {
       return
     }
 
+    if ('binary' === feat.name) {
+      BinaryPlugins({ target, declared })
+      return
+    }
+
     const defs: Record<string, string> = {}
 
     each(declared, (plugin: any) => {
@@ -242,6 +248,43 @@ pub const SELECTED = [_]sekreto.Definition{};
 `)
           }
         })
+      })
+    })
+  })
+})
+
+
+// feature/binary/plugins.zig: the binary feature's plugin table, one import
+// per ACTIVE plugin, so a trimmed plugin's folder is never named.
+const BinaryPlugins = cmp(function BinaryPlugins(props: any) {
+  const { target, declared } = props
+  const active: Record<string, string> = {}
+  each(declared, (plugin: any) => {
+    if (true !== plugin.active) return
+    for (const one of Object.values(plugin.def?.zig || {})) {
+      active[plugin.key$] = String(one).replace(/^feature\/binary\//, '')
+    }
+  })
+  const slot = (name: string) => null == active[name] ? 'null' : zigVarName(name) + '.plugin()'
+
+  Folder({ name: 'feature' }, () => {
+    Folder({ name: 'binary' }, () => {
+      File({ name: 'plugins.' + target.ext }, () => {
+        Content(`// The binary feature's active plugins (generated - see Config_zig).
+
+const binary = @import("../binary.zig");
+${Object.keys(active).sort().map((n) => 'const ' + zigVarName(n) + ' = @import("' + active[n] + '");\n').join('')}
+pub fn plugins() binary.Plugins {
+    return .{
+        .stream = ${slot('stream')},
+        .fs = ${slot('fs')},
+        .digest = ${slot('digest')},
+        .@"resume" = ${slot('resume')},
+        .session_tus = ${slot('session-tus')},
+        .session_rufh = ${slot('session-rufh')},
+    };
+}
+`)
       })
     })
   })

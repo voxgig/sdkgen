@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,9 @@ struct BodyItem {
 void liftSources(CtxPtr ctx);
 void bytesRefused(CtxPtr ctx);
 const BinarySource* liftedSource(CtxPtr ctx, const std::string& name);
+constexpr int64_t SAFE_MAX = 9007199254740991LL;
+
+int64_t numericOption(const Value& v, int64_t fallback, int64_t min = 0);
 std::size_t maxBuffer(CtxPtr ctx);
 std::string itemText(const Value& v);
 std::vector<BodyItem> bodyItems(CtxPtr ctx, const Value& data);

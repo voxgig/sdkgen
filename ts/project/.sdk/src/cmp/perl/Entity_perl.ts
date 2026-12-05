@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -58,6 +58,39 @@ sub binary {
 }
 `
 
+  const session = entitySession(entity)
+  const sessionDef = null == session ? '' : '{ ' + Object.keys(session).sort()
+    .map((k: string) => k + ' => ' + q(String((session as any)[k]))).join(', ') + ' }'
+
+  const sessionDriver = null == session ? '' :
+    `# An upload session: send() moves a whole source through the entity's own
+# operations, from the offset the server holds. A method, reached only as
+# $entity->send(...), which never meets perl's built-in send().
+sub send {
+  my ($self, $source, $opts, $ctrl) = @_;
+  return $self->_binary_session->{send}->($source, $opts, $ctrl);
+}
+
+# What resumes this session in another process: plain data, and a capability.
+sub token {
+  my ($self) = @_;
+  return $self->_binary_session->{token}->();
+}
+
+sub resume {
+  my ($self, $token) = @_;
+  return $self->_binary_session->{resume}->($token);
+}
+
+sub _binary_session {
+  my ($self) = @_;
+  my $feature = $self->{_client}{_binary};
+  die $self->{_entctx}->make_error('binary_feature_inactive', ${q('Entity "' + entity.name + '" is an upload ')}
+    . 'session: send(), token() and resume() need the binary feature.') unless $feature;
+  return $feature->session($self, ${sessionDef});
+}
+`
+
   Folder({ name: 'entity' }, () => {
 
     File({ name: entity.name + '_entity.pm' }, () => {
@@ -84,6 +117,7 @@ sub binary {
 
           '# #BinaryImport\n': binaryImport,
           '# #BinarySlot\n': binarySlot,
+          '# #SessionDriver\n': sessionDriver,
 
           // Feature-hook markers. jostraca's built-in `#Name-Tag` pattern is
           // hardcoded to `//` comments, so the Perl fragment's

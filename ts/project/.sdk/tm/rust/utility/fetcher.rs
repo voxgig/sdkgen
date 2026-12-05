@@ -10,22 +10,28 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, json_thunk, setp};
+use crate::core::response::header_value;
+use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
 
-// One agent per `proxy` annotation (set by the proxy feature) and TLS
-// trust: ureq pools keep-alive connections per agent, and cloning shares the
-// pool. None follows a redirect: ureq offers no hook on a hop, so the hops
-// are made in default_http_fetch.
-fn agent_for(fetchdef: &Value, trust: &Option<TlsTrust>) -> Result<ureq::Agent, ProjectNameError> {
+// One agent per `proxy` annotation (set by the proxy feature), TLS trust
+// and a transfer's limits: ureq pools keep-alive connections per agent, and
+// cloning shares the pool. None follows a redirect: ureq offers no hook on a
+// hop, so the hops are made in default_http_fetch.
+fn agent_for(
+    fetchdef: &Value,
+    trust: &Option<TlsTrust>,
+    limits: Option<(u64, u64)>,
+) -> Result<ureq::Agent, ProjectNameError> {
     let proxy = get_str(fetchdef, "proxy").filter(|p| !p.is_empty());
 
-    type Key = (Option<String>, Option<(Option<Vec<u8>>, String)>);
+    type Key = (Option<String>, Option<(Option<Vec<u8>>, String)>, Option<(u64, u64)>);
     static AGENTS: OnceLock<Mutex<HashMap<Key, ureq::Agent>>> = OnceLock::new();
     let mut agents = AGENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())));
+    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())), limits);
     if let Some(agent) = agents.get(&key) {
         return Ok(agent.clone());
     }
@@ -35,6 +41,18 @@ fn agent_for(fetchdef: &Value, trust: &Option<TlsTrust>) -> Result<ureq::Agent, 
     }
     if let Some(trust) = trust {
         builder = builder.tls_config(tls_config(trust)?);
+    }
+    // ureq sees the connection, so connect is the real connect phase and
+    // idle bounds each read and write from there on.
+    if let Some((connect, idle)) = limits {
+        if 0 < connect {
+            builder = builder.timeout_connect(std::time::Duration::from_millis(connect));
+        }
+        if 0 < idle {
+            builder = builder
+                .timeout_read(std::time::Duration::from_millis(idle))
+                .timeout_write(std::time::Duration::from_millis(idle));
+        }
     }
     let agent = builder.build();
     agents.insert(key, agent.clone());
@@ -176,6 +194,31 @@ fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectName
     Ok(Arc::new(config))
 }
 
+// A send that lapsed: the connect phase, or a read or write within idle.
+fn lapse_of(ctx: &Context, err: &ureq::Error, limits: Option<(u64, u64)>) -> Option<ProjectNameError> {
+    let (connect, idle) = limits?;
+    let transport = match err {
+        ureq::Error::Transport(t) => t,
+        _ => return None,
+    };
+    let mut source = std::error::Error::source(transport);
+    let mut timed = false;
+    while let Some(e) = source {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            timed = timed || crate::utility::transfer::lapsed(io);
+        }
+        source = e.source();
+    }
+    if !timed {
+        return None;
+    }
+    Some(if ureq::ErrorKind::ConnectionFailed == transport.kind() {
+        crate::utility::transfer::timeout_error(ctx, "connect", connect)
+    } else {
+        crate::utility::transfer::timeout_error(ctx, "idle", idle)
+    })
+}
+
 const GETONLY_ENV: &str = "VOXGIG_GETONLY_GUARD";
 
 // A GET-only live run refuses any other method before it is sent. The error
@@ -232,6 +275,42 @@ fn redirect_target(agent: &ureq::Agent, url: &str, location: &str) -> Option<(St
     Some((to.to_string(), cross))
 }
 
+// The hop as a fetch definition, signed by the client's signer where a
+// signing feature installed one, and the headers it is then sent with.
+fn sign_hop(
+    ctx: &Rc<Context>,
+    fetchdef: &Value,
+    with_body: bool,
+    next: &str,
+    method: &str,
+    headers: Vec<(String, String)>,
+) -> Result<Vec<(String, String)>, ProjectNameError> {
+    let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+    let Some(signer) = signer else {
+        return Ok(headers);
+    };
+    let nextdef = Value::empty_map();
+    if let Value::Map(m) = fetchdef {
+        for (k, v) in m.borrow().iter().filter(|(k, _)| with_body || "body" != k.as_str()) {
+            setp(&nextdef, k, v.clone());
+        }
+    }
+    let sent = Value::empty_map();
+    for (name, value) in &headers {
+        setp(&sent, name, Value::str(value));
+    }
+    setp(&nextdef, "method", Value::str(method));
+    setp(&nextdef, "headers", sent);
+    Ok(match getp(&signer(ctx, next, &nextdef)?, "headers") {
+        Value::Map(m) => m.borrow().iter().filter_map(|(k, v)| match v {
+            Value::Str(s) => Some((k.clone(), s.clone())),
+            _ => None,
+        }).collect(),
+        _ => headers,
+    })
+}
+
+
 // Default live transport: ureq (blocking, minimal). A redirect is followed
 // here: another origin is sent no credential, no hop carries the body, each
 // hop passes the GET-only guard, and past REDIRECT_MAX hops the 3xx is the
@@ -250,8 +329,11 @@ fn default_http_fetch(
 
     let options = ctx.client.borrow().as_ref().map(|c| c.options_map()).unwrap_or(Value::Noval);
     let trust = tls_trust(&options)?;
-    let agent = agent_for(fetchdef, &trust)?;
+    let transfer = ctx.transfer();
+    let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
+    let agent = agent_for(fetchdef, &trust, limits)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
+    let governed = crate::utility::transfer::governed(ctx);
 
     let mut headers: Vec<(String, String)> = Vec::new();
     let sent_headers = getp(fetchdef, "headers");
@@ -274,8 +356,14 @@ fn default_http_fetch(
     }
 
     let mut url = fullurl.to_string();
-    let mut body =
-        crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty());
+    // A streamed body is read as it is sent; a hop never carries a body, so
+    // it is sent at most once.
+    let mut plan = ctx.plan.borrow().clone();
+    let mut body = if plan.is_some() {
+        None
+    } else {
+        crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty())
+    };
     let mut hops = 0;
 
     let resp = loop {
@@ -289,9 +377,10 @@ fn default_http_fetch(
         for (name, value) in &headers {
             req = req.set(name, value);
         }
-        let sent = match &body {
-            Some(bytes) => req.send_bytes(bytes),
-            None => req.call(),
+        let sent = match (&body, plan.take()) {
+            (_, Some(plan)) => req.send(plan.open(ctx)),
+            (Some(bytes), None) => req.send_bytes(bytes),
+            (None, None) => req.call(),
         };
 
         // ureq reports non-2xx as Err(Status) — unwrap those back into normal
@@ -300,9 +389,60 @@ fn default_http_fetch(
             Ok(r) => r,
             Err(ureq::Error::Status(_code, r)) => r,
             Err(e) => {
+                if let Some(lapse) = lapse_of(ctx, &e, limits) {
+                    return Err(lapse);
+                }
                 return Err(ProjectNameError::new("fetch_transport", &format!("{}", e)));
             }
         };
+
+        // A file transfer, or a request that carries a file, decides each
+        // hop by the rule every transport shares.
+        if governed && !manual {
+            let status = resp.status();
+            let location = resp.header("location").map(|l| l.to_string());
+            let streamed = ctx.plan.borrow().clone();
+            let ask = HopAsk {
+                url: &url,
+                method: &method,
+                status,
+                location: location.as_deref(),
+                hops,
+                body: body.is_some() || streamed.is_some(),
+                replayable: streamed.as_ref().map_or(true, |p| p.replayable()),
+                redirected: false,
+                final_url: None,
+            };
+            match next_hop(ctx, &ask) {
+                Hop::Answer => break resp,
+                Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
+                Hop::Follow { next, method: next_method, toget, cross } => {
+                    if toget {
+                        headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
+                        body = None;
+                    } else {
+                        // A replayable plan opens afresh for the hop; bytes go again as they are.
+                        plan = streamed;
+                    }
+                    if cross {
+                        headers.retain(|(name, value)| !is_credential(ctx, name, value));
+                    }
+                    if let Some(refused) = getonly_refusal(&next, &next_method) {
+                        return Err(refused);
+                    }
+                    if !cross {
+                        headers = sign_hop(ctx, fetchdef, !toget, &next, &next_method, headers)?;
+                    }
+                    url = next;
+                    method = next_method;
+                    hops += 1;
+                    continue;
+                }
+            }
+        }
+        if governed {
+            break resp;
+        }
 
         let hop = if manual || REDIRECT_MAX <= hops {
             None
@@ -319,7 +459,7 @@ fn default_http_fetch(
         };
 
         // No hop carries a body, so the headers that describe one go too.
-        if body.is_some() || !next_method.eq_ignore_ascii_case(&method) {
+        if body.is_some() || ctx.plan.borrow().is_some() || !next_method.eq_ignore_ascii_case(&method) {
             headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
         }
         if cross {
@@ -331,26 +471,8 @@ fn default_http_fetch(
 
         // A signature covers one request, so a same-origin hop is signed afresh;
         // a cross-origin hop has already lost the signature with the credentials.
-        let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
-        if let (false, Some(signer)) = (cross, signer) {
-            let nextdef = Value::empty_map();
-            if let Value::Map(m) = fetchdef {
-                for (k, v) in m.borrow().iter().filter(|(k, _)| "body" != k.as_str()) {
-                    setp(&nextdef, k, v.clone());
-                }
-            }
-            let sent = Value::empty_map();
-            for (name, value) in &headers {
-                setp(&sent, name, Value::str(value));
-            }
-            setp(&nextdef, "method", Value::str(&next_method));
-            setp(&nextdef, "headers", sent);
-            if let Value::Map(m) = getp(&signer(ctx, &next, &nextdef)?, "headers") {
-                headers = m.borrow().iter().filter_map(|(k, v)| match v {
-                    Value::Str(s) => Some((k.clone(), s.clone())),
-                    _ => None,
-                }).collect();
-            }
+        if !cross {
+            headers = sign_hop(ctx, fetchdef, false, &next, &next_method, headers)?;
         }
 
         url = next;
@@ -369,21 +491,39 @@ fn default_http_fetch(
         }
     }
 
-    if crate::utility::media::is_raw_response(&ctx.point.borrow()) {
-        return raw_response(ctx, resp, status, status_text, headers);
+    // A file the binary feature reads is handed over unread, encoding and
+    // all, with its headers: the transport contract's response stream.
+    let streamed = ctx
+        .transfer()
+        .map_or(false, |t| t.borrow().receive.is_some() && "read" == t.borrow().direction);
+    if streamed {
+        let reader = resp.into_reader();
+        let reader: Box<dyn std::io::Read> = match limits {
+            Some((_, idle)) if 0 < idle => Box::new(crate::utility::transfer::IdleReader::new(ctx, reader, idle)),
+            _ => reader,
+        };
+        *ctx.stream_in.borrow_mut() = Some(reader);
+        return Ok(jo(vec![
+            ("status", Value::Num(status as f64)),
+            ("statusText", Value::str(status_text)),
+            ("headers", headers),
+        ]));
     }
 
-    // ureq decodes gzip and no deflate, which a server may send whatever the
-    // request asked for.
-    let deflate = resp
-        .header("content-encoding")
-        .map(|v| v.trim().eq_ignore_ascii_case("deflate"))
-        .unwrap_or(false);
-    let body_txt = if deflate {
-        read_deflate(resp.into_reader())?
-    } else {
-        resp.into_string()
-            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?
+    if crate::utility::media::is_raw_response(&ctx.point.borrow()) {
+        return raw_response(ctx, resp, status, status_text, headers, limits);
+    }
+
+    // ureq decodes nothing here (its gzip feature is off, so the binary
+    // feature sees a file's own encoding): gzip and deflate are read below,
+    // whatever the request asked for.
+    let encoding = resp.header("content-encoding").map(|v| v.trim().to_ascii_lowercase());
+    let body_txt = match encoding.as_deref() {
+        Some("deflate") => read_deflate(resp.into_reader())?,
+        Some("gzip") | Some("x-gzip") => read_gzip(resp.into_reader())?,
+        _ => resp
+            .into_string()
+            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?,
     };
 
     let parsed = if body_txt.trim().is_empty() {
@@ -413,16 +553,33 @@ fn raw_response(
     status: i64,
     status_text: String,
     headers: Value,
+    limits: Option<(u64, u64)>,
 ) -> Result<Value, ProjectNameError> {
     use std::io::Read;
     let max = crate::utility::binary::max_buffer(ctx);
     let declared = resp.header("content-length").and_then(|v| v.trim().parse::<usize>().ok());
+    let gzip = resp
+        .header("content-encoding")
+        .map_or(false, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"));
     let mut bytes: Vec<u8> = Vec::new();
     if declared.map_or(true, |n| n <= max) {
-        resp.into_reader()
-            .take(max as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?;
+        let reader: Box<dyn Read> = match limits {
+            Some((_, idle)) if 0 < idle => {
+                Box::new(crate::utility::transfer::IdleReader::new(ctx, resp.into_reader(), idle))
+            }
+            _ => resp.into_reader(),
+        };
+        let reader: Box<dyn Read> = if gzip { Box::new(flate2::read::GzDecoder::new(reader)) } else { reader };
+        let file = ctx.transfer().is_some()
+            && getp(&getp(&ctx.point.borrow(), "response"), "binary") == Value::Bool(true);
+        if let Err(e) = reader.take(max as u64 + 1).read_to_end(&mut bytes) {
+            let declared = declared.map(|n| n as u64);
+            return Err(match crate::utility::binary::sdk_error(&e) {
+                Some(found) => found,
+                None if file => crate::utility::transfer::body_failure(e, bytes.len() as u64, declared),
+                None => ProjectNameError::new("fetch_body", &format!("{}", e)),
+            });
+        }
     }
     // A failure is read as any other: as JSON, else as unreadable.
     let (body, parsed) = match String::from_utf8(bytes) {
@@ -445,6 +602,21 @@ fn raw_response(
         ("body", body),
         ("unreadable", Value::Bool(unreadable)),
     ]))
+}
+
+// A gzip body as text, bounded as ureq's into_string bounds one.
+fn read_gzip(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
+    use std::io::Read;
+    const LIMIT: usize = 10 * 1_024 * 1_024;
+    let mut out: Vec<u8> = Vec::new();
+    flate2::read::GzDecoder::new(reader)
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut out)
+        .map_err(|e| ProjectNameError::new("fetch_body", &format!("response body is not valid gzip data: {}", e)))?;
+    if out.len() > LIMIT {
+        return Err(ProjectNameError::new("fetch_body", "response too big for into_string"));
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 // A deflate body as text, bounded as ureq's into_string bounds one. Deflate is
@@ -520,15 +692,128 @@ pub fn fetcher_util(
     if let Value::Func(_) = sys_fetch {
         // Caller-supplied transport: called with [url, fetchdef]; returns a
         // transport-shaped response map (an "__err__" entry signals failure).
-        let out = call_vfn(
-            &sys_fetch,
-            &ja(vec![Value::str(fullurl), fetchdef.clone()]),
-        );
-        if let Some(msg) = get_str(&out, "__err__") {
-            return Err(ctx.make_error("fetch_system", &msg));
+        // It is a function of values, which hold no reader: a body that
+        // streams reaches it read whole, within maxBuffer, as a Phase 1 body.
+        let plan = ctx.plan.borrow().clone();
+        if let Some(plan) = plan {
+            use std::io::Read;
+            let max = crate::utility::binary::max_buffer(ctx);
+            let mut bytes = Vec::new();
+            plan.open(ctx)
+                .take(max as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| crate::utility::binary::sdk_error(&e)
+                    .unwrap_or_else(|| ctx.make_error("fetch_body", &e.to_string())))?;
+            if max < bytes.len() {
+                return Err(ctx.make_error(
+                    "binary_too_large",
+                    &format!("request: body is longer than maxBuffer ({} bytes)", max),
+                ));
+            }
+            let body = match String::from_utf8(bytes) {
+                Ok(text) => Value::str(text),
+                Err(e) => crate::utility::media::bytes_value(e.as_bytes()),
+            };
+            setp(fetchdef, "body", body);
         }
-        return Ok(out);
+        if !crate::utility::transfer::governed(ctx) {
+            let out = call_vfn(&sys_fetch, &ja(vec![Value::str(fullurl), fetchdef.clone()]));
+            if let Some(msg) = get_str(&out, "__err__") {
+                return Err(ctx.make_error("fetch_system", &msg));
+            }
+            return Ok(out);
+        }
+        return supplied_hops(ctx, &sys_fetch, fullurl, fetchdef);
     }
 
     Err(ctx.make_error("fetch_invalid", "system.fetch is not a valid function"))
+}
+
+fn copy_map(map: &Value) -> Value {
+    let out = Value::empty_map();
+    if let Value::Map(m) = map {
+        for (k, v) in m.borrow().iter() {
+            setp(&out, k, v.clone());
+        }
+    }
+    out
+}
+
+// A supplied fetch is asked not to follow, and the hop rule runs around it:
+// a 3xx it returns is decided here, and an answer that shows it followed a
+// redirect itself is refused. Values hold no body to release.
+fn supplied_hops(
+    ctx: &Rc<Context>,
+    fetch: &Value,
+    fullurl: &str,
+    fetchdef: &Value,
+) -> Result<Value, ProjectNameError> {
+    let mut url = fullurl.to_string();
+    let mut def = copy_map(fetchdef);
+    setp(&def, "redirect", Value::str("manual"));
+    let plan = ctx.plan.borrow().clone();
+    let mut hops = 0;
+    loop {
+        let out = call_vfn(fetch, &ja(vec![Value::str(url.clone()), def.clone()]));
+        if let Some(msg) = get_str(&out, "__err__") {
+            return Err(ctx.make_error("fetch_system", &msg));
+        }
+        let status = match getp(&out, "status") {
+            Value::Num(n) if (0.0..=999.0).contains(&n) => n as u16,
+            _ => 0,
+        };
+        let location = header_value(&getp(&out, "headers"), "location");
+        let method = get_str(&def, "method").unwrap_or_else(|| "GET".to_string());
+        let final_url = get_str(&out, "url");
+        let ask = HopAsk {
+            url: &url,
+            method: &method,
+            status,
+            location: Some(location.as_str()),
+            hops,
+            body: !getp(&def, "body").is_nullish(),
+            replayable: plan.as_ref().map_or(true, |p| p.replayable()),
+            redirected: getp(&out, "redirected") == Value::Bool(true),
+            final_url: final_url.as_deref(),
+        };
+        match next_hop(ctx, &ask) {
+            Hop::Answer => return Ok(out),
+            Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
+            Hop::Follow { next, method: next_method, toget, cross } => {
+                let headers = Value::empty_map();
+                if let Value::Map(m) = getp(&def, "headers") {
+                    for (name, value) in m.borrow().iter() {
+                        let text = value.as_str().unwrap_or_default().to_string();
+                        let dropped = (toget && name.to_ascii_lowercase().starts_with("content-"))
+                            || (cross && is_credential(ctx, name, &text));
+                        if !dropped {
+                            setp(&headers, name, value.clone());
+                        }
+                    }
+                }
+                let nextdef = copy_map(&def);
+                setp(&nextdef, "method", Value::str(next_method.clone()));
+                setp(&nextdef, "headers", headers);
+                if toget {
+                    if let Value::Map(m) = &nextdef {
+                        m.borrow_mut().shift_remove("body");
+                        m.borrow_mut().shift_remove("reopen");
+                    }
+                }
+                if let Some(refused) = getonly_refusal(&next, &next_method) {
+                    return Err(refused);
+                }
+                // A signature covers one request, so a same-origin hop is signed afresh;
+                // a cross-origin hop has already lost the signature with the credentials.
+                let signer = ctx.client.borrow().as_ref().and_then(|c| c.signer.borrow().clone());
+                let nextdef = match (cross, signer) {
+                    (false, Some(signer)) => signer(ctx, &next, &nextdef)?,
+                    _ => nextdef,
+                };
+                url = next;
+                def = nextdef;
+                hops += 1;
+            }
+        }
+    }
 }

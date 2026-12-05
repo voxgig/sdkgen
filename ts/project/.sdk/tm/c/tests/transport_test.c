@@ -10,6 +10,7 @@
 
 #include "ctest.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,11 +27,13 @@ int main(void) {
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int listen_loopback(int* port) {
@@ -96,6 +99,55 @@ static const char* SENT[] = {
 // The other origin: another port on the loopback interface.
 static int other_port = 0;
 
+#define CAPABILITY "CAPSIG-q1w2e3r4t5"
+
+static void keep(voxgig_value* arrived, const char* head, const char* target, const char* body) {
+  char method[16] = "";
+  sscanf(head, "%15s", method);
+  voxgig_value* headers = v_map();
+  for (size_t i = 0; i < SENT_COUNT; i++) {
+    const char* value = header_of(head, SENT[i]);
+    if (NULL != value) setp(headers, SENT[i], v_str(value));
+  }
+  voxgig_list_push(voxgig_as_list(arrived), cmap(4, "method", v_str(method),
+    "target", v_str(target), "body", v_str(body), "headers", headers));
+}
+
+// A file transfer's routes: the API redirects a download or an upload to
+// the other origin (named localhost) or to itself; the landing points answer.
+static int transfer_route(int c, const char* head, const char* target, const char* body,
+                          voxgig_value* arrived) {
+  size_t plen = strcspn(target, "?");
+  char path[128];
+  snprintf(path, sizeof(path), "%.*s", (int)(plen < sizeof(path) ? plen : sizeof(path) - 1), target);
+  const char* routes[] = { "/dl-out", "/dl-in", "/up-out", "/up-in", "/file", "/up", "/up-landed" };
+  size_t r = 0;
+  for (; r < sizeof(routes) / sizeof(routes[0]) && 0 != strcmp(path, routes[r]); r++) {}
+  if (sizeof(routes) / sizeof(routes[0]) == r) return 0;
+  keep(arrived, head, target, body);
+  char moved[256];
+  if (0 == r) {
+    snprintf(moved, sizeof(moved), "HTTP/1.1 302 Found\r\nLocation: http://localhost:%d/file?sig="
+      CAPABILITY "&x=1\r\nContent-Length: 0\r\n\r\n", other_port);
+  } else if (1 == r) {
+    snprintf(moved, sizeof(moved), "HTTP/1.1 302 Found\r\nLocation: /file\r\nContent-Length: 0\r\n\r\n");
+  } else if (2 == r) {
+    snprintf(moved, sizeof(moved), "HTTP/1.1 307 Temporary Redirect\r\nLocation: "
+      "http://localhost:%d/up\r\nContent-Length: 0\r\n\r\n", other_port);
+  } else if (3 == r) {
+    snprintf(moved, sizeof(moved), "HTTP/1.1 307 Temporary Redirect\r\nLocation: /up-landed\r\n"
+      "Content-Length: 0\r\n\r\n");
+  } else if (4 == r) {
+    reply(c, "200 OK", "application/octet-stream", "BYTES");
+    return 1;
+  } else {
+    reply(c, "200 OK", "application/json", "{\"id\":\"r1\"}");
+    return 1;
+  }
+  say(c, moved);
+  return 1;
+}
+
 // The origins' routes: the API's redirects, to the other origin or to
 // itself. Each keeps what it is sent, and "/seen" answers with that and
 // forgets it. 0 when the target is none of them.
@@ -107,6 +159,7 @@ static int answer_origin(int c, const char* head, const char* target, const char
     arrived = v_list();
     return 1;
   }
+  if (transfer_route(c, head, target, body, arrived)) return 1;
   int away = 0 == strcmp(target, "/out") || 0 == strcmp(target, "/out307");
   int landed = 0 == strcmp(target, "/landed");
   if (!away && !landed && 0 != strcmp(target, "/in")) return 0;
@@ -163,6 +216,26 @@ static void answer(int c) {
     n += (size_t)got;
   }
   if ((size_t)(buf + n - body) < want) want = (size_t)(buf + n - body);
+  // A chunked body, read to its last chunk and decoded in place.
+  if (NULL != header_of(buf, "transfer-encoding")) {
+    while (NULL == strstr(body, "\r\n0\r\n\r\n") && 0 != strncmp(body, "0\r\n\r\n", 5) &&
+           n < sizeof(buf) - 1) {
+      ssize_t got = read(c, buf + n, sizeof(buf) - 1 - n);
+      if (got <= 0) break;
+      n += (size_t)got;
+      buf[n] = '\0';
+    }
+    char* in = body;
+    want = 0;
+    for (;;) {
+      size_t size = (size_t)strtoul(in, NULL, 16);
+      char* lf = strstr(in, "\r\n");
+      if (0 == size || NULL == lf) break;
+      memmove(body + want, lf + 2, size);
+      want += size;
+      in = lf + 2 + size + 2;
+    }
+  }
   body[want] = '\0';
 
   char method[16] = "";
@@ -202,7 +275,8 @@ static void answer(int c) {
   snprintf(path, sizeof(path), "%.*s", (int)(target + plen - seg), seg);
 
   if (0 == strcmp(path, "/echo")) {
-    const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host" };
+    const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host",
+      "transfer-encoding" };
     voxgig_value* seen = cmap(3, "method", v_str(method), "target", v_str(target),
       "body", v_str(body));
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -315,8 +389,191 @@ static voxgig_value* seen_by(ProjectNameSDK* sdk, int port) {
 
 static size_t count_of(voxgig_value* seen) { return voxgig_as_list(seen)->len; }
 
+// A request body read from a function as it is sent, a chunk per call.
+static voxgig_value* body_part(void* ud, voxgig_value* arg) {
+  (void)arg;
+  int* at = (int*)ud;
+  static const char* PARTS[] = { "one,", "two,", "three", NULL };
+  const char* part = PARTS[*at];
+  if (NULL == part) return voxgig_new_undef();
+  (*at)++;
+  return v_str(part);
+}
+
+static PNError* no_receive(BinaryTransfer* t, Context* ctx, Response* response) {
+  (void)t; (void)ctx; (void)response;
+  return NULL;
+}
+
+// A success body left on the connection, read as it arrives.
+static char* streamed(ProjectNameSDK* sdk, const char* url, PNError** err) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  BinaryTransfer t;
+  memset(&t, 0, sizeof(t));
+  t.receive = no_receive;
+  ctx->transfer = &t;
+  voxgig_value* res = http_fetch(ctx, url, cmap(2, "method", v_str("GET"), "headers", v_map()), err);
+  if (NULL != *err) return NULL;
+  if (!v_is_noval(getp(res, "body")) || !voxgig_is_func(getp(res, "stream"))) return strdup("(not streamed)");
+  Response* r = response_new(res);
+  char* out = (char*)calloc(1, 1);
+  size_t len = 0;
+  uint8_t buf[7];
+  for (size_t got; 0 < (got = response_body_read(r, buf, sizeof(buf), err));) {
+    out = (char*)realloc(out, len + got + 1);
+    memcpy(out + len, buf, got);
+    len += got;
+    out[len] = '\0';
+  }
+  return out;
+}
+
 static voxgig_value* headers_of(voxgig_value* seen, size_t at) {
   return at < count_of(seen) ? getp(voxgig_as_list(seen)->items[at], "headers") : NULL;
+}
+
+// ---- the limits listener: each connection in a child of its own, so a stall
+// holds only itself.
+static void limit_answer(int c) {
+  char buf[4096];
+  size_t n = 0;
+  while (n < sizeof(buf) - 1) {
+    ssize_t got = read(c, buf + n, sizeof(buf) - 1 - n);
+    if (got <= 0) return;
+    n += (size_t)got;
+    buf[n] = '\0';
+    if (NULL != strstr(buf, "\r\n\r\n")) break;
+  }
+  char method[16] = "";
+  char target[256] = "";
+  sscanf(buf, "%15s %255s", method, target);
+  if (0 == strcmp(target, "/stall-headers")) {
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n\r\n");
+  } else if (0 == strcmp(target, "/stall-body")) {
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n\r\nabc");
+  } else if (0 == strcmp(target, "/trickle")) {
+    // Each byte leaves when written: held back for the peer's acknowledgement,
+    // they would arrive in bursts whose gaps are the peer's, not the trickle's.
+    int now = 1;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &now, sizeof(now));
+    say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n");
+    for (int i = 0; i < 8; i++) {
+      struct timespec pause = { 0, 80 * 1000000L };
+      nanosleep(&pause, NULL);
+      say(c, "x");
+    }
+    return;
+  }
+  sleep(5);
+}
+
+static void limit_serve(int fd) {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_IGN);
+  for (;;) {
+    int c = accept(fd, NULL, NULL);
+    if (c < 0) continue;
+    if (0 == fork()) {
+      close(fd);
+      alarm(10);
+      limit_answer(c);
+      shutdown(c, SHUT_WR);
+      close(c);
+      _exit(0);
+    }
+    close(c);
+  }
+}
+
+// A request the call's transfer marks, through the fetcher.
+static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, const char* url,
+                                 voxgig_value* fetchdef, PNError** err) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  cs.ctrl = cmap(1, "transfer", cmap(2, "slot", v_str("file"), "direction", v_str(direction)));
+  *err = NULL;
+  return utility_fetch(sdk_get_utility(sdk), make_context_util(cs, sdk_get_root_ctx(sdk)), url,
+    fetchdef, err);
+}
+
+static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
+  return projectname_sdk_new(cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
+    "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary)), NULL);
+}
+
+static int REOPENED = 0;
+
+static voxgig_value* reopen_part(void* ud, voxgig_value* arg) {
+  (void)arg;
+  REOPENED++;
+  *(int*)ud = 0;
+  return vfn(body_part, ud);
+}
+
+static voxgig_value* endless(void* ud, voxgig_value* arg) {
+  (void)ud; (void)arg;
+  static char block[65536];
+  memset(block, 'z', sizeof(block));
+  return voxgig_new_string_n(block, sizeof(block));
+}
+
+static bool sent_credential(voxgig_value* seen) {
+  char* text = voxgig_jsonify(seen, NULL);
+  bool leaked = NULL != strstr(text, REDIRECT_SECRET);
+  free(text);
+  return leaked;
+}
+
+// A transfer whose response body is read as it arrives.
+static voxgig_value* deferred_on(ProjectNameSDK* sdk, BinaryTransfer* t, const char* url,
+                                 PNError** err) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  memset(t, 0, sizeof(*t));
+  t->slot = "file";
+  t->direction = "read";
+  t->receive = no_receive;
+  ctx->transfer = t;
+  *err = NULL;
+  return utility_fetch(sdk_get_utility(sdk), ctx, url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), err);
+}
+
+static char* drained(voxgig_value* res, PNError** err) {
+  Response* r = response_new(res);
+  char* out = (char*)calloc(1, 1);
+  size_t len = 0;
+  uint8_t buf[64];
+  *err = NULL;
+  for (size_t got; 0 < (got = response_body_read(r, buf, sizeof(buf), err));) {
+    out = (char*)realloc(out, len + got + 1);
+    memcpy(out + len, buf, got);
+    len += got;
+    out[len] = '\0';
+  }
+  return out;
+}
+
+// What a download's answer carries: its body, or its stream read to the end.
+static bool arrived_is(voxgig_value* res, const char* want) {
+  if (voxgig_is_string(getp(res, "body"))) return v_str_eq(getp(res, "body"), want);
+  PNError* err = NULL;
+  char* got = drained(res, &err);
+  bool same = NULL == err && 0 == strcmp(got, want);
+  free(got);
+  return same;
+}
+
+
+static bool lapsed(PNError* err, const char* kind, int64_t ms) {
+  return NULL != err && 0 == strcmp(err->code, "timeout") && NULL != err->timeout &&
+    v_str_eq(getp(err->timeout, "kind"), kind) && ms == to_int(getp(err->timeout, "ms"));
 }
 
 int main(void) {
@@ -378,6 +635,41 @@ int main(void) {
   CHECK_STR_EQ(get_str(seen, "content-type"), "application/json", "the caller's header is sent");
   CHECK_STR_EQ(get_str(seen, "content-length"), "17", "the body's length is sent");
   CHECK_STR_EQ(get_str(seen, "body"), "{\"a\":1,\"b\":\"two\"}", "the body arrives intact");
+
+  // A body read from a function as it is sent: sized where the length is
+  // declared, else chunked.
+  int at = 0;
+  err = NULL;
+  res = fetch(sdk, url, cmap(3, "method", v_str("PUT"),
+    "headers", cmap(1, "content-length", v_str("13")), "body", vfn(body_part, &at)), &err);
+  seen = json_of(res);
+  CHECK(NULL == err, "a streamed body is sent");
+  CHECK_STR_EQ(get_str(seen, "content-length"), "13", "a sized streamed body declares its length");
+  CHECK_STR_EQ(get_str(seen, "body"), "one,two,three", "a sized streamed body arrives intact");
+  at = 0;
+  err = NULL;
+  res = fetch(sdk, url, cmap(3, "method", v_str("PUT"), "headers", v_map(),
+    "body", vfn(body_part, &at)), &err);
+  seen = json_of(res);
+  CHECK(NULL == err, "an unsized streamed body is sent");
+  CHECK_STR_EQ(get_str(seen, "transfer-encoding"), "chunked", "an unsized streamed body is chunked");
+  CHECK(NULL == get_str(seen, "content-length"), "a chunked body declares no length");
+  CHECK_STR_EQ(get_str(seen, "body"), "one,two,three", "a chunked body arrives intact");
+
+  // A body a transfer copies itself is left on the connection, in each framing.
+  const char* left[][2] = {
+    { "/length", "{\"framing\":\"length\"}" }, { "/chunked", "{\"framing\":\"chunked\"}" },
+    { "/close", "{\"framing\":\"close\"}" },
+  };
+  for (size_t i = 0; i < 3; i++) {
+    snprintf(url, sizeof(url), "%s%s", base, left[i][0]);
+    err = NULL;
+    char* got = streamed(sdk, url, &err);
+    CHECK(NULL == err, left[i][0]);
+    CHECK_STR_EQ(got, left[i][1], left[i][0]);
+    free(got);
+  }
+  snprintf(url, sizeof(url), "%s/echo", base);
 
   // Three framings, a 1xx, a HEAD, a status and a body that is not JSON.
   const char* framed[][2] = {
@@ -578,6 +870,201 @@ int main(void) {
     CHECK_STR_EQ(1 == count_of(api) ? get_str(voxgig_as_list(api)->items[0], "body") : NULL,
       "BODY-" REDIRECT_SECRET, msg);
   }
+
+
+  // ---- a file transfer and other origins (O1 to O8) ----------------------
+  ProjectNameSDK* plain = binary_client(base, v_map());
+  snprintf(url, sizeof(url), "%s/dl-out", base);
+  res = transfer_on(plain, "read", url, cmap(2, "method", v_str("GET"),
+    "headers", credential_headers()), &err);
+  CHECK(NULL == err && 200 == to_int(getp(res, "status")) && arrived_is(res, "BYTES"),
+    "O1: a download follows to another origin");
+  api = seen_by(sdk, port);
+  voxgig_value* far = seen_by(sdk, other_port);
+  CHECK(1 == count_of(api) && 1 == count_of(far) &&
+    0 == strncmp(get_str(voxgig_as_list(far)->items[0], "target"), "/file", 5),
+    "O1: the API, then the other origin's file");
+  CHECK(!sent_credential(far) && sent_credential(api), "O1: the other origin got no credential");
+  {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.opname = "load";
+    Context* cctx = make_context_util(cs, sdk_get_root_ctx(plain));
+    char* shown = voxgig_jsonify(clean_util(cctx, v_str("redirected to /file?sig=" CAPABILITY "&x=1")),
+      NULL);
+    CHECK(NULL == strstr(shown, CAPABILITY), "O1: the Location's capability is masked");
+  }
+
+  ProjectNameSDK* bare = binary_client(base, v_map());
+  res = fetch_on(bare, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);
+  CHECK(NULL == err && 200 == to_int(getp(res, "status")), "O2: without a transfer it is followed");
+  seen_by(sdk, port);
+  seen_by(sdk, other_port);
+  {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.opname = "load";
+    Context* cctx = make_context_util(cs, sdk_get_root_ctx(bare));
+    char* shown = voxgig_jsonify(clean_util(cctx, v_str("sig=" CAPABILITY)), NULL);
+    CHECK(NULL != strstr(shown, CAPABILITY), "O2: nothing was registered");
+  }
+  snprintf(url, sizeof(url), "%s/up-out", base);
+  res = fetch_on(bare, url, cmap(3, "method", v_str("PUT"), "headers", v_map(),
+    "body", v_str("UP")), &err);
+  CHECK(NULL == err && 307 == to_int(getp(res, "status")), "O2: a PUT with a body answers the 307");
+  seen_by(sdk, port);
+
+  const char* upwhat[] = { "bytes, write", "a stream, write", "bytes, read" };
+  for (int i = 0; i < 3; i++) {
+    at = 0;
+    voxgig_value* body = 1 == i ? vfn(body_part, &at) : v_str("UP");
+    res = transfer_on(plain, 2 == i ? "read" : "write", url, cmap(3, "method", v_str("PUT"),
+      "headers", credential_headers(), "body", body), &err);
+    snprintf(msg, sizeof(msg), "O3: an upload (%s) to another origin is refused", upwhat[i]);
+    CHECK(mentions(err, "binary_redirect_refused", "an upload never follows"), msg);
+    snprintf(msg, sizeof(msg), "O3: only the API is reached (%s)", upwhat[i]);
+    CHECK(1 == count_of(seen_by(sdk, port)) && 0 == count_of(seen_by(sdk, other_port)), msg);
+  }
+
+  ProjectNameSDK* listed = binary_client(base, cmap(1, "hosts", clist(1, v_str("localhost"))));
+  res = transfer_on(listed, "write", url, cmap(3, "method", v_str("PUT"),
+    "headers", credential_headers(), "body", v_str("UP-LISTED")), &err);
+  CHECK(NULL == err && 200 == to_int(getp(res, "status")), "O4: a listed host takes the upload");
+  seen_by(sdk, port);
+  far = seen_by(sdk, other_port);
+  CHECK(1 == count_of(far) && v_str_eq(getp(voxgig_as_list(far)->items[0], "body"), "UP-LISTED") &&
+    !sent_credential(far), "O4: the other origin got the body and no credential");
+
+  snprintf(url, sizeof(url), "%s/up-in", base);
+  at = 0;
+  res = transfer_on(plain, "write", url, cmap(3, "method", v_str("PUT"),
+    "headers", credential_headers(), "body", vfn(body_part, &at)), &err);
+  CHECK(mentions(err, "binary_redirect_refused", "cannot be sent again"),
+    "O5: a stream without reopen is refused");
+  CHECK(1 == count_of(seen_by(sdk, port)), "O5: one arrival");
+
+  at = 0;
+  REOPENED = 0;
+  res = transfer_on(plain, "write", url, cmap(4, "method", v_str("PUT"),
+    "headers", credential_headers(), "body", vfn(body_part, &at), "reopen", vfn(reopen_part, &at)),
+    &err);
+  api = seen_by(sdk, port);
+  CHECK(NULL == err && 200 == to_int(getp(res, "status")) && 1 == REOPENED,
+    "O6: a stream with reopen is sent again once");
+  CHECK(2 == count_of(api) && v_str_eq(getp(voxgig_as_list(api)->items[0], "body"), "one,two,three") &&
+    v_str_eq(getp(voxgig_as_list(api)->items[1], "body"), "one,two,three"),
+    "O6: both arrivals carry the body");
+  CHECK(NULL != get_str(headers_of(api, 1), "authorization"), "O6: the same origin keeps its credential");
+
+  ProjectNameSDK* cdn = binary_client(base, cmap(1, "hosts", clist(1, v_str("cdn.example.com"))));
+  snprintf(url, sizeof(url), "%s/dl-out", base);
+  res = transfer_on(cdn, "read", url, cmap(2, "method", v_str("GET"),
+    "headers", credential_headers()), &err);
+  CHECK(mentions(err, "binary_redirect_refused", "hosts option") &&
+    NULL == strstr(err->msg, CAPABILITY), "O7: an unlisted host is refused, its URL unnamed");
+  CHECK(1 == count_of(seen_by(sdk, port)) && 0 == count_of(seen_by(sdk, other_port)),
+    "O7: only the API is reached");
+
+  {
+    CtxSpec cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.opname = "load";
+    Context* hctx = make_context_util(cs, sdk_get_root_ctx(plain));
+    Context* lctx = make_context_util(cs, sdk_get_root_ctx(binary_client(base,
+      cmap(1, "hosts", clist(1, v_str("files.example.com"))))));
+    struct { Context* ctx; bool upload; const char* from; const char* to; bool ok; } hops[] = {
+      { hctx, false, "https://a.example.com/x", "https://b.example.com/y", true },
+      { hctx, false, "https://a.example.com/x", "http://b.example.com/y", false },
+      { hctx, false, "https://a.example.com/x", "http://a.example.com/y", false },
+      { hctx, false, "https://127.0.0.1/x", "http://localhost/y", false },
+      { hctx, false, "http://a.example.com/x", "http://b.example.com/y", false },
+      { hctx, false, "http://a.example.com/x", "ftp://a.example.com/y", false },
+      { hctx, false, "http://127.0.0.1:1/x", "http://localhost:2/y", true },
+      { lctx, false, "http://a.example.com/x", "http://files.example.com/y", true },
+      { lctx, false, "https://a.example.com/x", "http://files.example.com/y", false },
+      { hctx, true, "https://a.example.com/x", "https://b.example.com/y", false },
+    };
+    for (size_t i = 0; i < sizeof(hops) / sizeof(hops[0]); i++) {
+      const char* why = transfer_hop_refusal(hops[i].ctx, hops[i].upload, hops[i].from, hops[i].to);
+      snprintf(msg, sizeof(msg), "O8: %s %s -> %s %s", hops[i].upload ? "upload" : "download",
+        hops[i].from, hops[i].to, hops[i].ok ? "is taken" : "is refused");
+      CHECK((NULL == why) == hops[i].ok, msg);
+    }
+  }
+
+  // ---- connect and idle limits (L1 to L7) --------------------------------
+  int lport = 0;
+  int lfd = listen_loopback(&lport);
+  fflush(NULL);
+  pid_t limits = fork();
+  if (0 == limits) {
+    setpgid(0, 0);
+    limit_serve(lfd);
+    _exit(0);
+  }
+  close(lfd);
+  char lbase[64];
+  snprintf(lbase, sizeof(lbase), "http://127.0.0.1:%d", lport);
+  BinaryTransfer rec;
+
+  snprintf(url, sizeof(url), "%s/silent", lbase);
+  res = transfer_on(binary_client(lbase, cmap(1, "connect", v_num(60))), "read", url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  CHECK(lapsed(err, "connect", 60), "L1: no answer is a connect timeout");
+
+  const char* stalls[] = { "/stall-headers", "/stall-body" };
+  for (int i = 0; i < 2; i++) {
+    snprintf(url, sizeof(url), "%s%s", lbase, stalls[i]);
+    res = deferred_on(binary_client(lbase, cmap(1, "idle", v_num(60))), &rec, url, &err);
+    snprintf(msg, sizeof(msg), "L%d: %s answers its headers", 2 + i, stalls[i]);
+    CHECK(NULL == err && 200 == to_int(getp(res, "status")), msg);
+    if (NULL == err) {
+      free(drained(res, &err));
+      snprintf(msg, sizeof(msg), "L%d: its body fails an idle timeout", 2 + i);
+      CHECK(lapsed(err, "idle", 60), msg);
+      PNError* again = NULL;
+      free(drained(res, &again));
+      CHECK(lapsed(again, "idle", 60), "a lapsed body refuses to read again");
+    }
+  }
+
+  snprintf(url, sizeof(url), "%s/stall-upload", lbase);
+  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(100))), "write", url,
+    cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);
+  CHECK(lapsed(err, "idle", 100), "L4: an upload the server never reads fails idle");
+
+  // The limit is several times the trickle's gap, for a loaded machine, and
+  // shorter than the whole body takes.
+  snprintf(url, sizeof(url), "%s/trickle", lbase);
+  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(400))), "read", url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  CHECK(NULL == err && arrived_is(res, "xxxxxxxx"), "L5: a trickle within idle arrives");
+
+  res = fetch_on(binary_client(lbase, cmap(2, "connect", v_num(1), "idle", v_num(1))), url,
+    cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+  CHECK(NULL == err && v_str_eq(getp(res, "body"), "xxxxxxxx"),
+    "L6: a record request is not bound by the limits");
+
+  if (voxgig_is_map(getp(getp(make_config(), "feature"), "timeout"))) {
+    voxgig_value* opts = cmap(3, "base", v_str(lbase), "auth", v_null(), "feature", cmap(2,
+      "binary", cmap(1, "idle", v_num(400)),
+      "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))));
+    ProjectNameSDK* timed = projectname_sdk_new(opts, NULL);
+    res = transfer_on(timed, "read", url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+    CHECK(NULL == err && arrived_is(res, "xxxxxxxx"),
+      "L7: the timeout feature leaves a transfer to its limits");
+    snprintf(url, sizeof(url), "%s/stall-body", lbase);
+    res = deferred_on(timed, &rec, url, &err);
+    if (NULL == err) free(drained(res, &err));
+    CHECK(lapsed(err, "idle", 400), "L7: a stalled transfer still fails idle");
+    snprintf(url, sizeof(url), "%s/silent", lbase);
+    res = fetch_on(timed, url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
+    CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout,
+      "L7: a record request fails the feature's own timeout");
+  }
+  kill(-limits, SIGKILL);
+  kill(limits, SIGKILL);
+  waitpid(limits, NULL, 0);
 
   kill(server, SIGKILL);
   kill(other, SIGKILL);

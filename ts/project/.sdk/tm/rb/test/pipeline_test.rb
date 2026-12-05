@@ -9,6 +9,8 @@
 
 require "minitest/autorun"
 require "json"
+require "socket"
+require "stringio"
 require_relative "../ProjectName_sdk"
 
 class PipelineTest < Minitest::Test
@@ -739,5 +741,321 @@ class PipelineTest < Minitest::Test
     ctx.result = ProjectNameResult.new({})
     @utility.result_body.call(ctx)
     assert_nil ctx.result.body
+  end
+end
+
+
+# A file transfer at the fetcher: other origins (a capability URL, uploads,
+# bodies sent again) and the connect and idle limits, against local
+# listeners. A request that is not a transfer keeps the rule it had.
+class ProjectNameTransferTest < Minitest::Test
+  SECRET = "XFER-SECRET-a1s2d3f4"
+  CAPABILITY = "CAPSIG-z9x8c7v6"
+
+  @@arrivals = []
+  @@bases = nil
+
+  def self.http_answer(sock, status, headers, body)
+    sock.write("HTTP/1.1 #{status} X\r\n" + headers.map { |k, v| "#{k}: #{v}\r\n" }.join +
+      "connection: close\r\n\r\n" + body.to_s)
+  end
+
+  def self.request(sock)
+    method, path = sock.gets("\r\n").to_s.split(" ")
+    headers = {}
+    while (line = sock.gets("\r\n")) && line != "\r\n"
+      k, v = line.split(":", 2)
+      headers[k.strip.downcase] = v.to_s.strip
+    end
+    [method, path.to_s, headers]
+  end
+
+  def self.body(sock, headers)
+    length = headers["content-length"].to_i
+    length > 0 ? sock.read(length).to_s : ""
+  end
+
+  def self.listen(host, &serve)
+    server = TCPServer.new(host, 0)
+    Thread.new do
+      loop do
+        sock = server.accept
+        Thread.new(sock) do |s|
+          begin
+            serve.call(s)
+          rescue StandardError
+            nil
+          end
+        end
+      end
+    end
+    server.addr[1]
+  end
+
+  # Two origins and a listener of limits, started once.
+  def self.bases
+    return @@bases unless @@bases.nil?
+    other = listen("127.0.0.1") do |sock|
+      method, path, headers = request(sock)
+      data = body(sock, headers)
+      @@arrivals << { "where" => "other", "method" => method, "path" => path, "headers" => headers, "body" => data }
+      out = method == "GET" ? "BYTES" : "{}"
+      http_answer(sock, 200, { "content-type" => "application/octet-stream", "content-length" => out.bytesize }, out)
+      sock.close
+    end
+    otherbase = "http://localhost:#{other}"
+    api = listen("127.0.0.1") do |sock|
+      method, path, headers = request(sock)
+      data = body(sock, headers)
+      @@arrivals << { "where" => "api", "method" => method, "path" => path, "headers" => headers, "body" => data }
+      route = {
+        "/dl-out" => [302, "#{otherbase}/file?sig=#{CAPABILITY}&x=1"],
+        "/dl-in" => [302, "/file"],
+        "/up-out" => [307, "#{otherbase}/up"],
+        "/up-in" => [307, "/up-landed"],
+      }[path.split("?")[0]]
+      if route.nil?
+        out = method == "GET" ? "BYTES" : "{}"
+        http_answer(sock, 200, { "content-type" => "application/octet-stream", "content-length" => out.bytesize }, out)
+      else
+        http_answer(sock, route[0], { "location" => route[1], "content-length" => 0 }, "")
+      end
+      sock.close
+    end
+    held = []
+    limits = listen("127.0.0.1") do |sock|
+      _, path, headers = request(sock)
+      case path
+      when "/silent"
+        held << sock
+      when "/stall-headers"
+        sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\n")
+        held << sock
+      when "/stall-body"
+        sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\nabc")
+        held << sock
+      when "/stall-upload"
+        held << sock
+      when "/trickle"
+        body(sock, headers)
+        sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 8\r\n\r\n")
+        8.times do
+          sleep 0.08
+          sock.write("x")
+        end
+        sock.close
+      end
+    end
+    @@bases = { "api" => "http://127.0.0.1:#{api}", "other" => otherbase, "limits" => "http://127.0.0.1:#{limits}" }
+  end
+
+  def setup
+    @@arrivals.clear
+  end
+
+  def ctx_for(binary = {}, extra = {})
+    client = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1", "auth" => nil,
+      "clean" => { "values" => SECRET }, "feature" => { "binary" => binary } }.merge(extra))
+    utility = client.get_utility
+    ctx = utility.make_context.call({ "opname" => "load", "client" => client, "utility" => utility },
+      client.get_root_ctx)
+    [ctx, utility]
+  end
+
+  def fetchdef(method, transfer, body = nil, reopen = nil)
+    defn = { "method" => method, "headers" => { "authorization" => "Bearer #{SECRET}" } }
+    defn["transfer"] = transfer unless transfer.nil?
+    defn["body"] = body unless body.nil?
+    defn["reopen"] = reopen unless reopen.nil?
+    defn
+  end
+
+  def read_all(res)
+    return res["body"].to_s unless res["stream"]
+    out = +""
+    res["stream"].each { |chunk| out << chunk }
+    out
+  end
+
+  def refused(res, err)
+    assert_nil res
+    assert_kind_of ProjectNameError, err
+    err
+  end
+
+  def where
+    @@arrivals.map { |a| a["where"] }
+  end
+
+  def test_o1_a_download_follows_to_another_origin_bare_and_masks_the_capability
+    ctx, utility = ctx_for
+    res, err = utility.fetcher.call(ctx, self.class.bases["api"] + "/dl-out", fetchdef("GET", { "direction" => "read" }))
+    assert_nil err
+    assert_equal 200, res["status"]
+    assert_equal "BYTES", read_all(res)
+    assert_equal ["api", "other"], where
+    refute_includes JSON.generate(@@arrivals[1]["headers"]), SECRET
+    refute_includes utility.clean.call(ctx, "at #{self.class.bases['other']}/file?sig=#{CAPABILITY}&x=1"), CAPABILITY
+  end
+
+  def test_o2_a_request_that_is_no_transfer_keeps_its_rule
+    ctx, utility = ctx_for
+    res, = utility.fetcher.call(ctx, self.class.bases["api"] + "/dl-out", fetchdef("GET", nil))
+    assert_equal 200, res["status"]
+    assert_includes utility.clean.call(ctx, "sig=#{CAPABILITY}"), CAPABILITY
+    res, = utility.fetcher.call(ctx, self.class.bases["api"] + "/up-out", fetchdef("PUT", nil, "UP"))
+    assert_equal 307, res["status"]
+  end
+
+  def test_o3_an_upload_never_follows_to_another_origin
+    ctx, utility = ctx_for
+    [fetchdef("PUT", { "direction" => "write" }, "UP"),
+      fetchdef("PUT", { "direction" => "write" }, StringIO.new("UP")),
+      fetchdef("PUT", { "direction" => "read" }, "UP")].each do |defn|
+      @@arrivals.clear
+      err = refused(*utility.fetcher.call(ctx, self.class.bases["api"] + "/up-out", defn))
+      assert_equal "binary_redirect_refused", err.code
+      assert_includes err.message, "an upload never follows a redirect to another origin"
+      assert_equal ["api"], where
+    end
+  end
+
+  def test_o4_a_listed_host_takes_the_upload_bare
+    ctx, utility = ctx_for({ "hosts" => ["localhost"] })
+    res, err = utility.fetcher.call(ctx, self.class.bases["api"] + "/up-out", fetchdef("PUT", { "direction" => "write" }, "UP"))
+    assert_nil err
+    assert_equal 200, res["status"]
+    assert_equal "UP", @@arrivals[1]["body"]
+    refute_includes JSON.generate(@@arrivals[1]["headers"]), SECRET
+  end
+
+  def test_o5_a_stream_without_reopen_is_not_sent_again
+    ctx, utility = ctx_for
+    err = refused(*utility.fetcher.call(ctx, self.class.bases["api"] + "/up-in",
+      fetchdef("PUT", { "direction" => "write" }, StringIO.new("UP"))))
+    assert_includes err.message, "cannot be sent again"
+    assert_equal 1, @@arrivals.length
+  end
+
+  def test_o6_a_stream_with_reopen_is_sent_again_from_it
+    ctx, utility = ctx_for
+    reopened = 0
+    reopen = -> { reopened += 1; StringIO.new("UP") }
+    res, err = utility.fetcher.call(ctx, self.class.bases["api"] + "/up-in",
+      fetchdef("PUT", { "direction" => "write" }, StringIO.new("UP"), reopen))
+    assert_nil err
+    assert_equal 200, res["status"]
+    assert_equal 1, reopened
+    assert_equal ["UP", "UP"], @@arrivals.map { |a| a["body"] }
+    assert_includes @@arrivals[1]["headers"]["authorization"].to_s, SECRET
+  end
+
+  def test_o7_a_hosts_list_narrows_a_download
+    ctx, utility = ctx_for({ "hosts" => ["cdn.example.com"] })
+    err = refused(*utility.fetcher.call(ctx, self.class.bases["api"] + "/dl-out", fetchdef("GET", { "direction" => "read" })))
+    assert_equal "binary_redirect_refused", err.code
+    refute_includes err.message, CAPABILITY
+    assert_equal ["api"], where
+  end
+
+  def test_o8_the_hop_rule
+    ctx, = ctx_for
+    hop = lambda do |from, to, way = "read", listed = []|
+      c, = listed.empty? ? [ctx] : ctx_for({ "hosts" => listed })
+      ProjectNameUtilities.hop_refusal(c, { "direction" => way }, {}, URI.parse(from), URI.parse(to))
+    end
+    assert_nil hop.call("https://a.test/x", "https://b.test/y")
+    refute_nil hop.call("https://a.test/x", "http://b.test/y")
+    refute_nil hop.call("https://a.test/x", "http://a.test/y")
+    refute_nil hop.call("https://127.0.0.1/x", "http://localhost/y")
+    refute_nil hop.call("http://a.test/x", "http://b.test/y")
+    refute_nil hop.call("http://a.test/x", "ftp://a.test/y")
+    assert_nil hop.call("http://127.0.0.1:1/x", "http://localhost:2/y")
+    assert_nil hop.call("http://a.test/x", "http://b.test/y", "read", ["b.test"])
+    refute_nil hop.call("https://a.test/x", "http://b.test/y", "read", ["b.test"])
+    refute_nil hop.call("https://a.test/x", "https://b.test/y", "write")
+  end
+
+  def limited(binary, method, path, transfer, body = nil)
+    ctx, utility = ctx_for(binary)
+    utility.fetcher.call(ctx, self.class.bases["limits"] + path, fetchdef(method, transfer, body))
+  end
+
+  def assert_timeout(err, kind, ms)
+    assert_kind_of ProjectNameError, err
+    assert_equal "timeout", err.code
+    assert_equal({ "kind" => kind, "ms" => ms }, err.timeout)
+  end
+
+  def test_l1_nothing_answers_within_connect
+    res, err = limited({ "connect" => 60 }, "GET", "/silent", { "direction" => "read" })
+    assert_nil res
+    assert_timeout(err, "connect", 60)
+  end
+
+  def test_l2_l3_a_body_that_stops_fails_idle
+    ["/stall-headers", "/stall-body"].each do |path|
+      res, err = limited({ "idle" => 60 }, "GET", path, { "direction" => "read" })
+      assert_nil err
+      assert_equal 200, res["status"]
+      failed = begin
+        read_all(res)
+        nil
+      rescue ProjectNameError => e
+        e
+      end
+      assert_timeout(failed, "idle", 60)
+    end
+  end
+
+  def test_l4_an_upload_the_server_never_reads_fails_idle
+    endless = Object.new
+    def endless.read(n = 65536, _buf = nil)
+      ("\0" * (n || 65536)).b
+    end
+    res, err = limited({ "idle" => 100 }, "PUT", "/stall-upload", { "direction" => "write" }, endless)
+    assert_nil res
+    assert_timeout(err, "idle", 100)
+  end
+
+  # The limit is several times the gap, for a loaded machine, and shorter
+  # than the whole body takes.
+  def test_l5_a_trickle_within_idle_arrives
+    res, err = limited({ "idle" => 600 }, "GET", "/trickle", { "direction" => "read" })
+    assert_nil err
+    assert_equal "xxxxxxxx", read_all(res)
+  end
+
+  def test_l6_a_record_request_is_not_timed_by_the_limits
+    res, err = limited({ "connect" => 1, "idle" => 1 }, "GET", "/trickle", nil)
+    assert_nil err
+    assert_equal "xxxxxxxx", read_all(res)
+  end
+
+  def test_l7_the_timeout_feature_leaves_a_transfer_to_its_limits
+    # Made by name, so the suite outlives a trim that drops the feature.
+    feature = ProjectNameFeatures.make_feature("timeout")
+    skip "this SDK was generated without the timeout feature" unless feature.get_name == "timeout"
+    run = lambda do |binary, path, transfer|
+      ctx, utility = ctx_for(binary)
+      feature.init(ctx, { "active" => true, "ms" => 50 })
+      ctx.utility.fetcher.call(ctx, self.class.bases["limits"] + path, fetchdef("GET", transfer))
+    end
+    res, err = run.call({ "idle" => 600 }, "/trickle", { "direction" => "read" })
+    assert_nil err
+    assert_equal "xxxxxxxx", read_all(res)
+    res, = run.call({ "idle" => 80 }, "/stall-body", { "direction" => "read" })
+    failed = begin
+      read_all(res)
+      nil
+    rescue ProjectNameError => e
+      e
+    end
+    assert_timeout(failed, "idle", 80)
+    _, err = run.call({ "connect" => 200 }, "/silent", { "direction" => "read" })
+    assert_timeout(err, "connect", 200)
+    _, err = run.call({}, "/silent", nil)
+    assert_equal "timeout", err.code
+    assert_nil err.timeout
   end
 end

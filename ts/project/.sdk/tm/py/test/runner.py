@@ -301,3 +301,18 @@ def live_observe(live_env, strict):
                 pytest.skip(f"live run, main.kit.test.live.strict is false: {err!r}")
         return run
     return wrap
+
+
+# The content a file flow step moves, by apidef's rule: each value twice, so
+# a step's content holds the pairs a codec must not touch. Text is returned
+# as its bytes.
+def file_content(content, size, seed):
+    n = 96 if "text" == content else 256
+    out = bytearray(size)
+    for i in range(size):
+        k = (seed + 7 * (i // 2)) % n
+        if "text" != content:
+            out[i] = k
+        else:
+            out[i] = 10 if 95 == k else 32 + k
+    return bytes(out)

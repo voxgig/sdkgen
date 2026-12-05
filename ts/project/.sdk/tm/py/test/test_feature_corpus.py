@@ -13,6 +13,8 @@
 # turning scripted responses into a fetcher, through the documented
 # `utility.fetcher` override.
 
+import inspect
+import io
 import json
 import os
 import re
@@ -540,6 +542,199 @@ def _missing_feature(kase, have):
     return None
 
 
+# A binary slot the corpus can drive: the first read slot, by entity then
+# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+# is the media type its read declares.
+def _slot_of(point):
+    action = (point.get("select") or {}).get("$action")
+    return "" if action is None else str(action)
+
+
+def _raw_binary(part):
+    return isinstance(part, dict) and "raw" == part.get("kind") and part.get("binary") is True
+
+
+def _slot_for(client):
+    entities = shared_config().get("entity") or {}
+    accessor = {}
+    for op in _candidates(client):
+        accessor[op["key"].split(".")[0]] = op["accessor"]
+    for name in sorted(entities):
+        if name not in accessor:
+            continue
+        ops = (entities[name] or {}).get("op") or {}
+
+        def points(opname):
+            return [pt for pt in ((ops.get(opname) or {}).get("points") or [])
+                    if isinstance(pt, dict)]
+
+        writes = [_slot_of(pt) for opname in ("update", "patch", "create")
+                  for pt in points(opname) if _raw_binary(pt.get("body"))]
+        reads = sorted([pt for pt in points("load") if _raw_binary(pt.get("response"))],
+                       key=_slot_of)
+        for read in reads:
+            if _slot_of(read) not in writes:
+                continue
+            params = {}
+            for part in read.get("parts") or []:
+                found = re.match(r"^\{(.+)\}$", str(part))
+                if found is not None:
+                    params[found.group(1)] = "p1"
+            return {"accessor": accessor[name], "slot": _slot_of(read),
+                    "media": str(read["response"].get("media")), "params": params}
+    return None
+
+
+# The text a case states as a string or as a repeat rule.
+def _case_text(body):
+    if isinstance(body, str):
+        return body
+    if isinstance(body, dict) and body.get("repeat") is not None:
+        return str(body["repeat"]) * int(body.get("times") or 0)
+    return ""
+
+
+def _sent_text(body):
+    if body is None:
+        return ""
+    if isinstance(body, str):
+        return body
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return bytes(body).decode("utf-8")
+    read = getattr(body, "read", None)
+    if callable(read):
+        data = read()
+        return data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else str(data)
+    if hasattr(body, "__iter__"):
+        return b"".join(bytes(chunk) if not isinstance(chunk, str) else chunk.encode("utf-8")
+                        for chunk in body).decode("utf-8")
+    return str(body)
+
+
+def _bytes_fetcher(res, sent):
+    """A scripted transport for byte bodies, answering as the real fetcher does.
+
+    A raw success body is a reader over the case's bytes; anything else is
+    text with a JSON thunk. Every request is kept as it was sent.
+    """
+    state = {"n": -1}
+
+    def fetcher(ctx, fullurl, fetchdef):
+        state["n"] += 1
+        headers = {str(k).lower(): str(v) for k, v in (fetchdef.get("headers") or {}).items()}
+        sent.append({"headers": headers, "body": _sent_text(fetchdef.get("body"))})
+        spec = res[min(state["n"], len(res) - 1)] or {}
+        status = 200 if spec.get("status") is None else int(spec["status"])
+        answer = {str(k).lower(): str(v) for k, v in (spec.get("headers") or {}).items()}
+        text = _case_text(spec.get("body"))
+        point = getattr(ctx, "point", None) or {}
+        if status < 400 and "raw" == (point.get("response") or {}).get("kind"):
+            return {
+                "status": status,
+                "statusText": "OK",
+                "headers": answer,
+                "body": io.BytesIO(text.encode("utf-8")),
+            }, None
+        parsed = None
+        unreadable = False
+        if text.strip():
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                unreadable = True
+        return {
+            "status": status,
+            "statusText": "OK" if status < 400 else "ERR",
+            "headers": answer,
+            "json": (lambda: parsed),
+            "body": text,
+            "unreadable": unreadable,
+        }, None
+
+    return fetcher
+
+
+def _run_binary_case(kase, ref):
+    """A feature.binary case: one handle call on #SLOT1.
+
+    What it resolved to, what it refused with, what the handle records, and
+    what was sent.
+    """
+    label = kase.get("name")
+    sent = []
+    opts = dict(kase.get("options") or {})
+    opts["test"] = {"active": True}
+    opts["feature"] = kase.get("feature")
+    opts["utility"] = {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}
+    client = ProjectNameSDK(opts)
+
+    ent = getattr(client, ref["accessor"])()
+    ent.data_set(ref["params"])
+    ent.match_set(ref["params"])
+    named = 0 < len(inspect.signature(ent.binary).parameters)
+    handle = ent.binary(ref["slot"]) if named else ent.binary()
+    call = kase.get("slot") or {}
+
+    got = None
+    err = None
+    try:
+        if "put" == call.get("call"):
+            handle.put(_case_text(call.get("source")), call.get("opts"), call.get("ctrl"))
+        else:
+            got = handle.bytes(call.get("opts"), call.get("ctrl"))
+    except Exception as e:
+        err = e
+
+    out = kase.get("out") or {}
+    if out.get("err") is None:
+        assert err is None, "{}: failed unexpectedly: {!r}".format(label, err)
+    else:
+        assert err is not None, "{}: was expected to fail, and did not".format(label)
+        status = re.match(r"^status:(\d+)$", str(out["err"]))
+        if status is not None:
+            assert getattr(err, "status", None) == int(status.group(1)), \
+                "{}: wrong status: got {!r}".format(label, err)
+        else:
+            assert getattr(err, "code", None) == out["err"], \
+                "{}: wrong error code: got {!r}, want {!r}".format(label, err, out["err"])
+    if out.get("bytes") is not None:
+        text = bytes(got or b"").decode("utf-8")
+        assert text == _case_text(out["bytes"]), \
+            "{}: bytes: got {!r}, want {!r}".format(label, text, _case_text(out["bytes"]))
+    if out.get("info") is not None:
+        _subset(handle.info(), out["info"], "{}: info".format(label))
+    sent_want = out.get("sent")
+    if isinstance(sent_want, (int, float)) and not isinstance(sent_want, bool):
+        assert len(sent) == sent_want, \
+            "{}: requests sent: got {}, want {}".format(label, len(sent), sent_want)
+    elif sent_want is not None:
+        assert 0 < len(sent), "{}: nothing was sent".format(label)
+        _subset(sent[-1], sent_want, "{}: sent".format(label))
+
+
+def _run_binary(cases):
+    ref = _slot_for(_client({}))
+    if ref is None:
+        print("feature.binary: this SDK has no binary slot to drive")
+        pytest.skip("this SDK has no binary slot the corpus can drive")
+    ran = 0
+    failed = []
+    for raw in cases:
+        kase = _resolve(raw, {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
+        label = kase.get("name")
+        ran += 1
+        try:
+            _run_binary_case(kase, ref)
+        except Exception as err:
+            msg = str(err)
+            failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+    print("feature.binary: ran {} of {} case(s) against slot {}".format(
+        ran, len(cases), json.dumps(ref["slot"])))
+    assert ran > 0, "every feature.binary case was skipped"
+    assert not failed, "feature.binary: {} case(s) failed:\n  {}".format(
+        len(failed), "\n  ".join(failed))
+
+
 class TestFeatureCorpus:
 
     def test_corpus_carries_a_feature_section(self):
@@ -577,6 +772,10 @@ class TestFeatureCorpus:
             # The one line every runner prints for an inert section.
             print("feature.{}: inert (this SDK does not generate the feature)".format(name))
             pytest.skip("this SDK was generated without the {} feature".format(name))
+
+        if "binary" == name:
+            _run_binary(cases)
+            return
 
         ops = _usable_ops(2)
         by_key = {o["key"]: o for o in ops}

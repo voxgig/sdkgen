@@ -23,10 +23,49 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   fetchdef["headers"] = spec.headers
   ctx.ctrl.signal?.let { fetchdef["signal"] = it }
 
+  if (ctx.transfer != null) {
+    fetchdef["transfer"] = ctx.transfer
+  }
+
+  // The core read, without the binary feature, asks for the bytes as stored.
+  val transfer = ctx.transfer
+  if (transfer != null && "read" == transfer["direction"] && transfer["receive"] !is Function2<*, *, *>) {
+    val headers = linkedMapOf<String, Any?>()
+    (fetchdef["headers"] as? Map<*, *>)?.forEach { (k, v) ->
+      if (!"accept-encoding".equals(k.toString(), ignoreCase = true)) headers[k.toString()] = v
+    }
+    headers["accept-encoding"] = "identity"
+    fetchdef["headers"] = headers
+  }
+
   val body = spec.body
-  if (body != null) {
+  if (body is BodyPlan) {
+    if (body.spent) {
+      throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
+        "has been: build a new one to send it again.")
+    }
+    planBody(ctx, body, fetchdef)
+  } else if (body != null) {
     fetchdef["body"] = Media.requestBody(ctx.point, body)
   }
 
   return fetchdef
+}
+
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+private fun planBody(ctx: Context, plan: BodyPlan, fetchdef: MutableMap<String, Any?>) {
+  fetchdef["body"] = plan.open(ctx)
+  val headers = linkedMapOf<String, Any?>()
+  (fetchdef["headers"] as? Map<*, *>)?.forEach { (k, v) ->
+    if (!"content-length".equals(k.toString(), ignoreCase = true)) headers[k.toString()] = v
+  }
+  val size = plan.size
+  if (0 <= size) {
+    headers["content-length"] = size.toString()
+  }
+  fetchdef["headers"] = headers
+  if (plan.replayable) {
+    fetchdef["reopen"] = { plan.open(ctx) }
+  }
 }

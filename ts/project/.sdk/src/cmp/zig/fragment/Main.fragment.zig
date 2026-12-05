@@ -9,6 +9,7 @@ const ctxmod = @import("context.zig");
 const utility_mod = @import("utility.zig");
 const spec_mod = @import("spec.zig");
 const config = @import("config.zig");
+const binary = @import("binary.zig");
 
 const Value = h.Value;
 const E = errmod.E;
@@ -45,6 +46,12 @@ pub const ProjectNameSDK = struct {
     sdkUtility: *Utility,
     features: std.ArrayList(Feature),
     rootctx: ?*Context = null,
+    // The active binary feature, set by its init: an uppercase letter, so no
+    // entity accessor can be spelled this way.
+    binaryExt: ?*const binary.BinaryExt = null,
+    // The hmac feature's signer, set by its init, for a redirect hop the SDK
+    // follows itself.
+    hopSigner: ?types.Fetcher = null,
 
     pub fn new(options: Value) NewResult {
         return new_with(options, &.{});
@@ -189,6 +196,13 @@ pub const ProjectNameSDK = struct {
 
     pub fn options_map(self: *ProjectNameSDK) Value {
         return h.clone(self.options);
+    }
+
+    // The client's source constructors: `client.Binary().stream(...)` and
+    // `.path(...)` while the binary feature's plugins are; bytes are
+    // `BinarySource.bytes`.
+    pub fn Binary(self: *ProjectNameSDK) binary.Binary {
+        return .{ .ext = self.binaryExt };
     }
 
     pub fn get_utility(self: *ProjectNameSDK) *Utility {

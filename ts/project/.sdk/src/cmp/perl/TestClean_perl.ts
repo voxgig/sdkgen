@@ -14,10 +14,10 @@ import { perlStringLiteral } from './utility_perl'
 
 
 // The canary sweep: every credential slot holds a distinctive value, every
-// diagnostic feature this SDK ships is switched on with a capturing sink, a
-// real operation runs through every outcome, and every string that leaves
-// is searched for the canaries and their encoded forms; a second sweep does
-// the same for a body of bytes. With clean off the canary MUST show.
+// diagnostic feature is switched on with a capturing sink, a real operation
+// runs through every outcome, and every string that leaves is searched for
+// the canaries; further sweeps search for bytes and a capability URL. With
+// clean off the canary MUST show.
 const TestClean = cmp(function TestClean(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
@@ -44,7 +44,8 @@ function render(Name: string, auth: {
 # diagnostic feature this SDK ships is switched on with a capturing sink, a
 # real operation runs through every outcome, and every string that leaves
 # is searched for the canaries and their encoded forms; a second sweep does
-# the same for a body of bytes. With clean off the canary MUST show.
+# the same for a body of bytes, a response of bytes and a capability URL.
+# With clean off the canary MUST show.
 
 use strict;
 use warnings;
@@ -99,6 +100,13 @@ my $CONTENT = 'CANARY-CONTENT-b7n3v9x1c5';
 # The marker a response of bytes carries.
 my $RESPONSE = 'CANARY-RESPONSE-k2m8q4w6z0';
 
+# A capability URL: another origin's presigned address, with a marker in its
+# path and in a query value.
+my $CAP_HOST = 'files.example.net';
+my $CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5';
+my $CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3';
+my $CAPABILITY = "https://$CAP_HOST/$CAP_PATH/object.bin?sig=$CAP_SIG&x=1";
+
 my $CONTENT_FILE = File::Temp->new;
 print {$CONTENT_FILE} $CONTENT;
 $CONTENT_FILE->flush;
@@ -132,6 +140,12 @@ sub header {
 sub leaks {
   my ($text) = @_;
   return grep { index($text, $_) >= 0 } @FORMS;
+}
+
+sub capability_leaks {
+  my ($text) = @_;
+  return grep { index($text, $_) >= 0 }
+    map { ($_, MIME::Base64::encode_base64($_, ''), pct($_)) } ($CAP_PATH, $CAP_SIG);
 }
 
 # The forms bytes travel in once copied: a string prints as its text, and a
@@ -479,8 +493,9 @@ sub construct {
 my $SIGNS = 'hmac' eq (${Name}Helpers::gpath(construct({ 'apikey' => $CANARY{apikey},
   'secret' => $CANARY{secret} })->options_map(), '__derived__.scheme.kind') // '');
 
-sub make_sdk {
-  my ($scenario, $sinks, $cleanopts, $extra, $auth) = @_;
+# Every diagnostic feature this SDK ships, each with a capturing sink.
+sub diagnostics {
+  my ($sinks) = @_;
   my $capture = sub {
     my ($name) = @_;
     return sub { push @$sinks, forms($name, $_[0]); return };
@@ -496,14 +511,18 @@ sub make_sdk {
   $feature{cost} = { 'active' => 1, 'sink' => $capture->('cost') } if has_feature('cost');
   $feature{metrics} = { 'active' => 1 } if has_feature('metrics');
   $feature{clienttrack} = { 'active' => 1 } if has_feature('clienttrack');
+  return \\%feature;
+}
 
+sub make_sdk {
+  my ($scenario, $sinks, $cleanopts, $extra, $auth) = @_;
   my $respond = $scenario->[1];
   my $opts = {
     'apikey' => $CANARY{apikey},
     'secret' => $CANARY{secret},
     'headers' => { 'X-Custom-Token' => $CANARY{header} },
     'clean' => { 'values' => $CANARY{value}, %{ $cleanopts || {} } },
-    'feature' => \\%feature,
+    'feature' => diagnostics($sinks),
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks), @{ $extra || [] } ],
     'utility' => { 'fetcher' => sub {
       my (undef, $url, $fetchdef) = @_;
@@ -585,11 +604,7 @@ sub binary_op {
         my $body = ref $point eq 'HASH' ? $point->{body} : undef;
         next unless ref $body eq 'HASH' && defined $body->{kind} && 'raw' eq $body->{kind}
           && ${Name}Helpers::is_true($body->{binary});
-        my %match;
-        my $params = ref $point->{args} eq 'HASH' ? $point->{args}{params} : undef;
-        for my $p (ref $params eq 'ARRAY' ? @$params : ()) {
-          $match{ $p->{name} } = 'p1' if ref $p eq 'HASH' && defined $p->{name} && !ref $p->{name};
-        }
+        my %match = %{ given($point) };
         my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
         $match{'$action'} = $action if defined $action;
         return { 'accessor' => $accessor, 'op' => $op, 'match' => \\%match, 'media' => $body->{media} };
@@ -597,6 +612,20 @@ sub binary_op {
     }
   }
   return undef;
+}
+
+# What a call on a point must give: each path parameter, and each field its
+# selector requires.
+sub given {
+  my ($point) = @_;
+  my %match;
+  my $params = ref $point->{args} eq 'HASH' ? $point->{args}{params} : undef;
+  for my $p (ref $params eq 'ARRAY' ? @$params : ()) {
+    $match{ $p->{name} } = 'p1' if ref $p eq 'HASH' && defined $p->{name} && !ref $p->{name};
+  }
+  my $exist = ref $point->{select} eq 'HASH' ? $point->{select}{exist} : undef;
+  $match{$_} //= 'p1' for ref $exist eq 'ARRAY' ? @$exist : ();
+  return \\%match;
 }
 
 sub drive {
@@ -619,10 +648,145 @@ sub drive {
 }
 
 
+# Every slot this SDK has, as the generator defines one: a read is a load
+# whose point answers raw bytes; a write the first of update, patch and
+# create whose point sends them, an unnamed one only beside an unnamed read.
+# Each with what its point needs filled in.
+sub binary_slots {
+  my $plain = construct({ 'apikey' => $CANARY{apikey} });
+  my %found = accessors($plain);
+  my $entities = ${Name}Config::shared_config()->{entity} || {};
+  my $raw = sub {
+    my ($part) = @_;
+    return ref $part eq 'HASH' && 'raw' eq ($part->{kind} // '')
+      && ${Name}Helpers::is_true($part->{binary}) ? 1 : 0;
+  };
+  my $named = sub {
+    my ($point) = @_;
+    my $action = ref $point->{select} eq 'HASH' ? $point->{select}{'$action'} : undef;
+    return defined $action ? "$action" : '';
+  };
+  my @out;
+  for my $entname (sort keys %found) {
+    my $ops = eval { $entities->{$entname}{op} };
+    next unless ref $ops eq 'HASH';
+    my $points = sub {
+      my $list = ref $ops->{$_[0]} eq 'HASH' ? $ops->{$_[0]}{points} : undef;
+      return grep { ref $_ eq 'HASH' } (ref $list eq 'ARRAY' ? @$list : ());
+    };
+    my (%read, %write);
+    for my $point ($points->('load')) {
+      $read{ $named->($point) } //= $point if $raw->($point->{response});
+    }
+    for my $op (qw(update patch create)) {
+      for my $point ($points->($op)) {
+        my $slot = $named->($point);
+        $write{$slot} //= $point if $raw->($point->{body}) && ('' ne $slot || $read{''});
+      }
+    }
+    for my $way (qw(read write)) {
+      my $by = 'read' eq $way ? \\%read : \\%write;
+      for my $slot (sort keys %$by) {
+        my $point = $by->{$slot};
+        push @out, { 'accessor' => $found{$entname}, 'slot' => $slot, 'way' => $way,
+          'match' => given($point),
+          'media' => ('read' eq $way ? $point->{response}{media} : $point->{body}{media}) };
+      }
+    }
+  }
+  return @out;
+}
+
+# The transport's HTTP exchange, scripted for one transfer: the API redirects
+# every request to the capability URL, and that origin answers as far says,
+# in the shape the default transport hands on: a download as a stream of
+# chunks, anything else read whole, and a request that got no answer as the
+# message the transport gives. The SDK's own redirect loop runs around it.
+sub with_transport {
+  my ($far, $slot, $hops, $run) = @_;
+  no warnings 'redefine';
+  local *${Name}Utilities::_send_once = sub {
+    my ($url, $fetchdef, $method) = @_;
+    push @$hops, $url;
+    return ({ 'status' => ('GET' eq $method ? 302 : 307), 'statusText' => 'Found',
+      'headers' => { 'location' => $CAPABILITY }, 'json' => sub { undef }, 'body' => '' }, undef)
+      unless 0 == index($url, "https://$CAP_HOST/");
+    return (undef, "Could not connect to '$CAP_HOST:443': no such host (URL was: \\"$url\\")")
+      if 'transport' eq $far;
+    my $transfer = $fetchdef->{transfer};
+    my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
+    my $res = 'denied' eq $far
+      # Written unescaped, as the other origin sends it.
+      ? { %{ response(403, { 'error' => 'signature expired', 'url' => $url }) },
+        'body' => '{"error":"signature expired","url":"' . $url . '"}' }
+      : 'read' eq $slot->{way}
+      ? { 'status' => 200, 'statusText' => 'OK', 'json' => sub { undef }, 'body' => $CONTENT,
+        'headers' => { 'content-type' => ($slot->{media} // 'application/octet-stream') } }
+      : response(200, { 'id' => 'p1' });
+    $res->{headers}{'content-location'} = $url;
+    $res->{url} = $url;
+    if ($download) {
+      my @chunks = (delete $res->{body});
+      $res->{stream} = sub { shift @chunks };
+      $res->{cancel} = sub { @chunks = () };
+      $res->{json} = sub { undef };
+    }
+    return ($res, undef);
+  };
+  return $run->();
+}
+
+# A live client, as a transfer's redirect is followed only live; the other
+# origin is one a write may follow to when listed.
+sub capability_sdk {
+  my ($sinks, $listed, $cleanopts) = @_;
+  my $feature = diagnostics($sinks);
+  $feature->{binary} = { 'active' => 0, 'hosts' => ($listed ? [$CAP_HOST] : []) };
+  # Live, a signing scheme is refused without its feature.
+  $feature->{hmac} = { 'active' => 1 } if $SIGNS;
+  my $client = eval { ${Name}SDK->new({
+    'base' => 'https://api.example.test',
+    'apikey' => $CANARY{apikey},
+    'secret' => $CANARY{secret},
+    'feature' => $feature,
+    'extend' => [ ${Name}CleanCaptureFeature->new($sinks) ],
+    'clean' => { 'values' => $CANARY{value}, %{ $cleanopts || {} } },
+  }) };
+  die "clean harness: the client could not be constructed, so nothing was swept: $@"
+    unless defined $client;
+  return $client;
+}
+
+sub transfer {
+  my ($sdk, $slot, $ctrl, $sinks) = @_;
+  my $held = $ctrl->{explain};
+  my $acc = $slot->{accessor};
+  my $entity = $sdk->$acc();
+  $entity->data_set({ %{ $slot->{match} } });
+  $entity->match_set({ %{ $slot->{match} } });
+  my $handle = '' eq $slot->{slot} ? $entity->binary : $entity->binary($slot->{slot});
+  my $out;
+  my $ok = eval {
+    $out = 'read' eq $slot->{way} ? $handle->bytes(undef, $ctrl) : $handle->put($CONTENT, undef, $ctrl);
+    1;
+  };
+  my $err = $ok ? undef : $@;
+  push @$sinks, forms('error', $err) if defined $err;
+  push @$sinks, forms('result', $out) if defined $out;
+  push @$sinks, forms('match', $entity->match_get());
+  push @$sinks, forms('explain', $ctrl->{explain}) if defined $ctrl->{explain};
+  push @$sinks, forms('explain:held', $held) if defined $held && (!defined $ctrl->{explain}
+    || Scalar::Util::refaddr($held) != Scalar::Util::refaddr($ctrl->{explain}));
+  push @$sinks, forms('sdk', $sdk);
+  return $err;
+}
+
+
 my $target = usable_op();
 my $binary = binary_op();
+my @SLOTS = binary_slots();
 plan skip_all => 'no operation of this SDK completes against a plain 200; nothing to sweep'
-  unless defined $target || defined $binary;
+  unless defined $target || defined $binary || @SLOTS;
 
 SKIP: {
   skip 'no operation of this SDK completes against a plain 200; nothing to sweep', 1
@@ -1036,6 +1200,64 @@ SKIP: {
   ok(defined $err, 'clean off: a response of bytes still fails the operation');
   my @leaked = grep { content_leaks($_->{text}, $RESPONSE) } @sinks;
   ok(scalar(@leaked) > 0, 'with clean off, the response shows: the sweep is not blind');
+}
+
+# No capability URL leaves the SDK in any form.
+unless (@SLOTS) {
+  note('clean: capability skipped, this SDK declares no binary slot');
+  note('clean: capability swept 0 surface(s), 0 leak(s)');
+}
+SKIP: {
+  skip 'no slot of this SDK moves bytes; nothing to sweep', 1 unless @SLOTS;
+
+  my (@sinks, @hops, %errors);
+  for my $slot (@SLOTS) {
+    # A write follows to another origin only where its host is listed.
+    for my $listed ('write' eq $slot->{way} ? (1, 0) : (0)) {
+      for my $far (qw(ok denied transport)) {
+        for my $variant (@VARIANTS) {
+          my ($vname, $make_ctrl) = @$variant;
+          my $key = join('/', $slot->{way}, $slot->{slot}, ($listed ? 'listed' : 'unlisted'), $far, $vname);
+          my $err = with_transport($far, $slot, \\@hops, sub {
+            transfer(capability_sdk(\\@sinks, $listed), $slot, $make_ctrl->(), \\@sinks);
+          });
+          $errors{$key} = $err if defined $err;
+        }
+      }
+    }
+  }
+
+  my @leaked = grep { @{ $_->{found} } }
+    map { { 'name' => $_->{name}, 'found' => [ capability_leaks($_->{text}) ] } } @sinks;
+
+  note(sprintf('clean: capability swept %d surface(s), %d leak(s)', scalar(@sinks), scalar(@leaked)));
+
+  my %named;
+  is(scalar(@leaked), 0, 'no capability URL leaves the SDK in any form')
+    or diag('a capability URL leaked through: ' . join('; ', grep { !$named{$_}++ }
+      map { "$_->{name} [" . join(', ', @{ $_->{found} }) . ']' } @leaked));
+
+  # The positive half: the redirect was followed, and what was refused says so.
+  ok((grep { $_ eq $CAPABILITY } @hops) ? 1 : 0, 'a transfer reached the other origin')
+    or diag('no transfer reached the other origin: the sweep followed nothing');
+  for my $slot (grep { 'write' eq $_->{way} } @SLOTS) {
+    my $refused = $errors{"write/$slot->{slot}/unlisted/ok/throw"};
+    is(Scalar::Util::blessed($refused) ? $refused->{code} : ($refused // 'no error'),
+      'binary_redirect_refused', 'an unlisted write refuses the redirect');
+  }
+}
+
+# The sweep can see a capability URL: clean switched off shows it.
+SKIP: {
+  skip 'no slot of this SDK moves bytes; nothing to sweep', 1 unless @SLOTS;
+
+  my @sinks;
+  my $err = with_transport('transport', $SLOTS[0], [], sub {
+    transfer(capability_sdk(\\@sinks, 1, { 'active' => 0 }), $SLOTS[0], { 'explain' => {} }, \\@sinks);
+  });
+  ok(defined $err, 'clean off: a transport failure at the other origin fails the transfer');
+  my @leaked = grep { capability_leaks($_->{text}) } @sinks;
+  ok(scalar(@leaked) > 0, 'with clean off, the capability URL shows: the sweep is not blind');
 }
 
 done_testing();

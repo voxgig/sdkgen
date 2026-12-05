@@ -72,6 +72,81 @@ function laneTargets(): string[] {
 }
 
 
+// The targets with a row in the binary lane of the compile suite.
+function binaryLaneTargets(): string[] {
+  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
+  const start = src.indexOf('const BINARY_LANES')
+  ok(0 <= start, 'the compile suite has no BINARY_LANES')
+  const block = src.slice(start, src.indexOf('\n]\n', start))
+  return [...block.matchAll(/^\s{4}target: '([\w-]+)'/gm)].map((m) => m[1]).sort()
+}
+
+
+// What the streamed tier requires of a target, as data: the binary feature
+// gated to it, the feature's own source and every plugin's declared paths in
+// its templates, one shipped suite, a lane, and a reference that says a
+// binary body streams. A target below the tier has none of it, and its
+// reference says it does not stream.
+const BINARY_MODEL = makeModel(['ts'], undefined, '', ['binary'])
+const BINARY_FEATURE: any = BINARY_MODEL.main[KIT].feature.binary
+const BINARY_SUITE = /^(binary[._-]?test|test_?binary)(\.[^/.]+)+$/i
+const RAW_BINARY_OP = {
+  points: [{ rb: { kind: 'raw', media: 'audio/wav', binary: true } }],
+}
+
+// The plugins the streamed tier needs; a later tier's are its own.
+const STREAMED_PLUGINS = ['digest', 'fs', 'stream']
+
+function shippedPlugins(files: string[], names: string[]): string[] {
+  return names.filter((name) => (BINARY_FEATURE.plugin[name].path || []).some((p: string) =>
+    files.some((f) => f.startsWith(p) || f === p)))
+}
+
+function streamedShipped(target: string): { feature: boolean, plugins: string[], suites: string[] } {
+  const files = walk(Path.join(TM, target))
+  const plugins = STREAMED_PLUGINS.filter((name) =>
+    (BINARY_FEATURE.plugin[name].path || []).some((p: string) =>
+      files.some((f) => f.startsWith(p) || f === p)))
+  const suites = files.filter((f) => f.split('/').includes('binary') &&
+    BINARY_SUITE.test(f.split('/').pop()!))
+  return {
+    feature: files.some((f) => f.startsWith('src/feature/binary/') && !f.includes('/plugin/')),
+    plugins,
+    suites,
+  }
+}
+
+
+// What the resumable tier adds, as data: the binary plugins only it requires
+// (the streamed tier does not), and the lines its binary suite prints, which
+// the binary lane requires of the targets named in RESUME_TARGETS. A target
+// below the tier may ship them: the reference does until both halves land.
+const RESUMABLE_PLUGINS = ['resume']
+const RESUMABLE_LINES = ['binary: resume ran']
+
+function resumeTargets(): string[] {
+  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
+  const m = /const RESUME_TARGETS = \[([^\]]*)\]/.exec(src)
+  ok(null != m, 'the compile suite has no RESUME_TARGETS')
+  return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
+}
+
+
+// What the resumable tier requires of a target's upload sessions, as data:
+// both dialect plugins' declared paths in its templates, and a row in the
+// compile suite's SESSION_TARGETS, whose lane requires the suite's
+// `binary: session ran N case(s), 0 failed` line. A target that ships either
+// dialect has both and the lane, whatever its tier says yet.
+const SESSION_PLUGINS = ['session-rufh', 'session-tus']
+
+function sessionLaneTargets(): string[] {
+  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
+  const m = /const SESSION_TARGETS = \[([^\]]*)\]/.exec(src)
+  ok(null != m, 'the compile suite has no SESSION_TARGETS')
+  return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
+}
+
+
 const MULTIPART_OP = {
   points: [{ rb: { kind: 'multipart', media: 'multipart/form-data',
     fields: [{ name: 'file', binary: true }] } }],
@@ -92,6 +167,78 @@ describe('codec tier', () => {
     const encoded = SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'encoded'))
     deepStrictEqual(encoded, ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'], JSON.stringify(table))
   })
+
+  test('the tier table: every target streams', () => {
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'streamed')), ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'])
+  })
+
+  test('the tier table: the targets that resume; the others do not yet', () => {
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig'])
+  })
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': streams exactly when its tier says so', () => {
+      const shipped = streamedShipped(t)
+      const lane = binaryLaneTargets().includes(t)
+      const gated = true === TARGETS[t].provides?.binary
+      const note = bodyNote(RAW_BINARY_OP, { values: 'x', tier: codecTier(TARGETS[t]) })
+      if (atTier(TARGETS[t], 'streamed')) {
+        ok(gated, t + ': the binary feature is not gated to it (provides.binary)')
+        ok(shipped.feature, t + ': no binary feature source')
+        deepStrictEqual(shipped.plugins, STREAMED_PLUGINS,
+          t + ': a binary plugin\'s declared paths are missing')
+        strictEqual(shipped.suites.length, 1, t + ': no binary suite, or more than one: ' + shipped.suites)
+        ok(lane, t + ': no binary lane in generatedcompile.test.ts')
+        ok(note.includes('at constant memory') && !note.includes('does not stream'), t + ': ' + note)
+      }
+      else {
+        ok(!gated, t + ': provides binary below the streamed tier')
+        deepStrictEqual(shipped, { feature: false, plugins: [], suites: [] },
+          t + ': ships binary source below the streamed tier')
+        ok(!lane, t + ': has a binary lane below the streamed tier')
+        ok(note.includes('does not stream a body yet'), t + ': ' + note)
+      }
+    })
+  }
+
+  test('the resumable tier names plugins the feature declares', () => {
+    for (const name of RESUMABLE_PLUGINS) {
+      ok(null != BINARY_FEATURE.plugin[name], 'no binary plugin ' + name)
+    }
+  })
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': ships what the resumable tier requires when its tier says so', () => {
+      if (!atTier(TARGETS[t], 'resumable')) {
+        return
+      }
+      const shipped = streamedShipped(t)
+      const resumable = shippedPlugins(walk(Path.join(TM, t)), RESUMABLE_PLUGINS)
+      for (const name of RESUMABLE_PLUGINS) {
+        ok(resumable.includes(name), t + ': no ' + name + ' plugin')
+      }
+      // A suite may be split over the files of its directory.
+      const dir = shipped.suites[0].slice(0, shipped.suites[0].lastIndexOf('/') + 1)
+      const suite = walk(Path.join(TM, t)).filter((f) => f.startsWith(dir))
+        .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).join('\n')
+      for (const line of RESUMABLE_LINES) {
+        ok(suite.includes(line), t + ': its binary suite never prints ' + line)
+      }
+      ok(resumeTargets().includes(t), t + ': not in RESUME_TARGETS')
+    })
+  }
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': drives upload sessions exactly where it ships them', () => {
+      const shipped = shippedPlugins(walk(Path.join(TM, t)), SESSION_PLUGINS)
+      const lane = sessionLaneTargets().includes(t)
+      if (atTier(TARGETS[t], 'resumable') || 0 < shipped.length || lane) {
+        deepStrictEqual(shipped, SESSION_PLUGINS, t + ': a session dialect plugin\'s paths are missing')
+        ok(lane, t + ': ships session dialects with no row in SESSION_TARGETS')
+        ok(atTier(TARGETS[t], 'streamed'), t + ': sessions below the streamed tier')
+      }
+    })
+  }
 
   for (const t of SDK_TARGETS) {
     test(t + ': ships what its tier claims, and claims what it ships', () => {

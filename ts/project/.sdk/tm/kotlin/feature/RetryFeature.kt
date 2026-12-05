@@ -34,7 +34,8 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
     ctx.utility!!.fetcher = { ctx2, url, fetchdef -> withRetry(ctx2, url, fetchdef, inner) }
   }
 
-  private fun withRetry(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>, inner: FetcherFn): Any? {
+  private fun withRetry(ctx: Context, url: String, given: MutableMap<String, Any?>, inner: FetcherFn): Any? {
+    var fetchdef = given
     val max = FeatureOptions.foptInt(this.options, "retries", 2)
     val minDelay = FeatureOptions.foptInt(this.options, "minDelay", 50)
     val maxDelay = FeatureOptions.foptInt(this.options, "maxDelay", 2000)
@@ -58,11 +59,45 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
         return res
       }
 
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      val streamed = fetchdef["body"] is java.io.InputStream
+      if (streamed && !KOTLINPACKAGE.utility.Transfer.idempotent(ctx, fetchdef)) {
+        if (err != null) {
+          throw err
+        }
+        return res
+      }
+      if (streamed && fetchdef["reopen"] !is Function0<*>) {
+        throw spent(ctx, res, err)
+      }
+
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
       sleep(ctx, fetchdef, wait)
       attempt++
+
+      if (streamed) {
+        val next = LinkedHashMap(fetchdef)
+        next["body"] = KOTLINPACKAGE.utility.Transfer.resendBody(fetchdef)!![0]
+        fetchdef = next
+      }
     }
+  }
+
+  private fun spent(ctx: Context, res: Any?, err: RuntimeException?): RuntimeException {
+    val status = FeatureOptions.fresStatus(res)
+    val failed = if (err != null) err.message.toString() else "status $status"
+    val out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
+      ") and is not retried: its body is a stream, which cannot be sent again.")
+    if (err != null) {
+      out.initCause(err)
+    } else {
+      val cause = KOTLINPACKAGE.core.SdkError("request_status", "status $status", null)
+      cause.status = status
+      out.initCause(cause)
+    }
+    return out
   }
 
   private fun retryable(res: Any?, err: RuntimeException?): Boolean {

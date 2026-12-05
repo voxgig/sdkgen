@@ -62,6 +62,39 @@ function M.header_value(headers, name)
   return ""
 end
 
+M.MAX_SAFE = 9007199254740991
+
+-- Digits within 2^53 - 1, compared as text so a long one is never read as a
+-- float or wrapped first.
+---@param text string
+---@return boolean
+function M.safe_digits(text)
+  if type(text) ~= "string" or string.match(text, "^%d+$") == nil then
+    return false
+  end
+  local bare = string.match(text, "^0*(%d.*)$")
+  return #bare < 16 or (#bare == 16 and bare <= "9007199254740991")
+end
+
+
+-- A numeric header: its integer when all digits; nil when not (undeclared);
+-- with the second answer true when the digits do not fit.
+---@param headers table?
+---@param name string
+---@return integer?
+---@return boolean
+function M.header_integer(headers, name)
+  local text = string.match(M.header_value(headers, name), "^%s*(.-)%s*$")
+  if string.match(text, "^%d+$") == nil then
+    return nil, false
+  end
+  if not M.safe_digits(text) then
+    return nil, true
+  end
+  return math.tointeger(tonumber(text)), false
+end
+
+
 -- Every response type a point declares, in model order.
 ---@param point table?
 ---@return string[]
@@ -191,14 +224,31 @@ function M.media_headers(point, headers)
   return headers
 end
 
--- A string, of bytes or text, sent as it is.
+-- A string, of bytes or text, sent as it is. A caller's bare stream is read
+-- into memory within `max` bytes, and answers nil past them, read no further.
 ---@param values table
+---@param max integer
 ---@return any
-function M.raw_body(values)
+function M.raw_body(values, max)
   if type(values) ~= "table" then
     return nil
   end
-  return values[M.RAW_BODY]
+  local raw = values[M.RAW_BODY]
+  if type(raw) ~= "function" or max == nil then
+    return raw
+  end
+  local parts, size = {}, 0
+  while true do
+    local chunk = raw()
+    if chunk == nil then
+      return table.concat(parts)
+    end
+    size = size + #chunk
+    if max < size then
+      return nil
+    end
+    parts[#parts + 1] = chunk
+  end
 end
 
 return M

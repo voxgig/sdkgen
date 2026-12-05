@@ -13,9 +13,12 @@ public final class Control {
   // Set by an entity's binary handle: the slot, the direction its bytes
   // move, and the bytes a read leaves.
   public var transfer: VMap? = nil
+  // Called as a binary transfer moves, at most every 100 ms and once at the end.
+  public var progress: ((VMap) -> Void)? = nil
 
-  // Cancels the request: true once cancelled. A Task bridges its own cancel
-  // to it with withTaskCancellationHandler.
+  // Cancels the request, and a binary transfer between its chunks: true once
+  // cancelled. A Task bridges its own cancel to it with
+  // withTaskCancellationHandler.
   public var signal: (() -> Bool)? = nil
 
   public var cancelled: Bool { signal?() == true }

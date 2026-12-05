@@ -666,6 +666,218 @@ class FeatureCorpusTest extends TestCase
         return null;
     }
 
+    /**
+     * A binary slot the corpus can drive: the first read slot, by entity then
+     * slot name, whose entity can also write one. `#SLOT1` names it, and
+     * `#MEDIA` is the media type its read declares.
+     */
+    private static function slotFor($client): ?array
+    {
+        $entities = ProjectNameConfig::shared_config()['entity'] ?? [];
+        $accessor = [];
+        foreach (self::candidates($client) as $op) {
+            $accessor[explode('.', $op['key'])[0]] = $op['accessor'];
+        }
+        $slotOf = function ($pt): string {
+            $act = $pt['select']['$action'] ?? null;
+            return null === $act ? '' : (string)$act;
+        };
+        $names = array_keys($entities);
+        sort($names);
+        foreach ($names as $entity) {
+            if (!isset($accessor[$entity])) {
+                continue;
+            }
+            $ops = $entities[$entity]['op'] ?? [];
+            $points = function (string $name) use ($ops): array {
+                return $ops[$name]['points'] ?? [];
+            };
+            $reads = array_values(array_filter($points('load'), function ($pt) {
+                return 'raw' === ($pt['response']['kind'] ?? null) && true === ($pt['response']['binary'] ?? null);
+            }));
+            $writes = [];
+            foreach (['update', 'patch', 'create'] as $name) {
+                foreach ($points($name) as $pt) {
+                    if ('raw' === ($pt['body']['kind'] ?? null) && true === ($pt['body']['binary'] ?? null)) {
+                        $writes[] = $slotOf($pt);
+                    }
+                }
+            }
+            usort($reads, function ($a, $b) use ($slotOf) {
+                return strcmp($slotOf($a), $slotOf($b));
+            });
+            foreach ($reads as $read) {
+                if (!in_array($slotOf($read), $writes, true)) {
+                    continue;
+                }
+                $params = [];
+                foreach ($read['parts'] ?? [] as $part) {
+                    if (1 === preg_match('/^\{(.+)\}$/', (string)$part, $m)) {
+                        $params[$m[1]] = 'p1';
+                    }
+                }
+                return ['accessor' => $accessor[$entity], 'slot' => $slotOf($read),
+                    'media' => (string)($read['response']['media'] ?? ''), 'params' => $params];
+            }
+        }
+        return null;
+    }
+
+    /** The text a case states as a string or as a repeat rule. */
+    private static function caseText($body): string
+    {
+        if (is_string($body)) {
+            return $body;
+        }
+        if (is_array($body) && null !== ($body['repeat'] ?? null)) {
+            return str_repeat((string)$body['repeat'], max(0, (int)($body['times'] ?? 0)));
+        }
+        return '';
+    }
+
+    /**
+     * A scripted transport for byte bodies: each answer's body is the case's
+     * text as bytes, a download's as the stream the transport answers it
+     * with, and every request is kept as it was sent.
+     */
+    private static function bytesFetcher(array $res, array &$sent): callable
+    {
+        $n = -1;
+        return function ($ctx, $fullurl, $fetchdef) use ($res, &$sent, &$n) {
+            $n++;
+            $headers = [];
+            foreach (($fetchdef['headers'] ?? []) as $k => $v) {
+                $headers[strtolower((string)$k)] = (string)$v;
+            }
+            $body = $fetchdef['body'] ?? null;
+            if (null === $body) {
+                $text = '';
+            } elseif (is_string($body)) {
+                $text = $body;
+            } elseif (is_resource($body)) {
+                $text = (string)stream_get_contents($body);
+            } elseif (is_iterable($body)) {
+                $text = '';
+                foreach ($body as $chunk) {
+                    $text .= (string)$chunk;
+                }
+            } else {
+                $text = (string)$body;
+            }
+            $sent[] = ['headers' => $headers, 'body' => $text];
+            $spec = $res[$n < count($res) ? $n : count($res) - 1] ?? [];
+            $answer = [];
+            foreach (($spec['headers'] ?? []) as $k => $v) {
+                $answer[strtolower((string)$k)] = (string)$v;
+            }
+            $status = isset($spec['status']) ? (int)$spec['status'] : 200;
+            $bytes = self::caseText($spec['body'] ?? null);
+            $json = '' === trim($bytes) ? null : json_decode($bytes, true);
+            $reply = [
+                'status' => $status,
+                'statusText' => $status < 400 ? 'OK' : 'ERR',
+                'headers' => $answer,
+                'json' => function () use ($json) { return $json; },
+            ];
+            $transfer = $fetchdef['transfer'] ?? null;
+            if (null !== $transfer && 'read' === ($transfer['direction'] ?? null)
+                && $status >= 200 && $status < 300) {
+                $reply['stream'] = (function () use ($bytes) { yield $bytes; })();
+            } else {
+                $reply['body'] = $bytes;
+            }
+            return [$reply, null];
+        };
+    }
+
+    /**
+     * A feature.binary case: one handle call on #SLOT1, and what it resolved
+     * to, what it refused with, what the handle records, and what was sent.
+     */
+    private function runBinaryCase(array $kase, array $ref): void
+    {
+        $label = (string)($kase['name'] ?? '');
+        $sent = [];
+        $opts = array_merge($kase['options'] ?? [], [
+            'test' => ['active' => true],
+            'utility' => ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)],
+        ]);
+        if (isset($kase['feature'])) {
+            $opts['feature'] = $kase['feature'];
+        }
+        $client = new ProjectNameSDK($opts);
+        $acc = $ref['accessor'];
+        $ent = $client->$acc();
+        $ent->data_set($ref['params']);
+        $ent->match_set($ref['params']);
+        $handle = '' === $ref['slot'] ? $ent->binary() : $ent->binary($ref['slot']);
+        $call = $kase['slot'] ?? [];
+
+        $got = null;
+        $err = null;
+        try {
+            $got = 'put' === ($call['call'] ?? null)
+                ? $handle->put($call['source'] ?? null, $call['opts'] ?? null, $call['ctrl'] ?? null)
+                : $handle->bytes($call['opts'] ?? null, $call['ctrl'] ?? null);
+        } catch (\Throwable $e) {
+            $err = $e;
+        }
+
+        $out = $kase['out'] ?? [];
+        if (null === ($out['err'] ?? null)) {
+            $this->assertNull($err, "$label: failed unexpectedly: "
+                . (null === $err ? '' : (($err->sdk_code ?? '') . ' ' . $err->getMessage())));
+        } else {
+            $this->assertNotNull($err, "$label: was expected to fail, and did not");
+            if (1 === preg_match('/^status:(\d+)$/', (string)$out['err'], $m)) {
+                $this->assertSame((int)$m[1], $err->status ?? null,
+                    "$label: wrong status (" . $err->getMessage() . ')');
+            } else {
+                $this->assertSame($out['err'], $err->sdk_code ?? null,
+                    "$label: wrong error code (" . $err->getMessage() . ')');
+            }
+        }
+        if (null !== ($out['bytes'] ?? null)) {
+            $this->assertSame(self::caseText($out['bytes']), (string)$got, "$label: bytes");
+        }
+        if (null !== ($out['info'] ?? null)) {
+            $this->subset($handle->info(), $out['info'], "$label: info");
+        }
+        if (is_int($out['sent'] ?? null)) {
+            $this->assertSame($out['sent'], count($sent), "$label: requests sent");
+        } elseif (null !== ($out['sent'] ?? null)) {
+            $this->assertNotEmpty($sent, "$label: nothing was sent");
+            $this->subset($sent[count($sent) - 1], $out['sent'], "$label: sent");
+        }
+    }
+
+    // The binary section drives a slot's handle rather than an operation.
+    private function runBinarySection(array $cases, array &$failed): void
+    {
+        $ref = self::slotFor(self::buildClient([]));
+        if (null === $ref) {
+            fwrite(STDERR, "feature.binary: this SDK has no binary slot to drive\n");
+            return;
+        }
+        $ran = 0;
+        foreach ($cases as $raw) {
+            $kase = self::resolve($raw, ['#SLOT1' => $ref['slot'], '#MEDIA' => $ref['media']]);
+            $label = (string)($kase['name'] ?? '');
+            $ran++;
+            try {
+                $this->runBinaryCase($kase, $ref);
+            } catch (\Throwable $e) {
+                $msg = $e->getMessage();
+                $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";
+            }
+        }
+        fwrite(STDERR, sprintf("feature.binary: ran %d of %d case(s) against slot %s\n",
+            $ran, count($cases), json_encode($ref['slot'])));
+        if (0 === $ran) {
+            $failed[] = 'every feature.binary case was skipped';
+        }
+    }
+
     public function testCorpusCarriesAFeatureSection(): void
     {
         // A corpus with no `feature` section is a SKIP, not a failure. Each
@@ -723,6 +935,11 @@ class FeatureCorpusTest extends TestCase
                 // The one line every runner prints for an inert section.
                 fwrite(STDERR, sprintf(
                     "feature.%s: inert (this SDK does not generate the feature)\n", $name));
+                continue;
+            }
+
+            if ('binary' === $name) {
+                $this->runBinarySection($cases, $failed);
                 continue;
             }
 

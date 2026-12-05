@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -21,7 +22,13 @@ final class PrepareBody {
 
       if (Media.isRawRequest(ctx.point)) {
         Object raw = ctx.sources.get(Media.RAW_BODY);
-        return Media.rawBody(raw instanceof BinarySource ? ((BinarySource) raw).data : raw);
+        if (raw instanceof BinarySource) {
+          return ((BinarySource) raw).data;
+        }
+        if (raw instanceof BinarySourceBase) {
+          return new BodyPlan(new java.util.ArrayList<>(List.of(raw)), ((BinarySourceBase) raw).type);
+        }
+        return Media.rawBody(ctx, raw);
       }
 
       Object body = ctx.utility.transformRequest.apply(ctx);

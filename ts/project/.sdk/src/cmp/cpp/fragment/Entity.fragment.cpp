@@ -12,7 +12,7 @@
 
 namespace sdk {
 
-class EntyClass : public EntityBase {
+class EntyClass : public EntyBases {
 public:
   EntyClass(SdkClient* client, Value entopts = Value::undef())
       : EntityBase("entityname", client, entopts) {}
@@ -40,6 +40,8 @@ public:
   // #RemoveOp
 
   // #BinarySlot
+
+  // #SessionDriver
 };
 
 } // namespace sdk

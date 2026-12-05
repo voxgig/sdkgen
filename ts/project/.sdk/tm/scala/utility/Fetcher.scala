@@ -160,37 +160,79 @@ object Fetcher {
     else Clean.cleanSecret(ctx, name, value)
   }
 
+  private val FILE_REDIRECT = Set(301, 302, 307, 308)
+
+  // A request whose body was built from a binary source.
+  private def carriesFile(ctx: Context): Boolean =
+    ctx != null && ctx.sources != null && !ctx.sources.isEmpty
+
+  // A transfer, or a request that carries a file.
+  private def governed(ctx: Context, fetchdef: JMap[String, Object]): Boolean =
+    Transfer.transferOf(ctx, fetchdef) != null || carriesFile(ctx)
+
+  private def sameOrigin(a: String, b: String): Boolean =
+    try originOf(URI.create(a)) == originOf(URI.create(b))
+    catch { case _: RuntimeException => false }
+
   // Left to follow, the JDK client sends another origin every header it does
   // not know for a credential, and a 307's body with them. Followed here
-  // instead: each hop passes the GET-only guard; past REDIRECT_MAX hops, or
-  // where a body would go to another origin, the 3xx is the answer.
+  // instead, around the SDK's own transport or a supplied one, which is asked
+  // to follow nothing: each hop passes the GET-only guard; past REDIRECT_MAX
+  // hops, or where a body would go to another origin, the 3xx is the answer,
+  // except to a request that carries a file, which never resolves on one.
   @scala.annotation.tailrec
   private[utility] def followRedirects(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
-      hops: Int = 0): JMap[String, Object] = {
-    val res = fetchOnce(ctx, fullurl, fetchdef, tlsTrust(ctx))
+      hops: Int = 0, supplied: (String, JMap[String, Object]) => Object = null): Object = {
+    val answer: Object =
+      if (supplied == null) fetchOnce(ctx, fullurl, fetchdef, tlsTrust(ctx))
+      else {
+        val asked = new LinkedHashMap[String, Object](fetchdef)
+        asked.put("redirect", "manual")
+        supplied(fullurl, asked)
+      }
+    val res = answer match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
+      case other => return other
+    }
     val location = res.get("headers") match {
-      case h: JMap[_, _] => h.asInstanceOf[JMap[String, Object]].get("location")
+      case h: JMap[_, _] => Response.headerValue(h, "location") match { case "" => null; case l => l }
       case _ => null
     }
-    val status = res.get("status") match { case n: java.lang.Integer => n.intValue; case _ => 0 }
+    val status = res.get("status") match { case n: java.lang.Number => n.intValue; case _ => 0 }
+
+    // A fetch that followed a redirect itself took the hop out of the rule.
+    if (governed(ctx, fetchdef) && (java.lang.Boolean.TRUE == res.get("redirected") ||
+        (res.get("url") match { case u: String if u.nonEmpty => !sameOrigin(u, fullurl); case _ => false }))) {
+      closeBody(res)
+      throw Transfer.redirectRefused(ctx, status, "the transport followed a redirect itself")
+    }
+
+    val filed = Transfer.transferOf(ctx, fetchdef) == null && carriesFile(ctx) && FILE_REDIRECT.contains(status)
+    def unfollowed(why: String): Nothing = {
+      closeBody(res)
+      throw Transfer.redirectRefused(ctx, status, why)
+    }
 
     // "manual" (set by the station feature's middleware under a hosts
     // policy) is answered by the 3xx, like any other response.
-    if ("manual" == fetchdef.get("redirect") || !location.isInstanceOf[String] ||
-        !REDIRECT_STATUS.contains(status) || REDIRECT_MAX <= hops) return res
+    if ("manual" == fetchdef.get("redirect")) return res
+    if (location == null || !REDIRECT_STATUS.contains(status) || REDIRECT_MAX <= hops) {
+      if (filed) unfollowed(if (location == null) "it names no location" else "it is past the redirect limit")
+      return res
+    }
 
     var from: URI = null
     var next: URI = null
     try {
       from = URI.create(fullurl)
-      next = resolveLocation(from, location.asInstanceOf[String])
+      next = resolveLocation(from, location)
+      if (next.getScheme == null || next.getHost == null) throw new IllegalArgumentException("not absolute")
     }
-    catch { case _: RuntimeException => return res }
-
-    // As the JDK client follows: to the same scheme, or up to https.
-    val scheme = next.getScheme
-    if (scheme == null ||
-        !(scheme.equalsIgnoreCase(from.getScheme) || "https".equalsIgnoreCase(scheme))) return res
+    catch {
+      case _: RuntimeException =>
+        if (filed) unfollowed("its location is not a URL")
+        return res
+    }
 
     // As the JDK client rewrites it: a 303, and a 301 or 302 answering a
     // POST, become a GET without the body.
@@ -200,10 +242,35 @@ object Fetcher {
     }
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
     val cross = originOf(next) != originOf(from)
-    val body = if (toget) null else fetchdef.get("body")
+    var body = if (toget) null else fetchdef.get("body")
 
-    // A stream is read once, so it cannot be sent again either.
-    if (body != null && (cross || body.isInstanceOf[java.io.InputStream])) return res
+    if (toget && 303 != status && carriesFile(ctx)) unfollowed("it would send the request again without its file")
+
+    // A file transfer, or a body that carries a file, decides each hop for
+    // itself, here in the SDK's own loop.
+    val transfer = Transfer.transferOf(ctx, fetchdef) match {
+      case null if body != null && carriesFile(ctx) =>
+        val w = new LinkedHashMap[String, Object]()
+        w.put("direction", "write")
+        w
+      case t => t
+    }
+    if (transfer != null) {
+      if (cross) Transfer.registerCapability(ctx, next)
+      val resent = if (body == null) (null, false) else Transfer.resendBody(fetchdef)
+      var why = Transfer.hopRefusal(ctx, transfer, fetchdef, from, next)
+      if (why == null && resent._2) why = "its body, a stream, cannot be sent again"
+      if (why != null) unfollowed(why)
+      body = resent._1
+    }
+    else {
+      // As the JDK client follows: to the same scheme, or up to https.
+      val scheme = next.getScheme
+      if (!(scheme.equalsIgnoreCase(from.getScheme) || "https".equalsIgnoreCase(scheme))) return res
+
+      // A stream is read once, so it cannot be sent again either.
+      if (body != null && (cross || body.isInstanceOf[java.io.InputStream])) return res
+    }
 
     val headers = new LinkedHashMap[String, Object]()
     fetchdef.get("headers") match {
@@ -222,7 +289,9 @@ object Fetcher {
     val nextdef = new LinkedHashMap[String, Object](fetchdef)
     nextdef.put("method", if (toget) "GET" else method)
     nextdef.put("headers", headers)
-    if (body == null) nextdef.remove("body")
+    if (body == null) nextdef.remove("body") else nextdef.put("body", body)
+
+    closeBody(res)
 
     // A signature covers one request, so a same-origin hop is signed afresh;
     // a cross-origin hop has already lost the signature with the credentials.
@@ -233,8 +302,14 @@ object Fetcher {
         nextdef
       else signer(ctx, next.toString, nextdef)
 
-    followRedirects(ctx, next.toString, signed, hops + 1)
+    followRedirects(ctx, next.toString, signed, hops + 1, supplied)
   }
+
+  private def closeBody(res: JMap[String, Object]): Unit =
+    for (key <- Seq("stream", "body")) res.get(key) match {
+      case in: java.io.InputStream => try in.close() catch { case _: Exception => }
+      case _ =>
+    }
 
   // A reference of a query alone keeps the path, as RFC 3986 resolves it;
   // URI.resolve follows RFC 2396 there and drops the last segment.
@@ -251,7 +326,7 @@ object Fetcher {
   // For a caller with no operation context, as the secrets exchange is: a
   // redirect follows the same rules, a credential told by the clean defaults.
   def defaultHttpFetch(fullurl: String, fetchdef: JMap[String, Object]): JMap[String, Object] =
-    followRedirects(null, fullurl, fetchdef)
+    followRedirects(null, fullurl, fetchdef).asInstanceOf[JMap[String, Object]]
 
   private def fetchOnce(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
       trust: (String, String)): JMap[String, Object] = {
@@ -264,7 +339,11 @@ object Fetcher {
     fetchdef.get("body") match {
       case b: String if b != "" => bodyPublisher = HttpRequest.BodyPublishers.ofString(b)
       case b: Array[Byte] => bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(b)
-      case b: java.io.InputStream => bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() => b)
+      case b: java.io.InputStream =>
+        // Sent as it is read; sized when the plan declares its length, else chunked.
+        val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
+        val length = headerLong(fetchdef.get("headers"), "content-length")
+        bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
       case _ =>
     }
 
@@ -284,6 +363,8 @@ object Fetcher {
         while (it.hasNext) {
           val e = it.next()
           e.getValue match {
+            // The JDK client sets the length itself, from the body publisher.
+            case _ if "content-length".equalsIgnoreCase(e.getKey) =>
             case v: String =>
               if ("user-agent".equalsIgnoreCase(e.getKey)) hasUA = true
               reqb.setHeader(e.getKey, v)
@@ -337,6 +418,11 @@ object Fetcher {
         out.put("headers", headers)
         out.put("body", decodedStream(in, encoding))
         return out
+      case in: java.io.InputStream if raw && java.lang.Boolean.TRUE ==
+          Struct.getprop(Struct.getprop(ctx.point, "response"), "binary") =>
+        // An error answer to a file point is read to a bound; the rest is let go.
+        try new String(in.readNBytes(ResultBody.ErrorBodyMax), StandardCharsets.UTF_8)
+        finally in.close()
       case in: java.io.InputStream =>
         try new String(decodeBody(in.readAllBytes(), encoding),
           charsetOf(resp.headers().firstValue("content-type").orElse("")))
@@ -376,6 +462,19 @@ object Fetcher {
             throw new UncheckedIOException(
               "response body is not valid " + encoding + " data: " + e.getMessage, e)
         })
+  }
+
+  private def headerLong(headers: Object, name: String): Long = headers match {
+    case hm: JMap[_, _] =>
+      val it = hm.asInstanceOf[JMap[String, Object]].entrySet().iterator()
+      while (it.hasNext) {
+        val e = it.next()
+        if (name.equalsIgnoreCase(e.getKey)) {
+          return try String.valueOf(e.getValue).trim.toLong catch { case _: NumberFormatException => -1L }
+        }
+      }
+      -1L
+    case _ => -1L
   }
 
   // A body read as it arrives, a gzip or deflate Content-Encoding undone.
@@ -451,13 +550,20 @@ object Fetcher {
     var sysFetch = Struct.getpath(options, java.util.List.of("system", "fetch"))
     if (sysFetch eq Struct.UNDEF) sysFetch = null
 
-    if (sysFetch == null) return followRedirects(ctx, fullurl, fetchdef)
+    val transfer = Transfer.transferOf(ctx, fetchdef)
+    if (sysFetch == null && transfer == null) return followRedirects(ctx, fullurl, fetchdef)
 
-    sysFetch match {
+    // A transfer, or a request carrying a file, is held to the hop rule
+    // whatever fetch sends it.
+    val send: JMap[String, Object] => Object = sysFetch match {
+      case null => (d) => followRedirects(ctx, fullurl, d)
       case bf: BiFunction[_, _, _] =>
-        bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(fullurl, fetchdef)
+        val supplied: (String, JMap[String, Object]) => Object =
+          (u, d) => bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(u, d)
+        (d) => if (governed(ctx, d)) followRedirects(ctx, fullurl, d, 0, supplied) else supplied(fullurl, d)
       case _ =>
         throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
     }
+    if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
   }
 }

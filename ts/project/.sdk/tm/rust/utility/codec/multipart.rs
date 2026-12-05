@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp};
-use crate::utility::binary::{body_items, bytes_body, value_bytes, Encoded, ItemValue, Lifted};
+use crate::utility::binary::{BinarySource, BodyPlan, PlanPart, body_items, bytes_body, value_bytes, Encoded, ItemValue, Lifted};
 use crate::utility::voxgigstruct::Value;
 
 const MULTIPART_MEDIA: &str = "multipart/form-data";
@@ -47,9 +47,10 @@ struct Part {
     filename: Option<String>,
     ty: Option<String>,
     content: Vec<u8>,
+    source: Option<BinarySource>,
 }
 
-// A file part's content is bytes: rust has no stream to refuse here.
+// A file part is bytes, or a plugin's source read as it is sent.
 fn file_part(field: &Value, value: &ItemValue) -> Part {
     let media = get_str(field, "media");
     match value {
@@ -57,11 +58,13 @@ fn file_part(field: &Value, value: &ItemValue) -> Part {
             filename: base_name(src.name.as_deref()),
             ty: src.ty.clone().or(media).or(Some(OCTET_MEDIA.to_string())),
             content: src.data.clone(),
+            source: Some(src.clone()).filter(|s| s.streams()),
         },
         ItemValue::Data(v) => Part {
             filename: None,
             ty: media.or(Some(OCTET_MEDIA.to_string())),
             content: value_bytes(v),
+            source: None,
         },
     }
 }
@@ -73,6 +76,10 @@ fn text_part(field: &Value, value: &ItemValue) -> Part {
         content: match value {
             ItemValue::Source(src) => src.data.clone(),
             ItemValue::Data(v) => value_bytes(v),
+        },
+        source: match value {
+            ItemValue::Source(src) if src.streams() => Some(src.clone()),
+            _ => None,
         },
     }
 }
@@ -89,6 +96,7 @@ pub fn encode_multipart(
         None => multipart_boundary(ctx),
     };
     let mut out: Vec<u8> = Vec::new();
+    let mut parts: Vec<PlanPart> = Vec::new();
 
     for item in body_items(&body, data, lifted) {
         let part = if item.binary {
@@ -122,7 +130,13 @@ pub fn encode_multipart(
         }
         head.push_str(CRLF);
         out.extend_from_slice(head.as_bytes());
-        out.extend_from_slice(&part.content);
+        match part.source {
+            Some(src) => {
+                parts.push(PlanPart::Bytes(std::mem::take(&mut out)));
+                parts.push(PlanPart::Source(src));
+            }
+            None => out.extend_from_slice(&part.content),
+        }
         out.extend_from_slice(CRLF.as_bytes());
     }
 
@@ -132,5 +146,11 @@ pub fn encode_multipart(
         .map(|m| m.split(';').next().unwrap_or("").trim().to_string())
         .unwrap_or_default();
     let essence = if declared.is_empty() { MULTIPART_MEDIA.to_string() } else { declared };
-    Ok(Encoded { ty: format!("{}; boundary={}", essence, boundary), body: bytes_body(&out) })
+    let ty = format!("{}; boundary={}", essence, boundary);
+    if parts.is_empty() {
+        return Ok(Encoded { ty, body: bytes_body(&out), plan: None });
+    }
+    parts.push(PlanPart::Bytes(out));
+    let plan = BodyPlan::new(parts, Some(ty.clone()));
+    Ok(Encoded { ty, body: plan.to_value(), plan: Some(plan) })
 }

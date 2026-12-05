@@ -18,7 +18,10 @@ from contextvars import ContextVar
 from urllib.parse import SplitResult, unquote, urljoin, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment  # type: ignore[attr-defined]
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.transfer import (
+    transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer, watch_signal)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -40,6 +43,10 @@ _SENDING: ContextVar[Any] = ContextVar("sending", default=None)
 
 _REDIRECT_MAX = 5
 _REDIRECT_STATUS = (301, 302, 303, 307, 308)
+_FILE_REDIRECT = (301, 302, 307, 308)
+
+# What an error answer to a file point is read to; the rest is never read.
+_ERROR_BODY_MAX = 65536
 
 # Methods a stale pooled connection may send again: they change nothing.
 _REPLAYABLE = ("GET", "HEAD", "OPTIONS")
@@ -384,54 +391,112 @@ def _decode(raw: bytes, coding: str | None) -> bytes:
         return raw
 
 
+# A body whose content coding does not decode: a fault of the body, raised
+# as a failed read, which a transfer reports as its own.
+class _BodyFault(OSError):
+    pass
+
+
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
 # A body still to be read, decoded from its content coding as it arrives.
-# Its connection is not pooled again: closing the body closes it.
+# Its connection is not pooled again: closing the body closes it. No step
+# decodes more than a read asks for, so a small coded chunk never inflates
+# whole in memory; and bytes after the last gzip member that are not
+# another member are dropped, as _decode drops them.
 class _StreamBody:
-    def __init__(self, resp: http.client.HTTPResponse, conn: http.client.HTTPConnection) -> None:
+    def __init__(self, resp: http.client.HTTPResponse, conn: http.client.HTTPConnection,
+                 sock: socket.socket | None = None) -> None:
         self._resp: http.client.HTTPResponse | None
         self._resp = resp
         self._conn = conn
+        self._sock = sock
         self._coding = ""
         self._inflate: zlib._Decompress | None = None
+        self._input = b""
+        self._more = False
+        self._trailing = False
         self._out = b""
 
     def decode(self, coding: str | None) -> None:
         self._coding = (coding or "").strip().lower()
 
-    def _inflated(self, data: bytes) -> bytes:
+    def _inflated(self, limit: int) -> bytes:
+        data, self._input = self._input, b""
+        if self._trailing:
+            return b""
         if self._coding in ("gzip", "x-gzip"):
-            out = b""
-            while data:
-                if self._inflate is None or self._inflate.eof:
-                    self._inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                out += self._inflate.decompress(data)
-                data = self._inflate.unused_data if self._inflate.eof else b""
+            if self._inflate is not None and self._inflate.eof:
+                if not data.startswith(_GZIP_MAGIC[:len(data)]):
+                    self._trailing = True
+                    return b""
+                if len(data) < 2:
+                    self._input, self._more = data, True
+                    return b""
+                self._inflate = None
+            if self._inflate is None:
+                self._inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out = self._inflate.decompress(data, limit)
+            self._input = self._inflate.unconsumed_tail or \
+                (self._inflate.unused_data if self._inflate.eof else b"")
             return out
         if "deflate" == self._coding:
             if self._inflate is None:
                 wrapped = 2 <= len(data) and 0x78 == data[0] and 0 == (data[0] << 8 | data[1]) % 31
                 self._inflate = zlib.decompressobj(zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS)
-            return self._inflate.decompress(data)
+            out = self._inflate.decompress(data, limit)
+            self._input = self._inflate.unconsumed_tail
+            return out
         return data
 
+    # What has arrived, up to size, without waiting for the rest of it; with
+    # no size, the whole of what is left.
     def read(self, size: int = -1) -> bytes:
-        while self._resp is not None and (size < 0 or len(self._out) < size):
-            data = self._resp.read(65536)
-            if not data:
-                if self._inflate is not None:
-                    self._out += self._inflate.flush()
-                self.close()
-                break
+        whole = size is None or size < 0
+        if 0 == size:
+            return b""
+        step = 65536 if whole else max(size, 1)
+        while self._resp is not None and (whole or not self._out):
+            if not self._input or self._more:
+                data = self._resp.read1(65536)
+                if not data:
+                    if self._inflate is not None and not self._trailing:
+                        try:
+                            self._out += self._inflate.flush()
+                        except zlib.error as e:
+                            self.close()
+                            raise _BodyFault("response body is not valid %s data: %s" %
+                                             (self._coding, e)) from None
+                    self.close()
+                    break
+                self._input, self._more = self._input + data, False
             try:
-                self._out += self._inflated(data)
+                self._out += self._inflated(step)
             except zlib.error as e:
                 self.close()
-                raise ValueError("response body is not valid %s data: %s" % (self._coding, e))
-        if size < 0 or len(self._out) <= size:
+                raise _BodyFault("response body is not valid %s data: %s" % (self._coding, e)) from None
+        if whole or len(self._out) <= size:
             out, self._out = self._out, b""
         else:
             out, self._out = self._out[:size], self._out[size:]
         return out
+
+    @property
+    def closed(self) -> bool:
+        return self._resp is None
+
+    # A read blocked on the socket returns once it is shut down. The socket
+    # is the one the request was sent on: http.client lets go of it once a
+    # response that will not keep the connection has its headers.
+    def abort(self) -> None:
+        sock = self._sock or getattr(self._conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.close()
 
     def close(self) -> None:
         if self._resp is not None:
@@ -439,11 +504,19 @@ class _StreamBody:
             self._conn.close()
 
 
+# A connect that ran out of time, told apart from a read that did.
+class _ConnectTimeout(TimeoutError):
+    pass
+
+
 # One request and its response, read whole, on a pooled connection; under
-# `stream`, a success body is left unread.
+# `stream`, a success body is left unread. A timeout is seconds, or a pair:
+# the connect's, then each read's.
 def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: str | None,
-              timeout: float | None, trust: tuple[bytes | None, str] | None = None,
-              stream: bool = False) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
+              timeout: Any, trust: tuple[bytes | None, str] | None = None,
+              stream: bool = False,
+              bound: int | None = None) -> tuple[http.client.HTTPResponse, bytes | _StreamBody]:
+    connect_t, read_t = timeout if isinstance(timeout, tuple) else (timeout, timeout)
     parts = urlsplit(url)
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
@@ -459,15 +532,24 @@ def _exchange(method: str, url: str, data: Any, headers: dict[str, Any], proxy: 
     while True:
         reused = conn is not None
         if conn is None:
-            conn = _connect(parts, proxy, timeout, trust)
-        elif conn.sock is not None:
-            conn.sock.settimeout(timeout)
-        conn.timeout = timeout
+            conn = _connect(parts, proxy, connect_t, trust)
+        conn.timeout = connect_t
         try:
+            if conn.sock is None:
+                try:
+                    conn.connect()
+                except TimeoutError as e:
+                    raise _ConnectTimeout(str(e) or "connect timed out") from e
+            conn.sock.settimeout(read_t)
             conn.request(method, target, body=data, headers=sent)
+            sock = conn.sock
             resp = conn.getresponse()
             if stream and resp.status < 400:
-                return resp, _StreamBody(resp, conn)
+                return resp, _StreamBody(resp, conn, sock)
+            if bound is not None and 400 <= resp.status:
+                raw = resp.read(bound)
+                conn.close()
+                return resp, raw
             raw = resp.read()
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
             conn.close()
@@ -584,13 +666,18 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
 
     timeout = fetchdef.get("timeout")
     timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
+    if timeout is None and isinstance(fetchdef.get("limits"), tuple):
+        timeout = fetchdef["limits"]
 
     pin, ca, untrusted = _tls_trust(ctx)
     if untrusted is not None:
         return None, untrusted
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
-    stream = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
+    # An error answer to a file point is read to _ERROR_BODY_MAX.
+    point = getattr(ctx, "point", None)
+    stream = ctx is not None and "raw" == vs.getpath(point, "response.kind")
+    bound = _ERROR_BODY_MAX if ctx is not None and vs.getpath(point, "response.binary") is True else None
 
     url = fullurl
     raw: bytes | _StreamBody | None = None
@@ -599,7 +686,7 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, stream)
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, stream, bound)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
@@ -633,6 +720,9 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     except Exception as e:
         if isinstance(raw, _StreamBody):
             raw.close()
+        # The limits of a timed transfer read the kind of a timeout from it.
+        if fetchdef.get("timed") is True and "Timeout" in type(e).__name__:
+            return None, e
         return None, str(e) or e.__class__.__name__
 
     if isinstance(raw, _StreamBody):
@@ -649,8 +739,142 @@ def _default_http_fetch(fullurl: str, fetchdef: dict[str, Any],
     return _response(resp.status, resp.reason, resp_headers, body), None
 
 
+# A transfer, or a request whose body was built from a binary source.
+def _governed(ctx: ProjectNameContext, fetchdef: dict[str, Any]) -> bool:
+    return transfer_of(ctx, fetchdef) is not None or _carries_file(ctx)
+
+
+def _carries_file(ctx: ProjectNameContext) -> bool:
+    return 0 < len(getattr(ctx, "sources", None) or {})
+
+
+# A body that is not read is let go.
+def _cancel_body(res: dict[str, Any]) -> None:
+    for body in (res.get("stream"), res.get("body")):
+        close = getattr(body, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+
+# The body for another attempt: a stream only from its reopen, never a
+# stream read twice and never one buffered to make it re-sendable.
+def _resend_body(fdef: dict[str, Any]) -> tuple[Any, bool]:
+    body = fdef.get("body")
+    if not callable(getattr(body, "read", None)):
+        return body, False
+    reopen = fdef.get("reopen")
+    if callable(reopen):
+        return reopen(), False
+    return None, True
+
+
+# Followed here, whatever fetch sends the request, for a transfer or a
+# request carrying a file: each hop passes the transfer's rule and the
+# GET-only guard; a redirect the fetch followed itself is refused, and one
+# that leaves a file behind is never the answer.
+def _follow_redirects(ctx: ProjectNameContext, fetch: Callable[[str, dict[str, Any]], Any],
+                      fullurl: str, fetchdef: dict[str, Any]) -> tuple[Any, Any]:
+    url = fullurl
+    fdef = dict(fetchdef, redirect="manual")
+    hops = 0
+    while True:
+        res, err = fetch(url, fdef)
+        if err is not None or not isinstance(res, dict):
+            return res, err
+        status = res.get("status")
+
+        def refuse(why: str) -> tuple[None, Any]:
+            _cancel_body(res)
+            return None, redirect_refused(ctx, status, why)
+
+        final = res.get("url")
+        if res.get("redirected") is True or \
+                (isinstance(final, str) and "" != final and _origin_of(final) != _origin_of(url)):
+            return refuse("the transport followed a redirect itself")
+
+        filed = transfer_of(ctx, fdef) is None and _carries_file(ctx) and status in _FILE_REDIRECT
+        location = ((res.get("headers") or {}).get("location") or "").strip() \
+            if isinstance(res.get("headers"), dict) else ""
+        if "" == location or status not in _REDIRECT_STATUS or _REDIRECT_MAX <= hops:
+            if not filed:
+                return res, None
+            return refuse("it names no location" if "" == location else "it is past the redirect limit")
+        try:
+            nxt = urljoin(url, location).split("#", 1)[0]
+            urlsplit(nxt).port
+        except ValueError:
+            if not filed:
+                return res, None
+            return refuse("its location is not a URL")
+
+        # As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+        method = str(fdef.get("method") or "GET").upper()
+        toget = method not in ("HEAD", "GET") if 303 == status else \
+            "POST" == method and status not in (307, 308)
+        cross = _origin_of(nxt) != _origin_of(url)
+        body = None if toget else fdef.get("body")
+
+        if toget and 303 != status and _carries_file(ctx):
+            return refuse("it would send the request again without its file")
+
+        transfer = transfer_of(ctx, fdef)
+        if transfer is None and body is not None and _carries_file(ctx):
+            transfer = {"direction": "write"}
+        if transfer is not None:
+            if cross:
+                register_capability(ctx, nxt)
+            spent = False
+            if body is not None:
+                body, spent = _resend_body(fdef)
+            why = hop_refusal(ctx, transfer, fdef, url, nxt)
+            if why is None and spent:
+                why = "its body, a stream, cannot be sent again"
+            if why is not None:
+                return refuse(why)
+        elif body is not None and (cross or callable(getattr(body, "read", None))):
+            return res, None
+
+        headers: dict[str, Any] = {}
+        for name, value in (fdef.get("headers") or {}).items():
+            dropped = (toget and str(name).lower().startswith("content-")) or \
+                (cross and _is_credential(ctx, name, value))
+            if not dropped:
+                headers[name] = value
+        nextdef = dict(fdef, method="GET" if toget else method, headers=headers)
+        if body is None:
+            nextdef.pop("body", None)
+            nextdef.pop("reopen", None)
+        else:
+            nextdef["body"] = body
+
+        refused = _getonly_refusal(nxt, nextdef["method"])
+        if refused is not None:
+            _cancel_body(res)
+            return None, refused
+
+        # As the platform loop: a same-origin hop is signed afresh.
+        signer = getattr(getattr(ctx, "client", None), "_signer", None)
+        if not cross and signer is not None:
+            signed, refused = signer(ctx, nxt, nextdef)
+            if refused is not None:
+                _cancel_body(res)
+                return None, refused
+            nextdef = signed
+
+        _cancel_body(res)
+        url = nxt
+        fdef = nextdef
+        hops += 1
+
+
 def fetcher_util(ctx: ProjectNameContext, fullurl: str,
                  fetchdef: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
+    if signal_set(getattr(getattr(ctx, "ctrl", None), "signal", None)):
+        return None, ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+
     if ctx.client.mode != "live":
         return None, ctx.make_error("fetch_mode_block",
             'Request blocked by mode: "' + ctx.client.mode +
@@ -664,14 +888,27 @@ def fetcher_util(ctx: ProjectNameContext, fullurl: str,
 
     sys_fetch = vs.getpath(options, "system.fetch")
 
-    if sys_fetch is None:
-        return _default_http_fetch(fullurl, fetchdef, ctx)
+    def fetch(target: str, fdef: dict[str, Any]) -> Any:
+        if sys_fetch is None:
+            return _default_http_fetch(target, fdef, ctx)
+        if callable(sys_fetch):
+            sending = _SENDING.set(ctx)
+            try:
+                return sys_fetch(target, fdef)
+            finally:
+                _SENDING.reset(sending)
+        return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
 
-    if callable(sys_fetch):
-        sending = _SENDING.set(ctx)
-        try:
-            return cast(tuple[dict[str, Any] | None, Any], sys_fetch(fullurl, fetchdef))
-        finally:
-            _SENDING.reset(sending)
+    # A transfer, or a request carrying a file, is held to the hop rule
+    # whatever fetch sends it; a supplied fetch is asked not to follow.
+    follows = _governed(ctx, fetchdef) and fetchdef.get("redirect") in (None, "follow")
 
-    return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
+    def send(fdef: dict[str, Any]) -> Any:
+        if follows:
+            return _follow_redirects(ctx, fetch, fullurl, fdef)
+        return fetch(fullurl, fdef)
+
+    if transfer_of(ctx, fetchdef) is None:
+        out: tuple[dict[str, Any] | None, Any] = send(fetchdef)
+        return out
+    return watch_signal(fetchdef.get("signal"), *timed_transfer(ctx, fetchdef, send))

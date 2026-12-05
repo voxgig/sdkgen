@@ -421,6 +421,16 @@ class ProjectNameHmacTest extends TestCase
         $this->assertStringContainsString('a stream body', $res['err']->getMessage());
         $this->assertCount(0, $sent);
         $this->assertSame(['signed' => 0, 'refused' => 1], $sdk->_hmac);
+
+        // A body planned from sources reaches the transport as a reader.
+        [$sdk, $sent] = self::client();
+        $res = $sdk->direct(['method' => 'POST', 'path' => self::VENDOR['path'],
+            'body' => new ProjectNameBodyPlan([ProjectNameBinary::bytes("\x01\x02\x03")])]);
+        $this->assertFalse($res['ok']);
+        $this->assertSame('hmac_body', $res['err']->sdk_code);
+        $this->assertStringContainsString('a stream body', $res['err']->getMessage());
+        $this->assertCount(0, $sent);
+        $this->assertSame(['signed' => 0, 'refused' => 1], $sdk->_hmac);
     }
 
     public function testTheTimeAndNonceOptionsAreReadInTestModeOnly(): void

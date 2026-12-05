@@ -57,6 +57,28 @@ let unreadable_body (ctx : ctx) (status : int) (headers : value) (text : value) 
       ctx_make_error ctx "response_content_type"
         ("response: expected JSON, got " ^ ctype ^ " (" ^ detail ^ ")")
 
+(* What an error answer to a file point is read to; the rest is let go. *)
+let error_body_max = 65536
+
+let error_body_text (response : response) : string =
+  let b = Buffer.create 1024 in
+  let add v = match v with
+    | Str s -> Buffer.add_string b (String.sub s 0 (min (String.length s) (error_body_max - Buffer.length b)))
+    | _ -> () in
+  (try
+     match response.rs_stream with
+     | Func _ as reader ->
+       let rec loop () =
+         if Buffer.length b < error_body_max then
+           match call_vfn reader Noval with
+           | Str _ as v -> add v; loop ()
+           | _ -> () in
+       loop ()
+     | _ -> add response.rs_body
+   with _ -> ());
+  Sdk_binary.cancel_response response;
+  Buffer.contents b
+
 let result_body_util (ctx : ctx) : unit =
   match ctx.c_response, ctx.c_result with
   | Some response, Some result
@@ -64,6 +86,14 @@ let result_body_util (ctx : ctx) : unit =
       && result.rt_err = None && response.rs_err = None && result.rt_status < 400
       && Option.is_some (cu ctx).u_codec.cd_raw ->
     (match (cu ctx).u_codec.cd_raw with Some read -> read ctx | None -> ())
+  | Some response, Some result
+    when getp (getp ctx.c_point "response") "binary" = Bool true && result.rt_status >= 400 ->
+    let text = error_body_text response in
+    if String.trim text <> "" then
+      (match Sdk_json.json_read text with
+       | v -> result.rt_body <- v
+       | exception _ -> ());
+    result.rt_text <- Str text
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
       result.rt_body <- call_json response.rs_json;

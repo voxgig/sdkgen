@@ -270,4 +270,13 @@ sub live_observe {
   return;
 }
 
+# The content a file flow moves, by the rule apidef writes its steps with:
+# bytes as a byte string, text as characters.
+sub file_content {
+  my ($content, $size, $seed) = @_;
+  my $n = 'text' eq $content ? 96 : 256;
+  my @k = map { ($seed + 7 * int($_ / 2)) % $n } 0 .. $size - 1;
+  return 'text' eq $content ? join('', map { 95 == $_ ? "\n" : chr(32 + $_) } @k) : pack('C*', @k);
+}
+
 1;

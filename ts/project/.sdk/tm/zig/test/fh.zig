@@ -316,6 +316,8 @@ pub const FhOpSpec = struct {
     ctrl: Value = .{ .null = {} },
     reqmatch: Value = .{ .null = {} },
     reqdata: Value = .{ .null = {} },
+    // A streamed body's fresh copy for another attempt, as makeFetchDef sets it.
+    reopen: Value = .{ .null = {} },
 };
 
 pub const FhOpResult = struct {
@@ -482,6 +484,7 @@ pub const FhHarness = struct {
             h.setp(fetchdef, "body", spec.body);
         }
         if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
+        if (o.reopen == .function) h.setp(fetchdef, "reopen", o.reopen);
         ctx.out_set("fetchdef", .{ .val = fetchdef });
 
         var fetched_val: Value = h.vnull();

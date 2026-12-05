@@ -1,29 +1,26 @@
 package KOTLINPACKAGE.core
 
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 
 /**
  * File content a caller hands the SDK, held as given. A String is content,
  * sent encoded as UTF-8: nothing here reads a path.
  */
-class BinarySource(data: ByteArray?, val name: String?, type: String?) {
+class BinarySource(data: ByteArray?, name: String?, type: String?) :
+  BinarySourceBase("bytes", name, type) {
 
-  val kind: String = "bytes"
   val data: ByteArray = data ?: ByteArray(0)
-  val type: String? = if (type.isNullOrEmpty()) null else type
 
-  val size: Int get() = this.data.size
+  override val size: Long get() = this.data.size.toLong()
 
-  // A source serialised anywhere is described, never copied.
-  fun describe(): MutableMap<String, Any?> {
-    val desc = linkedMapOf<String, Any?>("binary\$" to "bytes", "size" to this.data.size)
-    if (this.type != null) {
-      desc["type"] = this.type
-    }
-    return desc
+  override val replayable: Boolean get() = true
+
+  override fun openAt(ctx: Context?, offset: Long): InputStream {
+    val at = offset.coerceIn(0L, this.data.size.toLong()).toInt()
+    return ByteArrayInputStream(this.data, at, this.data.size - at)
   }
-
-  override fun toString(): String = describe().toString()
 
   companion object {
     internal fun toBytes(data: Any?): ByteArray = when (data) {

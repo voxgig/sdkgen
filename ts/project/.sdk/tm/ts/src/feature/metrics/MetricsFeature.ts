@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { opFileKey } from '../../utility/OpKeyUtility'
+import { transferMoved } from '../../utility/TransferUtility'
 
 
 class MetricsFeature extends BaseFeature {
@@ -71,6 +72,16 @@ class MetricsFeature extends BaseFeature {
 
     this._bump(m.total, ok, dur)
     this._bump(op, ok, dur)
+
+    // Bytes a file transfer moved, beside the counts; never the bytes.
+    const moved = transferMoved(ctx)
+    if ('number' === typeof moved?.bytes) {
+      for (const bucket of [m.total, op]) {
+        const way = 'read' === moved.direction ? 'read' : 'written'
+        bucket.bytes = bucket.bytes || { read: 0, written: 0 }
+        bucket.bytes[way] += moved.bytes
+      }
+    }
 
     const sink = this._options.sink
     if ('function' === typeof sink) {

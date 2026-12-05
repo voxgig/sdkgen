@@ -1,0 +1,616 @@
+# ProjectName SDK utility: transfer
+
+from __future__ import annotations
+import errno as errnos
+import math
+import re
+import threading
+import time
+from typing import TYPE_CHECKING, Any, Callable, Iterator
+from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
+
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ProjectNameContext
+
+
+# A file transfer is bounded by connect and idle time, never by a deadline on
+# the whole exchange.
+TRANSFER_CONNECT = 10000
+TRANSFER_IDLE = 30000
+
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+# The transfer record a request carries: the fetch definition's mark, else
+# the call's own.
+def transfer_of(ctx: Any, fetchdef: dict[str, Any] | None) -> dict[str, Any] | None:
+    transfer = (fetchdef or {}).get("transfer")
+    if isinstance(transfer, dict):
+        return transfer
+    transfer = getattr(ctx, "transfer", None)
+    if isinstance(transfer, dict):
+        return transfer
+    transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None)
+    return transfer if isinstance(transfer, dict) else None
+
+
+# The binary feature's options as the client was given them: the rule holds
+# whether or not the feature is active.
+def binary_options(ctx: Any) -> dict[str, Any]:
+    options = getattr(ctx, "options", None)
+    client = getattr(ctx, "client", None)
+    if options is None and client is not None:
+        options = client.options_map()
+    opts = vs.getpath(options, ["feature", "binary"])
+    return opts if isinstance(opts, dict) else {}
+
+
+# The largest whole number every target holds exactly: no length, offset or
+# range past it is taken.
+MAX_SAFE_INTEGER = 2 ** 53 - 1
+
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)")
+
+
+# A whole number within MAX_SAFE_INTEGER, at least `least`; anything else, a
+# string included, takes the default and never "no limit".
+def numeric_option(value: Any, fallback: Any, least: int = 0) -> Any:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    if isinstance(value, float):
+        if not math.isfinite(value) or value != math.floor(value):
+            return fallback
+        value = int(value)
+    return value if least <= value <= MAX_SAFE_INTEGER else fallback
+
+
+# A numeric header: digits only. (None, False) where it is absent or not
+# all digits; (None, True) where it is digits past MAX_SAFE_INTEGER.
+def header_integer(headers: Any, name: str) -> tuple[int | None, bool]:
+    from projectname_sdk.utility.media import header_value
+    text = header_value(headers, name).strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        return None, False
+    n = int(text)
+    return (None, True) if MAX_SAFE_INTEGER < n else (n, False)
+
+
+# `bytes <first>-<last>/<total or *>`, digits only and within a safe
+# integer, first <= last < total; None for anything else.
+def content_range(header: Any) -> dict[str, int | None] | None:
+    m = _CONTENT_RANGE.fullmatch(str(header or "").strip())
+    if m is None:
+        return None
+    first, last = int(m.group(1)), int(m.group(2))
+    total: int | None = None if "*" == m.group(3) else int(m.group(3))
+    if MAX_SAFE_INTEGER < max(first, last) or last < first or \
+            (total is not None and (MAX_SAFE_INTEGER < total or total <= last)):
+        return None
+    return {"first": first, "last": last, "total": total}
+
+
+# A 206's range is the one asked for: { start, length } from its start to
+# its end, or the file's end; { last } the file's last bytes, all of them.
+def range_answered(asked: dict[str, Any] | None, answered: dict[str, Any] | None) -> bool:
+    if asked is None or answered is None:
+        return False
+    total = answered["total"]
+    if asked.get("last") is not None:
+        return bool(total is not None and answered["last"] == total - 1 and
+                    answered["first"] == max(0, total - asked["last"]))
+    end = asked["start"] + asked["length"] - 1
+    return bool(answered["first"] == asked["start"] and
+                answered["last"] == (end if total is None else min(end, total - 1)))
+
+
+# A platform failure named by its errno, else by its class: never by its
+# text, which holds the path.
+def error_name(err: BaseException) -> str:
+    number = getattr(err, "errno", None)
+    if isinstance(number, int) and number in errnos.errorcode:
+        return errnos.errorcode[number]
+    return type(err).__name__
+
+
+# A failure while a body was read, as the SDK's own: one it already coded
+# stands; anything else is a truncated transfer, the cause kept unseen.
+def body_failure(ctx: ProjectNameContext, err: BaseException, count: int,
+                 total: int | None = None) -> Any:
+    code = str(getattr(err, "code", "") or "")
+    if getattr(err, "is_sdk_error", False) and (code.startswith("binary_") or
+                                                code in ("timeout", "request_aborted")):
+        return err
+    failed = ctx.make_error("binary_truncated", "The transfer stopped after " + str(count) +
+                            ("" if total is None else " of " + str(total)) + " bytes.")
+    failed.__cause__ = err
+    return failed
+
+
+def essence(mtype: Any) -> str:
+    return str("" if mtype is None else mtype).split(";")[0].strip().lower()
+
+
+# The codings an answer lists, "" where it lists none but identity.
+def content_coding(headers: Any) -> str:
+    from projectname_sdk.utility.media import header_value
+    codings = [c.strip().lower() for c in header_value(headers, "content-encoding").split(",")]
+    return ", ".join(c for c in codings if "" != c and "identity" != c)
+
+
+# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+def declared_type(point: Any, answered: str) -> bool:
+    res = (point or {}).get("response") or {}
+    named = [res.get("media")] + [alt.get("media") for alt in (res.get("alternatives") or [])
+                                  if isinstance(alt, dict)]
+    declared = [m for m in (essence(d) for d in named) if "" != m]
+    return "" != answered and any(
+        media == answered or "*/*" == media or
+        (media.endswith("/*") and answered.startswith(media[:-1])) for media in declared)
+
+
+# What a file answer must be before a byte of it is taken: uncoded where
+# identity holds, and of a type the operation declares. Its essence.
+def answered_file(ctx: ProjectNameContext, headers: Any, identity: bool) -> str:
+    from projectname_sdk.utility.media import header_value
+    coding = content_coding(headers)
+    if "" != coding and identity:
+        raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed "
+                             "(content-encoding " + coding + "), which a file transfer never decodes.")
+    mtype = essence(header_value(headers, "content-type"))
+    if not declared_type(getattr(ctx, "point", None), mtype):
+        raise ctx.make_error("binary_type_unexpected", "The server answered " +
+                             ("no media type" if "" == mtype else mtype) +
+                             " where the operation declares " +
+                             essence(((ctx.point or {}).get("response") or {}).get("media")) + ".")
+    return mtype
+
+
+# A body's count against its declared length: past it as it arrives, short
+# of it at the end.
+def length_failure(ctx: ProjectNameContext, count: int, length: int | None, ended: bool) -> Any:
+    if length is None:
+        return None
+    if length < count:
+        return ctx.make_error("binary_truncated", "The server sent more than the " + str(length) +
+                              " bytes it declared.")
+    if ended and count != length:
+        return ctx.make_error("binary_truncated", "The server sent " + str(count) + " of the " +
+                              str(length) + " bytes it declared.")
+    return None
+
+
+# The longest prefix of text within max bytes of UTF-8, never inside a character.
+def cut_utf8(text: str, max: int) -> str:
+    raw = text.encode("utf-8", "surrogateescape")
+    if len(raw) <= max:
+        return text
+    end = max
+    while 0 < end and 0x80 == raw[end] & 0xC0:
+        end -= 1
+    return raw[:end].decode("utf-8", "surrogateescape")
+
+
+# Zero switches a limit off.
+def transfer_limits(ctx: Any) -> tuple[int, int]:
+    opts = binary_options(ctx)
+    return numeric_option(opts.get("connect"), TRANSFER_CONNECT), \
+        numeric_option(opts.get("idle"), TRANSFER_IDLE)
+
+
+def transfer_hosts(ctx: Any) -> list[str]:
+    hosts = binary_options(ctx).get("hosts")
+    if not isinstance(hosts, list):
+        return []
+    return [h.strip().lower() for h in hosts if isinstance(h, str) and h.strip()]
+
+
+def _upload(transfer: dict[str, Any] | None, fetchdef: dict[str, Any] | None) -> bool:
+    return (transfer or {}).get("direction") == "write" or (fetchdef or {}).get("body") is not None
+
+
+def transfer_origin(parts: SplitResult) -> tuple[str, str, int | None]:
+    return (parts.scheme, (parts.hostname or "").lower(),
+            parts.port or {"http": 80, "https": 443}.get(parts.scheme))
+
+
+# A capability URL on another origin is a secret from the moment it is seen:
+# the whole of it, and what its query carries.
+def register_capability(ctx: Any, url: str) -> None:
+    add = getattr(getattr(ctx, "utility", None), "clean_add", None)
+    if not callable(add):
+        return
+    parts = urlsplit(url)
+    search = "?" + parts.query if parts.query else ""
+    for value in [url, parts.netloc + parts.path + search, parts.query] + \
+            [v for _, v in parse_qsl(parts.query, keep_blank_values=True)]:
+        if value:
+            add(ctx, value)
+
+
+# A Location an answer gives on another origin than the request's names a
+# resource there, such as an upload session: a capability from the moment
+# the answer arrives.
+def register_location(ctx: Any, requested: Any, response: Any) -> None:
+    from projectname_sdk.utility.media import header_value
+    location = header_value((response or {}).get("headers"), "location")
+    if "" == location:
+        return
+    try:
+        target = urljoin(str(requested), location)
+        if transfer_origin(urlsplit(target)) != transfer_origin(urlsplit(str(requested))):
+            register_capability(ctx, target)
+    except ValueError:
+        pass
+
+
+def _loopback(parts: SplitResult) -> bool:
+    return (parts.hostname or "").lower() in _LOOPBACK
+
+
+# Why a file transfer may not take a redirect hop, or None.
+def hop_refusal(ctx: Any, transfer: dict[str, Any] | None, fetchdef: dict[str, Any] | None,
+                from_url: str, to_url: str) -> str | None:
+    src, dst = urlsplit(from_url), urlsplit(to_url)
+    if dst.scheme not in ("http", "https"):
+        return "it leaves http and https"
+    if src.scheme == "https" and dst.scheme == "http":
+        return "it leaves https for http"
+    if transfer_origin(src) == transfer_origin(dst):
+        return None
+    hosts = transfer_hosts(ctx)
+    host = (dst.hostname or "").lower()
+    listed = host in hosts or dst.netloc.lower() in hosts
+    if _upload(transfer, fetchdef) and not listed:
+        return "an upload never follows a redirect to another origin"
+    if hosts and not listed:
+        return "its host is not one the binary feature's hosts option names"
+    if dst.scheme == "http" and not listed and not (_loopback(src) and _loopback(dst)):
+        return "another origin is reached only over https"
+    return None
+
+
+def redirect_refused(ctx: ProjectNameContext, status: Any, why: str) -> Any:
+    return ctx.make_error("binary_redirect_refused", "The file transfer was answered by a "
+                          "redirect (" + str(status) + ") that it does not follow: " + why + ".")
+
+
+def timeout_error(ctx: ProjectNameContext, kind: str, ms: int) -> Any:
+    what = "did not start within its connect timeout" if kind == "connect" else \
+        "moved no byte within its idle timeout"
+    err = ctx.make_error("timeout", "File transfer " + what + " of " + str(ms) + "ms")
+    err.timeout = {"kind": kind, "ms": ms}
+    return err
+
+
+# The connect and idle limits of one exchange: "connect" ends at the first
+# byte moved either way, then "idle" runs between bytes.
+class _Timer:
+    def __init__(self, ctx: ProjectNameContext, connect: int, idle: int) -> None:
+        self.ctx = ctx
+        self.connect = connect
+        self.idle = idle
+        self.lock = threading.Lock()
+        self.moved_at: float | None = None
+        self.started = time.monotonic()
+        self.expired: Any = None
+
+    def moved(self) -> None:
+        with self.lock:
+            self.moved_at = time.monotonic()
+
+    # The limit that runs now, and the seconds left of it.
+    def remaining(self) -> tuple[str, int, float | None]:
+        with self.lock:
+            if self.moved_at is None:
+                kind, ms, since = "connect", self.connect, self.started
+            else:
+                kind, ms, since = "idle", self.idle, self.moved_at
+        if ms <= 0:
+            return kind, ms, None
+        return kind, ms, since + ms / 1000.0 - time.monotonic()
+
+    def expire(self, kind: str, ms: int) -> Any:
+        with self.lock:
+            if self.expired is None:
+                self.expired = timeout_error(self.ctx, kind, ms)
+            return self.expired
+
+
+def _timeout_kind(err: Any) -> str | None:
+    name = type(err).__name__
+    text = str(err).lower()
+    if "ConnectTimeout" in name:
+        return "connect"
+    if "Timeout" in name or "timed out" in text:
+        return "idle"
+    return None
+
+
+# A body read under the limits: each chunk is a byte moved, and once a limit
+# has expired no read is taken again.
+class _TickingBody:
+    def __init__(self, inner: Any, timer: _Timer,
+                 release: Callable[[], None] | None = None) -> None:
+        self._inner = inner
+        self._timer = timer
+        self._release = release
+
+    def read(self, size: int = -1) -> Any:
+        if self._timer.expired is not None:
+            raise self._timer.expired
+        try:
+            chunk = self._inner.read(size)
+        except Exception as err:
+            kind = _timeout_kind(err)
+            if kind is None:
+                raise
+            raise self._timer.expire("idle", self._timer.idle) from None
+        if self._timer.expired is not None:
+            raise self._timer.expired
+        if chunk:
+            self._timer.moved()
+        else:
+            self.close()
+        return chunk
+
+    def __iter__(self) -> Iterator[Any]:
+        while True:
+            chunk = self.read(65536)
+            if not chunk:
+                return
+            yield chunk
+
+    @property
+    def closed(self) -> bool:
+        return bool(getattr(self._inner, "closed", True))
+
+    def abort(self) -> None:
+        abort = getattr(self._inner, "abort", None)
+        if callable(abort):
+            abort()
+        self.close()
+
+    def close(self) -> None:
+        if self._release is not None:
+            self._release()
+            self._release = None
+        close = getattr(self._inner, "close", None)
+        if callable(close):
+            close()
+
+
+# The same body, with the length a transport reads to send it unchunked.
+class _SizedTickingBody(_TickingBody):
+    def __len__(self) -> int:
+        return len(self._inner)
+
+
+def _ticking(body: Any, timer: _Timer) -> _TickingBody:
+    sized = hasattr(body, "__len__")
+    return (_SizedTickingBody if sized else _TickingBody)(body, timer)
+
+
+# Runs one exchange of a file transfer under its connect and idle limits.
+# requests times the TCP connect and each socket read itself; the watch here
+# ends "connect" at the first byte moved either way (a request-body chunk
+# pulled, or the response headers), as every target can, so the limits read
+# the same everywhere. Each expiry fails the exchange with `timeout`.
+def timed_transfer(ctx: ProjectNameContext, fetchdef: dict[str, Any],
+                   send: Callable[[dict[str, Any]], Any]) -> tuple[Any, Any]:
+    connect, idle = transfer_limits(ctx)
+    if fetchdef.get("timed") is True or (connect <= 0 and idle <= 0):
+        out: tuple[Any, Any] = send(fetchdef)
+        return out
+
+    timer = _Timer(ctx, connect, idle)
+    fdef = dict(fetchdef)
+    fdef["timed"] = True
+    fdef["limits"] = (connect / 1000.0 if 0 < connect else None,
+                      idle / 1000.0 if 0 < idle else None)
+    body = fdef.get("body")
+    if callable(getattr(body, "read", None)):
+        fdef["body"] = _ticking(body, timer)
+    reopen = fetchdef.get("reopen")
+    if callable(reopen):
+        fdef["reopen"] = lambda: _ticking(reopen(), timer)
+
+    landed: dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            landed["out"] = send(fdef)
+        except BaseException as err:
+            landed["out"] = (None, err)
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    while not done.is_set():
+        kind, ms, left = timer.remaining()
+        if left is not None and left <= 0:
+            return None, timer.expire(kind, ms)
+        done.wait(0.05 if left is None else min(left, 0.05))
+
+    if timer.expired is not None:
+        return None, timer.expired
+    res, err = landed["out"]
+    if err is not None:
+        failed = _timeout_kind(err)
+        if failed is not None and not getattr(err, "is_sdk_error", False):
+            return None, timer.expire(failed, connect if failed == "connect" else idle)
+        return res, err
+    timer.moved()
+
+    if not isinstance(res, dict):
+        return res, None
+    stream = res.get("body")
+    if not callable(getattr(stream, "read", None)):
+        return res, None
+    answer = dict(res)
+    answer["body"] = _TickingBody(stream, timer)
+    return answer, None
+
+
+# A transfer's body is let go the moment its call's signal is set, so a read
+# blocked on the network returns at once rather than at the idle limit.
+def watch_signal(signal: Any, res: Any, err: Any) -> tuple[Any, Any]:
+    wait = getattr(signal, "wait", None)
+    body = None
+    if isinstance(res, dict):
+        body = res.get("body") if callable(getattr(res.get("body"), "read", None)) else res.get("stream")
+    if err is not None or not callable(wait) or not hasattr(body, "closed"):
+        return res, err
+
+    held: Any = body
+
+    def watch() -> None:
+        while not held.closed:
+            if wait(0.05):
+                abort: Any = getattr(held, "abort", None) or getattr(held, "close", None)
+                try:
+                    abort()
+                except Exception:
+                    pass
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    return res, err
+
+
+# What a file transfer moved, for a record of it; never the bytes themselves.
+# A stream handed to the caller is read after the record: it has no count.
+def transfer_moved(ctx: Any) -> dict[str, Any] | None:
+    transfer = getattr(ctx, "transfer", None)
+    if not isinstance(transfer, dict):
+        transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None)
+    if not isinstance(transfer, dict):
+        return None
+    if transfer.get("streamed") is True:
+        return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "streamed": True}
+    count = transfer.get("count")
+    if isinstance(count, (int, float)) and not isinstance(count, bool):
+        moved = int(count)
+    elif transfer.get("direction") == "read":
+        moved = len(transfer.get("bytes") or b"")
+    else:
+        body = getattr(getattr(ctx, "spec", None), "body", None)
+        size = getattr(body, "size", None)
+        moved = size if isinstance(size, int) else \
+            len(body) if isinstance(body, (bytes, bytearray, str)) else 0
+    return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "bytes": moved}
+
+
+# Faults inside an answer's body, for a simulated network: the body fails
+# after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+# applies to the next `times` answers (default 1) to a file transfer that
+# have a 2xx status and a body of bytes or a stream; any other answer passes
+# untouched and leaves the count as it was.
+def body_faults(spec: Any, sleep: Callable[[int], Any]) -> Callable[..., Any]:
+    kinds = ("cut", "stall", "corrupt")
+    left: dict[str, int] = {}
+    for kind in kinds:
+        fault = spec.get(kind) if isinstance(spec, dict) else None
+        left[kind] = numeric_option(fault.get("times"), 1) if isinstance(fault, dict) else 0
+
+    def apply(ctx: Any, res: Any, fetchdef: dict[str, Any] | None = None) -> Any:
+        if not isinstance(spec, dict) or not isinstance(res, dict) or \
+                transfer_of(ctx, fetchdef) is None:
+            return res
+        raw = res.get("stream")
+        if raw is None:
+            raw = res.get("body")
+        bodied = isinstance(raw, (bytes, bytearray)) or callable(getattr(raw, "read", None))
+        status = res.get("status")
+        if not bodied or isinstance(status, bool) or not isinstance(status, int) or \
+                not (200 <= status < 300):
+            return res
+        applied: dict[str, Any] = {}
+        for kind in kinds:
+            if 0 < left[kind]:
+                left[kind] -= 1
+                applied[kind] = spec[kind]
+        if not applied:
+            return res
+        body = _FaultyBody(ctx, raw, applied, sleep)
+        out = dict(res)
+        out["body"] = body
+        if res.get("stream") is not None:
+            out["stream"] = body
+        return out
+
+    return apply
+
+
+def _fault_mark(fault: Any, key: str) -> int | None:
+    return None if not isinstance(fault, dict) else numeric_option(fault.get(key), 0)
+
+
+class _FaultyBody:
+    def __init__(self, ctx: Any, raw: Any, applied: dict[str, Any],
+                 sleep: Callable[[int], Any]) -> None:
+        self._ctx = ctx
+        self._raw = raw
+        self._cut = _fault_mark(applied.get("cut"), "after")
+        self._stall = _fault_mark(applied.get("stall"), "after")
+        self._corrupt = _fault_mark(applied.get("corrupt"), "at")
+        self._ms = _fault_mark(applied.get("stall"), "ms") or 0
+        self._sleep = sleep
+        self._stalled = False
+        self._ended = False
+        self._at = 0
+        self._pending = b""
+
+    def _cut_error(self) -> Any:
+        return self._ctx.make_error("netsim_cut",
+            "Simulated connection cut after " + str(self._cut) + " bytes")
+
+    def _next(self) -> bytes:
+        if isinstance(self._raw, (bytes, bytearray)):
+            self._ended = True
+            return bytes(self._raw)
+        chunk = self._raw.read(65536)
+        if not chunk:
+            self._ended = True
+            return b""
+        return chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+
+    # Each chunk split at the marks, so a cut or a stall falls on its byte.
+    def read(self, size: int = -1) -> bytes:
+        while not self._pending:
+            if self._ended:
+                if self._cut is not None and self._cut <= self._at:
+                    raise self._cut_error()
+                return b""
+            self._pending = self._next()
+        piece = self._pending
+        for mark in (self._cut, self._stall):
+            if mark is not None and self._at < mark < self._at + len(piece):
+                piece = piece[:mark - self._at]
+        if self._cut is not None and self._cut <= self._at:
+            raise self._cut_error()
+        if self._stall is not None and not self._stalled and self._stall <= self._at:
+            self._stalled = True
+            self._sleep(self._ms)
+        if 0 <= size < len(piece):
+            piece = piece[:size]
+        if self._corrupt is not None and self._at <= self._corrupt < self._at + len(piece):
+            flipped = bytearray(piece)
+            flipped[self._corrupt - self._at] ^= 0xFF
+            piece = bytes(flipped)
+        self._pending = self._pending[len(piece):]
+        self._at += len(piece)
+        return piece
+
+    def __iter__(self) -> Iterator[bytes]:
+        while True:
+            chunk = self.read(65536)
+            if not chunk:
+                return
+            yield chunk
+
+    def close(self) -> None:
+        close = getattr(self._raw, "close", None)
+        if callable(close):
+            close()

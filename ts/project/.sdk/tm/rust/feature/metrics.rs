@@ -18,17 +18,26 @@ pub struct MetricsBucket {
     pub err: i64,
     pub total_ms: i64,
     pub max_ms: i64,
+    // Bytes file transfers moved, (read, written); none until one is recorded.
+    pub bytes: Option<(u64, u64)>,
 }
 
 impl MetricsBucket {
     fn record(&self) -> Value {
-        jo(vec![
+        let out = jo(vec![
             ("count", Value::Num(self.count as f64)),
             ("ok", Value::Num(self.ok as f64)),
             ("err", Value::Num(self.err as f64)),
             ("totalMs", Value::Num(self.total_ms as f64)),
             ("maxMs", Value::Num(self.max_ms as f64)),
-        ])
+        ]);
+        if let Some((read, written)) = self.bytes {
+            setp(&out, "bytes", jo(vec![
+                ("read", Value::Num(read as f64)),
+                ("written", Value::Num(written as f64)),
+            ]));
+        }
+        out
     }
 }
 
@@ -74,7 +83,19 @@ impl MetricsFeature {
         let key = op_file_key(ctx);
 
         bump(&mut self.total, ok, dur);
-        bump(self.ops.entry(key).or_default(), ok, dur);
+        bump(self.ops.entry(key.clone()).or_default(), ok, dur);
+
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        if let Some((_, direction, Some(moved))) = crate::utility::transfer::transfer_moved(ctx) {
+            for bucket in [&mut self.total, self.ops.entry(key).or_default()] {
+                let (read, written) = bucket.bytes.get_or_insert((0, 0));
+                if "read" == direction {
+                    *read += moved;
+                } else {
+                    *written += moved;
+                }
+            }
+        }
 
         let sink = getp(&self.options, "sink");
         if let Value::Func(_) = sink {

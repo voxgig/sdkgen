@@ -10,6 +10,7 @@ local BaseFeature = require("feature.base_feature")
 local crypto = require("feature.hmac.crypto")
 local cleanmod = require("utility.clean")
 local media = require("utility.media")
+local transfer = require("utility.transfer")
 
 
 local HmacFeature = {}
@@ -142,6 +143,9 @@ local function body_bytes(ctx, fetchdef)
     return nil, "multipart"
   end
   local body = fetchdef.body
+  if transfer.is_stream_body(body) then
+    return nil, "stream"
+  end
   if body == nil then
     return ""
   end

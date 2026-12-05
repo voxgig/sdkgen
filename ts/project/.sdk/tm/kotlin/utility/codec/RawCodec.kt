@@ -11,6 +11,7 @@ import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.Sources
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.struct.Struct
 
 /** The bounded reader of a raw response body. */
@@ -46,12 +47,15 @@ object RawCodec {
 
   // The whole body, refused past the bound: by its declared length before a
   // byte is read, else by the count as it arrives.
-  fun readBounded(ctx: Context, response: Response?, max: Long, code: String): ByteArray {
+  // A file's body (`file`) is held to its declared length too, and a read
+  // that fails is a truncated transfer.
+  fun readBounded(ctx: Context, response: Response?, max: Long, code: String,
+    file: Boolean = false): ByteArray {
     val body = response?.body
-    val length = Response.headerValue(response?.headers, "content-length").trim()
-    val declared = if (Regex("\\d{1,18}").matches(length)) length.toLong() else null
+    val stated = Transfer.headerInteger(response?.headers, "content-length")
+    val declared = if (stated < 0) null else stated
 
-    if (declared != null && max < declared) {
+    if (Transfer.UNFIT == stated || (declared != null && max < declared)) {
       cancel(body)
       throw tooLarge(ctx, code, max, declared)
     }
@@ -60,15 +64,23 @@ object RawCodec {
     val take = { chunk: ByteArray, n: Int ->
       if (max < out.size().toLong() + n) throw tooLarge(ctx, code, max, null)
       out.write(chunk, 0, n)
+      if (file) Transfer.lengthFailure(ctx, out.size().toLong(), declared, false)?.let { throw it }
+    }
+    val read = { input: InputStream, chunk: ByteArray ->
+      if (!file) input.read(chunk) else try {
+        input.read(chunk)
+      } catch (e: Exception) {
+        throw Transfer.bodyFailure(ctx, e, out.size().toLong(), declared)
+      }
     }
 
     when (body) {
       is InputStream -> try {
         val chunk = ByteArray(8192)
-        var n = body.read(chunk)
+        var n = read(body, chunk)
         while (0 <= n) {
           take(chunk, n)
-          n = body.read(chunk)
+          n = read(body, chunk)
         }
       } finally {
         cancel(body)
@@ -91,6 +103,7 @@ object RawCodec {
         take(bytes, bytes.size)
       }
     }
+    if (file) Transfer.lengthFailure(ctx, out.size().toLong(), declared, true)?.let { throw it }
     return out.toByteArray()
   }
 
@@ -104,8 +117,26 @@ object RawCodec {
 
     if (true == Struct.getprop(Struct.getprop(ctx.point, "response", null), "binary", null)) {
       result.body = null
-      if (transfer != null && "read" == transfer["direction"]) {
-        transfer["bytes"] = readBounded(ctx, response, max, "binary_too_large")
+      @Suppress("UNCHECKED_CAST")
+      val receive = transfer?.get("receive") as? (Context, Response?) -> Unit
+      if (receive != null) {
+        receive(ctx, response)
+      } else if (transfer != null && "read" == transfer["direction"]) {
+        // A file is a 200's body; any other answer is its status's error.
+        val status = response?.status ?: -1
+        if (200 != status) {
+          cancel(response?.body)
+          val failed = ctx.makeError("request_status", "request: $status: " + (response?.statusText ?: ""))
+          failed.status = status
+          throw failed
+        }
+        try {
+          Transfer.answeredFile(ctx, response!!.headers, true)
+        } catch (e: RuntimeException) {
+          cancel(response!!.body)
+          throw e
+        }
+        transfer["bytes"] = readBounded(ctx, response, max, "binary_too_large", true)
       } else {
         cancel(response?.body)
       }

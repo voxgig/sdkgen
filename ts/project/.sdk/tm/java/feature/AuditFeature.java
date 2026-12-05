@@ -98,6 +98,16 @@ public class AuditFeature extends BaseFeature {
     record.put("op", opname);
     record.put("outcome", outcome);
     record.put("correlationId", ctx.id);
+    Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
+    if (moved != null) {
+      record.put("slot", moved.get("slot"));
+      if (moved.get("bytes") instanceof Number) {
+        record.put("bytes", moved.get("bytes"));
+      }
+      if (Boolean.TRUE.equals(moved.get("streamed"))) {
+        record.put("streamed", true);
+      }
+    }
     if (ctx.result != null) {
       record.put("status", ctx.result.status);
     }

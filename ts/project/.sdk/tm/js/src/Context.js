@@ -61,6 +61,9 @@ class Context {
 
   entity
 
+  // A binary handle's transfer: the control's own record, counted in place.
+  transfer
+
   // Shared persistent store.
   shared
 
@@ -77,6 +80,7 @@ class Context {
     const basectrl = null == opname ? getprop(basectx, 'ctrl', this.ctrl) : this.ctrl
     this.ctrl = getprop(ctxmap, 'ctrl', basectrl)
     this.meta = getprop(ctxmap, 'meta', getprop(basectx, 'meta', this.meta))
+    this.transfer = getprop(this.ctrl, 'transfer')
 
     this.config = getprop(ctxmap, 'config', getprop(basectx, 'config'))
     this.entopts = getprop(ctxmap, 'entopts', getprop(basectx, 'entopts'))

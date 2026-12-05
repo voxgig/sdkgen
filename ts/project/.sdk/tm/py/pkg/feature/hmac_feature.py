@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.core.binary import is_stream
+from projectname_sdk.core.binary_source import is_stream
 from projectname_sdk.utility.media import header_value
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 

@@ -1,87 +1,10 @@
 package utility
 
 import (
-	"reflect"
-	"sort"
-	"strconv"
-
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 )
-
-const binaryMaxDepth = 32
-
-// The path of the first source in a value, or "" with false.
-func sourceAt(value any, path string, depth int, seen []uintptr) (string, bool) {
-	if nil == value || binaryMaxDepth <= depth {
-		return "", false
-	}
-	if _, ok := core.AsSource(value); ok {
-		return path, true
-	}
-	if core.IsBytes(value) || core.IsStream(value) {
-		return "", false
-	}
-	rv := reflect.ValueOf(value)
-	for reflect.Ptr == rv.Kind() || reflect.Interface == rv.Kind() {
-		if rv.IsNil() {
-			return "", false
-		}
-		rv = rv.Elem()
-	}
-	at := func(key string) string {
-		if "" == path {
-			return key
-		}
-		return path + "." + key
-	}
-	switch rv.Kind() {
-	case reflect.Map:
-		if rv.IsNil() {
-			return "", false
-		}
-		id := rv.Pointer()
-		for _, s := range seen {
-			if s == id {
-				return "", false
-			}
-		}
-		seen = append(seen, id)
-		keys := []string{}
-		byname := map[string]reflect.Value{}
-		for _, key := range rv.MapKeys() {
-			name := vs.Stringify(key.Interface())
-			keys = append(keys, name)
-			byname[name] = rv.MapIndex(key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if found, ok := sourceAt(byname[key].Interface(), at(key), depth+1, seen); ok {
-				return found, true
-			}
-		}
-	case reflect.Slice, reflect.Array:
-		if reflect.Slice == rv.Kind() {
-			if rv.IsNil() {
-				return "", false
-			}
-			id := rv.Pointer()
-			for _, s := range seen {
-				if s == id {
-					return "", false
-				}
-			}
-			seen = append(seen, id)
-		}
-		for i := 0; i < rv.Len(); i++ {
-			if found, ok := sourceAt(rv.Index(i).Interface(), at(strconv.Itoa(i)), depth+1, seen); ok {
-				return found, true
-			}
-		}
-	}
-	return "", false
-}
 
 // The data keys whose values are file content: a multipart or form body's
 // binary fields, and the whole of a raw body.
@@ -135,9 +58,9 @@ func liftSources(ctx *core.Context) error {
 		reqdata = copied
 	}
 
-	stray, found := sourceAt(reqdata, "", 0, nil)
+	stray, found := core.SourceAt(reqdata)
 	if !found {
-		stray, found = sourceAt(ctx.Reqmatch, "", 0, nil)
+		stray, found = core.SourceAt(ctx.Reqmatch)
 	}
 	if found {
 		return ctx.MakeError("binary_source_refused", "A binary source was passed in \""+stray+
@@ -167,5 +90,5 @@ func bytesRefused(ctx *core.Context) error {
 	}
 	return ctx.MakeError("binary_sink_required", "Operation \""+opname+"\" on entity \""+
 		entname+"\" answers bytes, which never enter the entity's data: read them with "+
-		"entity."+call+".Bytes(nil, nil).")
+		"entity."+call+".Bytes(ctx, nil, nil).")
 }

@@ -23,8 +23,8 @@ end
 
 
 local function form_value(ctx, name, value)
-  local content = binary.is_source(value) and value.data or value
-  if type(content) == "userdata" or type(content) == "function" then
+  local content = binary.in_memory(value) and value.data or value
+  if type(content) == "userdata" or type(content) == "function" or binary.is_source(content) then
     return nil, ctx:make_error("binary_source_refused", 'The form field "' .. name ..
       '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.')
   end

@@ -108,6 +108,16 @@ function MetricsFeature:_record(ctx, ok)
   self:_bump(m.total, ok, dur)
   self:_bump(op, ok, dur)
 
+  -- Bytes a file transfer moved, beside the counts; never the bytes.
+  local moved = require("utility.transfer").moved(ctx)
+  if moved ~= nil and moved.bytes ~= nil then
+    local way = moved.direction == "read" and "read" or "written"
+    for _, bucket in ipairs({ m.total, op }) do
+      bucket.bytes = bucket.bytes or { read = 0, written = 0 }
+      bucket.bytes[way] = bucket.bytes[way] + moved.bytes
+    end
+  end
+
   local sink = self.options["sink"]
   if type(sink) == "function" then
     pcall(sink, self:_counters(ctx, m))

@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -54,7 +54,7 @@ public final class Binary {
     if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) {
       return null;
     }
-    if (value instanceof BinarySource) {
+    if (value instanceof BinarySourceBase) {
       return path;
     }
     if (!(value instanceof Map || value instanceof List)) {
@@ -82,6 +82,27 @@ public final class Binary {
       }
     }
     return null;
+  }
+
+  // The longest prefix of text within max bytes of UTF-8, whole characters only.
+  public static String cutUtf8(String text, int max) {
+    int bytes = 0;
+    int end = 0;
+    while (end < text.length()) {
+      int cp = text.codePointAt(end);
+      int size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (max < bytes + size) {
+        break;
+      }
+      bytes += size;
+      end += Character.charCount(cp);
+    }
+    return text.substring(0, end);
+  }
+
+  /** The dotted path of the first source in a value, or null. */
+  public static String sourceIn(Object value) {
+    return sourceAt(value, "", 0, new IdentityHashMap<>());
   }
 
   // The data keys whose values are file content: a multipart or form body's

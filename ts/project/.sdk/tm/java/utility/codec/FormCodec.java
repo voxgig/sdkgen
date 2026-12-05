@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.Binary;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -41,7 +42,7 @@ public final class FormCodec {
 
   private static byte[] formValue(Context ctx, String name, Object value) {
     Object content = value instanceof BinarySource ? ((BinarySource) value).data : value;
-    if (Binary.isStream(content)) {
+    if (Binary.isStream(content) || content instanceof BinarySourceBase) {
       throw ctx.makeError("binary_source_refused", "The form field \"" + name
           + "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes.");
     }

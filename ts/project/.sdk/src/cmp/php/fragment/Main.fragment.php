@@ -30,6 +30,10 @@ class ProjectNameSDK implements \JsonSerializable
     public ?array $options;
 
     private $_utility;
+
+    // The active binary feature, set by its init; null without it.
+    public mixed $_binary = null;
+    private ?ProjectNameBinaryMaker $_binaryMaker = null;
     private $_rootctx;
 
     public function __construct(array $options = [])
@@ -161,9 +165,9 @@ class ProjectNameSDK implements \JsonSerializable
     }
 
     // Builds the file sources a binary field or a raw body takes.
-    public function binary(): ProjectNameBinary
+    public function binary(): ProjectNameBinaryMaker
     {
-        return new ProjectNameBinary();
+        return $this->_binaryMaker ??= new ProjectNameBinaryMaker($this);
     }
 
     public function prepare(array $fetchargs = []): mixed

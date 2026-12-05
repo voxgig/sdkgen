@@ -127,6 +127,7 @@ per language rather than once per API.
 | **Governance** | `rbac` `proxy` `cost` |
 | **Credentials** | `secrets` `validate` `hmac` |
 | **Testing** | `test` `netsim` |
+| **Files** | `binary` |
 
 ```bash
 voxgig-sdkgen feature add retry,timeout,idempotency

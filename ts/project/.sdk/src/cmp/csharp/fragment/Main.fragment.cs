@@ -25,6 +25,9 @@ public class ProjectNameSDK
     public Func<Context, string, Dictionary<string, object?>, Dictionary<string, object?>>? Signer;
     private readonly Context _rootctx;
 
+    // The active binary feature, set by its Init; named so no entity accessor can be.
+    internal IBinaryTransfers? _binary;
+
     public ProjectNameSDK(Dictionary<string, object?>? options = null)
     {
         _utility = new Utility();

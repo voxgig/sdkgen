@@ -8,7 +8,37 @@ import JAVAPACKAGE.utility.struct.Struct;
 
 final class ResultBody {
 
+  static final int ERROR_BODY_MAX = 65536;
+
   private ResultBody() {}
+
+  // An error answer's body, given as a stream, read to a bound: the rest is let go.
+  private static void boundedError(Response response) {
+    Object stream = response.stream != null ? response.stream : response.body;
+    if (!(stream instanceof java.io.InputStream)) {
+      return;
+    }
+    String text;
+    try (java.io.InputStream in = (java.io.InputStream) stream) {
+      text = new String(in.readNBytes(ERROR_BODY_MAX), java.nio.charset.StandardCharsets.UTF_8);
+    }
+    catch (java.io.IOException e) {
+      text = "";
+    }
+    response.stream = null;
+    response.body = text;
+    Object parsed = null;
+    if (!text.isBlank()) {
+      try {
+        parsed = Json.parse(text);
+      }
+      catch (RuntimeException e) {
+        parsed = null;
+      }
+    }
+    Object json = parsed;
+    response.jsonFunc = () -> json;
+  }
 
   static Result resultBody(Context ctx) {
     Response response = ctx.response;
@@ -21,6 +51,10 @@ final class ResultBody {
           && result.err == null && response.err == null && result.status < 400) {
         ((Utility.RawFn) raw).read(ctx);
         return result;
+      }
+      if (response != null && 400 <= result.status
+          && Boolean.TRUE.equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "binary"))) {
+        boundedError(response);
       }
       if (response != null && response.jsonFunc != null && response.body != null) {
         result.body = response.jsonFunc.get();

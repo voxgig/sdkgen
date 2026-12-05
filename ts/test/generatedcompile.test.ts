@@ -62,7 +62,7 @@ import {
   OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { CODEC_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
 import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
@@ -205,7 +205,9 @@ function run(
       ...opts,
     })
 
-  return outcome(cmd, timeoutMs, String(res.stdout || '') + String(res.stderr || ''),
+  // stdout last: a runner's verdict is there, and a tail of the whole has to
+  // show it past a compiler's warnings.
+  return outcome(cmd, timeoutMs, String(res.stderr || '') + String(res.stdout || ''),
     res.status, res.signal, res.error)
 }
 
@@ -361,7 +363,7 @@ function tsc(cwd: string, project: string) {
 // directory above `root`, where a generated suite reading them looks.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean },
+  project?: { name?: string, top?: boolean }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -372,10 +374,12 @@ async function generateTo(
     pino: makeLog(),
   })
 
+  const model = makeModel([target], project?.name, extra, features)
+  adjust?.(model)
+
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
-  const res = await sdkgen.generate({
-    model: makeModel([target], project?.name, extra, features), root: makeRoot() })
+  const res = await sdkgen.generate({ model, root: makeRoot() })
   process.chdir(cwd)
   strictEqual(res.ok, true, target + ': generation did not report ok')
 
@@ -1244,7 +1248,7 @@ pub fn main() void {
   // compile the snippets in the OS temp directory, whose mtime moves while the
   // SDK's own folders keep theirs. FOLD_ENTITY's contacts_field has a PATCH
   // beside its PUT, and the crud model's tutorial patches its first entity.
-  for (const [what, dir, extra] of [
+  for (const [what, dir, extra, features] of [
     ['the examples', 'ts-readme', undefined],
     ['the examples, with a patch', 'ts-readme-patch', FOLD_ENTITY],
     ['the examples, with a patch in the tutorial', 'ts-readme-crud', CRUD_MODEL],
@@ -1270,13 +1274,25 @@ pub fn main() void {
     ['examples with HTTP Basic in the header and a templated server URL', 'ts-readme-basic-templated',
       BASIC_TEMPLATED],
     ['examples with HTTP Basic in the query', 'ts-readme-basic-query', BASIC_QUERY],
-  ] as [string, string, string | undefined][]) {
+    // An entity's files as the README and the reference show them: by the
+    // handle alone, and with the feature, its plugins and an upload session.
+    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples, with the binary feature', 'ts-readme-files',
+      () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
+  ] as [string, string, string | undefined | (() => string), string[]?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
-      await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      const files = 'function' === typeof extra
+      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true })
       linkDeps(sdkroot)
+      if (files) {
+        const pages = ['README.md', 'REFERENCE.md']
+          .map((f) => Fs.readFileSync(Path.join(sdkroot, f), 'utf8')).join('\n')
+        ok(/\.binary\(/.test((pages.match(/```ts\n[\s\S]*?```/g) ?? []).join('\n')),
+          'the pages show no file example, so this tests none')
+      }
       if (FOLD_ENTITY === extra || CRUD_MODEL === extra) {
         ok(Fs.readFileSync(Path.join(sdkroot, 'REFERENCE.md'), 'utf8').includes('.patch({'),
           'the reference has no patch example')
@@ -2096,18 +2112,8 @@ describe('auth null', () => {
       }
     }
 
-    // The native build: the generated Makefile compiles the helper
-    // because a plugin group is active. A machine with lua but no C
-    // compiler or OpenSSL headers skips rather than fails - that is an
-    // environment gap, not a generator defect - but a compiler that IS
-    // here and fails is a defect.
-    const built = run(make, ['build'], sdkroot)
-    if (!built.ok &&
-      /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
-      return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
-        tail(built.out, 10))
-    }
-    ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+    const unbuilt = luaNativeUnbuilt(sdkroot)
+    if (null != unbuilt) return t.skip(unbuilt)
     ok(Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native', 'sekreto-net')),
       'lua: make build did not produce feature/secrets/native/sekreto-net')
 
@@ -3104,7 +3110,7 @@ namespace {
  $run = new \\ReflectionMethod($suite, 'runOutput');
  $segment = new \\ReflectionMethod($suite, 'batchSegment');
  foreach (['clean', 'error'] as $kind) {
-  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind);
+  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind, __DIR__);
   $text = $segment->invoke($suite, $summary, 0);
   if ($text === null || strlen($summary) > 2048 || $rc !== ($kind === 'error' ? 7 : 0)) exit(1);
   if (str_contains($text, 'Call to undefined method') !== ($kind === 'error')) exit(2);
@@ -3556,7 +3562,7 @@ function inertLine(name: string): RegExp {
 
 // Sections of the fixture whose feature the lane does NOT generate, to pin
 // the inert line. Every other section must run.
-const CORPUS_INERT = ['audit']
+const CORPUS_INERT = ['audit', 'binary']
 
 // Sections whose feature the lane generates and whose every case composes one
 // it does not, as a timeout case composing netsim does in an SDK without
@@ -3712,6 +3718,24 @@ function failureExcerpt(out: string, lines = 40): string {
 function tail(out: string, lines = 40): string {
   const all = out.split(/\r?\n/)
   return all.length <= lines ? out : all.slice(-lines).join('\n')
+}
+
+
+// A long suite's tail shows how it ended, not which case failed: the lines
+// that name a failure, each with what follows it as far as its message, and
+// then the tail.
+const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|FAIL(ED|URE)?\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\d+\) |.*\berror(\[\w+\])?:|\[\S*error\S*\])/
+
+function failedTail(out: string, lines = 60): string {
+  const all = out.split(/\r?\n/)
+  const named: string[] = []
+  for (let i = 0; i < all.length && named.length < 240; i++) {
+    if (FAILED_CASE.test(all[i])) {
+      named.push(...all.slice(i, i + 16))
+      i += 15
+    }
+  }
+  return (0 === named.length ? '' : named.join('\n') + '\n[...]\n') + tail(out, lines)
 }
 
 
@@ -5640,6 +5664,158 @@ describe('the feature corpus runs from a generated SDK', () => {
 })
 
 
+// The targets whose corpus runner drives the binary section.
+const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
+
+// The binary section runs where the SDK has the feature and a slot: generated
+// from the codec model, with that section alone.
+describe('the binary corpus section runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bincorpus-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    Fs.writeFileSync(Path.join(testdir, 'test.json'),
+      JSON.stringify({ feature: { binary: { basic: { set: BINARY_CASES } } } }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of BINCORPUS_TARGETS) {
+    test(target + ': the binary corpus section executes against the generated client', async (t) => {
+      const lane = CORPUS_LANES.find((l) => target === l.target)!
+      const sdkroot = Path.join(tmp, target)
+      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      ok(null != files[lane.runner], target + ': no corpus runner')
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      ok(ran.ok, target + ': the binary corpus FAILED:\n' + failedTail(ran.out))
+      const counted = ran.out.match(ranLine('binary'))
+      ok(null != counted, target + ': the runner did not run feature.binary:\n' + tail(ran.out))
+      strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
+      strictEqual(Number(counted![2]), BINARY_CASES.length, counted![0])
+    })
+  }
+})
+
+
+// The feature.binary section, as create-sdkgen would compile it. `#SLOT1` is
+// a slot the runner finds on the client and `#MEDIA` the type its read
+// declares; a body is text or a repeat rule.
+const BINARY_HEAD = { 'content-type': '#MEDIA' }
+const BINARY_CASES: any[] = [
+  {
+    name: 'bytes() reads the whole body and records what the server said',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '5', etag: '"v1"',
+      'content-disposition': 'attachment; filename="take.wav"' }, body: 'RIFF!' }],
+    slot: { call: 'bytes' },
+    out: { bytes: 'RIFF!', info: { status: 200, size: 5, etag: '"v1"', name: 'take.wav' },
+      sent: { headers: { 'accept-encoding': 'identity' } } },
+  },
+  {
+    name: 'a range is asked for and its partial answer taken',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 2-4/10',
+      'content-length': '3' }, body: 'abc' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { bytes: 'abc', info: { range: { start: 2, end: 4, total: 10 } },
+      sent: { headers: { range: 'bytes=2-4' } } },
+  },
+  {
+    name: 'a range answered whole is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 } } },
+    out: { err: 'binary_range_ignored' },
+  },
+  {
+    name: 'a range answered whole is taken with acceptWhole',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 }, acceptWhole: true } },
+    out: { bytes: '0123456789' },
+  },
+  {
+    name: 'a partial answer for another range is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 3-5/10' }, body: 'def' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'an undeclared media type is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'text/html' }, body: '<html>' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'a compressed answer is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-encoding': 'gzip' }, body: 'zz' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'fewer bytes than declared is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '9' }, body: 'short' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'past maxBuffer in memory is refused',
+    feature: [{ name: 'binary', active: true }],
+    options: { maxBuffer: 8 },
+    res: [{ status: 200, headers: BINARY_HEAD, body: { repeat: 'x', times: 9 } }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_too_large' },
+  },
+  {
+    name: 'requireDigest refuses a body with no SHA-2 digest, MD5 included',
+    feature: [{ name: 'binary', active: true, requireDigest: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'repr-digest': 'md5=:XUFAKrxLKna5cZ2REBfFkg==:' },
+      body: 'hello' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_digest_required' },
+  },
+  {
+    name: 'read: false refuses a download before any request',
+    feature: [{ name: 'binary', active: true, read: false }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+  {
+    name: 'a string sent as a slot body is content, never a path',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'application/json' }, body: '{"id":"p1"}' }],
+    slot: { call: 'put', source: '/etc/passwd' },
+    out: { sent: { body: '/etc/passwd' } },
+  },
+  {
+    name: 'put() is conditional',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 412, headers: { 'content-type': 'application/json' }, body: '{}' }],
+    slot: { call: 'put', source: 'v2', opts: { ifMatch: '"v1"' } },
+    out: { err: 'status:412', sent: { headers: { 'if-match': '"v1"' } } },
+  },
+  {
+    name: 'write: false refuses an upload before any request',
+    feature: [{ name: 'binary', active: true, write: false }],
+    slot: { call: 'put', source: 'x' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+]
+
+
 // The shipped hmac suite, in an SDK whose API signs as the vendor's example
 // does and which carries every feature the suite composes. Node's runner
 // passes a skipped test, so every test must run.
@@ -6111,6 +6287,8 @@ const HMAC_VENDOR = {
 // the section and fails on the missing ran line.
 const CORPUS_FIXTURE: { feature: Record<string, any> } = {
   feature: {
+    // Not generated by the lane (see CORPUS_INERT); the binary corpus lane runs it.
+    binary: { basic: { set: BINARY_CASES } },
     // Not generated by the lane (see CORPUS_INERT): pins the inert line. Its
     // name is not ASCII, so every runner must read the corpus as UTF-8.
     audit: {
@@ -7939,6 +8117,19 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
+// The fourth: a capability URL, the Location of a redirect to another origin.
+// A sweep whose transport cannot run where it is follows no redirect and
+// says so.
+const CLEAN_CAPABILITY_LINE =
+  /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
+
+// The targets whose sweep carries the capability canary.
+const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+// The targets whose transport is a library a machine may lack: only their
+// sweep may say that it had no redirect to follow.
+const CAPABILITY_NO_TRANSPORT = ['lua']
+
 // An operation that sends a raw body the model marks binary, which no
 // fixture entity has and the content sweep needs: an action point, as
 // apidef models a file route beneath an item.
@@ -8002,7 +8193,7 @@ main: kit: flow: BasicScanFlow: {
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
-  only?: (target: string) => boolean,
+  mixed?: boolean, only?: (target: string) => boolean,
 }[] = [
   {
     name: 'header',
@@ -8019,6 +8210,8 @@ main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'api_key
 main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variables: { token: { default: '' } } }]
 `,
   },
+  // This one also holds entities of every other shape and ships the binary
+  // feature, for the targets whose sweep takes any shape.
   {
     name: 'basic',
     server: 'server variable with no declaration',
@@ -8026,6 +8219,7 @@ main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variabl
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 `,
+    mixed: true,
   },
   // No feature that records traffic: each sweep's clean-off controls must
   // then see a body and a response through the SDK's own surfaces.
@@ -8411,6 +8605,82 @@ const CLEAN_LANES: CleanLane[] = [
 ]
 
 
+// One sweep: the SDK generated from `model`, its shipped sweep run, and each
+// line it prints required.
+async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
+  features: string[], label: string) {
+  const files = await generateTo(lane.target, sdkroot, model, features)
+
+  ok(null != files[lane.runner],
+    'the sweep was not generated into the SDK: expected ' + lane.runner +
+    ' among ' + Object.keys(files).length + ' files')
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+  if (ran.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' +
+      tail(ran.out, 3))
+  }
+
+  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  if (null != gap && !ran.ok) {
+    return t.skip(lane.target + ': toolchain present but not usable (' +
+      gap.source + '):\n' + tail(ran.out))
+  }
+
+  ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
+    ' SDK (' + label + '):\n' + tail(ran.out, 60))
+
+  const swept = ran.out.match(CLEAN_LINE)
+  ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
+    tail(ran.out))
+  ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
+  strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
+
+  const content = ran.out.match(CLEAN_CONTENT_LINE)
+  ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a body of bytes:\n' + tail(ran.out))
+  ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
+  strictEqual(Number(content![2]), 0,
+    'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
+
+  const answered = ran.out.match(CLEAN_RESPONSE_LINE)
+  ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a response of bytes:\n' + tail(ran.out))
+  ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
+  strictEqual(Number(answered![2]), 0,
+    'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+  if (CAPABILITY_TARGETS.includes(lane.target)) {
+    const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
+    ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a capability URL:\n' + tail(ran.out))
+    if (null != capability![3]) {
+      ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
+        'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
+      strictEqual(Number(capability![1]), 0)
+    }
+    else {
+      ok(0 < Number(capability![1]),
+        'the ' + lane.target + ' sweep followed no redirect to another origin')
+    }
+    strictEqual(Number(capability![2]), 0,
+      'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+  }
+
+  const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
+  strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+}
+
+
 describe('the canary sweep runs from a generated SDK', () => {
 
   let tmp = ''
@@ -8430,59 +8700,10 @@ describe('the canary sweep runs from a generated SDK', () => {
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
             (null == auth.features ? '' : '-bare'))
-          const files = await generateTo(lane.target, sdkroot, auth.extra + CLEAN_BINARY,
-            auth.features ?? CLEAN_FEATURES)
-
-          ok(null != files[lane.runner],
-            'the sweep was not generated into the SDK: expected ' + lane.runner +
-            ' among ' + Object.keys(files).length + ' files')
-
-          const cmd = lane.command()
-          if (null == cmd) {
-            return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-          }
-
-          const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-          ok(null == notready, lane.target + ': ' + notready)
-
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-
-          if (ran.unlaunchable) {
-            return t.skip(lane.target + ': the toolchain could not be started here: ' +
-              tail(ran.out, 3))
-          }
-
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
-          if (null != gap && !ran.ok) {
-            return t.skip(lane.target + ': toolchain present but not usable (' +
-              gap.source + '):\n' + tail(ran.out))
-          }
-
-          ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
-            ' SDK (' + auth.name + ' auth):\n' + tail(ran.out, 60))
-
-          const swept = ran.out.match(CLEAN_LINE)
-          ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
-            tail(ran.out))
-          ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
-          strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
-
-          const content = ran.out.match(CLEAN_CONTENT_LINE)
-          ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a body of bytes:\n' + tail(ran.out))
-          ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
-          strictEqual(Number(content![2]), 0,
-            'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
-
-          const answered = ran.out.match(CLEAN_RESPONSE_LINE)
-          ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a response of bytes:\n' + tail(ran.out))
-          ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
-          strictEqual(Number(answered![2]), 0,
-            'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
-
-          const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
-          strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+          const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
+          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+            shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
+            auth.name + ' auth')
         })
     }
   }
@@ -12376,7 +12597,11 @@ describe('the README examples run for a slug carrying the word client', () => {
 // REFERENCE and the root README. A fragment is compiled inside a function, with
 // the client and the arguments a signature names in scope, and with the first
 // imports its page shows when it has none of its own.
-type DocBlock = { doc: string, line: number, code: string }
+type DocBlock = {
+  doc: string, line: number, code: string,
+  // The last line of prose before the block.
+  lead: string,
+}
 
 const DOC_PAGES = ['../README.md', 'README.md', 'REFERENCE.md']
 
@@ -12394,9 +12619,12 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
     let step = false
     let steps: DocBlock | null = null
     let stepsIn = -1
+    let prose = ''
+    let lead = ''
     lines.forEach((line, i) => {
       const mark = /^\s*```\s*(\S*)\s*$/.exec(line)
       if (null == mark) {
+        if (open < 0 && '' !== line.trim()) prose = line.trim()
         if (open < 0 && /^## /.test(line)) {
           section = i
           step = false
@@ -12407,6 +12635,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
       if (open < 0) {
         open = i
         lang = mark[1]
+        lead = prose
         return
       }
       if (fence === lang) {
@@ -12415,7 +12644,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
           steps.code += join + code
         }
         else {
-          const block = { doc, line: open + 1, code }
+          const block = { doc, line: open + 1, code, lead }
           blocks.push(block)
           steps = step ? block : null
           stepsIn = section
@@ -12765,6 +12994,8 @@ const DOC_LANES: {
   join?: string,
   // A block calling a method the SDK lacks, which the lane must refuse.
   bogus: string,
+  // How a block reaches a slot's handle, where the pages show files.
+  handle?: RegExp,
   // Writes the examples into the SDK, and returns how to compile them, or
   // null when this machine has no toolchain for them.
   compile: (sdkroot: string, blocks: DocBlock[]) => DocCompile[] | null,
@@ -12774,6 +13005,7 @@ const DOC_LANES: {
     fence: 'c',
     needs: 'C compiler',
     bogus: 'no_such_function(client);',
+    handle: /\w+_binary\(\w+/,
     compile: (sdkroot, blocks) => {
       const cc = cCompiler()
       const make = toolchain('make')
@@ -12806,6 +13038,7 @@ const DOC_LANES: {
     fence: 'cpp',
     needs: 'C++ compiler',
     bogus: 'client.noSuchMethod();',
+    handle: /\w+->binary\(/,
     compile: (sdkroot, blocks) => {
       const cxx = cleanCxx()
       if (null == cxx) return null
@@ -12831,6 +13064,7 @@ const DOC_LANES: {
     fence: 'rust',
     needs: 'cargo',
     bogus: 'client.no_such_method();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const cargo = toolchain('cargo')
       if (null == cargo) return null
@@ -12853,6 +13087,7 @@ const DOC_LANES: {
     fence: 'zig',
     needs: 'zig 0.16',
     bogus: '_ = client.no_such_method();',
+    handle: /\w+\.binary\("/,
     manifest: (block) => /^\s*\./.test(block.code.replace(/^\s*\n/, '')),
     compile: (sdkroot, blocks) => {
       const zig = toolchain('zig')
@@ -12877,6 +13112,7 @@ const DOC_LANES: {
     needs: 'ocamlc and make',
     join: '\n;;\n',
     bogus: 'let _ = Sdk_client.no_such_function client',
+    handle: /\.binary (~slot:\S+ )?\w+/,
     compile: (sdkroot, blocks) => {
       const ocamlc = toolchain('ocamlc')
       const make = toolchain('make')
@@ -12898,6 +13134,7 @@ const DOC_LANES: {
     fence: 'csharp',
     needs: 'dotnet',
     bogus: 'client.NoSuchMethod();',
+    handle: /\b(?!client\b)\w+\.Binary\(/,
     compile: (sdkroot, blocks) => {
       const dotnet = toolchain('dotnet')
       if (null == dotnet) return null
@@ -12940,6 +13177,7 @@ const DOC_LANES: {
     fence: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const scalacli = toolchain('scala-cli')
       if (null == scalacli) return null
@@ -13011,6 +13249,7 @@ const DOC_LANES: {
     // The deps.edn entries are shown in clojure blocks.
     manifest: (block) => /^;; deps\.edn/.test(block.code),
     bogus: '(api/no-such-function client)',
+    handle: /\(e-[\w-]+\/binary \w+/,
     compile: (sdkroot, blocks) => {
       const clj = toolchain('clojure')
       if (null == clj) return null
@@ -13041,6 +13280,48 @@ const DOC_LANES: {
 ]
 
 
+// The targets whose pages show no file example yet.
+const DOC_FILES_PENDING = ['swift']
+
+// What the shared components put before each file example, by page.
+const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boolean, code?: RegExp }[]> = {
+  'README.md': [
+    { lead: 'Read the slot:', shows: 'a read of a slot', handle: true },
+  ],
+  'REFERENCE.md': [
+    { lead: 'Read a slot:', shows: 'a read of a slot', handle: true },
+    { lead: 'Write a slot:', shows: 'a write of a slot', handle: true },
+    { lead: 'Resume a download:', shows: 'a broken download resumed', handle: true, code: /keepPartial/ },
+    { lead: 'Send content, and resume the upload from its token:', shows: 'an upload session',
+      code: /token/ },
+  ],
+}
+
+// The blocks a lane compiles hold every file example its pages show.
+function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void {
+  const leads = Object.values(DOC_FILE_LEADS).flat().map((l) => l.lead)
+  if (DOC_FILES_PENDING.includes(lane.target)) {
+    ok(!blocks.some((b) => leads.includes(b.lead)), lane.target +
+      ': the pages show file examples now, so take it off DOC_FILES_PENDING')
+    return
+  }
+  for (const [doc, expected] of Object.entries(DOC_FILE_LEADS)) {
+    for (const want of expected) {
+      const found = blocks.filter((b) => b.doc === doc && b.lead === want.lead)
+      ok(0 < found.length, lane.target + ': ' + doc + ': no compiled block shows ' + want.shows +
+        ' (none after "' + want.lead + '")')
+      ok(true !== want.handle || null != lane.handle, lane.target + ': the lane names no slot handle to look for')
+      for (const block of found) {
+        ok(true !== want.handle || lane.handle!.test(block.code), lane.target + ': ' + doc + ':' +
+          block.line + ' (' + want.shows + ') reaches no slot handle ' + lane.handle)
+        ok(null == want.code || want.code.test(block.code), lane.target + ': ' + doc + ':' + block.line +
+          ' is not ' + want.shows + ': no ' + want.code)
+      }
+    }
+  }
+}
+
+
 describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
 
   let tmp = ''
@@ -13053,41 +13334,57 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const docLane = async (t: any, lane: typeof DOC_LANES[number], shape: string, extra?: string,
+    features?: string[], check?: (blocks: DocBlock[]) => void) => {
+    const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
+    await generateTo(lane.target, sdkroot, extra, features, { top: true })
+
+    const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
+    for (const doc of DOC_PAGES) {
+      ok(blocks.some((b) => b.doc === doc),
+        lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
+    }
+    const code = blocks.map((b) => b.code).join('\n')
+    if ('basic-templated' === shape) {
+      ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
+        lane.target + ': the examples do not build the client with its key, secret and server variable')
+    }
+    if ('basic-query' === shape) {
+      ok(/APIKEY/.test(code) && !/SECRET/.test(code),
+        lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
+    }
+
+    check?.(blocks)
+
+    const compiles = lane.compile(sdkroot, blocks)
+    if (null == compiles) return t.skip('no ' + lane.needs + ' here')
+
+    const failed: string[] = []
+    for (const c of compiles) {
+      const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
+      if (res.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+      }
+      if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
+    }
+    ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
+      ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  }
+
   // The last model names a load parameter and a create field a"b\c.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
-      await generateTo(lane.target, sdkroot, extra, undefined, { top: true })
+      await docLane(t, lane, shape, extra)
+    })
+  }
 
-      const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
-      for (const doc of DOC_PAGES) {
-        ok(blocks.some((b) => b.doc === doc),
-          lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
-      }
-      const code = blocks.map((b) => b.code).join('\n')
-      if ('basic-templated' === shape) {
-        ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
-          lane.target + ': the examples do not build the client with its key, secret and server variable')
-      }
-      if ('basic-query' === shape) {
-        ok(/APIKEY/.test(code) && !/SECRET/.test(code),
-          lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
-      }
-
-      const compiles = lane.compile(sdkroot, blocks)
-      if (null == compiles) return t.skip('no ' + lane.needs + ' here')
-
-      const failed: string[] = []
-      for (const c of compiles) {
-        const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
-        if (res.unlaunchable) {
-          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
-        }
-        if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
-      }
-      ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
-        ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  // Binary slots, every plugin of the binary feature and both upload
+  // sessions: the pages show a slot's handle, a resume and a session.
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, files first', async (t) => {
+      await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
+        ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
   }
 
@@ -13394,6 +13691,25 @@ function mediaLua(): string | null {
 }
 
 
+// The native build: the generated Makefile compiles the sekreto helper where
+// a plugin group is active, and a provider that reaches the network runs it.
+// A machine with no C compiler or OpenSSL headers is an environment gap and
+// skips; a compiler that is here and fails is a defect.
+function luaNativeUnbuilt(sdkroot: string): string | null {
+  if (!Fs.existsSync(Path.join(sdkroot, 'feature', 'secrets', 'native.mk'))) return null
+  const make = toolchain('make')
+  if (null == make) return 'lua: no make here to build the sekreto helper'
+  const built = run(make, ['build'], sdkroot)
+  if (!built.ok &&
+    /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+    return 'lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+      tail(built.out, 10)
+  }
+  ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+  return null
+}
+
+
 function mediaPython(): string | null {
   return toolchain('python3') || toolchain('python')
 }
@@ -13496,6 +13812,8 @@ const TLS_UNPINNED: Record<string, string> = {
 
 // What a target's https needs beyond its toolchain.
 const TLS_READY: Record<string, () => string | null> = {
+  lua: () => probeOk(mediaLua()!, ['-e', 'require "socket.http"; require "ssl.https"'])
+    ? null : 'lua: luasocket and luasec are not both installed here',
   perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
     ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
   // The Makefile binds OpenSSL where the compiler finds its headers (macos
@@ -14218,6 +14536,10 @@ describe('probes driven through a generated SDK', () => {
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
           const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          // The vault login is sekreto's own request, which lua's runs through
+          // the compiled helper.
+          const unbuilt = 'lua' === lane.target ? luaNativeUnbuilt(sdkroot) : null
+          if (null != unbuilt) return t.skip(unbuilt)
           const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
@@ -14344,9 +14666,26 @@ type CodecLane = {
   needs: string
   prepare?: (sdkroot: string) => string | null
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Where a session entity's source lands, when not at a name the default
+  // pattern knows.
+  session?: RegExp
 }
 
 const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
+
+const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+), leaked (\d+) credential\(s\)/
+
+// The targets whose codec suite also proves the rule for other origins. One
+// that ships no transport joins once its own redirect rule runs around the
+// supplied fetch.
+const ORIGINS_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+// The auth an API may declare, under which the codec suite runs again: the
+// origins run then looks for the credential where that auth puts it.
+const CODEC_AUTH: [string, string][] = [
+  ['bearer', "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"],
+  ['basic', "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }"],
+]
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -14464,11 +14803,11 @@ const CODEC_LANES: CodecLane[] = [
   {
     target: 'py',
     runner: 'test/test_codec.py',
-    needs: 'python3 with pytest and requests',
+    needs: 'python3 with pytest',
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py) return null
-      if (!probeOk(py, ['-c', 'import pytest, requests'])) return null
+      if (!probeOk(py, ['-c', 'import pytest'])) return null
       return { bin: py, args: ['-m', 'pytest', 'test/test_codec.py', '-q', '-s'],
         env: pythonEnv() }
     },
@@ -14497,6 +14836,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'ocaml',
     runner: 'test/codec_test.ml',
     needs: 'ocamlc with its unix and threads libraries, and make',
+    session: /sdk_entity_(upload|part)\.ml$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -14512,6 +14852,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'rust',
     runner: 'tests/codec_test.rs',
     needs: 'cargo',
+    // A session entity's source is entity/<name>.rs.
+    session: /(^|\/)entity\/(upload|part)\.rs$/,
     // cargo hides a passing test's stdout; the case line must reach the lane.
     command: () => cargoTest(['--test', 'codec_test', '--', '--nocapture']),
   },
@@ -14519,6 +14861,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'zig',
     runner: 'test/codec_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    // zig names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.zig$/,
     // The suite prints its line with std.debug.print; `run` merges stderr
     // into the output it hands back.
     command: () => {
@@ -14540,6 +14884,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'clojure',
     runner: 'test/sdk/test/codec_test.clj',
     needs: 'the clojure CLI (`clojure`)',
+    // A session entity's source is its namespace's file.
+    session: /(^|\/)src\/sdk\/entity\/(upload|part)\.clj$/,
     // sdk.test-runner requires the codec suite where it shipped and prints
     // its line; --sdk-only skips the corpus steps.
     command: () => {
@@ -14573,6 +14919,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'c',
     runner: 'tests/codec_test.c',
     needs: 'make, sh and a C compiler with POSIX sockets',
+    session: /(^|\/)entity\/(upload|part)\.c$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14585,6 +14932,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'cpp',
     runner: 'test/codec_test.cpp',
     needs: 'make and a C++17 compiler',
+    // cpp names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.hpp$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14773,10 +15122,19 @@ describe('the body codecs run from a generated SDK', () => {
   for (const lane of CODEC_LANES) {
     test(lane.target + ': codec lane: every body point round-trips through a listener', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, CODEC_MODEL)
+      // A session entity's raw append is not a slot: the suite must pass beside one.
+      const sessions = SESSION_TARGETS.includes(lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target))
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
+      if (sessions) {
+        // A session entity's own source, by the name each target gives it.
+        const surface = Object.entries(files).filter(([f, text]) =>
+          (lane.session ?? /(upload|part)_?entity\.\w+$/i).test(f) && /\bsend\b/i.test(text))
+        strictEqual(surface.length, 2, 'the ' + lane.target + ' codec SDK has no session entity')
+      }
 
       const cmd = lane.command()
       if (null == cmd) {
@@ -14792,12 +15150,53 @@ describe('the body codecs run from a generated SDK', () => {
       }
 
       ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
-        tail(ran.out, 60))
+        failedTail(ran.out))
       const line = ran.out.match(CODEC_LINE)
       ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
         tail(ran.out))
       ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+
+      if (!ORIGINS_TARGETS.includes(lane.target)) return
+
+      // A slot's transfer redirected to another origin: refused for an
+      // upload, followed bare for a download, and nothing leaked.
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
+    })
+  }
+
+  for (const [shape, auth] of CODEC_AUTH) for (const lane of CODEC_LANES) {
+    test(lane.target + ': codec lane under ' + shape + ' auth: the credential reaches the API alone', async (t) => {
+      const sdkroot = Path.join(tmp, shape, lane.target)
+      await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + auth +
+        (SESSION_TARGETS.includes(lane.target) ? '\n' + SESSION_MODEL : ''))
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK under ' +
+        shape + ' auth:\n' + failedTail(ran.out))
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
     })
   }
 
@@ -14809,6 +15208,2191 @@ describe('the body codecs run from a generated SDK', () => {
         /form|multipart|raw|handle/i.test(Path.basename(f)))
       deepStrictEqual(codec, [], lane.target + ' ships codec source it does not use')
       ok(!files.includes(lane.runner), lane.target + ' ships a codec suite with no codec to run')
+    }
+  })
+})
+
+
+// A file flow apidef writes beside a basic flow runs as the generated entity
+// test `file`, through the mock's byte store, and prints what it moved.
+const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live run/g
+
+
+const C_FILEFLOW_TESTS = ['tests/episode_entity_test.out', 'tests/artwork_entity_test.out',
+  'tests/filecontent_test.out']
+
+
+// The cpp entity tests of the codec model's file flows, and the content rule's.
+const CPP_FILEFLOW_TESTS = ['test/episode_entity_test.out', 'test/artwork_entity_test.out',
+  'test/filecontent_test.out']
+
+
+// A row per target: build the generated SDK, then run the tests of each
+// entity with a file flow, and the content rule's own test.
+type FileFlowLane = {
+  target: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+}
+
+const fileFlowTests = (dir: string) => [
+  Path.join(dir, 'entity', 'episode', 'EpisodeEntity.test.js'),
+  Path.join(dir, 'entity', 'artwork', 'ArtworkEntity.test.js'),
+  Path.join(dir, 'filecontent.test.js'),
+]
+
+const FILEFLOW_LANES: FileFlowLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('dist-test')],
+      env: nestedTestEnv(),
+    } : null,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('test')],
+      env: nestedTestEnv(),
+    }),
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-sdk'] }
+    },
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    // scala's entity tests are objects driven by one main; this one runs the
+    // file flows and the content rule alone.
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkFileFlowTestMain'] }
+    },
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return {
+        bin: rb,
+        args: ['-e', 'files = ARGV.dup; ARGV.clear; files.each { |f| require File.expand_path(f) }',
+          Path.join('test', 'episode_entity_test.rb'), Path.join('test', 'artwork_entity_test.rb'),
+          Path.join('test', 'filecontent_test.rb')],
+        env: rubyEnv(),
+      }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const phar = process.env.PHPUNIT
+      const phpunit = null != phar && '' !== phar && Fs.existsSync(phar) ? [php, phar] : [toolchain('phpunit')]
+      if (null == phpunit[0]) return null
+      // A run per file: an older PHPUnit takes one test file a run.
+      return {
+        bin: php,
+        args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
+          '" --no-configuration " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
+          phpunit.map((p) => "'" + p + "'").join(' '),
+          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+      }
+    },
+  },
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    // Built here, under the budget a restore needs; the tests then run
+    // `--no-build`, and the detailed console logger shows their lines.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter',
+          'FullyQualifiedName~EpisodeEntityTest|FullyQualifiedName~ArtworkEntityTest|' +
+          'FullyQualifiedName~FileContentTest', 'test'],
+      }
+    },
+  },
+  {
+    target: 'go',
+    needs: 'go',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|FileContent)$', '-v', '-count=1'],
+      }
+    },
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
+      return {
+        bin: py,
+        args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
+          'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
+        env: pythonEnv(),
+      }
+    },
+  },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    prepare: () => null,
+    // cargo hides a passing test's stdout; the file lines must reach the lane.
+    command: () => cargoTest(['--test', 'episode_entity_test', '--test', 'artwork_entity_test',
+      '--test', 'filecontent_test', '--', '--nocapture']),
+  },
+  {
+    target: 'perl',
+    needs: 'perl',
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : {
+        bin: perl,
+        args: ['-e', 'for (@ARGV) { system($^X, "-Ilib", $_) == 0 or exit 1 }',
+          ...['episode_entity.t', 'artwork_entity.t', 'filecontent.t'].map((f) => Path.join('t', f))],
+      }
+    },
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', ...['episode', 'artwork']
+        .map((e) => Path.join('test', e + '_entity_test.lua')), Path.join('test', 'filecontent_test.lua')])
+      return null == lua || null == suite ? null : { ...suite, env: { ...process.env, LUA: lua } }
+    },
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    prepare: () => null,
+    command: () => mixTest([Path.join('test', 'episode_entity_test.exs'),
+      Path.join('test', 'artwork_entity_test.exs'), Path.join('test', 'filecontent_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    prepare: () => null,
+    // The generated checks, the file flows and the content rule's rows among
+    // them, run within the SDK's own runner; --sdk-only skips the corpus.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    prepare: () => null,
+    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,FileContentTest']),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    prepare: () => null,
+    command: () => {
+      const gradle = toolchain('gradle')
+      return 'win32' === process.platform || null == gradle ? null : {
+        bin: gradle,
+        args: ['--console=plain', 'test', '--tests', '*EpisodeEntityTest*', '--tests',
+          '*ArtworkEntityTest*', '--tests', '*FileContentTest*'],
+      }
+    },
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), ...C_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', C_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++17 compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', CPP_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
+]
+
+// One target's entity tests for `artwork` and `episode`, generated from
+// `model` under `base`: each file flow must move something.
+async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: string) {
+  const root = Path.join(base, lane.target)
+  await generateTo(lane.target, root, model)
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = lane.prepare(root)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const res = run(cmd.bin, cmd.args, root, cmd.env)
+  if (res.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+  }
+
+  ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
+  const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
+  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+  ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+}
+
+
+describe('the codec model\'s file flows run as generated entity tests', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    writeEntityData(tmp, makeModel(['ts'], undefined, CODEC_MODEL))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of FILEFLOW_LANES) {
+    test(lane.target + ': file flow lane: every file step runs', async (t) => {
+      await fileFlowRun(t, lane, tmp, CODEC_MODEL)
+    })
+  }
+})
+
+
+// A target at the streamed tier ships the binary feature, its plugins and a
+// suite that moves every slot through the feature against a local listener,
+// and prints `binary: ran N case(s), F failed`. Adding a target is a row here,
+// its tier and `provides.binary` in its model, and its row in GATED.
+type BinaryLane = {
+  target: string
+  runner: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Runs a script of the client's surface against the generated SDK.
+  probe: (sdkroot: string, script: string) => Run
+  // Where the feature's own source lands, when not at a path the default
+  // pattern knows.
+  feature?: string | RegExp
+  // Core files a name scan would mistake for the feature's.
+  core?: RegExp
+}
+
+// Whether a generated file is the binary feature's own source.
+function binaryFeatureFile(lane: BinaryLane, file: string): boolean {
+  return null == lane.feature ? /(^|\/)feature\/(binary\/)?binary_?feature\./i.test(file) :
+    'string' === typeof lane.feature ? file.includes(lane.feature) : lane.feature.test(file)
+}
+
+const BINARY_LINE = /binary: ran (\d+) case\(s\), (\d+) failed/
+
+const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite also runs against the test feature's byte
+// store.
+const STORE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+
+const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
+
+// The targets whose binary suite resumes a broken save(): their lane
+// requires the resume line. Another joins as its resume port lands.
+const RESUME_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
+
+// A resumed save writes a file, and cpp's fs plugin is built on POSIX files:
+// only its suite may leave the resume block out, where it says there are none.
+const RESUME_NEEDS_POSIX = ['cpp']
+
+const NO_POSIX_LINE = /binary: fs cases skipped, this platform has no POSIX files/
+
+// The targets whose binary suite holds the hardening rules H1 to H21: their
+// lane requires the hardening line. Another joins as its hardening lands.
+const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
+
+// The same targets' transport cases: a server that ends a body early, a
+// reader slower than the network, a file's request met by a redirect.
+const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
+
+const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
+  (sessions ? SESSION_MODEL + '\n' : '') +
+  plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite drives upload sessions, in both dialects:
+// their lane generates the session entities and turns the dialect plugins on.
+const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+const SESSION_PLUGINS = ['session-rufh', 'session-tus']
+
+const lanePlugins = (target: string) =>
+  [...BINARY_PLUGINS, ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : [])]
+
+// Go cannot run the JavaScript probe: the same calls, in Go, against
+// the generated SDK without the feature. GOMODULE is the SDK's module path.
+const BINARY_OFF_PROBE_GO = `package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+
+	sdk "GOMODULE"
+	"GOMODULE/entity"
+)
+
+func code(err error) string {
+	var rec struct{ Code string }
+	raw, _ := json.Marshal(err)
+	json.Unmarshal(raw, &rec)
+	return rec.Code
+}
+
+func main() {
+	client, _ := sdk.New()
+	h := client.Episode(nil).(*entity.EpisodeEntity).Binary("audio")
+	codes := []string{}
+	_, err := h.Save(context.Background(), "x", nil, nil)
+	codes = append(codes, code(err))
+	_, err = h.Stream(context.Background(), nil, nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Path("x", nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Stream(bytes.NewReader(nil), nil)
+	codes = append(codes, code(err))
+	// An upload session's Send, where the SDK has the session entity.
+	if accessor := reflect.ValueOf(client).MethodByName("Upload"); accessor.IsValid() {
+		ent := reflect.ValueOf(accessor.Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].Interface())
+		if send := ent.MethodByName("Send"); send.IsValid() {
+			none := reflect.Zero(reflect.TypeOf(map[string]any(nil)))
+			out := send.Call([]reflect.Value{reflect.ValueOf(context.Background()),
+				reflect.ValueOf([]byte("x")), none, none})
+			err, _ = out[1].Interface().(error)
+			codes = append(codes, code(err))
+		}
+	}
+	fmt.Println("BINARY-OFF " + strings.Join(codes, ","))
+}
+`
+
+
+// Python cannot run the JavaScript probe: the same calls, in Python, against
+// the generated SDK without the feature. SDKPKG is the SDK's package name.
+const BINARY_OFF_PROBE_PY = `import io
+import SDKPKG as sdk
+
+SDK = next(v for k, v in vars(sdk).items() if isinstance(v, type) and k.endswith("SDK"))
+client = SDK({"base": "http://127.0.0.1:1"})
+ent = client.Episode()
+codes = []
+
+def tryit(fn):
+    try:
+        fn()
+        codes.append("none")
+    except Exception as err:
+        codes.append(getattr(err, "code", None))
+
+tryit(lambda: ent.binary("audio").save("x"))
+tryit(lambda: ent.binary("audio").stream())
+tryit(lambda: client.binary.path("x"))
+tryit(lambda: client.binary.stream(io.BytesIO(b"")))
+print("BINARY-OFF " + ",".join(str(c) for c in codes))
+`
+
+
+// BINARY_OFF_PROBE in ocaml: the client's surface without the feature.
+const OCAML_BINARY_OFF_PROBE = `open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+let () =
+  let client = Sdk_client.make (jo [("base", Str "http://127.0.0.1:1")]) in
+  match Sdk_client.entity client "episode" Noval with
+  | None -> print_endline "BINARY-OFF no episode entity"
+  | Some ent ->
+    let codes = ref [] in
+    let tryit f =
+      codes := (try f (); "none" with Sdk_error_exc e -> e.err_code) :: !codes in
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_save "x"));
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_stream ()));
+    tryit (fun () -> ignore (Sdk_binary.path client "x"));
+    tryit (fun () -> ignore (Sdk_binary.stream client (fun () -> None)));
+    print_endline ("BINARY-OFF " ^ String.concat "," (List.rev !codes))
+`
+
+
+// The rb peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_RB = `
+require_relative 'Demo_sdk'
+client = DemoSDK.new({ "base" => "http://127.0.0.1:1" })
+ent = client.Episode
+codes = []
+tryit = lambda do |&fn|
+  fn.call
+  codes << "none"
+rescue DemoError => e
+  codes << e.code
+end
+tryit.call { ent.binary("audio").save("x") }
+tryit.call { ent.binary("audio").stream }
+tryit.call { client.binary.path("x") }
+tryit.call { client.binary.stream([]) }
+puts "BINARY-OFF " + codes.join(",")
+`
+
+
+// The php peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_PHP = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+$client = new DemoSDK(['base' => 'http://127.0.0.1:1']);
+$ent = $client->Episode();
+$codes = [];
+$tryit = function (callable $fn) use (&$codes) {
+    try {
+        $fn();
+        $codes[] = 'none';
+    } catch (DemoError $e) {
+        $codes[] = $e->sdk_code;
+    }
+};
+$tryit(fn () => $ent->binary('audio')->save('x'));
+$tryit(fn () => $ent->binary('audio')->stream());
+$tryit(fn () => $client->binary()->path('x'));
+$tryit(fn () => $client->binary()->stream([]));
+echo 'BINARY-OFF ' . implode(',', $codes) . "\\n";
+`
+
+
+
+// The csharp twin of BINARY_OFF_PROBE, as a test of the generated SDK.
+const BINARY_OFF_PROBE_CSHARP = `using Xunit;
+using Xunit.Abstractions;
+
+using DemoSdk;
+
+namespace DemoSdk.Test;
+
+public class BinaryOffProbe
+{
+    private readonly ITestOutputHelper _out;
+
+    public BinaryOffProbe(ITestOutputHelper output)
+    {
+        _out = output;
+    }
+
+    [Fact]
+    public void Probe()
+    {
+        var client = new DemoSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var ent = (DemoSdk.Entity.EpisodeEntity)client.Episode(null);
+        var codes = new List<string>();
+        void Try(Action fn)
+        {
+            try { fn(); codes.Add("none"); }
+            catch (DemoError e) { codes.Add(e.Code); }
+        }
+        Try(() => ent.Binary("audio").Save("x"));
+        Try(() => ent.Binary("audio").Stream());
+        Try(() => BinarySource.Path(client, "x"));
+        Try(() => BinarySource.Stream(client, new List<byte[]>()));
+        var line = "BINARY-OFF " + string.Join(",", codes);
+        Console.WriteLine(line);
+        _out.WriteLine(line);
+    }
+}
+`
+
+
+// The trim lane's probe in scala: the SDK's package and client class are
+// read from the generated client, since both follow the model's name.
+function scalaBinaryOffProbe(sdkroot: string): string {
+  const core = Path.join(sdkroot, 'core')
+  const file = Fs.readdirSync(core).find((f: string) => /SDK\.scala$/.test(f))!
+  const src = Fs.readFileSync(Path.join(core, file), 'utf8')
+  const pkg = src.match(/^package\s+([\w.]+)\.core/m)![1]
+  const cls = file.replace(/\.scala$/, '')
+  return `import ${pkg}.core.{${cls}, SdkError}
+import ${pkg}.entity.EpisodeEntity
+
+object BinaryOffProbe {
+  def main(args: Array[String]): Unit = {
+    val client = new ${cls}(java.util.Map.of("base", "http://127.0.0.1:1"))
+    val ent = client.episode(null).asInstanceOf[EpisodeEntity]
+    def tryit(f: => Any): String =
+      try { f; "none" } catch { case e: SdkError => e.code; case e: Throwable => "other:" + e }
+    val codes = Seq(
+      tryit(ent.binary("audio").save("x")),
+      tryit(ent.binary("audio").stream()),
+      tryit(client.binary.path("x")),
+      tryit(client.binary.stream(Iterator.empty))) ++
+      // An upload session's send(), where the SDK has the session entity.
+      client.getClass.getMethods.toSeq.filter(m => 1 == m.getParameterCount &&
+          "upload".equalsIgnoreCase(m.getName)).take(1).map { upload =>
+        val session = upload.invoke(client, Seq[Object](null)*)
+        tryit {
+          try session.getClass.getMethod("send", classOf[Object], classOf[java.util.Map[?, ?]],
+            classOf[java.util.Map[?, ?]]).invoke(session, Array[Byte](), null, null)
+          catch { case e: java.lang.reflect.InvocationTargetException => throw e.getCause }
+        }
+      }
+    println("BINARY-OFF " + codes.mkString(","))
+  }
+}
+`
+}
+
+
+// The perl form of BINARY_OFF_PROBE.
+const PERL_BINARY_OFF_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+my ($pm) = glob('lib/*SDK.pm');
+require "./$pm";
+(my $cls = $pm) =~ s{.*/|\\.pm$}{}g;
+my $client = $cls->new({ base => 'http://127.0.0.1:1' });
+my $ent = $client->Episode;
+my @codes;
+for my $fn (sub { $ent->binary('audio')->save('x') }, sub { $ent->binary('audio')->stream },
+  sub { $client->binary->path('x') }, sub { $client->binary->stream(sub { undef }) }) {
+  my $ok = eval { $fn->(); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
+# An upload session's send(), where the SDK has a session entity.
+my ($session) = grep { ref $_ && $_->can('resume') }
+  map { my $m = $_; eval { $client->$m() } } grep { /^[A-Z]/ && !/^[A-Z_]+$/ && $cls->can($_) } do { no strict 'refs'; sort keys %{$cls . '::'} };
+if ($session) {
+  my $ok = eval { $session->send('x'); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
+print 'BINARY-OFF ' . join(',', @codes) . "\\n";
+`
+
+
+// The lua form of BINARY_OFF_PROBE.
+const LUA_BINARY_OFF_PROBE = `
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+local client = sdk.new({ base = 'http://127.0.0.1:1' })
+local ent = client:Episode()
+local codes = {}
+local function code(fn)
+  local ok, out, err = pcall(fn)
+  local e = (not ok) and out or err
+  codes[#codes + 1] = e == nil and 'none' or (type(e) == 'table' and e.code or tostring(e))
+end
+code(function() return ent:binary('audio'):save('x') end)
+code(function() return ent:binary('audio'):stream() end)
+code(function() return client.binary.path('x') end)
+code(function() return client.binary.stream(function() return nil end) end)
+print('BINARY-OFF ' .. table.concat(codes, ','))
+`
+
+
+// The probe of BINARY_OFF_PROBE, for a crate: the entity's slot refuses
+// save and stream by the feature's name, the client's constructors theirs.
+const BINARY_OFF_PROBE_RUST = `
+use SDKCRATE::Value;
+
+#[test]
+fn probe() {
+    let client = SDKCRATE::new().expect("a client");
+    let ent = client.episode(Value::Noval);
+    let mut codes: Vec<String> = vec![
+        ent.binary("audio").save("x", Value::Noval, Value::Noval).err().map(|e| e.code),
+        ent.binary("audio").stream(Value::Noval, Value::Noval).err().map(|e| e.code),
+        client.binary().path("x", None, None).err().map(|e| e.code),
+        client.binary().stream(std::io::empty(), None, None, None).err().map(|e| e.code),
+    ]
+    .into_iter()
+    .map(|c| c.unwrap_or_else(|| "none".to_string()))
+    .collect();
+    // SESSION-SEND
+    println!("BINARY-OFF {}", codes.join(","));
+}
+`
+
+
+// The probe of BINARY_OFF_PROBE, for zig, through the generated entity table.
+const BINARY_OFF_PROBE_ZIG = `
+const std = @import("std");
+const sdk = @import("sdk");
+const ents = @import("codec_entities.zig");
+
+fn code(r: anytype) []const u8 {
+    return switch (r) {
+        .err => |x| x.code,
+        .ok => "none",
+    };
+}
+
+test "probe" {
+    const client = switch (sdk.SDK.new(sdk.h.jo(&.{.{ "base", sdk.h.vstr("http://127.0.0.1:1") }}))) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+    const e = ents.entity(client, "episode").?;
+    const off = e.inactive.?(e.ptr, "audio");
+    // An upload session's send(), where the SDK has a session entity.
+    const session: []const u8 = blk: {
+        const u = ents.entity(client, "upload") orelse break :blk "";
+        const ops = u.session orelse break :blk "";
+        break :blk switch (ops.send(u.ptr, sdk.BinarySource.bytes("x", null, null), sdk.h.vnull(), .{})) {
+            .err => |x| x.code,
+            .ok => "none",
+        };
+    };
+    std.debug.print("BINARY-OFF {s},{s},{s},{s}{s}{s}\\n", .{
+        if (off[0]) |x| x.code else "none",
+        if (off[1]) |x| x.code else "none",
+        code(client.Binary().path("x", null, null)),
+        code(client.Binary().stream(sdk.binary.bytesReader(""), null, null, null)),
+        if (0 < session.len) "," else "",
+        session,
+    });
+}
+`
+
+
+// The trim probe in elixir: the client's surface without the feature, each
+// refusal by its code. The project's module is read from its mix project.
+const BINARY_OFF_PROBE_ELIXIR = `
+alias Voxgig.Struct, as: S
+sdk = Module.concat([Macro.camelize(to_string(Mix.Project.config()[:app]))])
+client = sdk.new(S.jm(["base", "http://127.0.0.1:1"]))
+ent = sdk.episode(client, nil)
+h = S.getprop(ent, "_module").binary(ent, "audio")
+handle = Module.concat(sdk, BinaryHandle)
+bin = Module.concat(sdk, Binary)
+tryit = fn f -> try do f.(); "none" rescue e -> Map.get(e, :code) || inspect(e) end end
+codes = [tryit.(fn -> handle.save(h, "x") end), tryit.(fn -> handle.stream(h) end),
+  tryit.(fn -> bin.path(client, "x") end), tryit.(fn -> bin.stream(client, ["x"]) end)]
+IO.puts("BINARY-OFF " <> Enum.join(codes, ","))
+`
+
+
+// The trim probe in clojure: the client's surface without the feature, each
+// refusal by its code.
+const BINARY_OFF_PROBE_CLOJURE = `
+(require '[voxgig.struct :as vs] '[sdk.core :as core] '[sdk.client :as client]
+         '[sdk.codec.handle :as handle] '[sdk.entity.episode :as ep])
+(let [c (client/make-sdk (vs/jm "base" "http://127.0.0.1:1"))
+      h (ep/binary (ep/make c nil) "audio")
+      code (fn [f] (try (f) "none" (catch Throwable e (or (:code (core/ex->sdk e)) (str e)))))]
+  (println (str "BINARY-OFF " (clojure.string/join "," (concat [(code #(handle/save h "x")) (code #(handle/stream h))
+                                                                 (code #(client/binary-path c "x"))
+                                                                 (code #(client/binary-stream c [(.getBytes "x")]))]
+                                                                (when-let [send (try (requiring-resolve 'sdk.entity.upload/send)
+                                                                                     (catch Throwable _ nil))]
+                                                                  [(code #(send ((requiring-resolve 'sdk.entity.upload/make) c nil)
+                                                                                (byte-array 0)))])))))
+  (shutdown-agents))
+`
+
+
+// The swift twin of BINARY_OFF_PROBE, as a test of the generated SDK. Swift
+// finds no accessor by name, so the handle is the generated table's.
+const BINARY_OFF_PROBE_SWIFT = `import Foundation
+import XCTest
+
+@testable import DemoSdk
+
+final class BinaryOffProbe: XCTestCase {
+  func testProbe() {
+    let client = DemoSDK(vm(("base", .string("http://127.0.0.1:1"))))
+    var codes: [String] = []
+    func attempt(_ fn: () throws -> Void) {
+      do {
+        try fn()
+        codes.append("none")
+      } catch let err as DemoError {
+        codes.append(err.code)
+      } catch {
+        codes.append("other")
+      }
+    }
+    let handle = CodecEntities.handle(client.Episode(), "audio")
+    attempt { _ = try handle?.save("x", nil, nil) }
+    attempt { _ = try handle?.stream(nil, nil) }
+    attempt { _ = try BinarySource.path(client, "x") }
+    attempt { _ = try BinarySource.stream(client, [Data]()) }
+    print("BINARY-OFF " + codes.joined(separator: ","))
+  }
+}
+`
+
+
+// The java form of BINARY_OFF_PROBE: an SDK without the binary feature
+// refuses save(), stream(), binary.path() and binary.stream() by name.
+const BINARY_OFF_PROBE_JAVA = `
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class BinaryOffProbe {
+  interface Call { void run() throws Exception; }
+
+  static void tryit(List<String> codes, Call call) {
+    try {
+      call.run();
+      codes.add("none");
+    }
+    catch (Exception e) {
+      Throwable t = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+      try {
+        codes.add(String.valueOf(t.getClass().getField("code").get(t)));
+      }
+      catch (Exception f) {
+        codes.add(String.valueOf(t));
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://127.0.0.1:1");
+    SDKCLASS client = new SDKCLASS(opts);
+    Object ent = null;
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "episode".equalsIgnoreCase(m.getName())) {
+        ent = m.invoke(client, new Object[] {null});
+      }
+    }
+    Object h = ent.getClass().getMethod("binary", String.class).invoke(ent, "audio");
+    List<String> codes = new ArrayList<>();
+    tryit(codes, () -> h.getClass().getMethod("save", Object.class).invoke(h, "x"));
+    tryit(codes, () -> h.getClass().getMethod("stream").invoke(h));
+    tryit(codes, () -> client.binary.path("x"));
+    tryit(codes, () -> client.binary.stream(List.of()));
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "upload".equalsIgnoreCase(m.getName())) {
+        Object up = m.invoke(client, new Object[] {null});
+        tryit(codes, () -> up.getClass().getMethod("send", Object.class, Map.class, Map.class)
+            .invoke(up, new byte[0], null, null));
+      }
+    }
+    System.out.println("BINARY-OFF " + String.join(",", codes));
+  }
+}
+`
+
+
+// The kotlin form of BINARY_OFF_PROBE, as a test the lane runs by name: an
+// SDK without the binary feature refuses save(), stream(), binary.path() and
+// binary.stream() by name.
+const BINARY_OFF_PROBE_KOTLIN = `
+import org.junit.jupiter.api.Test
+
+class BinaryOffProbe {
+  private fun code(run: () -> Unit): String = try {
+    run()
+    "none"
+  } catch (e: Throwable) {
+    val t = if (e is java.lang.reflect.InvocationTargetException) e.cause!! else e
+    try {
+      t.javaClass.getMethod("getCode").invoke(t).toString()
+    } catch (f: Exception) {
+      t.toString()
+    }
+  }
+
+  @Test
+  fun probe() {
+    val client = SDKCLASS(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1"))
+    val accessor = client.javaClass.methods.first {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "episode".equals(it.name, ignoreCase = true)
+    }
+    val ent = accessor.invoke(client, *arrayOf<Any?>(null))
+    val h = ent.javaClass.getMethod("binary", String::class.java).invoke(ent, "audio")
+    val m = Map::class.java
+    val codes = listOf(
+      code { h.javaClass.getMethod("save", Any::class.java, m, m).invoke(h, "x", null, null) },
+      code { h.javaClass.getMethod("stream", m, m).invoke(h, null, null) },
+      code { client.binary.path("x") },
+      code { client.binary.stream(listOf<ByteArray>()) },
+    ).toMutableList()
+    // An upload session's send, where the SDK has the session entity.
+    client.javaClass.methods.firstOrNull {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "upload".equals(it.name, ignoreCase = true)
+    }?.let { upload ->
+      val session = upload.invoke(client, *arrayOf<Any?>(null))
+      codes.add(code { session.javaClass.getMethod("send", Any::class.java, m, m)
+        .invoke(session, "x".toByteArray(), null, null) })
+    }
+    println("BINARY-OFF " + codes.joinToString(","))
+  }
+}
+`
+
+
+// The c lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE,
+// against an SDK generated without the binary feature.
+const C_BINARY_OFF_PROBE = `#include "ctest.h"
+
+static size_t none(void* user, uint8_t* buf, size_t n) {
+  (void)user; (void)buf; (void)n;
+  return 0;
+}
+
+int main(void) {
+  Entity* ent = sdk_entity(test_sdk(NULL, NULL), "episode", NULL);
+  BinaryHandle h = entity_binary(ent, "audio");
+  PNError* errs[5] = { NULL, NULL, NULL, NULL, NULL };
+  int n = 4;
+  binary_handle_save(&h, "x", NULL, NULL, &errs[0]);
+  binary_handle_stream(&h, NULL, NULL, &errs[1]);
+  binary_path(test_sdk(NULL, NULL), "x", NULL, NULL, &errs[2]);
+  binary_stream(test_sdk(NULL, NULL), none, NULL, -1, NULL, NULL, &errs[3]);
+  // An upload session's send, where the SDK has the session entity.
+  Entity* up = sdk_entity(test_sdk(NULL, NULL), "upload", NULL);
+  if (NULL != up && NULL != up->vt->session) {
+    entity_session_send(up, binary_bytes("x", 1, NULL, NULL), NULL, NULL, &errs[n++]);
+  }
+  printf("BINARY-OFF");
+  for (int i = 0; i < n; i++) printf("%s%s", 0 == i ? " " : ",", NULL == errs[i] ? "none" : errs[i]->code);
+  printf("\\n");
+  return 0;
+}
+`
+
+
+// The cpp lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE, against
+// an SDK generated without the binary feature. CLIENTCLASS is the generated
+// client's class, read from core/client.hpp.
+const CPP_BINARY_OFF_PROBE = `#include <iostream>
+#include <optional>
+#include <string>
+
+#include "../core/sdk.hpp"
+
+using namespace sdk;
+
+template <typename F>
+static std::string codeOf(F fn) {
+  try {
+    fn();
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+  return "none";
+}
+
+int main() {
+  auto client = CLIENTCLASS::testSDK();
+  auto h = binaryHandle(client->entityByName("episode"), std::string("audio"));
+  std::cout << "BINARY-OFF " << codeOf([&]() { h.save("x"); }) << ","
+            << codeOf([&]() { h.stream(); }) << ","
+            << codeOf([&]() { binary::path(*client, "x"); }) << ","
+            << codeOf([&]() { binary::stream(*client, []() { return std::optional<std::string>(); }); });
+  SdkEntityPtr upload = client->entityByName("upload");
+  if (BinarySessionEntity* up = binarySessionOf(upload.get())) {
+    std::cout << "," << codeOf([&]() { up->send(binary::bytes(std::string("x"))); });
+  }
+  std::cout << "\\n";
+  return 0;
+}
+`
+
+
+const BINARY_LANES: BinaryLane[] = [
+  {
+    target: 'ts',
+    runner: 'test/feature/binary/Binary.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      if (!src.ok) return 'generated src does not compile:\n' + tail(src.out)
+      const suite = tsc(sdkroot, 'test')
+      return suite.ok ? null : 'the generated test suite does not compile:\n' + tail(suite.out)
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    } : null,
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'js',
+    runner: 'test/feature/binary/Binary.test.js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    }),
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'go',
+    runner: 'test/feature/binary/binary_test.go',
+    needs: 'go',
+    core: /^utility\/binary\.go$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
+      }
+    },
+    probe: (sdkroot, _script) => {
+      const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
+      Fs.mkdirSync(Path.join(sdkroot, 'zz_probe'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe', 'main.go'),
+        BINARY_OFF_PROBE_GO.replace(/GOMODULE/g, mod))
+      return run(toolchain('go')!, ['run', './zz_probe'], sdkroot)
+    },
+  },
+  {
+    target: 'py',
+    runner: 'test/feature/binary/test_binary.py',
+    needs: 'python3 with pytest',
+    core: /^[^/]+\/utility\/binary\.py$/,
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
+        '-p', 'no:cacheprovider'], env: pythonEnv() }
+    },
+    probe: (sdkroot, _script) => {
+      const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg)
+        .replace('print("BINARY-OFF', 'if hasattr(client, "Upload"):\n    tryit(lambda: client.Upload().send(b"x"))\nprint("BINARY-OFF'))
+      return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
+    },
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/binary/binary_test.ml',
+    needs: 'ocamlc with its unix library, and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-binary'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'binary_off_probe.ml'), OCAML_BINARY_OFF_PROBE.replace(
+        '    print_endline ("BINARY-OFF ',
+        '    (match Sdk_client.entity client "upload" Noval with\n' +
+        '     | Some ({ e_session = Some _; _ } as up) ->\n' +
+        '       tryit (fun () -> ignore (Sdk_binary.session_send up (Sdk_binary.bytes "x")))\n' +
+        '     | _ -> ());\n' +
+        '    print_endline ("BINARY-OFF '))
+      Fs.writeFileSync(Path.join(sdkroot, 'binary_off_probe.mk'), 'include Makefile\n' +
+        'run_binary_off_probe: $(SDK) test/binary_off_probe.ml\n' +
+        '\t$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK) test/binary_off_probe.ml ' +
+        '$(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_off_probe\n')
+      const built = run(toolchain('make')!, ['-f', 'binary_off_probe.mk',
+        'OCAMLC=' + toolchain('ocamlc'), 'run_binary_off_probe'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'run_binary_off_probe'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'rb',
+    runner: 'test/feature/binary/binary_test.rb',
+    needs: 'ruby with minitest',
+    core: /^utility\/binary\.rb$/,
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
+        'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
+      return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
+    },
+  },
+  {
+    target: 'php',
+    runner: 'test/feature/binary/BinaryTest.php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    core: /^utility\/Binary\.php$/,
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const suite = Path.join('test', 'feature', 'binary', 'BinaryTest.php')
+      const phar = process.env.PHPUNIT
+      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
+        return { bin: php, args: [phar, '--no-configuration', suite] }
+      }
+      const phpunit = toolchain('phpunit')
+      return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
+        "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
+      return run(toolchain('php')!, ['probe.php'], sdkroot)
+    },
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/binary/BinaryTest.cs',
+    needs: 'dotnet',
+    core: /^utility\/Binary\.cs$/,
+    // The core sits where every csharp feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.cs$/,
+    // Built here, under the budget a restore needs; the suite then runs
+    // `--no-build`, and the detailed console logger shows its line.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed',
+          '--filter', 'FullyQualifiedName~BinaryTest', 'test'],
+      }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const dotnet = toolchain('dotnet')!
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP.replace(
+        '        var line = "BINARY-OFF',
+        '        if (client.GetType().GetMethod("Upload")?.Invoke(client, new object?[] { null }) is IBinarySession up)\n' +
+        '        {\n' +
+        '            Try(() => up.Send(new byte[] { 1 }));\n' +
+        '        }\n' +
+        '        var line = "BINARY-OFF'))
+      return run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~BinaryOffProbe', 'test'], sdkroot, undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/binary/BinaryTest.swift',
+    needs: 'swift',
+    core: /^Sources\/[^/]+\/utility\/Binary\.swift$/,
+    // The core sits where every swift feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.swift$/,
+    // Built here, under the budget a first SwiftPM build needs; the filtered
+    // run is then quick, and XCTest shows the line the suite prints.
+    prepare: (sdkroot) => {
+      const swift = toolchain('swift')
+      if (null == swift) return null
+      const built = run(swift, ['build', '--build-tests', '-j', '2'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated swift package does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift
+        ? null
+        : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'BinaryTest'] }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const swift = toolchain('swift')!
+      Fs.writeFileSync(Path.join(sdkroot, 'Tests', 'DemoSdkTests', 'BinaryOffProbe.swift'),
+        BINARY_OFF_PROBE_SWIFT)
+      return run(swift, ['test', '-j', '2', '--filter', 'BinaryOffProbe'], sdkroot, undefined,
+        30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/binary/BinaryTest.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    core: /^utility\/Binary\.scala$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkBinaryTestMain'] }
+    },
+    // The JS probe cannot run here: scala's own, in the SDK's package.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'BinaryOffProbe.scala'), scalaBinaryOffProbe(sdkroot))
+      return run(toolchain('scala-cli')!, ['run', '.', '--main-class', 'BinaryOffProbe'], sdkroot,
+        undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'perl',
+    runner: 't/feature/binary/binary_test.t',
+    // The suite's listener forks per connection, and a perl that forks
+    // threads shares the socket with the parent that closes it: the suite
+    // says so there and runs no case.
+    needs: 'perl with a POSIX fork',
+    core: /^utility\/binary\.pm$/,
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl || 'win32' === process.platform ? null :
+        { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'), PERL_BINARY_OFF_PROBE)
+      return run(toolchain('perl')!, ['probe.pl'], sdkroot)
+    },
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/binary/binary_test.lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    core: /^utility\/binary\.lua$/,
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', Path.join('test', 'feature', 'binary', 'binary_test.lua')])
+      if (null == lua || null == suite || !probeOk(lua, ['-e', 'require "socket"'])) return null
+      return { ...suite, env: { ...process.env, LUA: lua } }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE
+        .replace("print('BINARY-OFF", "if client.Upload ~= nil then\n" +
+          "  code(function() return client:Upload():send('x') end)\nend\nprint('BINARY-OFF"))
+      return run(mediaLua()!, ['probe.lua'], sdkroot)
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/binary/test_binary.rs',
+    needs: 'cargo',
+    feature: 'feature/binary.rs',
+    core: /^utility\/binary\.rs$/,
+    prepare: (sdkroot) => {
+      const cargo = toolchain('cargo')
+      if (null == cargo) return 'no cargo'
+      const built = run(cargo, ['build'], sdkroot,
+        { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') })
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    // cargo hides a passing test's stdout; the case line must reach the lane.
+    command: () => cargoTest(['--test', 'binary_feature', '--', '--nocapture']),
+    probe: (sdkroot, _script) => {
+      const lib = /\[lib\][^[]*name\s*=\s*"([^"]+)"/.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1] ?? ''
+      // An upload session's send(), where the SDK has the session entity.
+      const upload = Path.join(sdkroot, 'entity', 'upload.rs')
+      const session = Fs.existsSync(upload) && /pub fn send\(/.test(Fs.readFileSync(upload, 'utf8')) ?
+        'codes.push(client.upload(Value::Noval).send(SDKCRATE::BinarySource::bytes(b"x".to_vec(), None, None), ' +
+        'Value::Noval, Value::Noval).err().map(|e| e.code).unwrap_or_else(|| "none".to_string()));' : ''
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'binary_off_probe.rs'),
+        BINARY_OFF_PROBE_RUST.replace('// SESSION-SEND', session).replace(/SDKCRATE/g, lib))
+      const cmd = cargoTest(['--test', 'binary_off_probe', '--', '--nocapture'])!
+      return run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/binary/test_binary.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    feature: 'feature/binary.zig',
+    core: /^core\/binary\.zig$/,
+    // zig builds what a step reaches, so the suite's own step is the build.
+    prepare: () => null,
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-binary', '--summary', 'all'] }
+        : null
+    },
+    // Without the feature there is no binary step: the probe stands in for
+    // the codec suite, whose step and entity table such an SDK still has.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'codec_test.zig'), BINARY_OFF_PROBE_ZIG)
+      const zig = toolchain('zig')!
+      return run(zig, ['build', 'test-codec', '--summary', 'all'], sdkroot)
+    },
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/binary/binary_test.exs',
+    needs: 'elixir + mix',
+    core: /^lib\/[^/]+\/binary\.ex$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('mix')!, ['compile'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => mixTest([Path.join('test', 'feature', 'binary', 'binary_test.exs')]),
+    probe: (sdkroot) => {
+      // An upload session's send, where the SDK has the session entity.
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.exs'), BINARY_OFF_PROBE_ELIXIR.replace('IO.puts("BINARY-OFF',
+        'codes = if function_exported?(sdk, :upload, 2), do: codes ++ [tryit.(fn -> u = sdk.upload(client, nil); ' +
+        'S.getprop(u, "_module").send(u, "x") end)], else: codes\nIO.puts("BINARY-OFF'))
+      return run(toolchain('mix')!, ['run', 'probe.exs'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+    },
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/binary/binary_test.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    core: /^src\/sdk\/binary\.clj$/,
+    // The SDK's own runner loads every namespace, so a build failure fails it.
+    prepare: () => null,
+    // sdk.test-runner requires the binary suite where it shipped and prints
+    // its line; --sdk-only skips the corpus steps.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.clj'), BINARY_OFF_PROBE_CLOJURE)
+      return run(toolchain('clojure')!, ['-M', 'probe.clj'], sdkroot)
+    },
+  },
+  {
+    target: 'java',
+    runner: 'test/feature/binary/BinaryTest.java',
+    needs: 'java and maven',
+    core: /^utility\/Binary\.java$/,
+    prepare: (sdkroot) => {
+      const classes = Path.join(sdkroot, 'zz-classes')
+      Fs.mkdirSync(classes, { recursive: true })
+      const sources = listFiles(sdkroot, '.java').filter((f) => !f.split(Path.sep).includes('test'))
+      const built = run(toolchain('javac')!, ['-d', classes, ...sources], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('javac') ? null : maven(['-Dtest=BinaryTest']),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.java$/.test(f))!
+      const pkg = /^package\s+([\w.]+)\s*;/m.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'BinaryOffProbe.java'),
+        BINARY_OFF_PROBE_JAVA.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
+      const classes = Path.join(sdkroot, 'zz-classes')
+      const built = run(toolchain('javac')!, ['-cp', classes, '-d', classes,
+        'BinaryOffProbe.java'], sdkroot)
+      if (!built.ok) return built
+      return run(toolchain('java')!, ['-cp', classes, 'BinaryOffProbe'], sdkroot)
+    },
+  },
+  {
+    target: 'kotlin',
+    runner: 'test/feature/binary/BinaryTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    core: /^utility\/Binary\.kt$/,
+    prepare: (sdkroot) => {
+      const built = run(toolchain('gradle')!, ['--console=plain', 'compileTestKotlin'], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    command: () => gradleTest('*.BinaryTest'),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.kt$/.test(f))!
+      const pkg = /^package\s+([\w.]+)/m.exec(Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.kt'),
+        BINARY_OFF_PROBE_KOTLIN.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.kt$/, '')))
+      return run(toolchain('gradle')!, ['--console=plain', 'cleanTest', 'test',
+        '--tests', '*BinaryOffProbe*'], sdkroot)
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/binary/binary_test.c',
+    needs: 'make and a C compiler with POSIX sockets',
+    core: /^utility\/binary\.c$/,
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'tests', 'feature', 'binary', 'binary_test.c'))
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(),
+        suite ? 'tests/feature/binary/binary_test.out' : 'libsdk.a'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ||
+      !cHasHeaders(cCompiler()!, ['sys/socket.h']) ? null
+      : { bin: toolchain('sh')!, args: ['-c', './tests/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'off_probe.c'), C_BINARY_OFF_PROBE)
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'tests', 'off_probe.out'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/binary/binary_test.cpp',
+    needs: 'make and a C++17 compiler',
+    core: /^utility\/binary\.(hpp|cpp)$/,
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(),
+        suite ? 'test/feature/binary/binary_test.out' : 'test/codec_test.out'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', './test/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      const header = Fs.readFileSync(Path.join(sdkroot, 'core', 'client.hpp'), 'utf8')
+      const cls = /class (\w+) : public SdkClient/.exec(header)?.[1] ?? 'SdkClient'
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'off_probe.cpp'),
+        CPP_BINARY_OFF_PROBE.replace('CLIENTCLASS', cls))
+      const built = run(toolchain('make')!, ['-j2', 'CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'test', 'off_probe.out'), [], sdkroot) : built
+    },
+  },
+]
+
+
+// Without the feature an entity's slot answers bytes() and put() and refuses
+// the rest by the feature's name, and the client's plugin constructors refuse
+// by theirs.
+const BINARY_OFF_PROBE = `
+const sdk = require('SDKPATH')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const client = new SDK({ base: 'http://127.0.0.1:1' })
+const ent = client.Episode()
+const codes = []
+const tryit = async (fn) => { try { await fn(); codes.push('none') } catch (e) { codes.push(e.code) } }
+;(async () => {
+  await tryit(() => ent.binary('audio').save('x'))
+  await tryit(() => ent.binary('audio').stream())
+  await tryit(() => client.binary.path('x'))
+  await tryit(() => client.binary.stream((async function* () {})()))
+  if ('function' === typeof client.Upload) await tryit(() => client.Upload().send(new Uint8Array(1)))
+  console.log('BINARY-OFF ' + codes.join(','))
+})()
+`
+
+
+// The example app's episode, as apidef would model it: a record and its
+// audio slot, the slot answering bytes.
+const PODCAST_MODEL = `
+main: kit: entity: pod: {
+  alias: field: {}
+  name: "pod"
+  id: { field: "id", name: "id" }
+  field: {
+    id:      { name: "id",      kind: "field", type: "\`$STRING\`", required: true }
+    show_id: { name: "show_id", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "show_id": { h: 'ShowId', n: "show_id", r: false, t: "\`$STRING\`" }
+  }
+  op: { load: { name: "load", points: [
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}/audio"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" },
+        { lit: "audio" }]
+      q: { "$action": "audio", exist: ["id"] }
+      rs: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+  ] } }
+}
+main: kit: flow: BasicPodFlow: { entity: "pod", kind: "basic", name: "BasicPodFlow", step: [] }
+main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true }
+`
+
+
+// A generated SDK's save() against the example app's own faults: a cut body
+// resumed, and a file replaced between attempts restarted rather than joined.
+describe('a resumed download against the example app', () => {
+  const APP = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+  const esm = new Function('url', 'return import(url)') as (url: string) => Promise<any>
+
+  test('ts: resume against the example app: a cut and a changed file', async (t) => {
+    if (!Fs.existsSync(Path.join(APP, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' + APP + ')')
+    }
+    if (!Fs.existsSync(TSC)) {
+      return t.skip('no usable ts toolchain here (the local typescript)')
+    }
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-podcast-'))
+    const helpers = await esm(require('node:url').pathToFileURL(Path.join(APP, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    try {
+      const sdkroot = Path.join(tmp, 'ts')
+      await generateTo('ts', sdkroot, PODCAST_MODEL, ['test', 'log', 'binary'])
+      linkDeps(sdkroot)
+      const built = tsc(sdkroot, 'src')
+      ok(built.ok, 'the generated SDK does not compile:\n' + tail(built.out))
+      const main = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8')).main
+      const SDK: any = Object.values(require(Path.join(sdkroot, main)))
+        .find((v: any) => 'function' === typeof v && /SDK$/.test(v.name))
+
+      const path = '/api/show/studio/episode/pilot/audio'
+      const audio = async () => Buffer.from(await (await app.call(path)).arrayBuffer())
+      const arm = async (fault: any) => {
+        const res = await fetch(app.base + '/debug/fault', { method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ match: { method: 'GET', path }, ...fault }) })
+        strictEqual(res.status, 201, await res.text())
+      }
+      const fired = async () => (await (await fetch(app.base + '/debug/fault')).json()).fired
+        .map((f: any) => f.fault)
+      const save = async (file: string) => {
+        const client = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+          feature: { binary: { active: true } } })
+        const ent = client.Pod()
+        ent.data({ show_id: 'studio', id: 'pilot' })
+        ent.match({ show_id: 'studio', id: 'pilot' })
+        await ent.binary('audio').save(file)
+        return ent.binary('audio').info()
+      }
+
+      const before = await audio()
+      await arm({ fault: 'cut', after: 200000 })
+      const info = await save(Path.join(tmp, 'cut.wav'))
+      ok(Fs.readFileSync(Path.join(tmp, 'cut.wav')).equals(before), 'the resumed file differs')
+      deepStrictEqual(await fired(), ['cut'])
+      deepStrictEqual(info.digest, { algorithm: 'sha-256', verified: true })
+
+      await fetch(app.base + '/debug/fault', { method: 'DELETE' })
+      await arm({ fault: 'cut', after: 300000 })
+      await arm({ fault: 'retag' })
+      await save(Path.join(tmp, 'retag.wav'))
+      const after = await audio()
+      ok(!after.equals(before), 'the retag fault did not change the file')
+      ok(Fs.readFileSync(Path.join(tmp, 'retag.wav')).equals(after),
+        'the saved file is not the new version whole')
+      deepStrictEqual(await fired(), ['cut', 'retag'])
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
+
+// The real example app, in process, when its dependencies are installed: a
+// generated ts SDK opens an upload session there and sends a file through
+// it, past a failed append the app is armed to answer, and the file the app
+// stores is the one sent.
+const PODCASTDEMO = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+
+const APP_SESSION_PROBE = `
+const sdk = require('.')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const base = process.env.APP_BASE
+const authorization = 'Bearer ' + process.env.APP_TOKEN
+const size = 20000
+const bytes = Buffer.alloc(size)
+for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 255
+;(async () => {
+  const client = new SDK({ base, headers: { authorization },
+    feature: { binary: { active: true, session: { chunk: 6000 } } } })
+  const up = client.Upload()
+  await up.create({ show_id: 'studio', episode_id: 'pilot', slot: 'audio', size })
+  const armed = await fetch(base + '/debug/fault', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization },
+    body: JSON.stringify({ fault: 'status', match: { method: 'PATCH' }, status: 503 }) })
+  if (201 !== armed.status) throw new Error('fault not armed: ' + armed.status)
+  await up.send(bytes)
+  const fired = await (await fetch(base + '/debug/fault', { headers: { authorization } })).json()
+  const res = await fetch(base + '/api/show/studio/episode/pilot/audio', { headers: { authorization } })
+  const got = Buffer.from(await res.arrayBuffer())
+  console.log('APP-SESSION ' + JSON.stringify({ status: res.status, same: 0 === Buffer.compare(got, bytes),
+    fired: fired.fired.length }))
+})().catch((err) => { console.log('APP-SESSION-ERROR ' + err.code + ' ' + err.message); process.exit(1) })
+`
+
+describe('an upload session runs against the example app', () => {
+
+  test('ts: a session sends a file to the example app, past a failed append', async (t) => {
+    if (!Fs.existsSync(Path.join(PODCASTDEMO, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' +
+        'ts/test/podcastdemo/app)')
+    }
+    const load = new Function('p', 'return import(p)')
+    const helpers = await load(require('node:url').pathToFileURL(
+      Path.join(PODCASTDEMO, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appsession-'))
+    try {
+      const root = Path.join(tmp, 'ts')
+      await generateTo('ts', root, APP_SESSION_MODEL + '\n' +
+        "main: kit: feature: binary: plugin: 'session-tus': active: true", ['test', 'log', 'binary'])
+      linkDeps(root)
+      const built = tsc(root, 'src')
+      ok(built.ok, 'ts: the generated src does not compile:\n' + tail(built.out))
+      Fs.writeFileSync(Path.join(root, 'probe.js'), APP_SESSION_PROBE)
+      // Asynchronously: the app answers from this process.
+      const ran = await runWatched(process.execPath, ['probe.js'], root, 'APP-SESSION',
+        { ...nestedTestEnv(), APP_BASE: app.base, APP_TOKEN: helpers.TOKEN })
+      const line = /APP-SESSION (\{.*\})/.exec(ran.out)
+      ok(null != line, 'the probe did not finish:\n' + tail(ran.out))
+      deepStrictEqual(JSON.parse(line![1]), { status: 200, same: true, fired: 1 })
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
+describe('the binary feature runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-binary-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of BINARY_LANES) {
+    test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target), ['test', 'log', 'binary'])
+
+      ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+        lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+        failedTail(ran.out))
+      const line = ran.out.match(BINARY_LINE)
+      ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
+        tail(ran.out))
+      ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
+      strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+
+      if (HARDENED_TARGETS.includes(lane.target)) {
+        const hardened = ran.out.match(HARDENED_LINE)
+        ok(null != hardened, 'the ' + lane.target + ' binary suite did not run its hardening ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
+        strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
+
+        const transport = ran.out.match(TRANSPORT_LINE)
+        ok(null != transport, 'the ' + lane.target + ' binary suite did not run its transport ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(transport![1]), 'the ' + lane.target + ' transport block ran nothing')
+        strictEqual(Number(transport![2]), 0, 'the ' + lane.target + ' transport block reported failures')
+      }
+
+      // A broken save() resumed, against a listener and the store's faults.
+      const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
+      if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
+        const resumed = ran.out.match(RESUME_LINE)
+        ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
+          tail(ran.out))
+        ok(0 < Number(resumed![1]), 'the ' + lane.target + ' resume block ran nothing')
+        strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
+      }
+
+      if (SESSION_TARGETS.includes(lane.target)) {
+        const session = ran.out.match(SESSION_LINE)
+        ok(null != session, 'the ' + lane.target + ' binary suite did not run its session block:\n' +
+          tail(ran.out))
+        ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
+        strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
+      }
+
+      if (!STORE_TARGETS.includes(lane.target)) return
+
+      // The same handle against the test feature's byte store, offline.
+      const store = ran.out.match(STORE_LINE)
+      ok(null != store, 'the ' + lane.target + ' binary suite did not run its store block:\n' +
+        tail(ran.out))
+      ok(0 < Number(store![1]), 'the ' + lane.target + ' store block ran nothing')
+      strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
+    })
+
+    test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {
+      if (null == lane.command()) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const offroot = Path.join(tmp, lane.target + '-off')
+      const offsessions = SESSION_TARGETS.includes(lane.target)
+      const off = await generateTo(lane.target, offroot,
+        CODEC_MODEL + (offsessions ? '\n' + SESSION_MODEL : ''), ['test', 'log', 'binary'],
+        undefined, (model: any) => { model.main.kit.feature.binary.active = false })
+      deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f) &&
+        !(lane.core?.test(f) ?? false)), [],
+        lane.target + ': the binary feature shipped without being on')
+      ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
+      const probed = lane.probe(offroot, BINARY_OFF_PROBE)
+      ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
+        'binary_feature_inactive,binary_feature_inactive' +
+        (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
+
+      const sessions = SESSION_TARGETS.includes(lane.target)
+      for (const without of lanePlugins(lane.target)) {
+        const root = Path.join(tmp, lane.target + '-no-' + without)
+        const files = await generateTo(lane.target, root,
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
+          ['test', 'log', 'binary'])
+        // A plugin's folder takes an underscore where a module name takes no hyphen.
+        const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
+        deepStrictEqual(Object.keys(files).filter((f) => folders.some((d) => f.includes(d))),
+          [], lane.target + ': the ' + without + ' plugin shipped while off')
+        ok(Object.keys(files).some((f) => binaryFeatureFile(lane, f)),
+          lane.target + ': the feature itself was trimmed with its ' + without + ' plugin')
+        const notready = lane.prepare(root)
+        ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
+        const cmd = lane.command()!
+        const ran = run(cmd.bin, cmd.args, root, cmd.env)
+        ok(ran.ok, lane.target + ' without ' + without + ': the binary suite FAILED:\n' + failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
+          lane.target + ' without ' + without + ':\n' + tail(ran.out))
+      }
+    })
+  }
+})
+
+
+// The consumer targets move a file only through the SDK they wrap. Each is
+// generated beside it from the codec model with the binary feature and its
+// plugins, and driven against a local file API.
+describe('the consumer targets move files through the SDK they wrap', () => {
+
+  let tmp = ''
+  const FILES_PLUGINS = 'digest,fs,stream'.split(',')
+    .map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+  const FILES_MODEL = CODEC_MODEL + '\n' + FILES_PLUGINS
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-files-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  async function generateFiles(targets: string[], root: string, extra: string,
+    features = ['test', 'log', 'binary']): Promise<Record<string, string>> {
+    const { fs, vol } = memfs({})
+    const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+    const cwd = process.cwd()
+    process.chdir(SCAFFOLD)
+    try {
+      const res = await sdkgen.generate({
+        model: makeModel(targets, undefined, extra, features), root: makeRoot() })
+      strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
+    }
+    finally {
+      process.chdir(cwd)
+    }
+    const files: Record<string, string> = {}
+    for (const [path, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
+      const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+      if (!rel.includes('.jostraca/') && targets.some((target) => rel.startsWith(target + '/'))) {
+        files[rel] = content
+      }
+    }
+    materialise(files, root)
+    return files
+  }
+
+  // A file API: a read answers the bytes of its URL under a name that leads
+  // out of any directory, and every request is kept.
+  type FileApi = { base: string, seen: { method: string, url: string, body: string }[], close: () => void }
+
+  function fileApi(): Promise<FileApi> {
+    const seen: FileApi['seen'] = []
+    const server = Http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        seen.push({ method: String(req.method), url: String(req.url), body: Buffer.concat(chunks).toString('utf8') })
+        if ('GET' === req.method) {
+          const data = 'FILE ' + req.url
+          res.writeHead(200, {
+            'content-type': String(req.url).includes('/audio') ? 'audio/wav' : 'image/png',
+            'content-length': Buffer.byteLength(data),
+            'content-disposition': 'attachment; filename="../../escape.bin"',
+            etag: '"v1"',
+          })
+          return res.end(data)
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"id":"a01"}')
+      })
+    })
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as Net.AddressInfo).port
+      resolve({ base: 'http://127.0.0.1:' + port, seen, close: () => server.close() })
+    }))
+  }
+
+  // run(), without blocking the file API this process serves.
+  function runAsync(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
+    Promise<{ code: number | null, out: string }> {
+    return new Promise((resolve) => {
+      const proc = spawn(cmd, args, { cwd, env })
+      let out = ''
+      const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+      proc.stdout.on('data', (c) => { out += String(c) })
+      proc.stderr.on('data', (c) => { out += String(c) })
+      proc.on('close', (code) => { clearTimeout(timer); resolve({ code, out }) })
+      proc.on('error', (err) => { clearTimeout(timer); resolve({ code: -1, out: String(err) }) })
+    })
+  }
+
+  // Each case is run and kept; the lane requires the count line and no failure.
+  async function fileCases(t: any, label: string, cases: [string, () => Promise<void>][]) {
+    const failed: string[] = []
+    for (const [name, check] of cases) {
+      try {
+        await check()
+      }
+      catch (err: any) {
+        failed.push(name + ': ' + String(err?.message ?? err))
+      }
+    }
+    const line = `files: ran ${cases.length} case(s), ${failed.length} failed`
+    t.diagnostic(label + ' ' + line)
+    console.log(label + ' ' + line)
+    deepStrictEqual(failed, [], label + ' ' + line)
+  }
+
+  test('go-cli: the file words save, refuse to overwrite, name safely and send', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const off = await generateFiles(['go', 'go-cli'], Path.join(tmp, 'cli-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'cli')
+    await generateFiles(['go', 'go-cli'], root, FILES_MODEL)
+    const cli = Path.join(root, 'go-cli')
+    const bin = Path.join(cli, 'demo-cli' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(cli)
+    const built = run(go, ['build', '-o', bin, '.'], cli)
+    ok(built.ok, 'go-cli with file words does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'cli-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const cliRun = (...args: string[]) => runAsync(bin, args, work, env)
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'go-cli', [
+        ['without the fs plugin no file word is generated', async () => {
+          ok(null == off['go-cli/files.go'], 'files.go generated')
+          ok(/fs` plugin is off/.test(off['go-cli/README.md']), 'the README does not say why')
+        }],
+        ['a download is written to the file named', async () => {
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/path:'art.png'/.test(res.out) && /size:17/.test(res.out), res.out)
+          ok(!res.out.includes('FILE /artwork'), 'the bytes reached the output: ' + res.out)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$to":"art.png"}', 'artwork')
+          ok(0 !== res.code && /exists/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          strictEqual(Fs.readFileSync(Path.join(work, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the directory named', async () => {
+          const res = await cliRun('saveinto', '{id:"e01","$action":"audio","$dir":"dl"}', 'episode')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+        }],
+        ['an upload sends the file named', async () => {
+          Fs.writeFileSync(Path.join(work, 'up.png'), 'NEW ART')
+          const res = await cliRun('put', '{id:"a01","$from":"up.png"}', 'artwork')
+          strictEqual(res.code, 0, res.out)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await cliRun('save', '{id:"a01","$action":"cover","$to":"x.png"}', 'artwork')
+          ok(0 !== res.code && /has no slot "cover"/.test(res.out), res.out)
+          strictEqual(requests(), before)
+          ok(!Fs.existsSync(Path.join(work, 'x.png')))
+        }],
+      ])
+    }
+    finally {
+      api.close()
+    }
+  })
+
+  // An MCP server over stdio, asked one thing at a time.
+  function mcpClient(bin: string, args: string[], env: NodeJS.ProcessEnv) {
+    const proc = spawn(bin, ['-transport', 'stdio', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    let seen = ''
+    let errors = ''
+    let id = 0
+    const waiting = new Map<number, (msg: any) => void>()
+    proc.stderr!.on('data', (chunk) => { errors += String(chunk) })
+    proc.stdin!.on('error', () => undefined)
+    proc.on('exit', (code) => {
+      for (const done of waiting.values()) done({ id: -1, error: { exited: code, stderr: errors } })
+      waiting.clear()
+    })
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const lines = seen.split('\n')
+      seen = lines.pop()!
+      for (const line of lines.filter((l) => '' !== l.trim())) {
+        const msg = JSON.parse(line)
+        waiting.get(msg.id)?.(msg)
+        waiting.delete(msg.id)
+      }
+    })
+    const ask = (method: string, params: any): Promise<any> => new Promise((resolve, reject) => {
+      const n = ++id
+      const timer = setTimeout(() => reject(new Error('no answer to ' + method)), RUN_TIMEOUT_MS)
+      waiting.set(n, (msg) => { clearTimeout(timer); resolve(msg) })
+      proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n')
+    })
+    return {
+      async start() {
+        const init = await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+          clientInfo: { name: 'lane', version: '0' } })
+        ok(null == init.error, 'the MCP server did not start: ' + JSON.stringify(init.error))
+        proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+      },
+      async tools(): Promise<any[]> { return (await ask('tools/list', {})).result.tools },
+      async call(name: string, args: any): Promise<{ error: boolean, text: string }> {
+        const msg = await ask('tools/call', { name, arguments: args })
+        const result = msg.result || {}
+        return { error: true === result.isError || null != msg.error,
+          text: null != msg.error ? JSON.stringify(msg.error) :
+            (result.content || []).map((c: any) => c.text).join('\n') }
+      },
+      stop() { proc.kill('SIGKILL') },
+    }
+  }
+
+  test('go-mcp: the file tools are off by default, and confined to the root when on', async (t) => {
+    const go = toolchain('go')
+    if (null == go) {
+      return t.skip('no go toolchain here')
+    }
+
+    const root = Path.join(tmp, 'mcp')
+    await generateFiles(['go', 'go-mcp'], root, FILES_MODEL + "\nmain: kit: target: 'go-mcp': tool: write: true")
+    const server = Path.join(root, 'go-mcp')
+    const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
+    goWork(server)
+    const built = run(go, ['build', '-o', bin, '.'], server)
+    ok(built.ok, 'go-mcp with file tools does not build:\n' + tail(built.out))
+
+    const api = await fileApi()
+    const sandbox = Path.join(tmp, 'mcp-root')
+    const outside = Path.join(tmp, 'mcp-outside')
+    Fs.mkdirSync(sandbox, { recursive: true })
+    Fs.mkdirSync(outside, { recursive: true })
+    Fs.writeFileSync(Path.join(outside, 'secret.png'), 'OUTSIDE')
+    Fs.writeFileSync(Path.join(sandbox, 'up.png'), 'NEW ART')
+    Fs.symlinkSync(outside, Path.join(sandbox, 'away'))
+    Fs.symlinkSync(Path.join(outside, 'secret.png'), Path.join(sandbox, 'leak.png'))
+    const env = { ...process.env, DEMO_BASE: api.base }
+    const plain = mcpClient(bin, [], env)
+    const files = mcpClient(bin, ['-files-root', sandbox], env)
+    const requests = () => api.seen.length
+    const refused = async (name: string, args: any, why: RegExp) => {
+      const before = requests()
+      const res = await files.call(name, args)
+      ok(res.error && why.test(res.text), res.text)
+      strictEqual(requests(), before, 'a request was made')
+      deepStrictEqual(Fs.readdirSync(outside).sort(), ['secret.png'], 'something was written outside the root')
+    }
+    try {
+      await plain.start()
+      await files.start()
+      await fileCases(t, 'go-mcp', [
+        ['without -files-root no file tool is listed or described', async () => {
+          const tools = await plain.tools()
+          deepStrictEqual(tools.filter((tool: any) => /file/.test(tool.name + ' ' + tool.description)), [])
+        }],
+        ['with a root the file tools are listed, and say what the sandbox is', async () => {
+          const tools = (await files.tools()).filter((tool: any) => /_file/.test(tool.name))
+          deepStrictEqual(tools.map((tool: any) => tool.name).sort(),
+            ['demo_put_file', 'demo_save_file', 'demo_save_file_into'])
+          ok(tools.every((tool: any) => /file root/.test(tool.description)), JSON.stringify(tools))
+        }],
+        ['a download is written under the root and described, never returned', async () => {
+          const res = await files.call('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+          ok(/"path": "art.png"/.test(res.text) && /"size": 17/.test(res.text) &&
+            !res.text.includes('FILE /artwork'), res.text)
+        }],
+        ['an existing file is kept, and nothing is requested', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'art.png' }, /exists/)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'art.png'), 'utf8'), 'FILE /artwork/a01')
+        }],
+        ['a name the server chose is made safe, inside the root', async () => {
+          const res = await files.call('demo_save_file_into',
+            { entity: 'episode', slot: 'audio', query: { id: 'e01' }, dir: '' })
+          ok(!res.error, res.text)
+          strictEqual(Fs.readFileSync(Path.join(sandbox, 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(tmp, 'escape.bin')), 'a file was written outside the root')
+        }],
+        ['an upload sends a file under the root', async () => {
+          const res = await files.call('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'up.png' })
+          ok(!res.error, res.text)
+          const last = api.seen[api.seen.length - 1]
+          deepStrictEqual([last.method, last.url, last.body], ['PUT', '/artwork/a01', 'NEW ART'])
+        }],
+        ['.. is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: '../out.png' }, /stay inside/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' },
+            path: '../mcp-outside/secret.png' }, /stay inside/)
+        }],
+        ['an absolute path is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' },
+            path: Path.join(outside, 'abs.png') }, /stay inside/)
+        }],
+        ['a link that leads out of the root is refused before any request', async () => {
+          await refused('demo_save_file', { entity: 'artwork', query: { id: 'a01' }, path: 'away/x.png' }, /leads out/)
+          await refused('demo_save_file_into', { entity: 'artwork', query: { id: 'a01' }, dir: 'away' }, /leads out/)
+          await refused('demo_put_file', { entity: 'artwork', query: { id: 'a01' }, path: 'leak.png' }, /leads out/)
+        }],
+      ])
+    }
+    finally {
+      plain.stop()
+      files.stop()
+      api.close()
+    }
+  })
+
+  test('py-data: a slot saved per record into a directory, never over a file, never as a cell', async (t) => {
+    const py = toolchain('python3') || toolchain('python')
+    if (null == py) {
+      return t.skip('no python toolchain here')
+    }
+    const pandas = run(py, ['-c', 'import pandas, pytest'], tmp, pythonEnv())
+    if (!pandas.ok) {
+      return t.skip('no pandas and pytest for this python here')
+    }
+
+    const bare = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-bare'), CODEC_MODEL, ['test', 'log'])
+    const nofs = await generateFiles(['py', 'py-data'], Path.join(tmp, 'data-nofs'),
+      CODEC_MODEL + '\nmain: kit: feature: binary: plugin: digest: active: true')
+    const root = Path.join(tmp, 'data')
+    const files = await generateFiles(['py', 'py-data'], root, FILES_MODEL)
+    const dir = Path.join(root, 'py-data')
+    const DRIVER = `import json, os, sys
+sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "..", "py")]
+from demo_data import data
+ad = data(base_url=os.environ["DEMO_BASE"])
+if "methods" == sys.argv[1]:
+    print(json.dumps(sorted(n for n in dir(ad) if not n.startswith("_"))))
+    sys.exit(0)
+try:
+    df = getattr(ad, sys.argv[1])(sys.argv[2].split(","), sys.argv[3], slot=sys.argv[4] or None)
+except ValueError as err:
+    print("REFUSED " + str(err))
+    sys.exit(3)
+print(df.to_json(orient="records"))
+`
+    Fs.writeFileSync(Path.join(dir, 'files_driver.py'), DRIVER)
+
+    const api = await fileApi()
+    const work = Path.join(tmp, 'data-work')
+    Fs.mkdirSync(Path.join(work, 'dl'), { recursive: true })
+    const env = pythonEnv({ ...process.env, DEMO_BASE: api.base })
+    const drive = async (...args: string[]) => {
+      const res = await runAsync(py, ['files_driver.py', ...args], dir, env)
+      return { ...res, rows: 0 === res.code ? JSON.parse(res.out.trim().split('\n').pop()!) : null }
+    }
+    const requests = () => api.seen.length
+    try {
+      await fileCases(t, 'py-data', [
+        ['without the binary feature nothing about files is generated', async () => {
+          ok(null == bare['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/save_|## Files/.test(bare['py-data/demo_data/entity_frames.py'] + bare['py-data/README.md']),
+            'a file method or section was generated')
+        }],
+        ['without the fs plugin no file method is generated, and the README says why', async () => {
+          ok(null == nofs['py-data/demo_data/files.py'], 'files.py generated')
+          ok(!/def save_/.test(nofs['py-data/demo_data/entity_frames.py']), 'a save method was generated')
+          ok(/`fs`\s+plugin off/.test(nofs['py-data/README.md']), 'the README does not say why')
+        }],
+        ['the generated file tests pass', async () => {
+          const res = run(py, ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test/test_files.py'], dir, pythonEnv())
+          ok(res.ok && /\b6 passed\b/.test(res.out), tail(res.out))
+        }],
+        ['a slot is saved per record into the directory, under the server\'s name made safe', async () => {
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+          ok(!Fs.existsSync(Path.join(work, 'escape.bin')) && !Fs.existsSync(Path.join(tmp, 'escape.bin')),
+            'a file was written outside the directory')
+          const row = res.rows[0]
+          deepStrictEqual([row.id, row.slot, row.path, row.size, row.type, row.error],
+            ['e01', 'audio', Path.join(work, 'dl', 'escape.bin'), 23, 'audio/wav', null])
+          ok(!res.out.includes('FILE /episode'), 'the bytes reached the frame: ' + res.out)
+        }],
+        ['a file the server names is never replaced', async () => {
+          const res = await drive('save_episode_slot', 'e02', Path.join(work, 'dl'), 'audio')
+          strictEqual(res.code, 0, res.out)
+          strictEqual(res.rows[0].error, 'binary_exists', res.out)
+          strictEqual(res.rows[0].path, null, res.out)
+          strictEqual(Fs.readFileSync(Path.join(work, 'dl', 'escape.bin'), 'utf8'), 'FILE /episode/e01/audio')
+        }],
+        ['a slot the entity does not have is refused before any request', async () => {
+          const before = requests()
+          const res = await drive('save_episode_slot', 'e01', Path.join(work, 'dl'), 'cover')
+          ok(3 === res.code && /no slot 'cover'/.test(res.out), res.out)
+          strictEqual(requests(), before)
+        }],
+        ['no upload is generated: a file is sent with the SDK', async () => {
+          const res = await runAsync(py, ['files_driver.py', 'methods'], dir, env)
+          strictEqual(res.code, 0, res.out)
+          const names: string[] = JSON.parse(res.out.trim().split('\n').pop()!)
+          ok(names.includes('save_episode_slot') && names.includes('save_artwork_slot') && names.includes('slots'),
+            res.out)
+          deepStrictEqual(names.filter((name) => /put|upload|send/.test(name)), [])
+          ok(null != files['py-data/demo_data/files.py'])
+        }],
+      ])
+    }
+    finally {
+      api.close()
     }
   })
 })
@@ -16089,3 +18673,308 @@ function unlinkDeps(sdkroot: string) {
     Fs.rmdirSync(nm)
   }
 }
+
+
+// Every lane above generates from one model, and a generated suite ships to
+// whoever has the API: it must pass whatever that API holds, and say what
+// it left out. These lanes generate from APIs of other shapes.
+const SHAPES_ON = '1' === process.env.SDKGEN_SHAPES
+const SHAPES_OFF = 'set SDKGEN_SHAPES=1 to run every shape (the nightly runs some of them)'
+
+const shapeId = (ex: string) =>
+  `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "${ex}" }`
+
+const shapeEntity = (name: string, ops: string) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    label: { name: "label", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {${ops}
+  }
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}
+
+const shapeLoad = (name: string, ex: string, more = '') => `
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${shapeId(ex)} ] }
+          m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }${more}
+      ]
+    }`
+
+// The entity is its bytes, and they are only read.
+const SHAPE_POSTER = shapeEntity('poster', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [ ${shapeId('p01')} ] }
+        m: "GET", o: "/poster/{id}", s: [{ lit: "poster" }, { var: "id" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record whose update takes raw bytes: a plain body, not a slot.
+const SHAPE_MEMO = shapeEntity('memo', shapeLoad('memo', 'm01') + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('m01')} ] }
+        m: "PUT", o: "/memo/{id}", s: [{ lit: "memo" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record made by sending raw bytes.
+const SHAPE_DROP = shapeEntity('drop', shapeLoad('drop', 'r01') + `
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/drop", s: [{ lit: "drop" }]
+        rb: { kind: "raw", media: "application/octet-stream", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A named slot that is read, beside a plain raw body.
+const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
+        {
+          g: { params: [ ${shapeId('d01')} ] }
+          m: "GET", o: "/doc/{id}/thumb", s: [{ lit: "doc" }, { var: "id" }, { lit: "thumb" }]
+          q: { "$action": "thumb", exist: ["id"] }
+          rs: { kind: "raw", media: "image/png", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`) + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('d01')} ] }
+        m: "PUT", o: "/doc/{id}", s: [{ lit: "doc" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+
+// A model apidef built from one of its own definitions (the file says
+// which), as model text. `rename` takes only the entities it names, each
+// under another name, with its flows.
+function apidefShape(file: string, rename?: Record<string, string>): string {
+  const built = JSON.parse(Fs.readFileSync(Path.resolve(__dirname, '..', 'test', file), 'utf8'))
+  const cap = (s: string) => s.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
+  // The name is in a flow's refs and ids too, so the text is renamed whole.
+  const renamed = (text: string, from: string, to: string) => from === to ? text : text
+    .replace(new RegExp('(?<![A-Za-z])' + from + '(?![A-Za-z])', 'g'), to)
+    .replace(new RegExp('(?<![A-Za-z])' + cap(from) + '(?![a-z])', 'g'), cap(to))
+  const names: Record<string, string> = rename ??
+    Object.fromEntries(Object.keys(built.entity).map((name) => [name, name]))
+
+  let text = ''
+  for (const [from, to] of Object.entries(names)) {
+    text += 'main: kit: entity: ' + JSON.stringify(to) + ': ' +
+      renamed(JSON.stringify(built.entity[from], null, 1), from, to) + '\n\n'
+    for (const flow of Object.values(built.flow) as any[]) {
+      if (from !== flow.entity) continue
+      const name = ('file' === flow.kind ? 'File' : 'Basic') + cap(to) + 'Flow'
+      text += 'main: kit: flow: ' + JSON.stringify(name) + ': ' +
+        renamed(JSON.stringify({ ...flow, name }, null, 1), from, to) + '\n\n'
+    }
+  }
+  return text
+}
+
+
+type Shape = {
+  key: string
+  holds: string
+  model: () => string
+  // Whether this API has a point the codec suite is generated for.
+  codec: boolean
+  // Whether this API has a binary slot: its binary suite must then run a case.
+  slot: boolean
+  // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
+  nightly: string[]
+}
+
+const SHAPES: Shape[] = [
+  { key: 'written', holds: 'only a slot that is written', model: () => CLEAN_BINARY,
+    codec: true, slot: true, nightly: ['binary'] },
+  { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
+    codec: true, slot: true, nightly: [] },
+  { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
+    codec: false, slot: false, nightly: [] },
+  { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
+    codec: false, slot: false, nightly: ['binary'] },
+  { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
+    model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
+  { key: 'request-body', holds: 'what apidef builds from its request-body definition',
+    model: () => apidefShape('shape-request-body.json'), codec: true, slot: true,
+    nightly: ['codec'] },
+  // A client with no credential is refused, so every client a suite builds
+  // carries one or says it needs none.
+  { key: 'credential', holds: 'a credential every call needs',
+    model: () => SHAPE_POSTER + '\n' + SHAPE_DOC + '\n' + CODEC_AUTH[0][1],
+    codec: true, slot: true, nightly: ['binary', 'codec'] },
+]
+
+// The file-flow lanes run the entity tests of `artwork` and `episode` by
+// name, so a flow shape gives those names to entities of another shape.
+const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
+  { key: 'plain-update', holds: 'an update that takes a plain raw body',
+    model: () => apidefShape('shape-file-slot.json', { part: 'artwork', track: 'episode' }),
+    nightly: false },
+  { key: 'plain-create', holds: 'a create that takes a plain raw body',
+    model: () => apidefShape('shape-request-body.json', { upload: 'artwork', render: 'episode' }),
+    nightly: true },
+]
+
+// The targets whose suites take any shape. Another joins as its suites are
+// ported; the others were written to the lanes' model alone.
+const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
+
+const shapePlugins = (names: string[]) =>
+  names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+// The other shapes at once, beside a lane's own model: for a target whose
+// suites take any shape, every run of its lanes then holds them.
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].join('\n')
+
+const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
+
+const CLEAN_MIXED = '\n' + [SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+  '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
+
+
+describe('a generated suite passes whatever its API holds', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-shape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const off = (nightly: boolean) => SHAPES_ON || (WHOLE_SUITES && nightly) ? null : SHAPES_OFF
+
+  for (const shape of SHAPES) {
+    for (const lane of BINARY_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the binary suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('binary'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'binary-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot,
+          shape.model() + '\n' + shapePlugins(lanePlugins(lane.target)), ['test', 'log', 'binary'])
+        ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+          lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
+          ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
+        strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        // A suite whose client could not be built would say the API has no slot.
+        ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
+          ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
+      })
+    }
+
+    for (const lane of CODEC_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the codec suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('codec'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'codec-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot, shape.model())
+        strictEqual(null != files[lane.runner], shape.codec, 'the codec suite is ' +
+          (shape.codec ? 'not ' : '') + 'generated for this API: ' + lane.runner)
+        if (!shape.codec) return
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(CODEC_LINE)
+        ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
+          tail(ran.out))
+        strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+      })
+    }
+
+    for (const lane of CLEAN_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the clean sweep passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('clean'))
+        if (null != skip) return t.skip(skip)
+
+        // Beside the lanes' own entity, which gives the sweep a body of bytes
+        // to send, with the binary feature and its plugins shipped.
+        const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
+          shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
+        await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+          [...CLEAN_FEATURES, 'binary'], shape.key)
+      })
+    }
+  }
+
+  for (const shape of FLOW_SHAPES) {
+    for (const lane of FILEFLOW_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the file flows pass for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly)
+        if (null != skip) return t.skip(skip)
+
+        const base = Path.join(tmp, 'flow-' + shape.key + '-' + lane.target)
+        const model = shape.model()
+        writeEntityData(base, makeModel(['ts'], undefined, model))
+        await fileFlowRun(t, lane, base, model)
+      })
+    }
+  }
+})

@@ -70,6 +70,11 @@ public:
                                           const Value& fetchdef) -> Value {
       return inner(ctx2, url, sign(ctx2, url, fetchdef));
     };
+    if (ctx->client) {
+      ctx->client->signer = [this](CtxPtr ctx2, const std::string& url, const Value& fetchdef) {
+        return sign(ctx2, url, fetchdef);
+      };
+    }
   }
 
   // HMAC-SHA256: the one digest the vendored crypto carries.
@@ -233,14 +238,15 @@ private:
   }
 
   // The bytes the transport sends into `out`; else the kind of a body it would
-  // have to buffer. The value union carries no stream, so that is multipart.
+  // have to buffer: a stream the transport reads while sending, or multipart.
   static std::string bodyBytes(CtxPtr ctx, const Value& fetchdef, std::string& out) {
+    Value body = getp(fetchdef, "body");
+    if (body.is_injector()) return "stream";
     std::string type = util::headerValue(getp(fetchdef, "headers"), "content-type");
     if ("multipart" == as_str(Struct::getpath(ctx->point, {"body", "kind"})) ||
         0 == upper(type).rfind("MULTIPART/", 0)) {
       return "multipart";
     }
-    Value body = getp(fetchdef, "body");
     out = is_nullish(body) ? "" : body.is_string() ? body.as_string() : Struct::jsonify(body);
     return "";
   }

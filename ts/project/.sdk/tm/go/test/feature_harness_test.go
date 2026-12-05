@@ -164,6 +164,10 @@ type fhOpSpec struct {
 	ctrl     map[string]any
 	reqmatch map[string]any
 	reqdata  map[string]any
+	// Binary field values as the lift leaves them, and what a fetch
+	// definition carries beyond the request itself (transfer, reopen).
+	sources  map[string]any
+	fetchdef map[string]any
 }
 
 type fhOpResult struct {
@@ -246,6 +250,7 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}, h.rootctx)
 	ctx.Op = sdk.NewOperation(map[string]any{
 		"entity": entity, "name": opname, "input": fhOpInput(opname)})
+	ctx.Sources = o.sources
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")
 
@@ -255,6 +260,9 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}
 
 	h.utility.FeatureHook(ctx, "PreSpec")
+	if err, ok := ctx.Out["spec"].(error); ok {
+		return h.fail(ctx, err)
+	}
 	path := o.path
 	if path == "" {
 		path = "/" + entity
@@ -295,6 +303,9 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 		fetchdef["body"] = string(raw)
 	default:
 		fetchdef["body"] = body
+	}
+	for k, v := range o.fetchdef {
+		fetchdef[k] = v
 	}
 	ctx.Out["fetchdef"] = fetchdef
 

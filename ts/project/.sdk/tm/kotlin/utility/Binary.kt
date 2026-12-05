@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.io.Reader
 import java.nio.ByteBuffer
 
-import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -32,10 +32,29 @@ object Sources {
     else -> value.toString().toByteArray(Charsets.UTF_8)
   }
 
+  // The longest prefix of text within max bytes of UTF-8, whole characters only.
+  fun cutUtf8(text: String, max: Int): String {
+    var bytes = 0
+    var end = 0
+    while (end < text.length) {
+      val cp = text.codePointAt(end)
+      val size = if (cp < 0x80) 1 else if (cp < 0x800) 2 else if (cp < 0x10000) 3 else 4
+      if (max < bytes + size) {
+        break
+      }
+      bytes += size
+      end += Character.charCount(cp)
+    }
+    return text.substring(0, end)
+  }
+
+  /** The dotted path of the first source in a value, or null. */
+  fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, mutableListOf())
+
   // The path of the first source in a value, or null.
   private fun sourceAt(value: Any?, path: String, depth: Int, seen: MutableList<Any>): String? {
     if (value == null || MAXDEPTH <= depth || seen.any { it === value }) return null
-    if (value is BinarySource) return path
+    if (value is BinarySourceBase) return path
     if (value !is Map<*, *> && value !is List<*>) return null
     seen.add(value)
     val entries: List<Pair<String, Any?>> = if (value is Map<*, *>) {

@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import hmac as _hmac
+import importlib.util
 import io
 import json
 import re
@@ -186,13 +187,12 @@ def live_client(base, **system):
 
 
 def transports():
-    """The client's own transport, and the opt-in requests one where requests is installed."""
+    """The client's own transport, and the opt-in requests one where requests is installed.
+    Only a missing requests skips it: the SDK's own module failing to import fails."""
     out = [{}]
-    try:
+    if importlib.util.find_spec("requests") is not None:
         from projectname_sdk.utility.requests_fetch import requests_fetch
         out.append({"fetch": requests_fetch})
-    except ImportError:
-        pass
     return out
 
 

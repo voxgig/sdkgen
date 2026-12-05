@@ -660,6 +660,10 @@ pub struct FhOpSpec {
     pub ctrl: Value,
     pub reqmatch: Value,
     pub reqdata: Value,
+    // A streamed body, and the values lifted out of the data, as the
+    // pipeline would have left them.
+    pub plan: Option<Rc<RUSTCRATE::utility::binary::BodyPlan>>,
+    pub sources: Option<Vec<(String, RUSTCRATE::utility::binary::Lifted)>>,
 }
 
 impl Default for FhOpSpec {
@@ -675,6 +679,8 @@ impl Default for FhOpSpec {
             ctrl: Value::Noval,
             reqmatch: Value::Noval,
             reqdata: Value::Noval,
+            plan: None,
+            sources: None,
         }
     }
 }
@@ -826,6 +832,8 @@ impl FhHarness {
             Value::Map(m) => Value::Map(m),
             _ => Value::empty_map(),
         };
+        *ctx.plan.borrow_mut() = o.plan;
+        *ctx.sources.borrow_mut() = o.sources;
 
         self.utility.feature_hook(&ctx, "PostConstructEntity");
 
@@ -962,4 +970,28 @@ pub fn _touch() {
     let _ = get_bool(&Value::Noval, "x");
     let _ = now_ms();
     let _ = entity_list_to_data(&Value::Noval);
+}
+
+// ---- file content ---------------------------------------------------------
+
+// The content a file flow's steps move, by apidef's content rule.
+pub fn file_content_bytes(size: usize, seed: usize) -> Vec<u8> {
+    (0..size).map(|i| ((seed + 7 * (i / 2)) % 256) as u8).collect()
+}
+
+pub fn file_content_text(size: usize, seed: usize) -> String {
+    (0..size)
+        .map(|i| match (seed + 7 * (i / 2)) % 96 {
+            95 => '\n',
+            k => (32 + k as u8) as char,
+        })
+        .collect()
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }

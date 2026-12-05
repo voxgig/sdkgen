@@ -36,4 +36,6 @@ main: kit: feature: test: config: optspec: {
   entity: '`$MAP`'
   # netsim-shaped conditions for the mock transport
   net: '`$MAP`'
+  # seeded slot bytes, keyed by entity name, record id and slot name
+  binary: '`$MAP`'
 }

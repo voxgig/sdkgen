@@ -40,6 +40,8 @@ import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.utility.Json;
 
 @SuppressWarnings({"unchecked"})
 public class FeatureCorpusTest {
@@ -833,6 +835,301 @@ public class FeatureCorpusTest {
     return null;
   }
 
+  /** A binary slot the corpus can drive, and the path parameters its read needs. */
+  private static final class SlotRef {
+    final Method accessor;
+    final String slot;
+    final String media;
+    final Map<String, Object> params;
+
+    SlotRef(Method accessor, String slot, String media, Map<String, Object> params) {
+      this.accessor = accessor;
+      this.slot = slot;
+      this.media = media;
+      this.params = params;
+    }
+  }
+
+  private static String slotOf(Object point) {
+    Object act = point instanceof Map && ((Map<String, Object>) point).get("select") instanceof Map
+        ? ((Map<String, Object>) ((Map<String, Object>) point).get("select")).get("$action") : null;
+    return null == act ? "" : String.valueOf(act);
+  }
+
+  private static boolean binaryPart(Object point, String part) {
+    Object node = point instanceof Map ? ((Map<String, Object>) point).get(part) : null;
+    return node instanceof Map && "raw".equals(((Map<String, Object>) node).get("kind"))
+        && Boolean.TRUE.equals(((Map<String, Object>) node).get("binary"));
+  }
+
+  private static List<Object> pointsOf(Map<String, Object> ops, String name) {
+    Object op = ops.get(name);
+    Object points = op instanceof Map ? ((Map<String, Object>) op).get("points") : null;
+    return points instanceof List ? (List<Object>) points : List.of();
+  }
+
+  /**
+   * The first read slot, by entity then slot name, whose entity can also
+   * write one. `#SLOT1` names it, and `#MEDIA` is the media type its read
+   * declares.
+   */
+  private static SlotRef slotFor(ProjectNameSDK client) {
+    Object entraw = Config.makeConfig().get("entity");
+    Map<String, Object> entities = entraw instanceof Map ? (Map<String, Object>) entraw : Map.of();
+    Map<String, Method> accessor = new LinkedHashMap<>();
+    for (Op op : candidates(client)) {
+      accessor.put(op.key.substring(0, op.key.indexOf('.')), op.accessor);
+    }
+    for (String entity : new TreeMap<>(entities).keySet()) {
+      if (null == accessor.get(entity)) {
+        continue;
+      }
+      Object opsraw = ((Map<String, Object>) entities.get(entity)).get("op");
+      Map<String, Object> ops = opsraw instanceof Map ? (Map<String, Object>) opsraw : Map.of();
+      List<String> writes = new ArrayList<>();
+      for (String name : List.of("update", "patch", "create")) {
+        for (Object pt : pointsOf(ops, name)) {
+          if (binaryPart(pt, "body")) {
+            writes.add(slotOf(pt));
+          }
+        }
+      }
+      List<Object> reads = new ArrayList<>();
+      for (Object pt : pointsOf(ops, "load")) {
+        if (binaryPart(pt, "response")) {
+          reads.add(pt);
+        }
+      }
+      reads.sort(java.util.Comparator.comparing(FeatureCorpusTest::slotOf));
+      for (Object read : reads) {
+        if (!writes.contains(slotOf(read))) {
+          continue;
+        }
+        Map<String, Object> params = new LinkedHashMap<>();
+        Object parts = ((Map<String, Object>) read).get("parts");
+        for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
+          Matcher m = Pattern.compile("^\\{(.+)\\}$").matcher(String.valueOf(part));
+          if (m.matches()) {
+            params.put(m.group(1), "p1");
+          }
+        }
+        Object media = ((Map<String, Object>) ((Map<String, Object>) read).get("response")).get("media");
+        return new SlotRef(accessor.get(entity), slotOf(read),
+            null == media ? "" : String.valueOf(media), params);
+      }
+    }
+    return null;
+  }
+
+  /** The text a case states as a string or as a repeat rule. */
+  private static String caseText(Object body) {
+    if (body instanceof String) {
+      return (String) body;
+    }
+    if (body instanceof Map && null != ((Map<String, Object>) body).get("repeat")) {
+      Object times = ((Map<String, Object>) body).get("times");
+      int n = times instanceof Number ? Math.max(0, ((Number) times).intValue()) : 0;
+      return String.valueOf(((Map<String, Object>) body).get("repeat")).repeat(n);
+    }
+    return "";
+  }
+
+  private static String sentText(Object body) {
+    try {
+      if (null == body) {
+        return "";
+      }
+      if (body instanceof byte[]) {
+        return new String((byte[]) body, java.nio.charset.StandardCharsets.UTF_8);
+      }
+      if (body instanceof java.io.InputStream) {
+        try (java.io.InputStream in = (java.io.InputStream) body) {
+          return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+      }
+      return String.valueOf(body);
+    }
+    catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  /**
+   * A scripted transport for byte bodies: each answer's body is the case's
+   * text as bytes, a raw read's as the stream the transport answers it with,
+   * and every request is kept as it was sent.
+   */
+  private static Utility.FetcherFn bytesFetcher(List<Object> res, List<Map<String, Object>> sent) {
+    int[] n = {-1};
+    return (ctx, fullurl, fetchdef) -> {
+      n[0]++;
+      Map<String, Object> headers = new LinkedHashMap<>();
+      if (fetchdef.get("headers") instanceof Map) {
+        for (Map.Entry<String, Object> h : ((Map<String, Object>) fetchdef.get("headers")).entrySet()) {
+          headers.put(h.getKey().toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue()));
+        }
+      }
+      Map<String, Object> record = new LinkedHashMap<>();
+      record.put("headers", headers);
+      record.put("body", sentText(fetchdef.get("body")));
+      sent.add(record);
+
+      Object entry = res.get(n[0] < res.size() ? n[0] : res.size() - 1);
+      Map<String, Object> spec = entry instanceof Map ? (Map<String, Object>) entry : Map.of();
+      Map<String, Object> answer = new LinkedHashMap<>();
+      if (spec.get("headers") instanceof Map) {
+        for (Map.Entry<String, Object> h : ((Map<String, Object>) spec.get("headers")).entrySet()) {
+          answer.put(h.getKey().toLowerCase(java.util.Locale.ROOT), String.valueOf(h.getValue()));
+        }
+      }
+      int status = spec.get("status") instanceof Number ? ((Number) spec.get("status")).intValue() : 200;
+      String text = caseText(spec.get("body"));
+      Object parsed = text.isBlank() ? null : Json.parseOrNull(text);
+
+      Map<String, Object> out = new LinkedHashMap<>();
+      out.put("status", status);
+      out.put("statusText", status < 400 ? "OK" : "ERR");
+      out.put("headers", answer);
+      boolean raw = ctx != null && ctx.point != null && ctx.point.get("response") instanceof Map
+          && "raw".equals(((Map<String, Object>) ctx.point.get("response")).get("kind"));
+      if (raw && status < 300) {
+        out.put("body", new java.io.ByteArrayInputStream(
+            text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+      }
+      else {
+        out.put("json", (Supplier<Object>) () -> parsed);
+        out.put("body", text);
+      }
+      return out;
+    };
+  }
+
+  private static Map<String, Object> mapOrNull(Object v) {
+    return v instanceof Map ? (Map<String, Object>) v : null;
+  }
+
+  /**
+   * A feature.binary case: one handle call on #SLOT1, and what it resolved
+   * to, what it refused with, what the handle records, and what was sent.
+   */
+  private void runBinaryCase(Map<String, Object> kase, SlotRef ref) throws Exception {
+    String label = String.valueOf(kase.get("name"));
+    List<Map<String, Object>> sent = new ArrayList<>();
+    List<Object> res = kase.get("res") instanceof List && !((List<Object>) kase.get("res")).isEmpty()
+        ? (List<Object>) kase.get("res") : List.of(Map.of("status", 200, "body", ""));
+
+    Map<String, Object> opts = new LinkedHashMap<>();
+    if (kase.get("options") instanceof Map) {
+      opts.putAll((Map<String, Object>) kase.get("options"));
+    }
+    Map<String, Object> testopt = new LinkedHashMap<>();
+    testopt.put("active", true);
+    opts.put("test", testopt);
+    Map<String, Object> utility = new LinkedHashMap<>();
+    utility.put("fetcher", bytesFetcher(res, sent));
+    opts.put("utility", utility);
+    if (kase.get("feature") != null) {
+      opts.put("feature", kase.get("feature"));
+    }
+    ProjectNameSDK client = new ProjectNameSDK(opts);
+    Entity ent = (Entity) ref.accessor.invoke(client, new Object[] {null});
+    ent.data(new LinkedHashMap<>(ref.params));
+    ent.match(new LinkedHashMap<>(ref.params));
+    // By reflection: an SDK with no binary slot generates no handle class.
+    Object handle = "".equals(ref.slot)
+        ? ent.getClass().getMethod("binary").invoke(ent)
+        : ent.getClass().getMethod("binary", String.class).invoke(ent, ref.slot);
+    Map<String, Object> call = kase.get("slot") instanceof Map
+        ? (Map<String, Object>) kase.get("slot") : Map.of();
+
+    Object got = null;
+    RuntimeException err = null;
+    try {
+      got = "put".equals(call.get("call"))
+          ? handle.getClass().getMethod("put", Object.class, Map.class, Map.class)
+              .invoke(handle, call.get("source"), mapOrNull(call.get("opts")), mapOrNull(call.get("ctrl")))
+          : handle.getClass().getMethod("bytes", Map.class, Map.class)
+              .invoke(handle, mapOrNull(call.get("opts")), mapOrNull(call.get("ctrl")));
+    }
+    catch (java.lang.reflect.InvocationTargetException e) {
+      if (!(e.getCause() instanceof RuntimeException)) {
+        throw e;
+      }
+      err = (RuntimeException) e.getCause();
+    }
+
+    Map<String, Object> out = kase.get("out") instanceof Map
+        ? (Map<String, Object>) kase.get("out") : Map.of();
+    if (null == out.get("err")) {
+      if (null != err) {
+        fail(label + ": failed unexpectedly: "
+            + (err instanceof SdkError ? ((SdkError) err).code + " " : "") + err);
+      }
+    }
+    else {
+      assertNotNull(err, label + ": was expected to fail, and did not");
+      Matcher status = Pattern.compile("^status:(\\d+)$").matcher(String.valueOf(out.get("err")));
+      if (status.matches()) {
+        assertEquals(Integer.valueOf(status.group(1)),
+            err instanceof SdkError ? Integer.valueOf(((SdkError) err).status) : null,
+            label + ": wrong status (" + err + ")");
+      }
+      else {
+        assertEquals(out.get("err"), err instanceof SdkError ? ((SdkError) err).code : null,
+            label + ": wrong error code (" + err + ")");
+      }
+    }
+    if (null != out.get("bytes")) {
+      assertEquals(caseText(out.get("bytes")), got instanceof byte[]
+          ? new String((byte[]) got, java.nio.charset.StandardCharsets.UTF_8) : String.valueOf(got),
+          label + ": bytes");
+    }
+    if (null != out.get("info")) {
+      subset(handle.getClass().getMethod("info").invoke(handle), out.get("info"), label + ": info");
+    }
+    if (out.get("sent") instanceof Number) {
+      assertEquals(((Number) out.get("sent")).intValue(), sent.size(), label + ": requests sent");
+    }
+    else if (null != out.get("sent")) {
+      assertTrue(!sent.isEmpty(), label + ": nothing was sent");
+      subset(sent.get(sent.size() - 1), out.get("sent"), label + ": sent");
+    }
+  }
+
+  // The binary section drives a slot's handle rather than an operation.
+  private void runBinarySection(List<Object> cases, List<String> failed) {
+    SlotRef ref = slotFor(buildClient(Map.of()));
+    if (null == ref) {
+      System.err.println("feature.binary: this SDK has no binary slot to drive");
+      return;
+    }
+    Map<String, String> tokens = new LinkedHashMap<>();
+    tokens.put("#SLOT1", ref.slot);
+    tokens.put("#MEDIA", ref.media);
+    int ran = 0;
+    for (Object rawCase : cases) {
+      Map<String, Object> kase = (Map<String, Object>) resolve(rawCase, tokens);
+      String label = String.valueOf(kase.get("name"));
+      ran++;
+      try {
+        runBinaryCase(kase, ref);
+      }
+      catch (java.lang.reflect.InvocationTargetException e) {
+        String msg = String.valueOf(e.getCause());
+        failed.add(label + ": " + msg);
+      }
+      catch (AssertionError | Exception e) {
+        String msg = String.valueOf(e.getMessage());
+        failed.add(msg.startsWith(label) ? msg : label + ": " + msg);
+      }
+    }
+    System.err.println(String.format("feature.binary: ran %d of %d case(s) against slot %s",
+        ran, cases.size(), RunnerSupport.jsonStr(ref.slot)));
+    if (0 == ran) {
+      failed.add("every feature.binary case was skipped");
+    }
+  }
+
   @Test
   public void corpusCarriesAFeatureSection() {
     // A corpus with no `feature` section is a SKIP, not a failure. Each
@@ -889,6 +1186,11 @@ public class FeatureCorpusTest {
         // The one line every runner prints for an inert section.
         System.err.println(String.format(
             "feature.%s: inert (this SDK does not generate the feature)", name));
+        continue;
+      }
+
+      if ("binary".equals(name)) {
+        runBinarySection(cases, failed);
         continue;
       }
 

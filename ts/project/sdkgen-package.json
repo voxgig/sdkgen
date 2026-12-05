@@ -32,6 +32,7 @@
     ],
     "feature": [
       "audit",
+      "binary",
       "cache",
       "clienttrack",
       "cost",

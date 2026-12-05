@@ -8,9 +8,9 @@ main: kit: target: swift: {
   srcfeature: false
 
   # `sign`: it carries the hmac signer, whose vendored crypto has SHA-256 alone.
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256']
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
   superseded: []
 

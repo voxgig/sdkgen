@@ -62,9 +62,10 @@ TEST_OBJS := $(TEST_SRCS:.cpp=.o)
 # test/ is listed too: the corpus suites are driven by test/*.hpp (the omni
 # resolver and the retained runner support) and by the vendored omni headers
 # under test/vendor/omni/, none of which the pattern rule below names either.
-# feature/*/ and feature/*/*/ cover a gated feature's vendored headers.
+# feature/*/ and feature/*/*/ cover a gated feature's vendored headers, and
+# feature/*/*/*/ a feature's plugins.
 SDK_HDRS := $(wildcard core/*.hpp entity/*.hpp feature/*.hpp \
-                       feature/*/*.hpp feature/*/*/*.hpp \
+                       feature/*/*.hpp feature/*/*/*.hpp feature/*/*/*/*.hpp \
                        utility/*.hpp utility/*/*.hpp *.hpp \
                        test/*.hpp test/vendor/omni/*.hpp)
 

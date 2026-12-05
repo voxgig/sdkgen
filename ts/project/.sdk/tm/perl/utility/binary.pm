@@ -1,4 +1,4 @@
-# ProjectName SDK utility: binary
+# ProjectName SDK utility: binary sources
 
 use strict;
 use warnings;
@@ -12,46 +12,116 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
+require(Cwd::abs_path("$__dir/../core/context.pm"));
 
 
-# File content a caller hands the SDK, held as bytes. A character string is
-# content, held as its UTF-8: nothing here reads a path.
-package ProjectNameBinarySource;
+# What every source answers: its size when known, whether it can be read
+# again for another attempt, and a fresh reader of its content (`open`, or
+# `open_at` from an offset): a coderef answering the next chunk of bytes,
+# undef at the end, dying on a failure.
+# A source serialised anywhere is described, never copied, and never names
+# a path.
+package ProjectNameBinarySourceBase;
 
-sub new {
-  my ($class, $data, $opts) = @_;
+sub _named {
+  my ($self, $opts) = @_;
   $opts = {} unless ref $opts eq 'HASH';
-  my $self = bless {
-    kind => 'bytes',
-    data => ProjectNameBinary::to_bytes($data),
-  }, $class;
   $self->{name} = $opts->{name} if defined $opts->{name} && !ref $opts->{name};
   $self->{type} = $opts->{type}
     if defined $opts->{type} && !ref $opts->{type} && '' ne $opts->{type};
   return $self;
 }
 
-sub data { $_[0]->{data} }
+sub kind { $_[0]->{kind} }
 sub name { $_[0]->{name} }
 sub type { $_[0]->{type} }
-sub size { length $_[0]->{data} }
+sub size { undef }
+sub replayable { 0 }
 
-# A source serialised anywhere is described, never copied.
+# A source that is not replayable and has been read.
+sub spent { 0 }
+
 sub TO_JSON {
   my ($self) = @_;
-  my $desc = { 'binary$' => 'bytes', 'size' => $self->size };
+  my $desc = { 'binary$' => $self->kind };
+  my $size = $self->size;
+  $desc->{size} = $size if defined $size;
   $desc->{type} = $self->{type} if defined $self->{type};
   return $desc;
 }
 
 
-# The one source core builds: `$client->binary->bytes($data, { name, type })`.
+# File content a caller hands the SDK, held as bytes. A character string is
+# content, held as its UTF-8: nothing here reads a path.
+package ProjectNameBinarySource;
+
+our @ISA = ('ProjectNameBinarySourceBase');
+
+sub new {
+  my ($class, $data, $opts) = @_;
+  my $self = bless {
+    kind => 'bytes',
+    data => ProjectNameBinary::to_bytes($data),
+  }, $class;
+  return $self->_named($opts);
+}
+
+sub data { $_[0]->{data} }
+sub size { length $_[0]->{data} }
+sub replayable { 1 }
+
+sub open {
+  my ($self, $ctx) = @_;
+  return $self->open_at($ctx, 0);
+}
+
+sub open_at {
+  my ($self, $ctx, $offset) = @_;
+  my $data = substr($self->{data}, $offset // 0);
+  return sub { my $out = $data; $data = undef; return $out };
+}
+
+
+# The source constructors: `$client->binary->bytes($data, { name, type })`
+# in core; `stream` and `path` belong to a plugin of the binary feature,
+# reached through the client while it is active. Called on the class,
+# `bytes` alone works.
 package ProjectNameBinary;
 
-# (Str $class, Str|GlobRef $data, HashRef|undef $opts) -> ProjectNameBinary
+sub for_client {
+  my ($class, $client) = @_;
+  my $self = bless {}, $class;
+  $self->{client} = $client;
+  Scalar::Util::weaken($self->{client});
+  return $self;
+}
+
+# (ProjectNameBinary|Str $self, Str|GlobRef $data, HashRef|undef $opts) -> ProjectNameBinarySource
 sub bytes {
-  my ($class, $data, $opts) = @_;
+  my ($self, $data, $opts) = @_;
   return ProjectNameBinarySource->new($data, $opts);
+}
+
+sub stream {
+  my ($self, @args) = @_;
+  return $self->_make('stream plugin', 'stream', @args);
+}
+
+sub path {
+  my ($self, @args) = @_;
+  return $self->_make('fs plugin', 'path', @args);
+}
+
+sub _make {
+  my ($self, $plugin, $kind, @args) = @_;
+  my $client = ref $self ? $self->{client} : undef;
+  my $feature = $client ? $client->{_binary} : undef;
+  my $source = $feature ? $feature->source($kind) : undef;
+  my $ctx = $client ? $client->get_root_ctx : ProjectNameContext->new({}, undef);
+  die $ctx->make_error('binary_feature_inactive', "\$client->binary->$kind() needs the "
+    . "binary feature's $plugin, which this SDK does not have active.")
+    unless ref $source eq 'CODE';
+  return $source->($ctx, @args);
 }
 
 # (Any $value) -> Str
@@ -63,6 +133,122 @@ sub to_bytes {
   return $bytes;
 }
 
+# Text cut to at most `$max` bytes of UTF-8, before a lead byte: never inside
+# a character.
+# (Str $text, Int $max) -> Str
+sub cut_utf8 {
+  my ($text, $max) = @_;
+  my $wide = utf8::is_utf8($text);
+  my $bytes = $text;
+  utf8::encode($bytes) if $wide;
+  return $text if $max >= length $bytes;
+  my $at = $max;
+  $at-- while 0 < $at && 0x80 == (ord(substr($bytes, $at, 1)) & 0xC0);
+  $bytes = substr($bytes, 0, $at);
+  utf8::decode($bytes) if $wide;
+  return $bytes;
+}
+
+
+# A body that streams from its sources, read part by part per attempt: only a
+# source of the binary feature's plugins makes one. Parts are literal bytes
+# and sources, in wire order.
+package ProjectNameBodyPlan;
+
+sub new {
+  my ($class, $parts, $type) = @_;
+  # `failure`: what a source threw while the transport read it, which the
+  # transport reports as its own failure.
+  return bless { parts => $parts, type => $type, failure => undef }, $class;
+}
+
+sub parts { $_[0]->{parts} }
+sub type { $_[0]->{type} }
+sub failure { $_[0]->{failure} }
+
+sub size {
+  my ($self) = @_;
+  my $size = 0;
+  for my $part (@{ $self->{parts} }) {
+    my $n = ref $part ? $part->size : length $part;
+    return undef unless defined $n;
+    $size += $n;
+  }
+  return $size;
+}
+
+sub replayable {
+  my ($self) = @_;
+  return (grep { ref $_ && !$_->replayable } @{ $self->{parts} }) ? 0 : 1;
+}
+
+sub spent {
+  my ($self) = @_;
+  return (grep { ref $_ && $_->spent } @{ $self->{parts} }) ? 1 : 0;
+}
+
+# One attempt's body: the chunks of every part in turn, counted into the
+# transfer.
+sub open {
+  my ($self, $ctx) = @_;
+  my @parts = @{ $self->{parts} };
+  my $transfer = $ctx->{transfer};
+  if (ref $transfer eq 'HASH') {
+    $transfer->{attempt} = ($transfer->{attempt} || 0) + 1;
+    $transfer->{count} = 0;
+  }
+  my $reader;
+  my $next = sub {
+    while (1) {
+      if ($reader) {
+        my $chunk = $reader->();
+        return $chunk if defined $chunk && length $chunk;
+        next if defined $chunk;
+        $reader = undef;
+      }
+      return undef unless @parts;
+      my $part = shift @parts;
+      if (ref $part) {
+        $reader = $part->open($ctx);
+      }
+      elsif (length $part) {
+        return $part;
+      }
+    }
+  };
+  return sub {
+    my $chunk = eval { $next->() };
+    if (my $err = $@) {
+      $self->{failure} = $err;
+      die $err;
+    }
+    if (defined $chunk && ref $transfer eq 'HASH') {
+      $transfer->{count} += length $chunk;
+      $transfer->{tick}->() if ref $transfer->{tick} eq 'CODE';
+    }
+    return $chunk;
+  };
+}
+
+# Every source of the plan let go: a caller's stream not read to its end is
+# closed, whatever ended the request.
+sub release {
+  my ($self) = @_;
+  for my $part (@{ $self->{parts} }) {
+    eval { $part->release; 1 } if Scalar::Util::blessed($part) && $part->can('release');
+  }
+  return;
+}
+
+sub TO_JSON {
+  my ($self) = @_;
+  my $desc = { 'binary$' => 'stream' };
+  my $size = $self->size;
+  $desc->{size} = $size if defined $size;
+  $desc->{type} = $self->{type} if defined $self->{type};
+  return $desc;
+}
+
 
 package ProjectNameUtilities;
 
@@ -70,6 +256,13 @@ my $MAXDEPTH = 32;
 
 # (Any $value) -> Bool
 sub is_source {
+  my ($value) = @_;
+  return Scalar::Util::blessed($value) && $value->isa('ProjectNameBinarySourceBase') ? 1 : 0;
+}
+
+# A source read from memory: core sends its bytes as they are.
+# (Any $value) -> Bool
+sub in_memory {
   my ($value) = @_;
   return Scalar::Util::blessed($value) && $value->isa('ProjectNameBinarySource') ? 1 : 0;
 }
@@ -100,6 +293,13 @@ sub _source_at {
     return $found if defined $found;
   }
   return undef;
+}
+
+# The dotted path of the first source in a value, or undef.
+# (Any $value) -> Str|undef
+sub source_in {
+  my ($value) = @_;
+  return _source_at($value, '', 0, {});
 }
 
 # The data keys whose values are file content: a multipart or form body's

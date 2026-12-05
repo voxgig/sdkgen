@@ -59,6 +59,9 @@ func makeErrorUtil(ctx *core.Context, err error) (any, error) {
 	}
 	if se, ok := err.(*core.ProjectNameError); ok {
 		sdkErr.Code = cleanUtil(ctx, se.Code).(string)
+		if nil != se.Resume {
+			sdkErr.Resume, _ = cleanUtil(ctx, se.Resume).(map[string]any)
+		}
 	}
 	// Kept only when its text holds nothing clean would mask: a cause is printed.
 	var owned *callerFetchError

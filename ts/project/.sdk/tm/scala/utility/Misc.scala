@@ -369,7 +369,8 @@ object Clean {
     if (sensitiveKey(cfg, key)) return cfg.mask
 
     v match {
-      case source: BinarySource => return source.describe()
+      case source: BinarySourceBase => return source.describe()
+      case plan: BodyPlan => return plan.describe()
       case _ =>
     }
 

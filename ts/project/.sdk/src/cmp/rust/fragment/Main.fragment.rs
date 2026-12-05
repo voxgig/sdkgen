@@ -19,6 +19,8 @@ pub struct ProjectNameSDK {
     utility: Rc<Utility>,
     pub features: RefCell<Vec<FeatureRef>>,
     rootctx: RefCell<Option<Rc<Context>>>,
+    // The active binary feature, set by its init.
+    binary_ext: RefCell<Option<Rc<dyn crate::utility::binary::BinaryExt>>>,
     // A signing feature's signer, which the base transport asks to sign each
     // redirect hop it follows itself.
     pub signer: RefCell<Option<FetcherFn>>,
@@ -32,6 +34,7 @@ impl ProjectNameSDK {
             utility: Utility::new(),
             features: RefCell::new(Vec::new()),
             rootctx: RefCell::new(None),
+            binary_ext: RefCell::new(None),
             signer: RefCell::new(None),
         });
 
@@ -124,9 +127,18 @@ impl ProjectNameSDK {
         Utility::copy(&self.utility)
     }
 
-    // The one source core builds: `client.binary().bytes(data, name, type)`.
+    // The client's source constructors; stream and path need the binary
+    // feature's plugins.
     pub fn binary(&self) -> crate::utility::binary::Binary {
-        crate::utility::binary::Binary
+        crate::utility::binary::Binary { ext: self.binary_ext() }
+    }
+
+    pub fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
+        self.binary_ext.borrow().clone()
+    }
+
+    pub fn set_binary_ext(&self, ext: Rc<dyn crate::utility::binary::BinaryExt>) {
+        *self.binary_ext.borrow_mut() = Some(ext);
     }
 
     pub fn get_root_ctx(&self) -> Rc<Context> {

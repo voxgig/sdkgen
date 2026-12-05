@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import is_source
+from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
 from projectname_sdk.utility.binary import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
 
@@ -22,7 +22,12 @@ def prepare_body_util(ctx: ProjectNameContext) -> Any:
 
         if is_raw_request(ctx.point):
             raw = (ctx.sources or {}).get(RAW_BODY)
-            return raw.data if is_source(raw) else raw_body(ctx.sources)
+            if in_memory(raw):
+                return raw.data
+            if is_source(raw):
+                return BodyPlan([raw], raw.type)
+            data, err = raw_body(ctx, ctx.sources)
+            return ctx.utility.make_error(ctx, err) if err is not None else data
 
         body = ctx.utility.transform_request(ctx)
 

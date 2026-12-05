@@ -3,7 +3,7 @@
 defmodule ProjectName.ResultBody do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Context, Media, ResultBasic, Utility}
+  alias ProjectName.{Context, Fetcher, Media, ResultBasic, Utility}
 
   @spec result_body_impl(Utility.vmap()) :: Utility.vmap() | nil
   def result_body_impl(ctx) do
@@ -18,10 +18,46 @@ defmodule ProjectName.ResultBody do
          is_integer(status) and status < 400 do
       raw.(ctx)
     else
+      if is_integer(status) and status >= 400 and S.getprop(response, "stream") != nil and
+           Media.binary_response?(S.getprop(ctx, "point"), body_header(S.getprop(response, "headers"), "content-type")),
+         do: error_preview(response)
+
       json_body(ctx, response, result)
     end
 
     result
+  end
+
+  @error_body_max 65536
+
+  # An error answer to a file point, read to a small bound for its preview
+  # and the rest let go. A body the transport read whole (:httpc gives any
+  # status but a 200 or a 206 whole) is bounded by maxBuffer alone.
+  defp error_preview(response) do
+    taken =
+      try do
+        Enum.reduce_while(response |> S.getprop("stream") |> ProjectName.Transfer.guarded(& raise(&1)), {[], 0}, fn chunk, {acc, n} ->
+          chunk = if is_binary(chunk), do: chunk, else: to_string(chunk)
+          room = @error_body_max - n
+
+          if byte_size(chunk) >= room,
+            do: {:halt, {[acc, binary_part(chunk, 0, room)], @error_body_max}},
+            else: {:cont, {[acc, chunk], n + byte_size(chunk)}}
+        end)
+        |> elem(0)
+        |> IO.iodata_to_binary()
+      rescue
+        _ -> ""
+      end
+
+    ProjectName.Transfer.cancel_body(response)
+    text = Fetcher.lossy_text(taken)
+    S.setprop(response, "body", text)
+
+    case Fetcher.safe_json(text) do
+      {:ok, v} -> S.setprop(response, "json_func", fn -> v end)
+      _ -> :ok
+    end
   end
 
   defp json_body(ctx, response, result) do

@@ -62,13 +62,18 @@ const Config = cmp(async function Config(props: any) {
     }
   })
 
+  // The binary plugins live in the SDK's namespace, not sekreto's.
+  const PLUGIN_SPACE: Record<string, string> = {
+    binary: model.const.Name + 'Sdk.Feature',
+  }
+
   const featurePluginCases = Object.keys(featurePlugins).sort()
     .map((fname: string) =>
       `            case ${JSON.stringify(fname)}:
                 return new List<object?>
                 {
 ` + featurePlugins[fname]
-        .map((sym: string) => `                    global::Voxgig.Sekreto.Plugins.${sym},
+        .map((sym: string) => `                    global::${PLUGIN_SPACE[fname] ?? 'Voxgig.Sekreto.Plugins'}.${sym},
 `).join('') +
       `                };
 `).join('')

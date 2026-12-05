@@ -17,6 +17,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/clean.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 
 # Each attempt that reaches the base transport is signed afresh, with a new
@@ -169,7 +170,7 @@ sub body_bytes {
   my $body = $fetchdef->{body};
   my $specbody = ref $ctx->{spec} ? $ctx->{spec}{body} : undef;
   return \'stream'
-    if ProjectNameCleanSupport::is_stream($body) || ProjectNameCleanSupport::is_stream($specbody);
+    if ProjectNameUtilities::is_stream_body($body) || ProjectNameCleanSupport::is_stream($specbody);
   return \'multipart'
     if 'multipart' eq (ProjectNameHelpers::gpath($ctx->{point}, 'body.kind') // '')
     || ProjectNameUtilities::header_value($fetchdef->{headers}, 'content-type') =~ m{^multipart/}i;

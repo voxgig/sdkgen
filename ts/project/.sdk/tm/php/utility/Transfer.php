@@ -1,0 +1,641 @@
+<?php
+declare(strict_types=1);
+
+// ProjectName SDK utility: transfer
+
+require_once __DIR__ . '/../core/Error.php';
+require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/Media.php';
+
+class ProjectNameTransfer
+{
+    // A file transfer is bounded by connect and idle time, never by a
+    // deadline on the whole exchange.
+    public const CONNECT = 10000;
+    public const IDLE = 30000;
+    public const LOOPBACK = ['127.0.0.1', '[::1]', '::1', 'localhost'];
+    public const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE'];
+    // The largest whole number every target holds exactly.
+    public const MAX_SAFE = 9007199254740991;
+    // A numeric header past MAX_SAFE: no header value is negative.
+    public const UNFIT = -1;
+    // What an error answer to a file point is read to; the rest is let go.
+    public const ERROR_BODY_MAX = 65536;
+
+    // The transfer record a request carries: the fetch definition's mark,
+    // else the call's own.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param array<mixed>|null $fetchdef
+     * @return mixed
+     */
+    public static function of(?ProjectNameContext $ctx, ?array $fetchdef = null): mixed
+    {
+        return $fetchdef['transfer'] ?? $ctx?->transfer ?? $ctx?->ctrl?->transfer ?? null;
+    }
+
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
+    public static function binaryOptions(?ProjectNameContext $ctx): array
+    {
+        $options = $ctx?->options;
+        if (!is_array($options) && null !== $ctx?->client && method_exists($ctx->client, 'options_map')) {
+            $options = $ctx->client->options_map();
+        }
+        $found = is_array($options) ? ($options['feature']['binary'] ?? null) : null;
+        return is_array($found) ? $found : [];
+    }
+
+    // A numeric option: a whole number within MAX_SAFE, at least `min`;
+    // anything else, a string included, takes the default and never "no limit".
+    /**
+     * @param mixed $value
+     * @param int $fallback
+     * @param int $min
+     * @return int
+     */
+    public static function numericOption(mixed $value, int $fallback, int $min = 0): int
+    {
+        $whole = is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value);
+        return $whole && $min <= $value && $value <= self::MAX_SAFE ? (int)$value : $fallback;
+    }
+
+    // A numeric header, digits only: its value, null when absent or not all
+    // digits, UNFIT past MAX_SAFE.
+    /**
+     * @param mixed $headers
+     * @param string $name
+     * @return int|null
+     */
+    public static function headerInteger(mixed $headers, string $name): ?int
+    {
+        $text = trim(ProjectNameMedia::headerValue($headers, $name));
+        if (1 !== preg_match('/^\d+$/D', $text)) {
+            return null;
+        }
+        $digits = ltrim($text, '0');
+        return 16 < strlen($digits) || self::MAX_SAFE < (int)$digits ? self::UNFIT : (int)$digits;
+    }
+
+    // `bytes <first>-<last>/<total or *>`, digits only and within MAX_SAFE,
+    // first <= last < total; null for anything else.
+    /**
+     * @param mixed $header
+     * @return array<mixed>|null
+     */
+    public static function contentRange(mixed $header): ?array
+    {
+        if (1 !== preg_match('/^bytes (\d+)-(\d+)\/(\d+|\*)$/D', trim((string)$header), $m)) {
+            return null;
+        }
+        $num = function (string $digits): ?int {
+            $digits = ltrim($digits, '0');
+            return 16 < strlen($digits) || self::MAX_SAFE < (int)$digits ? null : (int)$digits;
+        };
+        $first = $num($m[1]);
+        $last = $num($m[2]);
+        $total = '*' === $m[3] ? null : $num($m[3]);
+        if (null === $first || null === $last || $last < $first || ('*' !== $m[3] && (null === $total || $total <= $last))) {
+            return null;
+        }
+        return null === $total ? ['first' => $first, 'last' => $last] :
+            ['first' => $first, 'last' => $last, 'total' => $total];
+    }
+
+    // A 206's range is the one asked for: `{ start, length }` from its start
+    // to its end, or the file's end; `{ last }` the file's last bytes, all of
+    // them.
+    /**
+     * @param array<mixed>|null $asked
+     * @param array<mixed>|null $answered
+     * @return bool
+     */
+    public static function rangeAnswered(?array $asked, ?array $answered): bool
+    {
+        if (null === $asked || null === $answered) {
+            return false;
+        }
+        $total = $answered['total'] ?? null;
+        if (isset($asked['last'])) {
+            return null !== $total && $answered['last'] === $total - 1 &&
+                $answered['first'] === max(0, $total - $asked['last']);
+        }
+        $end = $asked['start'] + $asked['length'] - 1;
+        return $answered['first'] === $asked['start'] &&
+            $answered['last'] === (null === $total ? $end : min($end, $total - 1));
+    }
+
+    // A failure while a body was read, as the SDK's own: one it already
+    // coded stands; anything else is a truncated transfer, the cause kept
+    // unseen.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param \Throwable $err
+     * @param int $count
+     * @param int|null $total
+     * @return ProjectNameError
+     */
+    public static function bodyFailure(ProjectNameContext $ctx, \Throwable $err, int $count, ?int $total = null): ProjectNameError
+    {
+        if ($err instanceof ProjectNameError && (str_starts_with($err->sdk_code, 'binary_') ||
+            'timeout' === $err->sdk_code || 'request_aborted' === $err->sdk_code)) {
+            return $err;
+        }
+        $failed = $ctx->make_error('binary_truncated', "The transfer stopped after {$count}" .
+            (null === $total ? '' : " of {$total}") . ' bytes.');
+        $failed->cause = $err;
+        return $failed;
+    }
+
+    /**
+     * @param mixed $type
+     * @return string
+     */
+    public static function essence(mixed $type): string
+    {
+        return strtolower(trim(explode(';', is_string($type) ? $type : '')[0]));
+    }
+
+    // The codings an answer lists, '' where it lists none but identity.
+    /**
+     * @param mixed $headers
+     * @return string
+     */
+    public static function contentCoding(mixed $headers): string
+    {
+        $out = [];
+        foreach (explode(',', ProjectNameMedia::headerValue($headers, 'content-encoding')) as $coding) {
+            $coding = strtolower(trim($coding));
+            if ('' !== $coding && 'identity' !== $coding) {
+                $out[] = $coding;
+            }
+        }
+        return implode(', ', $out);
+    }
+
+    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+    /**
+     * @param mixed $point
+     * @param string $answered
+     * @return bool
+     */
+    public static function declaredType(mixed $point, string $answered): bool
+    {
+        $res = \Voxgig\Struct\Struct::getprop($point, 'response');
+        $alts = \Voxgig\Struct\Struct::getprop($res, 'alternatives');
+        $declared = [\Voxgig\Struct\Struct::getprop($res, 'media')];
+        foreach (is_array($alts) ? $alts : [] as $alt) {
+            $declared[] = \Voxgig\Struct\Struct::getprop($alt, 'media');
+        }
+        if ('' === $answered) {
+            return false;
+        }
+        foreach ($declared as $media) {
+            $media = self::essence($media);
+            if ('' !== $media && ($media === $answered || '*/*' === $media ||
+                (str_ends_with($media, '/*') && str_starts_with($answered, substr($media, 0, -1))))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // What a file answer must be before a byte of it is taken: uncoded where
+    // `identity` holds, and of a type the operation declares. Its essence.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param mixed $headers
+     * @param bool $identity
+     * @return string
+     */
+    public static function answeredFile(ProjectNameContext $ctx, mixed $headers, bool $identity): string
+    {
+        $coding = self::contentCoding($headers);
+        if ('' !== $coding && $identity) {
+            throw $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed ' .
+                "(content-encoding {$coding}), which a file transfer never decodes.");
+        }
+        $type = self::essence(ProjectNameMedia::headerValue($headers, 'content-type'));
+        if (!self::declaredType($ctx->point, $type)) {
+            throw $ctx->make_error('binary_type_unexpected', 'The server answered ' .
+                ('' === $type ? 'no media type' : $type) . ' where the operation declares ' .
+                self::essence(\Voxgig\Struct\Struct::getpath($ctx->point, 'response.media')) . '.');
+        }
+        return $type;
+    }
+
+    // A body's count against its declared length: past it as it arrives,
+    // short of it at the end.
+    /**
+     * @param ProjectNameContext $ctx
+     * @param int $count
+     * @param int|null $length
+     * @param bool $ended
+     * @return ProjectNameError|null
+     */
+    public static function lengthFailure(ProjectNameContext $ctx, int $count, ?int $length, bool $ended): ?ProjectNameError
+    {
+        if (null === $length) {
+            return null;
+        }
+        if ($length < $count) {
+            return $ctx->make_error('binary_truncated', "The server sent more than the {$length} bytes it declared.");
+        }
+        if ($ended && $count !== $length) {
+            return $ctx->make_error('binary_truncated', "The server sent {$count} of the {$length} bytes it declared.");
+        }
+        return null;
+    }
+
+    // Zero switches a limit off.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
+    public static function limits(?ProjectNameContext $ctx): array
+    {
+        $opts = self::binaryOptions($ctx);
+        return [
+            'connect' => self::numericOption($opts['connect'] ?? null, self::CONNECT),
+            'idle' => self::numericOption($opts['idle'] ?? null, self::IDLE),
+        ];
+    }
+
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @return array<mixed>
+     */
+    public static function hosts(?ProjectNameContext $ctx): array
+    {
+        $hosts = self::binaryOptions($ctx)['hosts'] ?? null;
+        if (!is_array($hosts)) {
+            return [];
+        }
+        $out = [];
+        foreach ($hosts as $host) {
+            if (is_string($host) && '' !== trim($host)) {
+                $out[] = strtolower(trim($host));
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * @param mixed $transfer
+     * @param array<mixed>|null $fetchdef
+     * @return bool
+     */
+    public static function isUpload(mixed $transfer, ?array $fetchdef): bool
+    {
+        return 'write' === ($transfer['direction'] ?? null) || null !== ($fetchdef['body'] ?? null);
+    }
+
+    // The bytes a transfer moved, for a record of it; never the bytes themselves.
+    /**
+     * @param ProjectNameContext $ctx
+     * @return array<mixed>|null
+     */
+    public static function moved(ProjectNameContext $ctx): ?array
+    {
+        $transfer = self::of($ctx);
+        if (null === $transfer) {
+            return null;
+        }
+        // A stream handed to the caller is read after the record: it has no count.
+        if (true === ($transfer['streamed'] ?? null)) {
+            return ['slot' => (string)($transfer['slot'] ?? ''), 'direction' => (string)($transfer['direction'] ?? ''),
+                'streamed' => true];
+        }
+        $bytes = $transfer['count'] ?? null;
+        if (!is_int($bytes) && !is_float($bytes)) {
+            $body = 'read' === ($transfer['direction'] ?? null) ? ($transfer['bytes'] ?? null) : $ctx->spec?->body;
+            if (is_string($body)) {
+                $bytes = strlen($body);
+            } elseif ($body instanceof ProjectNameBodyPlan && null !== $body->size()) {
+                $bytes = $body->size();
+            } else {
+                $bytes = 0;
+            }
+        }
+        return [
+            'slot' => (string)($transfer['slot'] ?? ''),
+            'direction' => (string)($transfer['direction'] ?? ''),
+            'bytes' => $bytes,
+        ];
+    }
+
+    // A capability URL on another origin is a secret from the moment it is
+    // seen: the whole of it, and what its query carries.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param string $url
+     * @return void
+     */
+    public static function registerCapability(?ProjectNameContext $ctx, string $url): void
+    {
+        $add = $ctx?->utility?->clean_add;
+        if (!is_callable($add)) {
+            return;
+        }
+        $add($ctx, $url);
+        $p = parse_url($url);
+        if (!is_array($p)) {
+            return;
+        }
+        $query = $p['query'] ?? null;
+        $host = ($p['host'] ?? '') . (isset($p['port']) ? ':' . $p['port'] : '');
+        $add($ctx, $host . ($p['path'] ?? '') . (null === $query ? '' : '?' . $query));
+        if (null === $query || '' === $query) {
+            return;
+        }
+        $add($ctx, $query);
+        foreach (explode('&', $query) as $pair) {
+            $value = explode('=', $pair, 2)[1] ?? null;
+            if (null !== $value) {
+                $add($ctx, urldecode($value));
+            }
+        }
+    }
+
+    // A Location an answer gives on another origin than the request's names
+    // a resource there, such as an upload session: a capability from the
+    // moment the answer arrives.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param mixed $requested
+     * @param mixed $response
+     * @return void
+     */
+    public static function registerLocation(?ProjectNameContext $ctx, mixed $requested, mixed $response): void
+    {
+        $location = ProjectNameMedia::headerValue(is_array($response) ? ($response['headers'] ?? null) : null,
+            'location');
+        if ('' === $location || !is_string($requested) || !class_exists('ProjectNameFetcher', false)) {
+            return;
+        }
+        $to = ProjectNameFetcher::resolveLocation($requested, $location);
+        if (null !== $to && self::origin($to) !== self::origin($requested)) {
+            self::registerCapability($ctx, $to);
+        }
+    }
+
+    /**
+     * @param string $url
+     * @return array<mixed>
+     */
+    public static function origin(string $url): array
+    {
+        $p = parse_url($url) ?: [];
+        $scheme = strtolower($p['scheme'] ?? '');
+        return [$scheme, strtolower($p['host'] ?? ''), $p['port'] ?? ('https' === $scheme ? 443 : 80)];
+    }
+
+    /**
+     * @param string $url
+     * @return bool
+     */
+    public static function isLoopback(string $url): bool
+    {
+        return in_array(strtolower(parse_url($url, PHP_URL_HOST) ?? ''), self::LOOPBACK, true);
+    }
+
+    // Why a file transfer may not take a redirect hop, or null.
+    public static function hopRefusal(?ProjectNameContext $ctx, mixed $transfer, ?array $fetchdef,
+        string $from, string $to): ?string
+    {
+        [$fscheme] = self::origin($from);
+        [$scheme, $host, $port] = self::origin($to);
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return 'it leaves http and https';
+        }
+        if ('https' === $fscheme && 'http' === $scheme) {
+            return 'it leaves https for http';
+        }
+        if (self::origin($from) === self::origin($to)) {
+            return null;
+        }
+        $hosts = self::hosts($ctx);
+        $listed = in_array($host, $hosts, true) || in_array($host . ':' . $port, $hosts, true);
+        if (self::isUpload($transfer, $fetchdef) && !$listed) {
+            return 'an upload never follows a redirect to another origin';
+        }
+        if (0 < count($hosts) && !$listed) {
+            return "its host is not one the binary feature's hosts option names";
+        }
+        if ('http' === $scheme && !$listed && !(self::isLoopback($from) && self::isLoopback($to))) {
+            return 'another origin is reached only over https';
+        }
+        return null;
+    }
+
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param int $status
+     * @param string $why
+     * @return ProjectNameError
+     */
+    public static function redirectRefused(?ProjectNameContext $ctx, int $status, string $why): ProjectNameError
+    {
+        $msg = "The file transfer was answered by a redirect ({$status}) that it does not follow: {$why}.";
+        return null === $ctx ? new ProjectNameError('binary_redirect_refused', $msg) :
+            $ctx->make_error('binary_redirect_refused', $msg);
+    }
+
+    // A method whose request may be sent again with the same effect, or one the
+    // idempotency feature keyed.
+    /**
+     * @param ProjectNameContext|null $ctx
+     * @param array<mixed> $fetchdef
+     * @return bool
+     */
+    public static function idempotent(?ProjectNameContext $ctx, array $fetchdef): bool
+    {
+        if (in_array(strtoupper((string)($fetchdef['method'] ?? 'GET')), self::IDEMPOTENT, true)) {
+            return true;
+        }
+        $name = strtolower((string)($ctx?->options['feature']['idempotency']['header'] ?? 'idempotency-key'));
+        foreach (array_keys($fetchdef['headers'] ?? []) as $key) {
+            if (strtolower((string)$key) === $name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param mixed $body
+     * @return bool
+     */
+    public static function isStreamBody(mixed $body): bool
+    {
+        return null !== $body && !is_string($body) && !is_array($body);
+    }
+
+    // The body for another attempt: a stream only from its reopen, never a
+    // stream read twice and never one buffered to make it re-sendable.
+    /**
+     * @param array<mixed> $fetchdef
+     * @return array<mixed>
+     */
+    public static function resendBody(array $fetchdef): array
+    {
+        $body = $fetchdef['body'] ?? null;
+        if (!self::isStreamBody($body)) {
+            return ['body' => $body, 'spent' => false];
+        }
+        $reopen = $fetchdef['reopen'] ?? null;
+        return is_callable($reopen) ? ['body' => $reopen(), 'spent' => false] : ['spent' => true];
+    }
+
+    public const BODY_FAULTS = ['cut', 'stall', 'corrupt'];
+
+    // Faults inside a body, for netsim and the test feature's net block: each
+    // kind applies to the next `times` answers (default 1) to a file transfer
+    // that have a 2xx status and a body; any other answer passes untouched
+    // and leaves the count as it was.
+    /**
+     * @param mixed $spec
+     * @param callable $sleep
+     * @return \Closure
+     */
+    public static function bodyFaults(mixed $spec, callable $sleep): \Closure
+    {
+        $spec = is_array($spec) ? $spec : null;
+        $left = [];
+        foreach (self::BODY_FAULTS as $kind) {
+            $fault = $spec[$kind] ?? null;
+            $left[$kind] = is_array($fault) ? self::numericOption($fault['times'] ?? null, 1) : 0;
+        }
+
+        return function (?ProjectNameContext $ctx, mixed $res, ?array $fetchdef = null) use ($spec, &$left, $sleep) {
+            if (!is_array($res) || null === $spec || null === self::of($ctx, $fetchdef)) {
+                return $res;
+            }
+            $raw = $res['stream'] ?? $res['body'] ?? null;
+            $status = $res['status'] ?? null;
+            if (!(is_string($raw) || is_resource($raw) || is_iterable($raw)) || !is_int($status) ||
+                $status < 200 || 300 <= $status) {
+                return $res;
+            }
+            $apply = [];
+            foreach ($left as $kind => $n) {
+                if (0 < $n) {
+                    $left[$kind] = $n - 1;
+                    $apply[$kind] = $spec[$kind];
+                }
+            }
+            if ([] === $apply) {
+                return $res;
+            }
+            $res['stream'] = self::faultyBody($ctx, $raw, $apply, $sleep);
+            $res['body'] = null;
+            return $res;
+        };
+    }
+
+    private static function faultyBody(?ProjectNameContext $ctx, mixed $raw, array $apply, callable $sleep): object
+    {
+        $cut = isset($apply['cut']) ? self::numericOption($apply['cut']['after'] ?? null, 0) : null;
+        $stall = isset($apply['stall']) ? self::numericOption($apply['stall']['after'] ?? null, 0) : null;
+        $corrupt = isset($apply['corrupt']) ? self::numericOption($apply['corrupt']['at'] ?? null, 0) : null;
+        $ms = isset($apply['stall']) ? self::numericOption($apply['stall']['ms'] ?? null, 0) : 0;
+        $marks = array_values(array_filter([$cut, $stall], fn ($m) => null !== $m));
+        $cutting = fn () => null === $ctx ? new ProjectNameError('netsim_cut', "Simulated connection cut after {$cut} bytes") :
+            $ctx->make_error('netsim_cut', "Simulated connection cut after {$cut} bytes");
+
+        $chunks = function () use ($raw): \Generator {
+            if (is_string($raw)) {
+                yield $raw;
+            } elseif (is_resource($raw)) {
+                while (!feof($raw)) {
+                    $piece = fread($raw, 65536);
+                    if (false === $piece || '' === $piece) {
+                        break;
+                    }
+                    yield $piece;
+                }
+            } else {
+                foreach ($raw as $chunk) {
+                    yield ProjectNameBinaryUtility::toBytes($chunk);
+                }
+            }
+        };
+
+        // Each chunk split at the marks, so a cut or a stall falls on its byte.
+        $faulted = function () use ($chunks, $marks, $cut, $stall, $corrupt, $ms, $cutting, $sleep): \Generator {
+            $at = 0;
+            $stalled = false;
+            foreach ($chunks() as $whole) {
+                $chunk = (string)$whole;
+                while ('' !== $chunk) {
+                    $len = strlen($chunk);
+                    $inside = array_filter($marks, fn ($m) => $at < $m && $m < $at + $len);
+                    $mark = [] === $inside ? null : min($inside);
+                    $piece = null === $mark ? $chunk : substr($chunk, 0, $mark - $at);
+                    $chunk = null === $mark ? '' : substr($chunk, $mark - $at);
+                    if (null !== $corrupt && $at <= $corrupt && $corrupt < $at + strlen($piece)) {
+                        $piece[$corrupt - $at] = chr(ord($piece[$corrupt - $at]) ^ 0xff);
+                    }
+                    if (null !== $cut && $cut <= $at) {
+                        throw $cutting();
+                    }
+                    if (null !== $stall && !$stalled && $stall <= $at) {
+                        $stalled = true;
+                        $sleep($ms);
+                    }
+                    $at += strlen($piece);
+                    yield $piece;
+                }
+            }
+            if (null !== $cut && $cut <= $at) {
+                throw $cutting();
+            }
+        };
+
+        return new class($faulted, $raw) implements \IteratorAggregate {
+            /**
+             * @param \Closure $faulted
+             * @param mixed $raw
+             */
+            public function __construct(private \Closure $faulted, private mixed $raw)
+            {
+            }
+
+            /**
+             * @return \Generator
+             */
+            public function getIterator(): \Generator
+            {
+                return ($this->faulted)();
+            }
+
+            /**
+             * @return void
+             */
+            public function close(): void
+            {
+                if (is_resource($this->raw)) {
+                    @fclose($this->raw);
+                } elseif (is_object($this->raw) && method_exists($this->raw, 'close')) {
+                    $this->raw->close();
+                }
+            }
+        };
+    }
+
+    /**
+     * @param string $kind
+     * @param int $ms
+     * @return ProjectNameError
+     */
+    public static function timeoutError(string $kind, int $ms): ProjectNameError
+    {
+        $err = new ProjectNameError('timeout', 'File transfer ' . ('connect' === $kind ?
+            'did not start within its connect timeout' : 'moved no byte within its idle timeout') .
+            " of {$ms}ms");
+        $err->timeout = ['kind' => $kind, 'ms' => $ms];
+        return $err;
+    }
+}

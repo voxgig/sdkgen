@@ -200,26 +200,61 @@ let retry_feature () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "retry" (fun () -> jo [("attempts", Num 0.); ("retries", empty_list ())]) in
     bump_num bucket "attempts" 1. in
+  (* A method whose request may be sent again with the same effect, or one
+     the idempotency feature keyed. *)
+  let idempotent ctx fetchdef =
+    let meth = String.uppercase_ascii (opt_str fetchdef "method" ~default:"GET") in
+    List.mem meth ["GET"; "HEAD"; "OPTIONS"; "PUT"; "DELETE"; "TRACE"]
+    || (let name = String.lowercase_ascii
+            (opt_str (getpath_s ctx.c_options "feature.idempotency") "header" ~default:"idempotency-key") in
+        List.exists (fun k -> String.lowercase_ascii k = name) (keysof (getp fetchdef "headers"))) in
+  let spent res err raised =
+    let failed = match raised, err with
+      | Some e, _ -> Printexc.to_string e
+      | None, Some e -> e.err_msg
+      | None, None -> "status " ^ (match getp res "status" with Num n -> string_of_int (int_of_float n) | _ -> "?") in
+    mk_error "binary_source_spent"
+      ("The request failed (" ^ failed ^ ") and is not retried: its body is a stream, which cannot be sent again.") in
   let with_retry ctx url fetchdef inner =
     let retries = opt_int !options "retries" ~default:2 in
     let attempt = ref 0 in
     let result = ref (Noval, None) in
     let running = ref true in
+    (* A stream body (a reader) is sent again only from its reopen, and only
+       where the method may be repeated; nothing buffers it to make it so. *)
+    let streamed = match getp fetchdef "body" with Func _ -> true | _ -> false in
+    let fd = ref fetchdef in
     while !running do
       let res = ref Noval and err = ref None and raised = ref None in
-      (try let (r, e) = inner ctx url fetchdef in res := r; err := e
+      (try let (r, e) = inner ctx url !fd in res := r; err := e
        with e -> raised := Some e);
       if signal_cancelled (getp fetchdef "signal") || not (retryable !res !err !raised)
          || !attempt >= retries then begin
         (match !raised with Some e -> raise e | None -> ());
         result := (!res, !err); running := false
-      end else begin
+      end
+      else if streamed && not (idempotent ctx fetchdef) then begin
+        (match !raised with Some e -> raise e | None -> ());
+        result := (!res, !err); running := false
+      end
+      else if streamed && not (is_callable (getp fetchdef "reopen")) then begin
+        result := (Noval, Some (spent !res !err !raised)); running := false
+      end
+      else begin
         let wait = backoff !res !attempt in
         track ctx;
         if wait_of !options fetchdef wait then begin
           result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
           running := false
-        end else incr attempt
+        end else begin
+          incr attempt;
+          if streamed then begin
+            let next = empty_map () in
+            List.iter (fun k -> setp next k (getp fetchdef k)) (keysof fetchdef);
+            setp next "body" (call_vfn (getp fetchdef "reopen") Noval);
+            fd := next
+          end
+        end
       end
     done;
     !result in
@@ -247,7 +282,9 @@ let timeout_feature () : feature =
     bump_num bucket "count" 1. in
   let with_timeout ctx url fetchdef inner =
     let ms = opt_num !options "ms" ~default:30000. in
-    if ms <= 0. then inner ctx url fetchdef
+    (* A file transfer is bounded by its connect and idle limits instead,
+       which the core fetcher applies, once. *)
+    if ms <= 0. || (match getp fetchdef "transfer" with Map _ -> true | _ -> false) then inner ctx url fetchdef
     else begin
       let fd = match clone fetchdef with Map _ as m -> m | _ -> empty_map () in
       setp fd "timeout" (Num (ms /. 1000.));
@@ -602,6 +639,52 @@ let rec validate_close (node : value) : value =
     out
   | v -> v
 
+(* A binary field's value was lifted out of the data before this hook: it is
+ * checked as file content and described in the payload, never typed as
+ * text. In this closed union content is a source passed beside the data, a
+ * string, a reader, or a list of them; a list of numbers is not content. *)
+let rec describe_content (l : lifted) : value option =
+  match l with
+  | LSource s -> Some (Sdk_binary.describe s)
+  | LValue (Str t) -> Some (jo [("binary$", Str "bytes"); ("size", vint_of (String.length t))])
+  | LValue (Func _) -> Some (jo [("binary$", Str "stream")])
+  | LValue (List r) ->
+    let items = List.map (fun v -> describe_content (LValue v)) (List.filter (fun v -> not (is_nullish v)) !r) in
+    if List.mem None items then None else Some (ja (List.filter_map (fun x -> x) items))
+  | LValue _ -> None
+
+let type_word (l : lifted) : string =
+  match l with
+  | LValue (List _) -> "a list holding other values"
+  | LValue (Num _) -> "number"
+  | LValue (Bool _) -> "boolean"
+  | LValue (Map _) -> "object"
+  | LValue Null -> "null"
+  | _ -> "undefined"
+
+let lifted_content (ctx : ctx) (opspec : value) (payload : value) : value * string list =
+  let lifted = List.filter (fun (n, _) -> n <> Sdk_binary.raw_body_key)
+      (Option.value ctx.c_sources ~default:[]) in
+  if lifted = [] then (opspec, [])
+  else begin
+    let spec = empty_map () in
+    (match opspec with Map _ -> List.iter (fun k -> setp spec k (getp opspec k)) (keysof opspec) | _ -> ());
+    let any = String.make 1 (Char.chr 96) ^ "$ANY" ^ String.make 1 (Char.chr 96) in
+    let names = List.sort_uniq compare (List.map fst lifted) in
+    let errs = List.filter_map (fun name ->
+        let values = List.filter_map (fun (n, l) -> if n = name then Some l else None) lifted in
+        let descs = List.map describe_content values in
+        setp spec name (Str any);
+        if List.mem None descs then
+          Some ("Expected field " ^ name ^ " to be file content (a binary source, bytes or a string), but found " ^
+                type_word (List.hd (List.filter (fun l -> describe_content l = None) values)) ^ ".")
+        else begin
+          setp payload name (match descs with [Some d] -> d | ds -> ja (List.filter_map (fun x -> x) ds));
+          None
+        end) names in
+    (spec, errs)
+  end
+
 let validate_feature () : feature =
   let options = ref (empty_map ()) in
   let spec = ref (empty_map ()) in
@@ -689,7 +772,9 @@ let validate_feature () : feature =
         let opname = ctx.c_op.op_name in
         let opspec = getp (getp (entity_spec ctx) "op") opname in
         if not (is_nullish opspec) then begin
-          let errs = check ctx (payload ctx opname) opspec in
+          let data = payload ctx opname in
+          let (opspec, contenterrs) = lifted_content ctx opspec data in
+          let errs = contenterrs @ check ctx data opspec in
           if errs <> [] && !mode <> "report" then
             let err = ctx_make_error ctx "validate_failed"
                 ("Invalid " ^ opname ^ " request for entity \"" ^ entname ctx ^ "\": "
@@ -768,6 +853,16 @@ let metrics_feature () : feature =
       let opb = match getp ops key with Map _ as b -> b
         | _ -> let b = jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)] in setp ops key b; b in
       bump (getp m "total") ok dur; bump opb ok dur;
+      (* Bytes a file transfer moved, beside the counts; never the bytes. *)
+      (match Sdk_binary.transfer_moved ctx with
+       | Some (_, way, Some n) ->
+         List.iter (fun b ->
+             let bytes = match getp b "bytes" with
+               | Map _ as x -> x
+               | _ -> let x = jo [("read", Num 0.); ("written", Num 0.)] in setp b "bytes" x; x in
+             bump_num bytes (if way = "read" then "read" else "written") (float_of_int n))
+           [getp m "total"; opb]
+       | Some (_, _, None) | None -> ());
       (match getp !options "sink" with
        | Func _ as fn -> (try ignore (call_vfn fn (counters ctx m)) with _ -> ())
        | _ -> ())
@@ -1018,7 +1113,11 @@ let audit_feature () : feature =
         ("op", Str (if ctx.c_op.op_name <> "" then ctx.c_op.op_name else "_"));
         ("outcome", Str outcome);
         ("status", (match ctx.c_result with Some r -> vint_of r.rt_status | None -> Noval));
-        ("correlationId", Str ctx.c_id) ] @ action_fields ctx)) in
+        ("correlationId", Str ctx.c_id) ] @ action_fields ctx
+        @ (match Sdk_binary.transfer_moved ctx with
+            | Some (slot, _, Some n) -> [("slot", Str slot); ("bytes", vint_of n)]
+            | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
+            | None -> []))) in
       let records = getp (audit ctx) "records" in
       (match records with List r -> r := !r @ [record] | _ -> ());
       let mx = opt_int !options "max" ~default:1000 in
@@ -1791,6 +1890,7 @@ let proxy_feature () : feature =
 let netsim_feature () : feature =
   let options = ref (empty_map ()) in
   let calls = ref 0 and seed = ref 1 in
+  let faults = ref (fun _ res -> res) in
   let f = { f_name = "netsim"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let rand () =
@@ -1857,13 +1957,17 @@ let netsim_feature () : feature =
         let latency = pick_latency () in
         setp applied "latency" (Num latency); track ctx applied;
         if wait_of opts fetchdef latency then aborted ()
-        else inner ctx url fetchdef
+        else match inner ctx url fetchdef with
+          | (Map _ as res, None) -> (!faults fetchdef res, None)
+          | other -> other
       end
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       seed := (match getp !options "seed" with Num n when int_of_float n <> 0 -> int_of_float n | _ -> 1);
+      let sopts = !options in
+      faults := Sdk_binary.body_faults (getp sopts "body") (sleep_of sopts);
       if f.f_active then begin
         let u = cu ctx in
         let inner = u.u_fetcher in
@@ -1874,6 +1978,232 @@ let netsim_feature () : feature =
 (* ------------------------------------------------------------------ *)
 (* test feature (in-memory mock transport + optional net simulation)   *)
 (* ------------------------------------------------------------------ *)
+
+(* ---- the test feature's byte store ---- *)
+
+(* A slot's bytes live outside the value union, in a native string, beside
+ * the record store and never in it. *)
+type stored_slot = {
+  sd_data : string;
+  sd_type : string;
+  (* Seeded with no type: answered as the type the point declares. *)
+  sd_untyped : bool;
+  mutable sd_etag : string option;
+  mutable sd_digest : string option;
+}
+
+let slot_chunk = 65536
+
+(* What a point moves: bytes out of a slot, bytes into one, or a multipart
+ * body whose binary fields each fill a slot. A raw body of bytes is a
+ * slot's only when named, or beside the entity's own unnamed read; else it
+ * is the operation's body, and the operation answers as for any record. *)
+let slot_kind (config : value) (entname : string) (point : value) (opname : string) : string option =
+  let writes = opname = "create" || opname = "update" || opname = "patch" in
+  let res = getp point "response" and body = getp point "body" in
+  let raw side = getp side "kind" = Str "raw" && getp side "binary" = Bool true in
+  let unnamed p = match getp (getp p "select") "$action" with Str _ -> false | _ -> true in
+  let unnamed_read () =
+    match getpath_s config ("entity." ^ entname ^ ".op.load.points") with
+    | List r -> List.exists (fun p -> raw (getp p "response") && unnamed p) !r
+    | _ -> false in
+  if opname = "load" && raw res then Some "read"
+  else if writes && raw body && (not (unnamed point) || unnamed_read ()) then Some "write"
+  else if writes && getp body "kind" = Str "multipart"
+          && (match getp body "fields" with
+              | List r -> List.exists (fun f -> getp f "binary" = Bool true) !r | _ -> false)
+  then Some "parts"
+  else None
+
+let path_params (point : value) : string list =
+  match getp point "parts" with
+  | List r -> List.filter_map (function
+      | Str p when String.length p > 2 && p.[0] = '{' && p.[String.length p - 1] = '}'
+                   && not (String.contains (String.sub p 1 (String.length p - 2)) '/') ->
+        Some (String.sub p 1 (String.length p - 2))
+      | _ -> None) !r
+  | _ -> []
+
+let seed_bytes (v : value) : string =
+  match v with
+  | Str s -> s
+  | List r -> String.concat "" (List.map (function
+      | Num n -> String.make 1 (Char.chr (int_of_float n land 255)) | _ -> "") !r)
+  | _ -> ""
+
+(* The whole request body, as the server reads it: a string, or a reader
+ * pulled to its end. *)
+let body_bytes (body : value) : string =
+  match body with
+  | Str s -> s
+  | Func _ ->
+    let b = Buffer.create 1024 in
+    let rec go () = match call_vfn body Noval with Str c -> Buffer.add_string b c; go () | _ -> () in
+    go (); Buffer.contents b
+  | Noval | Null -> ""
+  | v -> js_string v
+
+let find_from (hay : string) (needle : string) (from : int) : int option =
+  let n = String.length needle in
+  let rec go i =
+    if i + n > String.length hay then None
+    else if String.sub hay i n = needle then Some i else go (i + 1) in
+  if from < 0 then None else go from
+
+let header_line (head : string) (name : string) : string option =
+  List.find_map (fun line ->
+      match String.index_opt line ':' with
+      | Some i when String.lowercase_ascii (String.trim (String.sub line 0 i)) = name ->
+        Some (String.trim (String.sub line (i + 1) (String.length line - i - 1)))
+      | _ -> None) (String.split_on_char '\n' (String.concat "" (String.split_on_char '\r' head)))
+
+(* The parts of a multipart body: name, declared content type, bytes. *)
+let multipart_parts (data : string) (ctype : string) : (string * string option * string) list option =
+  let bnd = match find_from (String.lowercase_ascii ctype) "boundary=" 0 with
+    | Some i ->
+      let v = String.sub ctype (i + 9) (String.length ctype - i - 9) in
+      let v = String.trim (List.hd (String.split_on_char ';' v)) in
+      let n = String.length v in
+      Some (if n >= 2 && v.[0] = '"' && v.[n - 1] = '"' then String.sub v 1 (n - 2) else v)
+    | None -> None in
+  match bnd with
+  | None -> None
+  | Some b ->
+    let delim = "--" ^ b in
+    let rec parts at acc =
+      match at with
+      | None -> None
+      | Some at ->
+        let start = at + String.length delim in
+        if start + 2 <= String.length data && String.sub data start 2 = "--" then Some (List.rev acc)
+        else
+          match find_from data ("\r\n" ^ delim) start with
+          | None -> None
+          | Some next ->
+            let part = String.sub data (start + 2) (next - start - 2) in
+            match find_from part "\r\n\r\n" 0 with
+            | None -> None
+            | Some split ->
+              let head = String.sub part 0 split in
+              let name = match header_line head "content-disposition" with
+                | Some d ->
+                  (match find_from d "name=\"" 0 with
+                   | Some i -> (match String.index_from_opt d (i + 6) '"' with
+                       | Some j -> Some (String.sub d (i + 6) (j - i - 6)) | None -> None)
+                   | None -> None)
+                | None -> None in
+              let acc = match name with
+                | Some n -> (n, header_line head "content-type",
+                             String.sub part (split + 4) (String.length part - split - 4)) :: acc
+                | None -> acc in
+              parts (Some (next + 2)) acc in
+    parts (find_from data delim 0) []
+
+let etag_list (h : string) : string list =
+  List.filter (( <> ) "") (List.map String.trim (String.split_on_char ',' h))
+
+let weak_eq a b =
+  let strip t = if String.length t > 2 && String.sub t 0 2 = "W/" then String.sub t 2 (String.length t - 2) else t in
+  strip a = strip b
+
+(* The 412 or 304 a request's conditions call for (RFC 9110 13.2.2). *)
+let precondition (stored : stored_slot option) (headers : value) (read : bool) : int option =
+  let hv k = String.trim (vstr_of (header_ci headers k)) in
+  let etag = match stored with Some s -> Option.value s.sd_etag ~default:"" | None -> "" in
+  let if_match = hv "if-match" in
+  if if_match <> "" && (stored = None || (if_match <> "*" && not (List.mem etag (etag_list if_match))))
+  then Some 412
+  else begin
+    let if_none = hv "if-none-match" in
+    if if_none <> "" && stored <> None
+       && (if_none = "*" || List.exists (fun t -> weak_eq t etag) (etag_list if_none))
+    then Some (if read then 304 else 412)
+    else None
+  end
+
+(* One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`; anything else is
+ * ignored, as a server may: the whole answers. `Error ()` is unsatisfiable. *)
+let range_of (header : string) (size : int) : (int * int, unit) Stdlib.result option =
+  let h = String.trim header in
+  let lower = String.lowercase_ascii h in
+  if String.length lower < 6 || String.sub lower 0 5 <> "bytes" then None
+  else
+    let rest = String.trim (String.sub h 5 (String.length h - 5)) in
+    if String.length rest = 0 || rest.[0] <> '=' then None
+    else
+      let spec = String.trim (String.sub rest 1 (String.length rest - 1)) in
+      let digits s = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s in
+      match String.split_on_char '-' spec with
+      | [a; b] ->
+        let a = String.trim a and b = String.trim b in
+        if a = "" && b = "" then None
+        else if a = "" then
+          (if not (digits b) then None
+           else let last = int_of_string b in
+             if last = 0 || size = 0 then Some (Error ())
+             else Some (Ok (max 0 (size - last), size - 1)))
+        else if not (digits a) || (b <> "" && not (digits b)) then None
+        else
+          let start = int_of_string a in
+          let stop = if b = "" then size - 1 else int_of_string b in
+          if size <= start then Some (Error ())
+          else if stop < start then None
+          else Some (Ok (start, min stop (size - 1)))
+      | _ -> None
+
+let describe_slot (s : stored_slot) : value =
+  jo [("size", vint_of (String.length s.sd_data)); ("type", Str s.sd_type);
+      ("etag", match s.sd_etag with Some e -> Str e | None -> Noval)]
+
+let tagged (s : stored_slot) : stored_slot =
+  if s.sd_etag = None then begin
+    let sum = Sdk_sha2.digest "sha-256" s.sd_data in
+    if s.sd_digest = None then s.sd_digest <- Some ("sha-256=:" ^ base64_encode sum ^ ":");
+    s.sd_etag <- Some ("\"" ^ String.concat "" (List.init 16 (fun i -> Printf.sprintf "%02x" (Char.code sum.[i]))) ^ "\"")
+  end;
+  s
+
+(* An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+ * match what arrived. *)
+let digest_holds (header : string) (data : string) : bool =
+  let items = List.map String.trim (String.split_on_char ',' header) in
+  let found = List.find_map (fun item ->
+      match String.index_opt item '=' with
+      | Some i ->
+        let alg = String.lowercase_ascii (String.trim (String.sub item 0 i)) in
+        let v = String.trim (String.sub item (i + 1) (String.length item - i - 1)) in
+        let n = String.length v in
+        if (alg = "sha-256" || alg = "sha-512") && n >= 2 && v.[0] = ':' && v.[n - 1] = ':'
+        then Some (alg, String.sub v 1 (n - 2)) else None
+      | None -> None) items in
+  match found with
+  | Some (alg, v) -> v = base64_encode (Sdk_sha2.digest alg data)
+  | None -> true
+
+let chunked (data : string) : value =
+  let at = ref 0 in
+  Func (fun _ _ _ _ ->
+      if !at >= String.length data then Noval
+      else begin
+        let n = min slot_chunk (String.length data - !at) in
+        let c = String.sub data !at n in
+        at := !at + n; Str c
+      end)
+
+(* An answer of bytes, as a transport that streams gives one. *)
+let bytes_answer (status : int) (text : string) (headers : (string * value) list) (data : string option) : value =
+  let out = jo [("status", vint_of status); ("statusText", Str text); ("headers", jo headers);
+                ("json", json_thunk Noval)] in
+  (match data with Some d -> setp out "stream" (chunked d) | None -> ());
+  out
+
+(* The store a test client holds, for a suite to read or seed: described,
+ * never its bytes. *)
+let test_slots (client : sdk_client) : value =
+  match track_get client "testslots" with Func _ as f -> call_vfn f Noval | _ -> empty_map ()
+
+let test_seed_slots (client : sdk_client) (seeds : value) : unit =
+  match track_get client "testseed" with Func _ as f -> ignore (call_vfn f seeds) | _ -> ()
 
 let test_feature () : feature =
   let f = { f_name = "test"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -1999,10 +2329,133 @@ let test_feature () : feature =
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());
     q in
+  let store : (string * string * string, stored_slot) Hashtbl.t = Hashtbl.create 8 in
+  (* `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`;
+   * the entity's unnamed slot is seeded as `$body`. A seeded digest is
+   * answered as given. *)
+  let seed_slots seeds =
+    List.iter (fun ename ->
+        let ids = getp seeds ename in
+        List.iter (fun id ->
+            let slots = getp ids id in
+            List.iter (fun slot ->
+                let seed = getp slots slot in
+                let plain = match seed with Map _ -> true | _ -> false in
+                Hashtbl.replace store (ename, id, if slot = "$body" then "" else slot)
+                  { sd_data = seed_bytes (if plain then getp seed "data" else seed);
+                    sd_type = (match getp seed "type" with Str t when plain -> t | _ -> "application/octet-stream");
+                    sd_untyped = (match getp seed "type" with Str _ when plain -> false | _ -> true);
+                    sd_etag = None;
+                    sd_digest = (match getp seed "digest" with Str d when plain -> Some d | _ -> None) })
+              (keysof slots)) (keysof ids)) (keysof seeds) in
+  let describe_store () =
+    let out = empty_map () in
+    Hashtbl.iter (fun (e, id, slot) st ->
+        let em = match getp out e with Map _ as m -> m | _ -> let m = empty_map () in setp out e m; m in
+        let im = match getp em id with Map _ as m -> m | _ -> let m = empty_map () in setp em id m; m in
+        (* An empty key does not survive a value map: the unnamed slot is
+           described under `$body`, as it is seeded. *)
+        setp im (if slot = "" then "$body" else slot) (describe_slot (tagged st))) store;
+    out in
+  let explain_slot ctx st =
+    match ctx.c_ctrl.ctrl_explain with
+    | Map _ as ex ->
+      let t = match getp ex "test" with Map _ as m -> m | _ -> let m = empty_map () in setp ex "test" m; m in
+      setp t "slot" (describe_slot st)
+    | _ -> () in
+  let slot_record fctx op entmap =
+    match path_params fctx.c_point with
+    | [] -> Noval
+    | names ->
+      let args = jo (List.map (fun n -> (n, param_value fctx fctx.c_point n)) names) in
+      let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
+      (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
+      ent in
+  let slot_answer fctx op entmap fetchdef way =
+    let ent = slot_record fctx op entmap in
+    if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
+    else begin
+      let slot = match getp (getp fctx.c_point "select") "$action" with Str a -> a | _ -> "" in
+      let key = (op.op_entity, vstr_of (getp ent "id"), slot) in
+      let headers = getp fetchdef "headers" in
+      let stored = Option.map tagged (Hashtbl.find_opt store key) in
+      if way = "write" then begin
+        let data = body_bytes (getp fetchdef "body") in
+        if precondition stored headers false <> None then
+          respond fctx 412 Noval (Some (jo [("statusText", Str "Precondition Failed")]))
+        else if not (digest_holds (vstr_of (header_ci headers "repr-digest")) data) then
+          respond fctx 400 Noval (Some (jo [("statusText", Str "Digest Mismatch")]))
+        else begin
+          let st = tagged { sd_data = data; sd_etag = None; sd_digest = None; sd_untyped = false;
+                            sd_type = (match String.trim (vstr_of (header_ci headers "content-type")) with
+                                | "" -> "application/octet-stream" | t -> t) } in
+          Hashtbl.replace store key st;
+          explain_slot fctx st;
+          respond fctx 200 (clone ent)
+            (Some (jo [("headers", jo [("etag", Str (Option.get st.sd_etag))])]))
+        end
+      end
+      else match stored with
+        | None -> respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
+        | Some st ->
+          explain_slot fctx st;
+          let st = match getp (getp fctx.c_point "response") "media" with
+            | Str m when st.sd_untyped -> { st with sd_type = m }
+            | _ -> st in
+          let size = String.length st.sd_data in
+          let etag = Option.get st.sd_etag in
+          let tags = [("etag", Str etag); ("accept-ranges", Str "bytes");
+                      ("repr-digest", Str (Option.value st.sd_digest ~default:""))] in
+          match precondition stored headers true with
+          | Some 412 -> (bytes_answer 412 "Precondition Failed" [] None, None)
+          | Some _ -> (bytes_answer 304 "Not Modified" [("etag", Str etag)] None, None)
+          | None ->
+            let if_range = String.trim (vstr_of (header_ci headers "if-range")) in
+            let range = if if_range = "" || if_range = etag
+              then range_of (vstr_of (header_ci headers "range")) size else None in
+            match range with
+            | Some (Error ()) ->
+              (bytes_answer 416 "Range Not Satisfiable" [("content-range", Str ("bytes */" ^ string_of_int size))] None, None)
+            | Some (Ok (a, b)) ->
+              (bytes_answer 206 "Partial Content"
+                 (tags @ [("content-type", Str st.sd_type);
+                          ("content-length", Str (string_of_int (b - a + 1)));
+                          ("content-range", Str (Printf.sprintf "bytes %d-%d/%d" a b size))])
+                 (Some (String.sub st.sd_data a (b - a + 1))), None)
+            | None ->
+              (bytes_answer 200 "OK"
+                 (tags @ [("content-type", Str st.sd_type); ("content-length", Str (string_of_int size))])
+                 (Some st.sd_data), None)
+    end in
+  (* A multipart write fills a slot per binary field, named for the field. *)
+  let parts_answer fctx entity id fetchdef answer =
+    let binary = match getp (getp fctx.c_point "body") "fields" with
+      | List r -> List.filter_map (fun f -> if getp f "binary" = Bool true then Some (vstr_of (getp f "name")) else None) !r
+      | _ -> [] in
+    match multipart_parts (body_bytes (getp fetchdef "body")) (vstr_of (header_ci (getp fetchdef "headers") "content-type")) with
+    | None -> (jo [("status", vint_of 400); ("statusText", Str "Bad Request"); ("json", json_thunk Noval);
+                   ("headers", empty_map ())], None)
+    | Some parts ->
+      List.iter (fun (name, ctype, data) ->
+          if List.mem name binary then
+            Hashtbl.replace store (entity, vstr_of id, name)
+              (tagged { sd_data = data; sd_type = Option.value ctype ~default:"application/octet-stream"; sd_untyped = false;
+                        sd_etag = None; sd_digest = None })) parts;
+      answer () in
   let make_mock entity =
-    fun fctx _url _fetchdef ->
+    fun fctx _url fetchdef ->
       let op = fctx.c_op in
-      let entmap = match getp entity op.op_entity with Map _ as m -> m | _ -> empty_map () in
+      (* A record created for an entity nothing seeded is kept for the next call. *)
+      let entmap = match getp entity op.op_entity with
+        | Map _ as m -> m
+        | _ -> let m = empty_map () in setp entity op.op_entity m; m in
+      let slotkind = slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name in
+      match slotkind with
+      | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way
+      | _ ->
+      let parts out_ent answer = match slotkind with
+        | Some "parts" -> parts_answer fctx op.op_entity (getp out_ent "id") fetchdef answer
+        | _ -> answer () in
       (match op.op_name with
        | "load" ->
          let args = build_args fctx op fctx.c_reqmatch in
@@ -2030,7 +2483,7 @@ let test_feature () : feature =
             | Map _, Map _ -> ignore (merge (ja [ent; rest]))
             | _ -> ());
            ignore (delprop ent (Str "$KEY"));
-           respond fctx 200 (clone ent) None
+           parts ent (fun () -> respond fctx 200 (clone ent) None)
          end
        | "remove" ->
          let args = build_args fctx op fctx.c_reqmatch in
@@ -2050,7 +2503,7 @@ let test_feature () : feature =
              | _ -> ());
             (match eid with Str s -> setp entmap s ent | _ -> ());
             ignore (delprop ent (Str "$KEY"));
-            respond fctx 200 (clone ent) None
+            parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)
        | _ -> respond fctx 404 Noval (Some (jo [("statusText", Str "Unknown operation")]))) in
   let make_netsim net inner =
@@ -2064,6 +2517,7 @@ let test_feature () : feature =
         let mx = match getp lat "max" with Num n -> int_of_float n | _ -> mn in
         if mx <= mn then float_of_int mn else float_of_int (mn + ((mx - mn) asr 1))
       | _ -> 0. in
+    let faults = Sdk_binary.body_faults (getp net "body") (sleep_of net) in
     fun fctx url fetchdef ->
       incr netcalls; let call = !netcalls in
       let aborted () = (Noval, Some (ctx_make_error fctx "request_aborted" "request aborted")) in
@@ -2077,7 +2531,10 @@ let test_feature () : feature =
         let status = match getp net "failStatus" with Num n -> int_of_float n | _ -> 503 in
         (jo [("status", vint_of status); ("statusText", Str "Simulated Failure"); ("body", ja [Str "not-used"]); ("json", json_thunk Noval); ("headers", empty_map ())], None)
       end
-      else (if sleep (pick_latency ()) then aborted () else inner fctx url fetchdef) in
+      else if sleep (pick_latency ()) then aborted ()
+      else match inner fctx url fetchdef with
+        | (Map _ as res, None) -> (faults fetchdef res, None)
+        | other -> other in
   f.f_init <- (fun ctx opts ->
       let entity = match getp opts "entity" with Map _ as m -> m | _ -> empty_map () in
       (cc ctx).cl_mode <- "test";
@@ -2093,6 +2550,9 @@ let test_feature () : feature =
            end);
           v) entity);
       let mock = make_mock entity in
+      seed_slots (getp opts "binary");
+      track_set (cc ctx) "testslots" (Func (fun _ _ _ _ -> describe_store ()));
+      track_set (cc ctx) "testseed" (Func (fun _ seeds _ _ -> seed_slots seeds; Noval));
       let u = cu ctx in
       (match getp opts "net" with
        | Map _ as net -> u.u_fetcher <- make_netsim net mock
@@ -2107,7 +2567,8 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
   let utility = new_utility () in
   register utility;
   let client = { cl_mode = "live"; cl_features = []; cl_options = Noval;
-                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map () } in
+                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
+                 cl_signer = None } in
   let rootopts = if is_noval options then empty_map () else options in
   let rootctx = utility.u_make_context
       { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;

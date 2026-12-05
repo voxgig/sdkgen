@@ -93,6 +93,7 @@ path = "${FEATURE_TESTS[name]}"
 const FEATURE_TESTS: Record<string, string> = {
   hmac: 'tests/feature/hmac/main.rs',
   secrets: 'tests/feature/secrets/main.rs',
+  binary: 'tests/feature/binary/test_binary.rs',
 }
 
 

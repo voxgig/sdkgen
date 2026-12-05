@@ -31,7 +31,11 @@ fun makeRequest(ctx: Context): Response {
   }
 
   if (ctx.ctrl.explain != null) {
-    ctx.ctrl.explain!!["fetchdef"] = fetchdef
+    // A copy without the transfer record, which holds what the transfer moved.
+    val explained = LinkedHashMap(fetchdef)
+    explained.remove("transfer")
+    explained.remove("reopen")
+    ctx.ctrl.explain!!["fetchdef"] = explained
   }
 
   // What the transport is handed, for the hooks after this step.
@@ -62,9 +66,18 @@ fun makeRequest(ctx: Context): Response {
     resmap["err"] = ctx.makeError("request_no_response", "response: undefined")
     response = Response(resmap)
   } else if (fetched is MutableMap<*, *>) {
+    Transfer.registerLocation(ctx, if (url is String) url else "", fetched as Map<String, Any?>)
     response = Response(fetched as MutableMap<String, Any?>)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")
+  }
+
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  val failure = (spec.body as? BodyPlan)?.failure
+  (spec.body as? BodyPlan)?.release()
+  if (failure != null && response.err != null) {
+    response.err = failure
   }
 
   spec.step = "postrequest"

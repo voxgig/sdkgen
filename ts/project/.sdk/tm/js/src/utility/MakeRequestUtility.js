@@ -1,7 +1,9 @@
 
 const { Response } = require('../Response')
 const { Result } = require('../Result')
-const { isStream, readStream } = require('./MediaUtility')
+const { BodyPlan } = require('./BinaryUtility')
+const { isStream, readStreamWithin } = require('./MediaUtility')
+const { numericOption, registerLocation } = require('./TransferUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('../types').Response>} Response */
@@ -41,14 +43,24 @@ async function makeRequest(ctx) {
       throw fetchdef.signal.reason
     }
 
-    // A stream can be read once; read it now, so that a retry sends the same bytes.
-    if (isStream(fetchdef.body)) {
-      fetchdef.body = await readStream(fetchdef.body)
+    // A caller's bare stream can be read once; read it now, within maxBuffer,
+    // so that a retry sends the same bytes. A source's stream is never buffered.
+    if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
+      const max = maxBuffer(ctx)
+      const bytes = await readStreamWithin(fetchdef.body, max)
+      if (null == bytes) {
+        throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
+          'before it is sent, and this one is longer than maxBuffer (' + max + ' bytes): ' +
+          'send it as client.binary.stream(...), which the binary feature streams.')
+      }
+      fetchdef.body = bytes
       delete fetchdef.duplex
     }
 
+    // Not the transfer record, which later holds an in-memory read's bytes.
     if (ctx.ctrl.explain) {
-      ctx.ctrl.explain.fetchdef = fetchdef
+      const { transfer: _transfer, reopen: _reopen, ...shown } = fetchdef
+      ctx.ctrl.explain.fetchdef = shown
     }
 
     // What the transport is handed, for the hooks after this step.
@@ -65,11 +77,24 @@ async function makeRequest(ctx) {
       response = new Response({ err: abortError(ctx, fetched) })
     }
     else {
+      registerLocation(ctx, fetchdef.url, fetched)
       response = new Response(fetched)
     }
   }
   catch (err) {
     response.err = abortError(ctx, err)
+  }
+
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  const failure = spec.body instanceof BodyPlan ? spec.body.failure : undefined
+  if (null != failure && null != response.err && true !== ctx.ctrl?.signal?.aborted) {
+    response.err = failure
+  }
+
+  // A request answered before its body was read whole lets its sources go.
+  if (spec.body instanceof BodyPlan) {
+    spec.body.release().catch(() => undefined)
   }
 
   spec.step = 'postrequest'
@@ -79,8 +104,16 @@ async function makeRequest(ctx) {
   return response
 }
 
-// A request that failed once its signal aborted failed because of it, whatever
-// the transport rejected with.
+/**
+ * @param {Context} ctx
+ * @returns {number}
+ */
+function maxBuffer(ctx) {
+  return numericOption(ctx.options?.maxBuffer, 16777216)
+}
+
+
+// A request that failed once its signal aborted failed because of the abort.
 /**
  * @param {Context} ctx
  * @param {any} err

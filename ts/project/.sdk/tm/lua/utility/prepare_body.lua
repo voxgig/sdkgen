@@ -82,9 +82,23 @@ local function prepare_body_util(ctx)
     end
 
     if media.is_raw_request(ctx.point) then
-      local raw = media.raw_body(ctx.sources)
-      if binary.is_source(raw) then
+      -- A caller's bare stream can be read once; it is read now, within
+      -- maxBuffer, so that a retry sends the same bytes. A source's stream is
+      -- never buffered.
+      local max = vs.getprop(ctx.options or {}, "maxBuffer")
+      max = type(max) == "number" and max or 16777216
+      local raw = media.raw_body(ctx.sources, max)
+      if raw == nil and type(ctx.sources) == "table" and ctx.sources[media.RAW_BODY] ~= nil then
+        return nil, ctx:make_error("binary_too_large", "A stream given as the body is read into " ..
+          "memory before it is sent, and this one is longer than maxBuffer (" ..
+          string.format("%d", max) .. " bytes): send it as client.binary.stream(...), which " ..
+          "the binary feature streams.")
+      end
+      if binary.in_memory(raw) then
         return raw.data
+      end
+      if binary.is_source(raw) then
+        return binary.plan({ raw }, raw.type)
       end
       return raw
     end

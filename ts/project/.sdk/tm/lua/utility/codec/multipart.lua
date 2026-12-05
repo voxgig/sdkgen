@@ -48,7 +48,8 @@ end
 local function file_part(ctx, name, field, value)
   local content, filename, ptype = value, nil, nil
   if binary.is_source(value) then
-    content, filename, ptype = value.data, base_name(value.name), value.type
+    content, filename, ptype =
+      binary.in_memory(value) and value.data or value, base_name(value.name), value.type
   end
   if type(content) == "userdata" or type(content) == "function" then
     return nil, ctx:make_error("binary_feature_inactive", 'The multipart field "' .. name ..
@@ -57,7 +58,8 @@ local function file_part(ctx, name, field, value)
   if ptype == nil then
     ptype = type(field.media) == "string" and field.media or OCTET_MEDIA
   end
-  return { filename = filename, type = ptype, content = binary.item_text(content) }, nil
+  return { filename = filename, type = ptype,
+    content = binary.is_source(content) and content or binary.item_text(content) }, nil
 end
 
 
@@ -67,16 +69,18 @@ local function text_part(field, value)
 end
 
 
--- Answers ({ type, body }, nil) or (nil, error).
+-- Answers ({ type, body }, nil) or (nil, error); the body is bytes, or a body
+-- plan when a part is a source read as it is sent.
 ---@param ctx ProjectNameContext
 ---@param data any
 ---@param lifted table
----@return { type: string, body: string }?
+---@return { type: string, body: string|table }?
 ---@return ProjectNameError?
 function M.encode_multipart(ctx, data, lifted)
   local body = vs.getprop(ctx.point, "body")
   local boundary = ctx.utility.multipart_boundary(ctx)
   local out = {}
+  local sourced = false
 
   for _, item in ipairs(binary.body_items(body, data, lifted)) do
     local part, err
@@ -97,8 +101,14 @@ function M.encode_multipart(ctx, data, lifted)
     out[#out + 1] = "--" .. boundary .. CRLF ..
       'Content-Disposition: form-data; name="' .. quoted(item.name) .. '"' ..
       (part.filename == nil and "" or '; filename="' .. quoted(part.filename) .. '"') .. CRLF ..
-      (part.type == nil and "" or "Content-Type: " .. part.type .. CRLF) .. CRLF ..
-      part.content .. CRLF
+      (part.type == nil and "" or "Content-Type: " .. part.type .. CRLF) .. CRLF
+    if type(part.content) == "string" then
+      out[#out] = out[#out] .. part.content .. CRLF
+    else
+      sourced = true
+      out[#out + 1] = part.content
+      out[#out + 1] = CRLF
+    end
   end
 
   out[#out + 1] = "--" .. boundary .. "--" .. CRLF
@@ -107,6 +117,9 @@ function M.encode_multipart(ctx, data, lifted)
   declared = string.match(string.match(type(declared) == "string" and declared or "", "^[^;]*"),
     "^%s*(.-)%s*$")
   local mtype = (declared == "" and MULTIPART_MEDIA or declared) .. "; boundary=" .. boundary
+  if sourced then
+    return { type = mtype, body = binary.plan(out, mtype) }, nil
+  end
   return { type = mtype, body = table.concat(out) }, nil
 end
 

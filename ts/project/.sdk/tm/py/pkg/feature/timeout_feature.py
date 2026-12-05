@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.transfer import transfer_of
 
 
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
@@ -44,7 +45,8 @@ class ProjectNameTimeoutFeature(ProjectNameBaseFeature):
 
     def _with_timeout(self, ctx, url, fetchdef, inner):
         ms = 30000 if self.options.get("ms") is None else self.options.get("ms")
-        if ms <= 0:
+        # A file transfer is timed by the core fetcher's connect and idle limits.
+        if ms <= 0 or transfer_of(ctx, fetchdef) is not None:
             return inner(ctx, url, fetchdef)
 
         # Annotate the fetch definition so a real transport can cancel the

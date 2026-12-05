@@ -22,6 +22,12 @@ public final class ProjectNameError: Error {
   public var resultVal: Value = .noval
   public var specVal: Value = .noval
 
+  // A file transfer's lapsed limit: { kind: connect | idle, ms }.
+  public var timeout: VMap? = nil
+
+  // What failed beneath this error: an error or a response.
+  public var cause: Any? = nil
+
   public init(_ code: String, _ message: String, _ ctx: Context?) {
     self.code = code
     self.message = message

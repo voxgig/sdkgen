@@ -352,6 +352,16 @@ subtest 'a stream body is refused, naming it, before it is sent' => sub {
   like("$res->{err}", qr/a stream body/);
   is(scalar(@$sent), 0, 'nothing sent');
   is_deeply($sdk->{_hmac}, { signed => 0, refused => 1 });
+
+  # A body planned from sources reaches the transport as a reader.
+  ($sdk, $sent) = client();
+  $res = $sdk->direct({ method => 'POST', path => $VENDOR{path},
+    body => ProjectNameBodyPlan->new([ ProjectNameBinary->bytes("\x01\x02\x03") ]) });
+  ok(!$res->{ok}, 'a planned body is refused');
+  is($res->{err}->code, 'hmac_body');
+  like("$res->{err}", qr/a stream body/);
+  is(scalar(@$sent), 0, 'nothing sent');
+  is_deeply($sdk->{_hmac}, { signed => 0, refused => 1 });
 };
 
 subtest 'the time and nonce options are read in test mode only' => sub {

@@ -384,15 +384,49 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
     fetchdef.entries["signal"] = .nat(signal)
   }
 
-  if !isNil(spec.body) {
+  if let transfer = ctx.transfer {
+    fetchdef.entries["transfer"] = .map(transfer)
+  }
+
+  if let plan = spec.body.asNative as? BodyPlan {
+    if plan.spent {
+      throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
+        "has been: build a new one to send it again.")
+    }
+    planBody(ctx, plan, fetchdef)
+  } else if !isNil(spec.body) {
     fetchdef.entries["body"] = requestBody(ctx.point, spec.body)
   }
 
   return fetchdef
 }
 
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+private func planBody(_ ctx: Context, _ plan: BodyPlan, _ fetchdef: VMap) {
+  let reader: () throws -> Data? = plan.reader(ctx)
+  fetchdef.entries["body"] = .nat(reader)
+  let headers = VMap()
+  for (key, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] where key.lowercased() != "content-length" {
+    headers.entries[key] = value
+  }
+  if let size = plan.size {
+    headers.entries["content-length"] = .string(String(size))
+  }
+  fetchdef.entries["headers"] = .map(headers)
+  if plan.replayable {
+    let reopen: () -> (() throws -> Data?) = { plan.reader(ctx) }
+    fetchdef.entries["reopen"] = .nat(reopen)
+  }
+}
+
 func makeRequestUtil(_ ctx: Context) throws -> Response {
-  if let cached = ctx.out["request"] as? Response { return cached }
+  if let stored = ctx.out["request"], let sp = stored {
+    // A PreRequest feature hook (the binary feature's switches) refuses the
+    // request by storing its error here.
+    if let err = sp as? Error { throw err }
+    if let cached = sp as? Response { return cached }
+  }
 
   let utility = ctx.utility!
 
@@ -450,6 +484,14 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     response = Response(fm)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")
+  }
+
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  if let plan = spec.body.asNative as? BodyPlan, let failure = plan.failure, response.err != nil,
+    ctx.ctrl.signal?() != true
+  {
+    response.err = failure
   }
 
   spec.step = "postrequest"

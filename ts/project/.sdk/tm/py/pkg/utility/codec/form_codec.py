@@ -4,7 +4,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import body_items, is_bytes, is_source, is_stream, item_text, to_bytes
+from projectname_sdk.core.binary_source import (
+    body_items, in_memory, is_bytes, is_source, is_stream, item_text, to_bytes,
+)
 
 if TYPE_CHECKING:
     from projectname_sdk.core.context import ProjectNameContext
@@ -32,8 +34,8 @@ def form_escape(data: bytes) -> str:
 
 
 def _form_value(ctx: ProjectNameContext, name: str, value: Any) -> tuple[bytes | None, Any]:
-    content = value.data if is_source(value) else value
-    if is_stream(content):
+    content = value.data if in_memory(value) else value
+    if is_stream(content) or is_source(content):
         return None, ctx.make_error("binary_source_refused", 'The form field "' + name +
                                     '" holds a Blob or a stream, which a form body cannot carry: ' +
                                     "pass its bytes.")

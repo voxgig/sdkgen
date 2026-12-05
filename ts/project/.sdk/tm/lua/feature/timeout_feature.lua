@@ -52,6 +52,12 @@ end
 
 
 function TimeoutFeature:_with_timeout(ctx, fullurl, fetchdef, inner)
+  -- A file transfer is bounded by its connect and idle limits instead.
+  local transfer = require("utility.transfer")
+  if transfer.transfer_of(ctx, fetchdef) ~= nil then
+    return transfer.timed_transfer(ctx, fetchdef, function(def) return inner(ctx, fullurl, def) end)
+  end
+
   local ms = self.options["ms"] == nil and 30000 or self.options["ms"]
   if ms <= 0 then
     return inner(ctx, fullurl, fetchdef)

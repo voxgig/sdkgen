@@ -210,7 +210,7 @@ object PrepareBody {
   def prepareBody(ctx: Context): Object =
     if ("data" == ctx.op.input) {
       Binary.liftSources(ctx)
-      if (Media.isRawRequest(ctx.point)) Media.rawBody(ctx.sources)
+      if (Media.isRawRequest(ctx.point)) Media.rawBody(ctx, ctx.sources)
       else {
         val body = ctx.utility.transformRequest(ctx)
         Struct.getprop(Struct.getprop(ctx.point, "body"), "kind") match {

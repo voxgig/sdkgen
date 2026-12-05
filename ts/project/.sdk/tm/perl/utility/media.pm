@@ -61,6 +61,29 @@ sub header_value {
   return '';
 }
 
+our $MAX_SAFE = 9007199254740991;
+
+# Digits within 2^53 - 1, compared as text so a long one never becomes a
+# float first.
+# (Str $text) -> Int|undef
+sub safe_digits {
+  my ($text) = @_;
+  return 0 unless defined $text && !ref $text && "$text" =~ /\A\d+\z/;
+  (my $bare = "$text") =~ s/\A0+(?=\d)//;
+  return length($bare) < 16 || (16 == length($bare) && $bare le "$MAX_SAFE") ? 1 : 0;
+}
+
+# A numeric header: its number when all digits; undef when not (undeclared);
+# with the second answer true when the digits do not fit.
+# (HashRef $headers, Str $name) -> Int|undef
+sub header_integer {
+  my ($headers, $name) = @_;
+  my $text = header_value($headers, $name);
+  $text =~ s/\A\s+|\s+\z//g;
+  return (undef, 0) unless $text =~ /\A\d+\z/;
+  return safe_digits($text) ? (0 + $text, 0) : (undef, 1);
+}
+
 # The declared JSON type alone, else every declared type in the model's
 # order; undef when no success response declares a body.
 # Every response type a point declares, in model order.
@@ -162,14 +185,32 @@ sub media_headers {
 # and a retry sends the same bytes again.
 # (ArrayRef $values) -> Any
 sub raw_body {
-  my ($values) = @_;
+  my ($values, $max) = @_;
   my $body = ref $values eq 'HASH' ? $values->{$RAW_BODY} : undef;
+  my $next;
   if (ref $body && Scalar::Util::openhandle($body)) {
-    local $/;
-    my $data = <$body>;
-    return defined $data ? $data : '';
+    binmode($body);
+    $next = sub { my $n = read($body, my $chunk, 65536); $n ? $chunk : undef };
   }
-  return $body;
+  elsif (ref $body eq 'CODE') {
+    $next = $body;
+  }
+  return $body unless $next;
+  return read_within($next, $max);
+}
+
+# A caller's bare stream, read whole, but undef once past `max` bytes, read no
+# further.
+# (Any $next, Int $max) -> Str|undef
+sub read_within {
+  my ($next, $max) = @_;
+  my $out = '';
+  while (defined(my $chunk = $next->())) {
+    utf8::encode($chunk) if utf8::is_utf8($chunk);
+    $out .= $chunk;
+    return undef if defined $max && $max < length $out;
+  }
+  return $out;
 }
 
 1;

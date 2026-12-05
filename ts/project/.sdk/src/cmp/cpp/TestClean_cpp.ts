@@ -107,6 +107,7 @@ function render(
 // SDK in any form. Mirrors test/clean.test.ts in the ts reference. Do not
 // hand-edit.
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -440,10 +441,8 @@ static bool signs() {
   return false;
 }
 
-static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std::vector<Sink>* sinks,
-                                              const Value& cleanopts,
-                                              FeaturePtr extra = nullptr,
-                                              const Value& auth = Value::undef()) {
+// The diagnostic features this SDK has, each with a capturing sink.
+static Value diagnostics(std::vector<Sink>* sinks) {
   Value feature = vmap();
   if (hasFeature("log")) {
     // The log feature hands [level, record] to its logger.
@@ -463,6 +462,14 @@ static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std:
   }
   if (hasFeature("metrics")) map_put(feature, "metrics", vmap({{"active", Value(true)}}));
   if (hasFeature("clienttrack")) map_put(feature, "clienttrack", vmap({{"active", Value(true)}}));
+  return feature;
+}
+
+static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std::vector<Sink>* sinks,
+                                              const Value& cleanopts,
+                                              FeaturePtr extra = nullptr,
+                                              const Value& auth = Value::undef()) {
+  Value feature = diagnostics(sinks);
 
   Scenario sc = scenario;
   vs::Injector fetch = [sc](vs::Injection&, const Value& args, const std::string&,
@@ -559,6 +566,26 @@ struct BinaryTarget {
 };
 
 
+// What a call on the point must carry: its path parameters, and the fields
+// its selector requires.
+static Value callMatch(const Value& point) {
+  Value match = vmap();
+  Value params = getp(getp(point, "args"), "params");
+  if (params.is_list()) {
+    for (const Value& p : *params.as_list()) {
+      Value pname = getp(p, "name");
+      if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
+    }
+  }
+  Value exist = getp(getp(point, "select"), "exist");
+  if (exist.is_list()) {
+    for (const Value& f : *exist.as_list()) {
+      if (f.is_string() && getp(match, f.as_string()).is_undef()) map_put(match, f.as_string(), Value("p1"));
+    }
+  }
+  return match;
+}
+
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
@@ -574,14 +601,7 @@ static BinaryTarget binaryOp(const std::vector<Candidate>& cands) {
     for (const Value& point : *points.as_list()) {
       Value body = getp(point, "body");
       if (getp(body, "kind") != Value("raw") || !is_true(getp(body, "binary"))) continue;
-      Value match = vmap();
-      Value params = getp(getp(point, "args"), "params");
-      if (params.is_list()) {
-        for (const Value& p : *params.as_list()) {
-          Value pname = getp(p, "name");
-          if (pname.is_string()) map_put(match, pname.as_string(), Value("p1"));
-        }
-      }
+      Value match = callMatch(point);
       Value action = getp(getp(point, "select"), "$action");
       if (!is_nullish(action)) map_put(match, "$action", action);
       return {{static_cast<int>(i), match}, getp(body, "media")};
@@ -1103,6 +1123,286 @@ static void the_sweep_can_see_a_response() {
 }
 
 
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+static const std::string CAP_HOST = "files.example.net";
+static const std::string CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
+static const std::string CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
+static const std::string CAPABILITY =
+  "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
+
+static const char* NO_SLOT = "SKIP: no slot of this SDK moves bytes; nothing to sweep";
+
+
+static std::vector<std::string> capabilityLeaks(const std::string& text) {
+  std::vector<std::string> found;
+  for (const std::string& v : {CAP_PATH, CAP_SIG}) {
+    for (const std::string& f : {v, util::cleanBase64(v), Struct::escurl(Value(v))}) {
+      if (std::string::npos != text.find(f)) found.push_back(f);
+    }
+  }
+  return found;
+}
+
+
+// Every transfer this SDK can make: a slot's read and a slot's write, as the
+// entity's own slot table names them, located in the generated config.
+struct Slot {
+  std::string entity;
+  std::string slot;
+  std::string way;
+  Value match;
+  std::string media;
+};
+
+static std::vector<Slot> binarySlots() {
+  std::vector<Slot> out;
+#if CODEC_HAS_HANDLE
+  auto plain = construct(vmap({{"apikey", Value(CANARY_APIKEY)}}));
+  Value entities = getp(plain->getRootCtx()->config, "entity");
+  if (!entities.is_map()) return out;
+  for (const auto& ent : *entities.as_map()) {
+    SdkEntityPtr probe = plain->entityByName(ent.first);
+    if (nullptr == probe) continue;
+    std::vector<BinarySlotDef> defs = probe->binarySlots();
+    for (const std::string op : {"load", "update", "patch", "create"}) {
+      Value points = getp(getp(getp(ent.second, "op"), op), "points");
+      if (!points.is_list()) continue;
+      for (const Value& point : *points.as_list()) {
+        Value rs = getp(point, "response");
+        Value rb = getp(point, "body");
+        Value action = getp(getp(point, "select"), "$action");
+        std::string name = action.is_string() ? action.as_string() : std::string();
+        bool slotted = std::any_of(defs.begin(), defs.end(), [&](const BinarySlotDef& d) {
+          return d.action == name && ("load" == op ? "load" == d.read : op == d.write);
+        });
+        bool read = "load" == op && Value("raw") == getp(rs, "kind") && is_true(getp(rs, "binary"));
+        bool write = "load" != op && Value("raw") == getp(rb, "kind") && is_true(getp(rb, "binary"));
+        if (!slotted || (!read && !write)) continue;
+        out.push_back({ent.first, name, read ? "read" : "write", callMatch(point),
+                       as_str(getp(read ? rs : rb, "media"))});
+      }
+    }
+  }
+#endif
+  return out;
+}
+
+
+// What the other origin answers once the redirect is followed.
+struct Far {
+  std::string name;
+  std::function<Value(const std::string&, const Slot&)> answer;
+};
+
+// A response the supplied fetch hands back from that origin.
+static Value farResponse(int status, const std::string& body, const Value& json,
+                         const std::string& type, const std::string& url) {
+  Value out = vmap();
+  map_put(out, "status", Value(status));
+  map_put(out, "statusText", Value(status < 400 ? "OK" : "ERR"));
+  map_put(out, "url", Value(url));
+  map_put(out, "headers", vmap({{"content-type", Value(type)}, {"content-location", Value(url)}}));
+  map_put(out, "body", Value(body));
+  map_put(out, "json", json_thunk(json));
+  return out;
+}
+
+static std::vector<Far> farAnswers() {
+  return {
+    {"ok", [](const std::string& url, const Slot& slot) {
+      return "read" == slot.way ? farResponse(200, CONTENT, Value::undef(), slot.media, url)
+        : farResponse(200, "{\\"id\\":\\"p1\\"}", vmap({{"id", Value("p1")}}), "application/json", url);
+    }},
+    // The body is written unescaped, so the URL appears in it as it is.
+    {"denied", [](const std::string& url, const Slot&) {
+      return farResponse(403, "{\\"error\\":\\"signature expired\\",\\"url\\":\\"" + url + "\\"}",
+        vmap({{"error", Value("signature expired")}, {"url", Value(url)}}), "application/json", url);
+    }},
+    {"transport", [](const std::string& url, const Slot&) -> Value {
+      throw std::make_shared<SdkError>("fetch_fail", "fetch failed (URL was: \\"" + url + "\\")", nullptr);
+    }},
+  };
+}
+
+
+// The supplied fetch, scripted: the API redirects every transfer to the
+// capability URL, and that origin answers as far does. The SDK's own hop
+// rule runs around a supplied fetch, so it decides each redirect.
+static Value capabilityFetch(const Far& far, const Slot& slot, std::vector<std::string>* hops) {
+  return Value(vs::Injector([far, slot, hops](vs::Injection&, const Value& args, const std::string&,
+                                              const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    hops->push_back(url);
+    if (0 != url.compare(0, CAP_HOST.size() + 9, "https://" + CAP_HOST + "/")) {
+      std::string method = as_str(getp(def, "method"));
+      bool get = method.empty() || "GET" == method;
+      Value out = vmap();
+      map_put(out, "status", Value(get ? 302 : 307));
+      map_put(out, "statusText", Value("Found"));
+      map_put(out, "headers", vmap({{"location", Value(CAPABILITY)}}));
+      map_put(out, "json", json_thunk(Value::undef()));
+      return out;
+    }
+    return far.answer(url, slot);
+  }));
+}
+
+
+// A live client, as a transfer's redirect is followed only live; the other
+// origin is one a write may follow to when listed.
+static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks, bool listed,
+                                                    const Value& fetch, const Value& cleanopts) {
+  Value feature = diagnostics(sinks);
+  map_put(feature, "binary", vmap({{"active", Value(false)},
+    {"hosts", listed ? vlist({Value(CAP_HOST)}) : vlist()}}));
+  // Live, a signing scheme is refused without its feature.
+  if (signs()) map_put(feature, "hmac", vmap({{"active", Value(true)}}));
+  Value clean = vmap({{"values", Value(CANARY_VALUE)}});
+  if (cleanopts.is_map()) {
+    for (const auto& kv : *cleanopts.as_map()) map_put(clean, kv.first, kv.second);
+  }
+  std::shared_ptr<${ProjectName}SDK> sdk;
+  try {
+    sdk = std::make_shared<${ProjectName}SDK>(vmap({
+      {"base", Value("https://api.example.test")},
+      {"apikey", Value(CANARY_APIKEY)},
+      {"secret", Value(CANARY_SECRET)},
+      {"feature", feature},
+      {"clean", clean},
+      {"system", vmap({{"fetch", fetch}})},
+    }));
+  } catch (const SdkErrorPtr& e) {
+    throw std::runtime_error("clean harness: the live client could not be constructed: " + e->msg);
+  }
+  sdk->getRootCtx()->utility->featureAdd(sdk->getRootCtx(), std::make_shared<CaptureFeature>(sinks));
+  return sdk;
+}
+
+
+static SdkErrorPtr transfer(${ProjectName}SDK& sdk, const Slot& slot, const Value& ctrl,
+                            std::vector<Sink>& sinks) {
+  SdkErrorPtr err;
+#if CODEC_HAS_HANDLE
+  Value held = getp(ctrl, "explain");
+  SdkEntityPtr entity = sdk.entityByName(slot.entity);
+  entity->data(Struct::clone(slot.match));
+  entity->match(Struct::clone(slot.match));
+  BinaryHandle handle = binaryHandle(entity, slot.slot);
+  Value out = Value::undef();
+  bool got = false;
+  try {
+    if ("read" == slot.way) {
+      std::vector<uint8_t> bytes = handle.bytes(Value::undef(), ctrl);
+      out = Value(std::string(bytes.begin(), bytes.end()));
+    } else {
+      out = handle.put(binary::bytes(CONTENT, std::nullopt, slot.media), Value::undef(), ctrl)->data();
+    }
+    got = true;
+  } catch (const SdkErrorPtr& e) {
+    err = e;
+  } catch (const std::exception& e) {
+    err = std::make_shared<SdkError>("escaped", e.what(), nullptr);
+  }
+  if (err) addError(sinks, "error", err);
+  if (got) addForms(sinks, "result", out);
+  addForms(sinks, "match", entity->match());
+  Value explain = getp(ctrl, "explain");
+  if (explain.is_map()) addForms(sinks, "explain", explain);
+  if (held.is_map() && (!explain.is_map() || held.as_map() != explain.as_map())) {
+    addForms(sinks, "explain:held", held);
+  }
+  sinks.push_back({"sdk:string", sdk.to_string()});
+#else
+  (void)sdk; (void)slot; (void)ctrl; (void)sinks;
+#endif
+  return err;
+}
+
+
+static void no_capability_url_leaves_the_sdk() {
+  std::vector<Slot> slots = binarySlots();
+  if (slots.empty()) {
+    std::cout << "clean: capability skipped, this SDK declares no binary slot" << std::endl;
+    std::cout << "clean: capability swept 0 surface(s), 0 leak(s)" << std::endl;
+    return;
+  }
+
+  std::vector<Sink> sinks;
+  std::vector<std::string> hops;
+  std::map<std::string, SdkErrorPtr> errors;
+
+  for (const Slot& slot : slots) {
+    // A write follows to another origin only where its host is listed.
+    std::vector<bool> lists = "write" == slot.way ? std::vector<bool>{true, false} : std::vector<bool>{false};
+    for (bool listed : lists) {
+      for (const Far& far : farAnswers()) {
+        for (const Variant& variant : variants()) {
+          std::string key = slot.way + "/" + slot.slot + "/" + (listed ? "listed" : "unlisted") + "/" +
+            far.name + "/" + variant.name;
+          auto sdk = capabilitySdk(&sinks, listed, capabilityFetch(far, slot, &hops), Value::undef());
+          SdkErrorPtr err = transfer(*sdk, slot, variant.ctrl(), sinks);
+          if (err) errors[key] = err;
+        }
+      }
+    }
+  }
+
+  std::string leaked;
+  int leakcount = 0;
+  for (const Sink& s : sinks) {
+    std::vector<std::string> found = capabilityLeaks(s.text);
+    if (found.empty()) continue;
+    leakcount++;
+    if (!leaked.empty()) leaked += "; ";
+    leaked += s.name + " [";
+    for (size_t i = 0; i < found.size(); i++) leaked += (0 < i ? ", " : "") + found[i];
+    leaked += "]";
+  }
+
+  std::cout << "clean: capability swept " << sinks.size() << " surface(s), " << leakcount
+            << " leak(s)" << std::endl;
+
+  ASSERT_EQ(leakcount, 0, "a capability URL leaked through: " + leaked);
+
+  // The positive half: the redirect was followed, and what was refused says so.
+  bool reached = false;
+  for (const auto& h : hops) reached = reached || CAPABILITY == h;
+  ASSERT_TRUE(reached, "no transfer reached the other origin: the sweep followed nothing");
+  for (const Slot& slot : slots) {
+    if ("write" != slot.way) continue;
+    auto refused = errors.find("write/" + slot.slot + "/unlisted/ok/throw");
+    ASSERT_TRUE(errors.end() != refused && "binary_redirect_refused" == refused->second->code,
+                "an unlisted write must refuse the redirect");
+  }
+}
+
+
+static void the_sweep_can_see_a_capability_url() {
+  std::vector<Slot> slots = binarySlots();
+  if (slots.empty()) {
+    std::cout << NO_SLOT << std::endl;
+    return;
+  }
+
+  std::vector<Sink> sinks;
+  std::vector<std::string> hops;
+  const Slot& slot = slots[0];
+  Far far = farAnswers()[2];
+  auto sdk = capabilitySdk(&sinks, true, capabilityFetch(far, slot, &hops),
+                           vmap({{"active", Value(false)}}));
+  SdkErrorPtr err = transfer(*sdk, slot, vmap({{"explain", vmap()}}), sinks);
+  ASSERT_TRUE((bool)err, "a transport failure at the other origin must fail the transfer");
+
+  int leaked = 0;
+  for (const Sink& s : sinks) {
+    if (!capabilityLeaks(s.text).empty()) leaked++;
+  }
+  ASSERT_TRUE(0 < leaked, "with clean off, nothing showed the capability URL: the sweep is blind");
+}
+
+
 int main() {
   T_RUN(no_credential_leaves_the_sdk);
   T_RUN(the_sweep_can_see_a_leak);
@@ -1113,6 +1413,8 @@ int main() {
   T_RUN(the_sweep_can_see_a_body);
   T_RUN(no_response_of_bytes_leaves_the_sdk);
   T_RUN(the_sweep_can_see_a_response);
+  T_RUN(no_capability_url_leaves_the_sdk);
+  T_RUN(the_sweep_can_see_a_capability_url);
   return sdktest::summary("clean_test");
 }
 `

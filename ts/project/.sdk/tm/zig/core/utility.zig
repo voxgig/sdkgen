@@ -24,6 +24,7 @@ const sdk = @import("sdk.zig");
 // (it imports only helpers and jsonparse), so this closes no cycle.
 const schema = @import("schema.zig");
 const binary = @import("binary.zig");
+const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
 
 const Value = h.Value;
@@ -648,6 +649,9 @@ pub fn make_error_util(ctx: *Context) E!Value {
     sdk_err.result = clean_util(ctx, result.to_value());
     sdk_err.spec = clean_util(ctx, spec_val);
     sdk_err.status = result.status;
+    sdk_err.timeout = the_err.timeout;
+    sdk_err.cause = clean_util(ctx, the_err.cause);
+    if (the_err.@"resume") |token| sdk_err.@"resume" = clean_token(ctx, token);
 
     c.err = sdk_err;
 
@@ -662,6 +666,21 @@ pub fn make_error_util(ctx: *Context) E!Value {
     }
 
     return ctx.fail_err(sdk_err);
+}
+
+fn clean_token(ctx: *Context, token: control_mod.ResumeToken) control_mod.ResumeToken {
+    const pairs = h.A().alloc(control_mod.MatchPair, token.match.len) catch unreachable;
+    for (token.match, 0..) |m, i| pairs[i] = .{ .key = clean_str_util(ctx, m.key), .value = clean_str_util(ctx, m.value) };
+    return .{
+        .entity = clean_str_util(ctx, token.entity),
+        .match = pairs,
+        .slot = clean_str_util(ctx, token.slot),
+        .part = clean_str_util(ctx, token.part),
+        .offset = token.offset,
+        .size = token.size,
+        .etag = clean_str_util(ctx, token.etag),
+        .sha256 = clean_str_util(ctx, token.sha256),
+    };
 }
 
 // ============================================================================
@@ -1807,6 +1826,49 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     h.setp(fetchdef, "headers", spec.headers);
     if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
 
+    // The context's transfer record, named so a transport can tell a file
+    // transfer from a record request.
+    if (ctx.transfer()) |t| {
+        h.setp(fetchdef, "transfer", h.jo(&.{ .{ "slot", h.vstr(t.slot) }, .{ "direction", h.vstr(t.direction) } }));
+        // A file read in core asks for the bytes as stored; the feature asks for itself.
+        const sent = h.getp(fetchdef, "headers");
+        if (std.mem.eql(u8, t.direction, "read") and t.receive == null and sent == .object) {
+            while (true) {
+                var kit = sent.object.iterator();
+                const named: ?[]const u8 = while (kit.next()) |kv| {
+                    if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "accept-encoding")) break kv.key_ptr.*;
+                } else null;
+                _ = sent.object.fetchOrderedRemove(named orelse break);
+            }
+            h.setp(sent, "accept-encoding", h.vstr("identity"));
+        }
+    }
+
+    // A body that streams goes to the transport as a reader: `body` is a
+    // function answering the next chunk ("" at the end), and `reopen` one
+    // answering a fresh body, present only when every source can be read again.
+    if (ctx.plan) |plan| {
+        if (plan.spent()) {
+            return ctx.fail("binary_source_spent", "A stream source is read once, and this one has been: build a new one to send it again.");
+        }
+        while (true) {
+            var kit = spec.headers.object.iterator();
+            const named: ?[]const u8 = while (kit.next()) |kv| {
+                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "content-length")) break kv.key_ptr.*;
+            } else null;
+            _ = spec.headers.object.fetchOrderedRemove(named orelse break);
+        }
+        if (plan.size()) |n| h.setp(spec.headers, "content-length", h.vstr(fmt("{d}", .{n})));
+        h.setp(fetchdef, "headers", spec.headers);
+        h.setp(fetchdef, "body", planBody(ctx, plan));
+        if (plan.replayable()) {
+            const again = h.A().create(PlanOpen) catch unreachable;
+            again.* = .{ .ctx = ctx, .plan = plan };
+            h.setp(fetchdef, "reopen", h.callable(@ptrCast(again), PlanOpen.call));
+        }
+        return fetchdef;
+    }
+
     // A map or a list is JSON, and so is a scalar on a point that declares a
     // JSON body. Anything else goes as given.
     const body = spec.body;
@@ -1826,6 +1888,35 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     return fetchdef;
 }
 
+const PlanChunks = struct {
+    reader: binary.Reader,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanChunks = @ptrCast(@alignCast(p));
+        const buf = h.A().alloc(u8, 65536) catch return h.vnull();
+        return switch (self.reader.read(buf)) {
+            .n => |n| h.vstr(buf[0..n]),
+            .err => h.vnull(),
+        };
+    }
+};
+
+const PlanOpen = struct {
+    ctx: *Context,
+    plan: *binary.BodyPlan,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanOpen = @ptrCast(@alignCast(p));
+        return planBody(self.ctx, self.plan);
+    }
+};
+
+// One attempt's body as the transport reads it: the next chunk per call, an
+// empty one at the end, null on a source's failure (the plan records it).
+fn planBody(ctx: *Context, plan: *binary.BodyPlan) Value {
+    const c = h.A().create(PlanChunks) catch unreachable;
+    c.* = .{ .reader = plan.open(ctx.transfer()) };
+    return h.callable(@ptrCast(c), PlanChunks.call);
+}
+
 // ============================================================================
 // make_request / make_response / make_result
 // ============================================================================
@@ -1834,6 +1925,8 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     if (ctx.out_get("request")) |ov| {
         switch (ov) {
             .response => |resp| return resp,
+            // A PreRequest hook (the binary feature's switches) refuses here.
+            .err => |e| return ctx.fail_err(e),
             else => {},
         }
     }
@@ -1850,8 +1943,20 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         return response;
     };
 
+    // A copy without the transfer: what it later holds is never shown.
     const c = ctx.ctrl;
-    if (c.has_explain()) h.setp(c.explain, "fetchdef", fetchdef);
+    if (c.has_explain()) {
+        const shown = h.omap();
+        if (fetchdef == .object) {
+            var it = fetchdef.object.iterator();
+            while (it.next()) |kv| {
+                if (!std.mem.eql(u8, kv.key_ptr.*, "transfer") and !std.mem.eql(u8, kv.key_ptr.*, "reopen")) {
+                    h.setp(shown, kv.key_ptr.*, kv.value_ptr.*);
+                }
+            }
+        }
+        h.setp(c.explain, "fetchdef", shown);
+    }
 
     // What the transport is handed, for the hooks after this step.
     ctx.out_set("fetchdef", .{ .val = fetchdef });
@@ -1864,7 +1969,10 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     var out_resp: *Response = response;
     if (fetched) |fv| {
         switch (fv) {
-            .object => out_resp = Response.make(fv),
+            .object => {
+                transfer_mod.registerLocation(ctx, url, h.getp(fv, "headers"));
+                out_resp = Response.make(fv);
+            },
             .null => {
                 const r = Response.make(h.omap());
                 r.err = ctx.make_error("request_no_response", "response: undefined");
@@ -1883,9 +1991,35 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         out_resp = response;
     }
 
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    if (ctx.plan) |plan| {
+        if (plan.failure) |f| {
+            if (out_resp.err != null) out_resp.err = f;
+        }
+        plan.release();
+    }
+    boundErrorBody(ctx, out_resp);
+
     spec.step = "postrequest";
     ctx.response = out_resp;
     return out_resp;
+}
+
+// A failed answer to a file transfer is read to a small bound for the
+// error's preview; the rest of its body is let go.
+fn boundErrorBody(ctx: *Context, r: *Response) void {
+    if (ctx.transfer() == null or r.status < 400 or r.stream != .function) return;
+    var out: std.ArrayList(u8) = .empty;
+    while (out.items.len < transfer_mod.ERROR_BODY_MAX) {
+        const chunk = h.call_vfn(r.stream, h.vnull());
+        if (chunk != .string or 0 == chunk.string.len) break;
+        const room = transfer_mod.ERROR_BODY_MAX - out.items.len;
+        out.appendSlice(h.A(), chunk.string[0..@min(room, chunk.string.len)]) catch {};
+    }
+    if (r.cancel == .function) _ = h.call_vfn(r.cancel, h.vnull());
+    r.stream = h.vnull();
+    r.body = h.vstr(out.items);
 }
 
 pub fn make_response_util(ctx: *Context) E!*Response {
@@ -2297,7 +2431,14 @@ fn lifted_raw_body(ctx: *Context) Value {
     var out: Value = h.vnull();
     for (ctx.sources orelse &.{}) |l| {
         if (!std.mem.eql(u8, l.name, RAW_BODY)) continue;
-        if (l.source) |src| return h.vstr(src.data);
+        if (l.source) |src| {
+            if (!src.streams()) return h.vstr(src.data);
+            const parts = h.A().alloc(binary.PlanPart, 1) catch unreachable;
+            parts[0] = .{ .source = src };
+            const plan = binary.BodyPlan.make(parts, src.ty);
+            ctx.plan = plan;
+            return plan.to_value();
+        }
         out = l.data;
     }
     return out;
@@ -2322,6 +2463,7 @@ fn encode_body(ctx: *Context, kind: []const u8, data: Value) E!Value {
             h.setp(headers, "content-type", h.vstr(encoded.ty));
         }
     }
+    if (encoded.plan) |plan| ctx.plan = plan;
     return encoded.body;
 }
 
@@ -3201,14 +3343,87 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
     }
 
     if (sys_fetch == .function) {
-        const out = h.call_vfn(sys_fetch, h.ja(&.{ h.vstr(fullurl), fetchdef }));
-        if (h.get_str(out, "__err__")) |msg| {
-            return ctx.fail("fetch_system", msg);
-        }
-        return out;
+        if (!transfer_mod.governed(ctx)) return sendOnce(ctx, sys_fetch, fullurl, fetchdef);
+        return suppliedHops(ctx, sys_fetch, fullurl, fetchdef);
     }
 
     return ctx.fail("fetch_invalid", "system.fetch is not a valid function");
+}
+
+fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {
+    const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, fetch, url, def) else h.call_vfn(fetch, h.ja(&.{ h.vstr(url), def }));
+    if (h.get_str(out, "__lapse__") != null) {
+        return ctx.fail_err(ctx.transfer().?.lapse.?);
+    }
+    if (h.get_str(out, "__err__")) |msg| {
+        return ctx.fail("fetch_system", msg);
+    }
+    return out;
+}
+
+// This target ships no transport, so the hop rule runs around the supplied
+// fetch: it is asked not to follow, a 3xx it returns is decided here, and an
+// answer that shows it followed a redirect itself is refused. A fetch whose
+// answer says nothing of the URL it reached is judged by the hop rule alone.
+fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Value) E!Value {
+    var url = fullurl;
+    var def = h.clone(fetchdef);
+    h.setp(def, "redirect", h.vstr("manual"));
+    var hops: usize = 0;
+    while (true) {
+        const out = try sendOnce(ctx, fetch, url, def);
+        const status: i64 = if (h.getp(out, "status") == .null) 0 else h.to_int(h.getp(out, "status"));
+        const ask: transfer_mod.HopAsk = .{
+            .url = url,
+            .method = h.get_str(def, "method") orelse "GET",
+            .status = status,
+            .location = transfer_mod.header(h.getp(out, "headers"), "location"),
+            .hops = hops,
+            .body = h.getp(def, "body") != .null,
+            .replayable = if (ctx.plan) |p| p.replayable() else true,
+            .redirected = h.get_bool(out, "redirected") orelse false,
+            .final_url = h.get_str(out, "url") orelse "",
+        };
+        switch (transfer_mod.nextHop(ctx, ask)) {
+            .answer => return out,
+            .refuse => |why| {
+                transfer_mod.cancelBody(out);
+                return ctx.fail_err(transfer_mod.redirectRefused(status, why));
+            },
+            .follow => |f| {
+                transfer_mod.cancelBody(out);
+                const headers = h.omap();
+                const given = h.getp(def, "headers");
+                if (given == .object) {
+                    var it = given.object.iterator();
+                    while (it.next()) |kv| {
+                        const name = kv.key_ptr.*;
+                        const drop = (f.toget and std.ascii.startsWithIgnoreCase(name, "content-")) or
+                            (f.cross and transfer_mod.isCredential(ctx, name));
+                        if (!drop) h.setp(headers, name, kv.value_ptr.*);
+                    }
+                }
+                const nextdef = h.clone(def);
+                h.setp(nextdef, "method", h.vstr(f.method));
+                h.setp(nextdef, "headers", headers);
+                if (f.toget) {
+                    _ = nextdef.object.fetchOrderedRemove("body");
+                    _ = nextdef.object.fetchOrderedRemove("reopen");
+                } else if (h.getp(def, "reopen") == .function) {
+                    h.setp(nextdef, "body", h.call_vfn(h.getp(def, "reopen"), h.vnull()));
+                }
+                if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
+                url = f.next;
+                def = nextdef;
+                // A signature covers one request, so a same-origin hop is
+                // signed afresh; a cross-origin hop has lost it with the
+                // credentials.
+                const signer: ?types.Fetcher = if (ctx.client) |client| client.hopSigner else null;
+                if (!f.cross and signer != null) def = try signer.?.invoke(ctx, url, def);
+                hops += 1;
+            },
+        }
+    }
 }
 
 // A GET-only live run refuses any other method before it is sent. The error

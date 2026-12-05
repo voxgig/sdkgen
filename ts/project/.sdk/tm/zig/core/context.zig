@@ -87,6 +87,8 @@ pub const Context = struct {
     passed: binary.Sources = &.{},
     // The values of the point's binary fields, lifted out of reqdata.
     sources: ?[]const binary.Lifted = null,
+    // A body that streams from its sources, which spec.body describes.
+    plan: ?*binary.BodyPlan = null,
 
     fn mapOrEmpty(v: ?Value) Value {
         if (v) |val| {
@@ -109,11 +111,11 @@ pub const Context = struct {
             if (h.getp(cm, "explain") == .object) c.explain = h.getp(cm, "explain");
             if (h.get_str(cm, "actor")) |a| c.actor = a;
             if (h.getp(cm, "paging") == .object) c.paging = h.getp(cm, "paging");
-            const transfer = h.getp(cm, "transfer");
-            if (transfer == .object) {
+            const tr = h.getp(cm, "transfer");
+            if (tr == .object) {
                 c.transfer = control_mod.Transfer.make(
-                    h.get_str(transfer, "slot") orelse "",
-                    h.get_str(transfer, "direction") orelse "",
+                    h.get_str(tr, "slot") orelse "",
+                    h.get_str(tr, "direction") orelse "",
                 );
             }
             if (h.getp(cm, "signal") == .function) c.signal = h.getp(cm, "signal");
@@ -259,6 +261,11 @@ pub const Context = struct {
         const e = self.pending_err;
         self.pending_err = null;
         return e;
+    }
+
+    // The transfer record, the same object as ctrl.transfer.
+    pub fn transfer(self: *Context) ?*control_mod.Transfer {
+        return self.ctrl.transfer;
     }
 
     pub fn util(self: *Context) *Utility {

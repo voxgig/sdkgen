@@ -9,33 +9,6 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
-    private const long RawMaxBuffer = 16777216;
-
-    private static readonly Regex RawDigits = new("^[0-9]+$");
-
-    internal static long MaxBuffer(Context ctx)
-    {
-        foreach (var val in new[]
-        {
-            StructUtils.GetProp(ctx.Options, "maxBuffer"),
-            SdkSchema.Optspec.GetValueOrDefault("maxBuffer"),
-        })
-        {
-            var n = val switch
-            {
-                int i => i,
-                long l => l,
-                double d when double.IsFinite(d) => (long)d,
-                _ => -1L,
-            };
-            if (0 <= n)
-            {
-                return n;
-            }
-        }
-        return RawMaxBuffer;
-    }
-
     private static void RawCancel(object? body)
     {
         try
@@ -54,19 +27,26 @@ public static partial class SdkUtility
     }
 
     // The whole body, refused past the bound: by its declared length before a
-    // byte is read, else by the count as it arrives.
-    internal static byte[] ReadBounded(Context ctx, Response? response, long max, string code)
+    // byte is read, else by the count as it arrives. A file is also held to
+    // its declared length, and a read that fails is a truncated transfer.
+    internal static byte[] ReadBounded(Context ctx, Response? response, long max, string code, bool file = false)
     {
-        var body = response?.Body;
-        var length = Response.HeaderValue(response?.Headers, "content-length").Trim();
-        long? declared = RawDigits.IsMatch(length) && long.TryParse(length, out var n) ? n : null;
+        object? body = response?.Stream ?? response?.Body;
+        var (declared, fits) = HeaderInteger(response?.Headers, "content-length");
+        if (!fits)
+        {
+            RawCancel(body);
+            throw ctx.MakeError(code, "response: body declares a length that does not fit a safe integer");
+        }
 
         if (declared != null && max < declared)
         {
             RawCancel(body);
             throw RawTooLarge(ctx, code, max, declared);
         }
+        var length = file ? declared : null;
 
+        byte[] bytes;
         if (body is Stream stream)
         {
             try
@@ -74,37 +54,75 @@ public static partial class SdkUtility
                 using var out_ = new MemoryStream();
                 var chunk = new byte[8192];
                 long count = 0;
-                for (var read = stream.Read(chunk, 0, chunk.Length); 0 < read;
-                     read = stream.Read(chunk, 0, chunk.Length))
+                while (true)
                 {
+                    int read;
+                    try
+                    {
+                        read = stream.Read(chunk, 0, chunk.Length);
+                    }
+                    catch (Exception err) when (file)
+                    {
+                        throw BodyFailure(ctx, err, count, length);
+                    }
+                    if (read <= 0)
+                    {
+                        break;
+                    }
                     count += read;
+                    if (LengthFailure(ctx, count, length, false) is { } longer)
+                    {
+                        throw longer;
+                    }
                     if (max < count)
                     {
                         throw RawTooLarge(ctx, code, max, null);
                     }
                     out_.Write(chunk, 0, read);
                 }
-                return out_.ToArray();
+                bytes = out_.ToArray();
             }
             finally
             {
                 RawCancel(stream);
             }
         }
-
-        var bytes = body switch
+        else
         {
-            null => Array.Empty<byte>(),
-            string text => Encoding.UTF8.GetBytes(text),
-            _ when IsBytes(body) => ToBytes(body),
-            _ => Encoding.UTF8.GetBytes(StructUtils.IsNode(body) ? StructUtils.Jsonify(body, 0)
-                : Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture) ?? ""),
-        };
-        if (max < bytes.LongLength)
+            bytes = body switch
+            {
+                null => Array.Empty<byte>(),
+                string text => Encoding.UTF8.GetBytes(text),
+                _ when IsBytes(body) => ToBytes(body),
+                _ => Encoding.UTF8.GetBytes(StructUtils.IsNode(body) ? StructUtils.Jsonify(body, 0)
+                    : Convert.ToString(body, System.Globalization.CultureInfo.InvariantCulture) ?? ""),
+            };
+            if (LengthFailure(ctx, bytes.LongLength, length, false) is { } longer)
+            {
+                throw longer;
+            }
+            if (max < bytes.LongLength)
+            {
+                throw RawTooLarge(ctx, code, max, null);
+            }
+        }
+        if (LengthFailure(ctx, bytes.LongLength, length, true) is { } shorter)
         {
-            throw RawTooLarge(ctx, code, max, null);
+            throw shorter;
         }
         return bytes;
+    }
+
+    // Only a 200, or a 206 to a range, carries a file; any other status is
+    // its own error, before a byte is taken.
+    internal static void FileStatus(Context ctx, Response response, bool ranged)
+    {
+        var status = response.Status;
+        if (200 != status && !(206 == status && ranged))
+        {
+            RawCancel(response.Stream ?? response.Body);
+            throw ctx.MakeError("request_status", "request: " + status + ": " + response.StatusText);
+        }
     }
 
     // A raw success body: text into the record under `$body`, and as the
@@ -119,9 +137,24 @@ public static partial class SdkUtility
         if (StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "binary") is true)
         {
             result.Body = null;
-            if (transfer != null && "read".Equals(transfer.GetValueOrDefault("direction")))
+            if (transfer?.GetValueOrDefault("receive") is Action<Context, Response> receive && response != null)
             {
-                transfer["bytes"] = ReadBounded(ctx, response, max, "binary_too_large");
+                receive(ctx, response);
+            }
+            else if (transfer != null && "read".Equals(transfer.GetValueOrDefault("direction")) &&
+                response != null)
+            {
+                FileStatus(ctx, response, false);
+                try
+                {
+                    AnsweredFile(ctx, response.Headers, true);
+                }
+                catch (Exception)
+                {
+                    RawCancel(response.Stream ?? response.Body);
+                    throw;
+                }
+                transfer["bytes"] = ReadBounded(ctx, response, max, "binary_too_large", true);
             }
             else
             {

@@ -235,7 +235,8 @@ const SIGNS = (() => {
 })()
 
 
-function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
+// Every diagnostic feature this SDK ships, on, each with a capturing sink.
+function diagnostics(sinks: Sink[]): any {
   const capture = (name: string) => (rec: any) => { sinks.push(...forms(name, rec)) }
   const feature: any = {}
   if (hasFeature('log')) {
@@ -251,7 +252,12 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
   if (hasFeature('cost')) feature.cost = { active: true, sink: capture('cost') }
   if (hasFeature('metrics')) feature.metrics = { active: true }
   if (hasFeature('clienttrack')) feature.clienttrack = { active: true }
+  return feature
+}
 
+
+function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
+  const feature: any = diagnostics(sinks)
   const opts: any = {
     apikey: CANARY.apikey,
     secret: CANARY.secret,
@@ -396,6 +402,161 @@ async function drive(sdk: any, target: Target, ctrl: any, sinks: Sink[], data?: 
   sinks.push(...forms('match', entity.match()))
   if (null != ctrl.explain) sinks.push(...forms('explain', ctrl.explain))
   if (null != held && held !== ctrl.explain) sinks.push(...forms('explain:held', held))
+  return err
+}
+
+
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+const CAP_HOST = 'files.example.net'
+const CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5'
+const CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3'
+const CAPABILITY = 'https://' + CAP_HOST + '/' + CAP_PATH + '/object.bin?sig=' + CAP_SIG + '&x=1'
+
+const CAP_FORMS: string[] = []
+for (const v of [CAP_PATH, CAP_SIG]) {
+  CAP_FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v))
+}
+
+function capabilityLeaks(text: string): string[] {
+  return CAP_FORMS.filter((f) => text.includes(f))
+}
+
+
+type Slot = { accessor: string, slot: string, way: 'read' | 'write', match: any, media: string }
+
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires.
+function pointMatch(point: any): any {
+  const match: any = {}
+  for (const p of point?.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point?.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  return match
+}
+
+
+// Every transfer this SDK can make, by its slots as the generator makes them:
+// a raw binary load is a read slot, by its action or ''; a raw binary write
+// is one by its action, and an unnamed one only beside an unnamed read. Any
+// other raw binary write is an operation's own body, or an upload session's append.
+function binarySlots(): Slot[] {
+  const plain = construct({ apikey: CANARY.apikey })
+  const entities: Record<string, any> = plain._rootctx.config.entity || {}
+  const out: Slot[] = []
+  for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
+    if (!/^[A-Z]/.test(m) || 'function' !== typeof plain[m]) { continue }
+    let inst: any
+    try { inst = plain[m]() } catch (_e) { continue }
+    if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
+    const opdefs = entities[inst.name].op || {}
+    const unnamedRead = (opdefs.load?.points || []).some((point: any) =>
+      null == point?.select?.$action && 'raw' === point?.response?.kind && true === point.response.binary)
+    for (const op of ['load', 'update', 'patch', 'create']) {
+      for (const point of opdefs[op]?.points || []) {
+        const name = point?.select?.$action ?? ''
+        const read = 'load' === op && 'raw' === point?.response?.kind && true === point.response.binary
+        const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary &&
+          ('' !== name || unnamedRead)
+        if (!read && !write) { continue }
+        out.push({ accessor: m, slot: name, way: read ? 'read' : 'write',
+          match: pointMatch(point), media: read ? point.response.media : point.body.media })
+      }
+    }
+  }
+  return out
+}
+
+
+// What the other origin answers once the redirect is followed.
+type Far = { name: string, answer: (url: string, slot: Slot) => any }
+
+// A response the platform's fetch would hand back from that origin.
+function farResponse(status: number, body: any, type: string, url: string): any {
+  const res = new Response(body, { status, headers: { 'content-type': type, 'content-location': url } })
+  Object.defineProperty(res, 'url', { value: url })
+  return res
+}
+
+const FAR: Far[] = [
+  { name: 'ok', answer: (url, slot) => 'read' === slot.way ?
+    farResponse(200, new Uint8Array(CONTENT_BYTES), slot.media, url) :
+    farResponse(200, JSON.stringify({ id: 'p1' }), 'application/json', url) },
+  { name: 'denied', answer: (url) =>
+    farResponse(403, JSON.stringify({ error: 'signature expired', url }), 'application/json', url) },
+  { name: 'transport', answer: (url) => {
+    throw new TypeError('fetch failed (URL was: "' + url + '")')
+  } },
+]
+
+
+// The platform's fetch, scripted: the API redirects every transfer to the
+// capability URL, and that origin answers as far does. The redirect is
+// followed only through the platform's own fetch, so it stands in for it.
+async function withFetch(far: Far, slot: Slot, hops: string[], fn: () => Promise<any>): Promise<any> {
+  const platform = globalThis.fetch
+  globalThis.fetch = (async (url: any, def: any) => {
+    const href = String(url)
+    hops.push(href)
+    if (!href.startsWith('https://' + CAP_HOST + '/')) {
+      const get = 'GET' === String(def?.method || 'GET').toUpperCase()
+      return new Response(null, { status: get ? 302 : 307, headers: { location: CAPABILITY } })
+    }
+    return far.answer(href, slot)
+  }) as any
+  try {
+    return await fn()
+  }
+  finally {
+    globalThis.fetch = platform
+  }
+}
+
+
+// A live client, as a transfer's redirect is followed only live; the other
+// origin is one a write may follow to when listed.
+function capabilitySdk(sinks: Sink[], listed: boolean, cleanopts?: any): any {
+  const feature: any = diagnostics(sinks)
+  feature.binary = { active: false, hosts: listed ? [CAP_HOST] : [] }
+  // Live, a signing scheme is refused without its feature.
+  if (SIGNS) feature.hmac = { active: true }
+  const opts: any = {
+    base: 'https://api.example.test',
+    apikey: CANARY.apikey,
+    secret: CANARY.secret,
+    feature,
+    extend: [new CaptureFeature(sinks)],
+    clean: { values: CANARY.value, ...(cleanopts || {}) },
+  }
+  return new (SDK as any)(opts)
+}
+
+
+async function transfer(sdk: any, slot: Slot, ctrl: any, sinks: Sink[]) {
+  const held = ctrl.explain
+  const entity = sdk[slot.accessor]()
+  entity.data({ ...slot.match })
+  entity.match({ ...slot.match })
+  const handle = entity.binary('' === slot.slot ? undefined : slot.slot)
+  let out: any = undefined
+  let err: any = undefined
+  try {
+    out = 'read' === slot.way ? await handle.bytes(undefined, ctrl) :
+      await handle.put(new Uint8Array(CONTENT_BYTES), undefined, ctrl)
+  }
+  catch (e: any) {
+    err = e
+  }
+  if (undefined !== err) sinks.push(...forms('error', err))
+  if (undefined !== out) sinks.push(...forms('result', out))
+  sinks.push(...forms('match', entity.match()))
+  if (null != ctrl.explain) sinks.push(...forms('explain', ctrl.explain))
+  if (null != held && held !== ctrl.explain) sinks.push(...forms('explain:held', held))
+  sinks.push(...forms('sdk', sdk))
+  sinks.push({ name: 'sdk:spread', text: inspect({ ...sdk }, { depth: 6 }) })
   return err
 }
 
@@ -733,6 +894,72 @@ describe('clean', () => {
     ok(null != err, 'a response of bytes must fail the operation')
     const leaked = sinks.filter((s) => 0 < contentLeaks(s.text, RESPONSE).length)
     ok(0 < leaked.length, 'with clean off, nothing showed the response: the sweep is blind')
+  })
+
+  test('no capability URL leaves the SDK in any form', async (t) => {
+    const slots = binarySlots()
+    if (0 === slots.length) {
+      console.log('clean: capability skipped, this SDK declares no binary slot')
+      console.log('clean: capability swept 0 surface(s), 0 leak(s)')
+      return t.skip('no slot of this SDK moves bytes; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    const hops: string[] = []
+    const errors: Record<string, any> = {}
+
+    for (const slot of slots) {
+      // A write follows to another origin only where its host is listed.
+      for (const listed of 'write' === slot.way ? [true, false] : [false]) {
+        for (const far of FAR) {
+          for (const variant of [
+            { name: 'throw', ctrl: () => ({}) },
+            { name: 'explain', ctrl: () => ({ explain: {} }) },
+            { name: 'nothrow', ctrl: () => ({ throw: false, explain: {} }) },
+          ]) {
+            const key = slot.accessor + '/' + slot.way + '/' + slot.slot + '/' +
+              (listed ? 'listed' : 'unlisted') + '/' +
+              far.name + '/' + variant.name
+            const err = await withFetch(far, slot, hops, () =>
+              transfer(capabilitySdk(sinks, listed), slot, variant.ctrl(), sinks))
+            if (null != err) errors[key] = err
+          }
+        }
+      }
+    }
+
+    const leaked = sinks
+      .map((s) => ({ name: s.name, found: capabilityLeaks(s.text) }))
+      .filter((s) => 0 < s.found.length)
+
+    console.log('clean: capability swept ' + sinks.length + ' surface(s), ' + leaked.length + ' leak(s)')
+
+    equal(leaked.length, 0, 'a capability URL leaked through: ' +
+      leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    ok(hops.some((h) => h === CAPABILITY), 'no transfer reached the other origin: the sweep followed nothing')
+    for (const slot of slots.filter((s) => 'write' === s.way)) {
+      const refused = errors[slot.accessor + '/write/' + slot.slot + '/unlisted/ok/throw']
+      equal(refused?.code, 'binary_redirect_refused', 'an unlisted write must refuse the redirect')
+    }
+  })
+
+
+  test('the sweep can see a capability URL: clean switched off shows it', async (t) => {
+    const slots = binarySlots()
+    if (0 === slots.length) {
+      return t.skip('no slot of this SDK moves bytes; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    const slot = slots[0]
+    const far = FAR.find((f) => 'transport' === f.name)!
+    const err = await withFetch(far, slot, [], () =>
+      transfer(capabilitySdk(sinks, true, { active: false }), slot, { explain: {} }, sinks))
+    ok(null != err, 'a transport failure at the other origin must fail the transfer')
+    const leaked = sinks.filter((s) => 0 < capabilityLeaks(s.text).length)
+    ok(0 < leaked.length, 'with clean off, nothing showed the capability URL: the sweep is blind')
   })
 })
 `

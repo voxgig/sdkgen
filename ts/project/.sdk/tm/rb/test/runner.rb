@@ -5,6 +5,14 @@ require 'json'
 module ProjectNameTestRunner
   @env = {}
 
+  # The content a file flow moves, by the rule apidef's content fixture pins.
+  def self.file_content(content, size, seed)
+    n = content == "text" ? 96 : 256
+    ks = (0...size).map { |i| (seed + 7 * (i / 2)) % n }
+    return ks.map { |k| k == 95 ? "\n" : (32 + k).chr }.join if content == "text"
+    ks.pack("C*")
+  end
+
   def self.load_env_local
     env_file = File.join(File.dirname(__FILE__), '..', 'SDKREL', '.env.local')
     return unless File.exist?(env_file)

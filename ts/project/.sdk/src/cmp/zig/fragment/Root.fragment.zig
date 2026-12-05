@@ -36,6 +36,7 @@ pub const BinarySource = binary.BinarySource;
 pub const SourceEntry = binary.SourceEntry;
 pub const OpWith = binary.OpWith;
 pub const Transfer = @import("core/control.zig").Transfer;
+pub const control = @import("core/control.zig");
 pub const codec = @import("utility/codec/index.zig");
 
 // Internals exposed for the template test suite.
@@ -76,6 +77,7 @@ pub const AuditFeature = @import("feature/audit.zig").AuditFeature;
 pub const ClienttrackFeature = @import("feature/clienttrack.zig").ClienttrackFeature;
 pub const RbacFeature = @import("feature/rbac.zig").RbacFeature;
 pub const CostFeature = @import("feature/cost.zig").CostFeature;
+pub const transfer = @import("core/transfer.zig");
 // GATED features (model/feature/<name>.aontu `needs:`), exported ONLY when the
 // model activates them: their source reaches a named build module (the
 // vendored sekreto for `secrets`) that build.zig declares under the same

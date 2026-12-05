@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Binary.php';
+require_once __DIR__ . '/../utility/Transfer.php';
 
 // Each attempt that reaches the base transport is signed afresh, with a new
 // nonce and timestamp, so a retry is never a replay; a response that never
@@ -158,7 +159,7 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     private static function bodyBytes(ProjectNameContext $ctx, array $fetchdef): string|array
     {
         $body = $fetchdef['body'] ?? null;
-        if (ProjectNameBinaryUtility::isStream($body)
+        if (ProjectNameTransfer::isStreamBody($body)
             || ProjectNameBinaryUtility::isStream($ctx->spec?->body ?? null)) {
             return ['stream'];
         }

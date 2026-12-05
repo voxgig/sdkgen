@@ -6,6 +6,7 @@
 
 local json = require("dkjson")
 local media = require("utility.media")
+local binary = require("utility.binary")
 
 local MAXDEPTH = 32
 local CIRCULAR = "[circular]"
@@ -323,7 +324,7 @@ local function binary_bodies(ctx, cfg)
       raw = ctx.reqdata[media.RAW_BODY]
     end
     add(type(body.media) == "string" and body.media or nil, true, spec_body,
-      type(raw) == "string" and raw or nil, type(raw) == "table" and raw.data or nil)
+      type(raw) == "string" and raw or nil, binary.in_memory(raw) and raw.data or nil)
   end
 
   -- An encoded multipart body, and a form body that carries a file: a string

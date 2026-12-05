@@ -30,7 +30,7 @@ private extension Value {
 public final class ValidateFeature: BaseFeature {
   private var client: ProjectNameSDK?
   private var options: VMap?
-  private var spec: Value = .map(VMap())
+  var spec: Value = .map(VMap())
 
   private var request = true
   private var response = false
@@ -89,7 +89,9 @@ public final class ValidateFeature: BaseFeature {
       return
     }
 
-    let errs = check(ctx, payload(ctx, opname), opspec, "request")
+    let data = payload(ctx, opname)
+    let content = liftedContent(ctx, opspec, data.asMap ?? VMap())
+    let errs = content.errs + check(ctx, data, content.spec, "request")
     if errs.isEmpty || "report" == mode {
       return
     }
@@ -193,6 +195,61 @@ public final class ValidateFeature: BaseFeature {
     out.entries.removeValue(forKey: "$body")
 
     return body ? canonicalRequest(ctx.point, .map(out)) : .map(out)
+  }
+
+  private static let ANY = String(UnicodeScalar(96)) + "$ANY" + String(UnicodeScalar(96))
+
+  // A binary field's value was lifted out of the data before this hook: it is
+  // checked as file content and described in the payload, never typed as text.
+  private func liftedContent(_ ctx: Context, _ opspec: Value, _ payload: VMap)
+    -> (spec: Value, errs: [String])
+  {
+    let names = (ctx.sources?.entries.keys ?? []).filter { $0 != rawBodyKey }
+    guard !names.isEmpty, let given = opspec.asMap else {
+      return (spec: opspec, errs: [])
+    }
+    let spec = VMap(given.entries)
+    var errs: [String] = []
+    for name in names {
+      let value = ctx.sources?.entries[name] ?? .noval
+      let desc = ValidateFeature.describeContent(value)
+      if desc == nil {
+        errs.append("Expected field " + name + " to be file content (a binary source, bytes or " +
+          "a string), but found " + (value.asList != nil ? "a list holding other values" :
+            String(describing: value)) + ".")
+      }
+      spec.entries[name] = .string(ValidateFeature.ANY)
+      payload.entries[name] = desc ?? .noval
+    }
+    return (spec: .map(spec), errs: errs)
+  }
+
+  private static func describeContent(_ value: Value) -> Value? {
+    if let list = value.asList {
+      var items: [Value] = []
+      for item in list.items where !isNil(item) {
+        guard let desc = describeContent(item) else {
+          return nil
+        }
+        items.append(desc)
+      }
+      return .list(items)
+    }
+    if let text = value.asString {
+      return .map(vm(("binary$", .string("bytes")), ("size", .int(Int64(text.utf8.count)))))
+    }
+    switch value.asNative {
+    case let source as BinarySourceBase:
+      return .map(source.describe())
+    case let data as Data:
+      return .map(vm(("binary$", .string("bytes")), ("size", .int(Int64(data.count)))))
+    case let bytes as [UInt8]:
+      return .map(vm(("binary$", .string("bytes")), ("size", .int(Int64(bytes.count)))))
+    case is () throws -> Data?:
+      return .map(vm(("binary$", .string("stream"))))
+    default:
+      return nil
+    }
   }
 
   private func entitySpec(_ ctx: Context) -> Value {

@@ -1,11 +1,15 @@
 package feature
 
 import (
+	"io"
 	"math"
 	"math/rand"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
+
+	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
 )
@@ -55,10 +59,24 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 	factor := foptNum(f.options, "factor", 2)
 
 	attempt := 0
+	_, streamed := fetchdef["body"].(io.Reader)
+	reopen, _ := fetchdef["reopen"].(func() io.Reader)
+	def := fetchdef
 
 	for {
-		res, err := inner(ctx, url, fetchdef)
-		signal := fsignal(fetchdef)
+		res, err := inner(ctx, url, def)
+		signal := fsignal(def)
+
+		// A stream body is sent again only from a fresh one, on a method that
+		// may be repeated; nothing buffers it to make it re-sendable.
+		if streamed && (signal == nil || signal.Err() == nil) && f.retryable(res, err) && attempt < max {
+			if !retriableStream(ctx, fetchdef) {
+				return res, err
+			}
+			if nil == reopen {
+				return nil, spentRetry(ctx, res, err)
+			}
+		}
 
 		if (signal != nil && signal.Err() != nil) || !f.retryable(res, err) || attempt >= max {
 			// Out of attempts (or not retryable): return the last
@@ -72,7 +90,59 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 			return nil, werr
 		}
 		attempt++
+		if streamed {
+			def = map[string]any{}
+			for k, v := range fetchdef {
+				def[k] = v
+			}
+			def["body"] = reopen()
+		}
 	}
+}
+
+func retriableStream(ctx *core.Context, fetchdef map[string]any) bool {
+	method, _ := fetchdef["method"].(string)
+	switch strings.ToUpper(method) {
+	case "", "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE":
+		return true
+	}
+	name := "idempotency-key"
+	if h, ok := vs.GetPath(ctx.Options, []any{"feature", "idempotency", "header"}).(string); ok && "" != h {
+		name = h
+	}
+	return "" != core.HeaderValue(fetchdef["headers"], name)
+}
+
+// The first retryable failure of a stream that cannot be sent again.
+func spentRetry(ctx *core.Context, res any, err error) error {
+	why := ""
+	if nil != err {
+		why = err.Error()
+	} else if status, ok := fresStatus(res); ok {
+		why = "status " + strconv.Itoa(status)
+	}
+	spent := ctx.MakeError("binary_source_spent", "The request failed ("+why+
+		") and is not retried: its body is a stream, which cannot be sent again.")
+	spent.Cause = err
+	if nil == err {
+		spent.Cause = &failedStatus{res: res}
+	}
+	return spent
+}
+
+// A failure that was an answer, not an error: its status, as the cause.
+type failedStatus struct {
+	res any
+}
+
+func (f *failedStatus) Error() string {
+	status, _ := fresStatus(f.res)
+	return "status " + strconv.Itoa(status)
+}
+
+func (f *failedStatus) Status() int {
+	status, _ := fresStatus(f.res)
+	return status
 }
 
 func (f *RetryFeature) retryable(res any, err error) bool {

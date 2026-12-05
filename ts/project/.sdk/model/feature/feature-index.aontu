@@ -24,5 +24,8 @@
 @"./rbac.aontu"
 @"./validate.aontu"
 
+# Files in the entity model
+@"./binary.aontu"
+
 # Test support: network behaviour simulation
 @"./netsim.aontu"

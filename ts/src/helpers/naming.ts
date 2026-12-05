@@ -89,7 +89,7 @@ const RB_SDK_CONSTANTS = new Set<string>([
   // level when it is
   'VoxgigSekreto', 'VoxgigPlugin',
   'ConcurrencyTest', 'ConstructionTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest',
-  'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
+  'FileContentTest', 'NetsimTest', 'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
   'HmacFeatureTest', 'SecretsFeatureTest',
   'TestHookFeature', 'TestInitFeature',
 ])
@@ -114,8 +114,12 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'WalkApply',
   'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
   'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
-  'BinaryHandle', 'BinarySource',
-  'AuditFeature', 'BaseFeature', 'CacheFeature', 'ClienttrackFeature',
+  'BinaryCall', 'BinaryHandle', 'BinaryPlugin', 'BinaryReadStream',
+  'BinarySource', 'BinarySourceBase', 'BinaryTransfers', 'BodyPlan',
+  'TimedReader', 'TransferWatch',
+  'CodecEntities',
+  'AuditFeature', 'BaseFeature', 'BinaryFeature', 'CacheFeature',
+  'ClienttrackFeature',
   'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',
   'CostTotal', 'DebugFeature', 'HmacFeature', 'HmacUnhashable',
   'IdempotencyFeature', 'LogFeature',
@@ -162,6 +166,7 @@ function isPhpReservedType(Name: string): boolean {
 
 const PHP_SDK_CLASSES = new Set<string>([
   'cleantest', 'constructiontest', 'existstest', 'featurecorpustest', 'featuretest',
+  'filecontenttest',
   'netsimtest',
   'omnismoketest', 'pipelinetest', 'primaryutilitytest',
   'readmeexamplestest', 'structutilitytest',
@@ -443,6 +448,17 @@ function exampleVarName(name: string, lang: string): string {
 }
 
 
+// A file example's variable for its entity: the entity's usual example name,
+// unless the example declares that name for something of its own.
+function fileExampleVarName(name: string, lang: string, locals: string[]): string {
+  let v = exampleVarName(name, lang)
+  while (locals.includes(v)) {
+    v += '_'
+  }
+  return v
+}
+
+
 // Plurals go on a fixed noun, never on an entity name.
 function entityItemsPhrase(name: string): string {
   return 'the ' + name + ' items'
@@ -517,6 +533,7 @@ export {
   isReservedName,
   safeVarName,
   exampleVarName,
+  fileExampleVarName,
   entityItemsPhrase,
   entityListVar,
   phpEntityAccessor,

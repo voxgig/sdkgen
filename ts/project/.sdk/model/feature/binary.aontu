@@ -1,0 +1,251 @@
+main: kit: feature: binary: {
+
+  name: key()
+  title: "Binary"
+  description: "Files in the entity model: an entity's bytes moved through its binary handle, with ranges, conditional requests, progress, cancellation and verified downloads"
+  version: '0.1.0'
+  active: true
+  base: 'BASE'
+  transport: 'none'
+
+  # Applies only where the target carries the feature's source.
+  needs: { binary: true }
+
+  config: {
+    options: {
+      active: false
+      # refuse every download of bytes when false, before any request
+      read: true
+      # refuse every upload of bytes when false, before any request
+      write: true
+      # cap on a download whose length the server does not declare
+      maxBytes: 1073741824
+      # refuse a download that offers no SHA-256 or SHA-512 digest
+      requireDigest: false
+      # ask for the bytes as stored, and refuse a compressed answer
+      identity: true
+      hosts: []
+      connect: 10000
+      idle: 30000
+      attempts: 5
+      restart: true
+      # an upload session's appends: the driver is the feature's own, and
+      # each wire dialect is a plugin chosen by the session entity's model fact
+      session: {
+        # bytes per append; a server's declared maximum lowers it
+        chunk: 8388608
+        # appends that fail in a row before send() gives up
+        attempts: 5
+      }
+    }
+  }
+
+  plugin: {
+
+    stream: {
+      title: 'Streams: stream sources, stream and callback sinks, stream()'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/stream/'
+        'feature/binary/plugin/stream/'
+        'pkg/feature/binary/plugin/stream/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/stream/'
+        'lib/projectname/feature/binary/plugin/stream/'
+        'feature/binary/sdk/feature/binary/plugin/stream/'
+      ]
+      def: ts: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.ts' }
+      def: js: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.js' }
+      def: go: { 'stream.Plugin': 'feature/binary/plugin/stream/stream.go' }
+      def: py: { binary_stream: 'pkg/feature/binary/plugin/stream/stream_plugin.py' }
+      def: ocaml: { 'Stream_plugin.plugin': 'feature/binary/plugin/stream/stream_plugin.ml' }
+      def: rb: { ProjectNameBinaryStreamPlugin: 'feature/binary/plugin/stream/stream_plugin.rb' }
+      def: php: { 'ProjectNameBinaryStreamPlugin::plugin': 'feature/binary/plugin/stream/StreamPlugin.php' }
+      def: csharp: { 'BinaryStreamPlugin.Instance': 'feature/binary/plugin/stream/StreamPlugin.cs' }
+      def: swift: { 'BinaryPlugin.stream': 'Sources/ProjectNameSDK/feature/binary/plugin/stream/StreamPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.StreamPlugin': 'feature/binary/plugin/stream/StreamPlugin.scala' }
+      def: perl: { binaryStream: 'feature/binary/plugin/stream/stream_plugin.pm' }
+      def: lua: { binaryStream: 'feature/binary/plugin/stream/stream_plugin.lua' }
+      def: rust: { 'stream::plugin': 'feature/binary/plugin/stream/mod.rs' }
+      def: zig: { stream: 'feature/binary/plugin/stream/stream.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Stream.plugin': 'lib/projectname/feature/binary/plugin/stream/stream.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.stream.stream/plugin': 'feature/binary/sdk/feature/binary/plugin/stream/stream.clj' }
+      def: java: { 'StreamPlugin.PLUGIN': 'feature/binary/plugin/stream/StreamPlugin.java' }
+      def: kotlin: { binaryStream: 'feature/binary/plugin/stream/StreamPlugin.kt' }
+      def: c: { binary_stream_plugin: 'feature/binary/plugin/stream/stream.c' }
+      def: cpp: { binaryStreamPlugin: 'feature/binary/plugin/stream/StreamPlugin.hpp' }
+    }
+
+    fs: {
+      title: 'Files: path sources, save and saveInto, atomic writes'
+      needs: { fs: true }
+      path: [
+        'src/feature/binary/plugin/fs/'
+        'feature/binary/plugin/fs/'
+        'pkg/feature/binary/plugin/fs/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/fs/'
+        'lib/projectname/feature/binary/plugin/fs/'
+        'feature/binary/sdk/feature/binary/plugin/fs/'
+      ]
+      def: ts: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.ts' }
+      def: js: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.js' }
+      def: go: { 'fs.Plugin': 'feature/binary/plugin/fs/fs.go' }
+      def: py: { binary_fs: 'pkg/feature/binary/plugin/fs/fs_plugin.py' }
+      def: ocaml: { 'Fs_plugin.plugin': 'feature/binary/plugin/fs/fs_plugin.ml' }
+      def: rb: { ProjectNameBinaryFsPlugin: 'feature/binary/plugin/fs/fs_plugin.rb' }
+      def: php: { 'ProjectNameBinaryFsPlugin::plugin': 'feature/binary/plugin/fs/FsPlugin.php' }
+      def: csharp: { 'BinaryFsPlugin.Instance': 'feature/binary/plugin/fs/FsPlugin.cs' }
+      def: swift: { 'BinaryPlugin.fs': 'Sources/ProjectNameSDK/feature/binary/plugin/fs/FsPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.FsPlugin': 'feature/binary/plugin/fs/FsPlugin.scala' }
+      def: perl: { binaryFs: 'feature/binary/plugin/fs/fs_plugin.pm' }
+      def: lua: { binaryFs: 'feature/binary/plugin/fs/fs_plugin.lua' }
+      def: rust: { 'fs::plugin': 'feature/binary/plugin/fs/mod.rs' }
+      def: zig: { fs: 'feature/binary/plugin/fs/fs.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Fs.plugin': 'lib/projectname/feature/binary/plugin/fs/fs.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.fs.fs/plugin': 'feature/binary/sdk/feature/binary/plugin/fs/fs.clj' }
+      def: java: { 'FsPlugin.PLUGIN': 'feature/binary/plugin/fs/FsPlugin.java' }
+      def: kotlin: { binaryFs: 'feature/binary/plugin/fs/FsPlugin.kt' }
+      def: c: { binary_fs_plugin: 'feature/binary/plugin/fs/fs.c' }
+      def: cpp: { binaryFsPlugin: 'feature/binary/plugin/fs/FsPlugin.hpp' }
+    }
+
+    resume: {
+      title: 'Resume: a broken save() asked again from where it stopped, and its token'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/resume/'
+        'feature/binary/plugin/resume/'
+        'pkg/feature/binary/plugin/resume/'
+        'lib/projectname/feature/binary/plugin/resume/'
+        'feature/binary/sdk/feature/binary/plugin/resume/'
+      ]
+      def: ts: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.ts' }
+      def: js: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.js' }
+      def: rb: { ProjectNameBinaryResumePlugin: 'feature/binary/plugin/resume/resume_plugin.rb' }
+      def: py: { binary_resume: 'pkg/feature/binary/plugin/resume/resume_plugin.py' }
+      def: go: { 'resume.Plugin': 'feature/binary/plugin/resume/resume.go' }
+      def: php: { 'ProjectNameBinaryResumePlugin::plugin': 'feature/binary/plugin/resume/ResumePlugin.php' }
+      def: java: { 'ResumePlugin.PLUGIN': 'feature/binary/plugin/resume/ResumePlugin.java' }
+      def: rust: { 'resume::plugin': 'feature/binary/plugin/resume/mod.rs' }
+      def: perl: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.pm' }
+      def: lua: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.lua' }
+      def: kotlin: { binaryResume: 'feature/binary/plugin/resume/ResumePlugin.kt' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Resume.plugin': 'lib/projectname/feature/binary/plugin/resume/resume.ex' }
+      def: csharp: { 'BinaryResumePlugin.Instance': 'feature/binary/plugin/resume/ResumePlugin.cs' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.ResumePlugin': 'feature/binary/plugin/resume/ResumePlugin.scala' }
+      def: ocaml: { 'Resume_plugin.plugin': 'feature/binary/plugin/resume/resume_plugin.ml' }
+      def: c: { binary_resume_plugin: 'feature/binary/plugin/resume/resume.c' }
+      def: zig: { resume: 'feature/binary/plugin/resume/resume.zig' }
+      def: clojure: { 'sdk.feature.binary.plugin.resume.resume/plugin': 'feature/binary/sdk/feature/binary/plugin/resume/resume.clj' }
+      def: cpp: { binaryResumePlugin: 'feature/binary/plugin/resume/ResumePlugin.hpp' }
+    }
+
+    digest: {
+      title: 'Digests: SHA-256 and SHA-512 verification and sending'
+      needs: { crypto: true }
+      path: [
+        'src/feature/binary/plugin/digest/'
+        'feature/binary/plugin/digest/'
+        'pkg/feature/binary/plugin/digest/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/digest/'
+        'lib/projectname/feature/binary/plugin/digest/'
+        'feature/binary/sdk/feature/binary/plugin/digest/'
+      ]
+      def: ts: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.ts' }
+      def: js: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.js' }
+      def: go: { 'digest.Plugin': 'feature/binary/plugin/digest/digest.go' }
+      def: py: { binary_digest: 'pkg/feature/binary/plugin/digest/digest_plugin.py' }
+      def: ocaml: { 'Digest_plugin.plugin': 'feature/binary/plugin/digest/digest_plugin.ml' }
+      def: rb: { ProjectNameBinaryDigestPlugin: 'feature/binary/plugin/digest/digest_plugin.rb' }
+      def: php: { 'ProjectNameBinaryDigestPlugin::plugin': 'feature/binary/plugin/digest/DigestPlugin.php' }
+      def: csharp: { 'BinaryDigestPlugin.Instance': 'feature/binary/plugin/digest/DigestPlugin.cs' }
+      def: swift: { 'BinaryPlugin.digest': 'Sources/ProjectNameSDK/feature/binary/plugin/digest/DigestPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.DigestPlugin': 'feature/binary/plugin/digest/DigestPlugin.scala' }
+      def: perl: { binaryDigest: 'feature/binary/plugin/digest/digest_plugin.pm' }
+      def: lua: { binaryDigest: 'feature/binary/plugin/digest/digest_plugin.lua' }
+      def: rust: { 'digest::plugin': 'feature/binary/plugin/digest/mod.rs' }
+      def: zig: { digest: 'feature/binary/plugin/digest/digest.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Digest.plugin': 'lib/projectname/feature/binary/plugin/digest/digest.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.digest.digest/plugin': 'feature/binary/sdk/feature/binary/plugin/digest/digest.clj' }
+      def: java: { 'DigestPlugin.PLUGIN': 'feature/binary/plugin/digest/DigestPlugin.java' }
+      def: kotlin: { binaryDigest: 'feature/binary/plugin/digest/DigestPlugin.kt' }
+      def: c: { binary_digest_plugin: 'feature/binary/plugin/digest/digest.c' }
+      def: cpp: { binaryDigestPlugin: 'feature/binary/plugin/digest/DigestPlugin.hpp' }
+    }
+
+    'session-tus': {
+      title: 'Upload sessions in tus 1.0.0'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-tus/'
+        'feature/binary/plugin/session-tus/'
+        'pkg/feature/binary/plugin/session_tus/'
+        'feature/binary/plugin/session_tus/'
+        'lib/projectname/feature/binary/plugin/session-tus/'
+        'feature/binary/sdk/feature/binary/plugin/session_tus/'
+      ]
+      def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
+      def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
+      def: rb: { ProjectNameBinarySessionTusPlugin: 'feature/binary/plugin/session-tus/tus_plugin.rb' }
+      def: py: { binary_session_tus: 'pkg/feature/binary/plugin/session_tus/tus_plugin.py' }
+      def: php: { 'ProjectNameBinarySessionTusPlugin::plugin': 'feature/binary/plugin/session-tus/TusPlugin.php' }
+      def: go: { 'sessiontus.Plugin': 'feature/binary/plugin/session-tus/tus.go' }
+      def: java: { 'TusPlugin.PLUGIN': 'feature/binary/plugin/session_tus/TusPlugin.java' }
+      def: perl: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.pm' }
+      def: kotlin: { binarySessionTus: 'feature/binary/plugin/session-tus/TusPlugin.kt' }
+      def: lua: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.lua' }
+      def: csharp: { 'BinarySessionTusPlugin.Instance': 'feature/binary/plugin/session-tus/TusPlugin.cs' }
+      def: rust: { 'session_tus::plugin': 'feature/binary/plugin/session_tus/mod.rs' }
+      def: zig: { 'session-tus': 'feature/binary/plugin/session-tus/tus.zig' }
+      def: c: { binary_session_tus_plugin: 'feature/binary/plugin/session-tus/tus.c' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionTus.plugin': 'lib/projectname/feature/binary/plugin/session-tus/tus.ex' }
+      def: ocaml: { 'Tus_plugin.plugin': 'feature/binary/plugin/session_tus/tus_plugin.ml' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.TusPlugin': 'feature/binary/plugin/session_tus/TusPlugin.scala' }
+      def: clojure: { 'sdk.feature.binary.plugin.session-tus.tus/plugin': 'feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj' }
+      def: cpp: { binarySessionTusPlugin: 'feature/binary/plugin/session-tus/TusPlugin.hpp' }
+    }
+
+    'session-rufh': {
+      title: 'Upload sessions in the IETF draft Resumable Uploads for HTTP'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-rufh/'
+        'feature/binary/plugin/session-rufh/'
+        'pkg/feature/binary/plugin/session_rufh/'
+        'feature/binary/plugin/session_rufh/'
+        'lib/projectname/feature/binary/plugin/session-rufh/'
+        'feature/binary/sdk/feature/binary/plugin/session_rufh/'
+      ]
+      def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
+      def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
+      def: rb: { ProjectNameBinarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/rufh_plugin.rb' }
+      def: py: { binary_session_rufh: 'pkg/feature/binary/plugin/session_rufh/rufh_plugin.py' }
+      def: php: { 'ProjectNameBinarySessionRufhPlugin::plugin': 'feature/binary/plugin/session-rufh/RufhPlugin.php' }
+      def: go: { 'sessionrufh.Plugin': 'feature/binary/plugin/session-rufh/rufh.go' }
+      def: java: { 'RufhPlugin.PLUGIN': 'feature/binary/plugin/session_rufh/RufhPlugin.java' }
+      def: perl: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.pm' }
+      def: kotlin: { binarySessionRufh: 'feature/binary/plugin/session-rufh/RufhPlugin.kt' }
+      def: lua: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.lua' }
+      def: csharp: { 'BinarySessionRufhPlugin.Instance': 'feature/binary/plugin/session-rufh/RufhPlugin.cs' }
+      def: rust: { 'session_rufh::plugin': 'feature/binary/plugin/session_rufh/mod.rs' }
+      def: zig: { 'session-rufh': 'feature/binary/plugin/session-rufh/rufh.zig' }
+      def: c: { binary_session_rufh_plugin: 'feature/binary/plugin/session-rufh/rufh.c' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionRufh.plugin': 'lib/projectname/feature/binary/plugin/session-rufh/rufh.ex' }
+      def: ocaml: { 'Rufh_plugin.plugin': 'feature/binary/plugin/session_rufh/rufh_plugin.ml' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.RufhPlugin': 'feature/binary/plugin/session_rufh/RufhPlugin.scala' }
+      def: clojure: { 'sdk.feature.binary.plugin.session-rufh.rufh/plugin': 'feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj' }
+      def: cpp: { binarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/RufhPlugin.hpp' }
+    }
+  }
+
+  hook: {
+    PreRequest: { active: true, await: true }
+    PreDone: { active: true }
+  }
+}
+
+
+main: kit: feature: binary: config: optspec: {
+  # injected clock in milliseconds, read where a target times a transfer
+  # around a supplied fetch
+  now: '`$FUNCTION`'
+}

@@ -449,6 +449,131 @@ function missingFeature(probe, kase) {
 }
 
 
+// A binary slot the corpus can drive: the first read slot, by entity then
+// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+// is the media type its read declares.
+function slotFor(client) {
+  const entities = client._rootctx.config.entity || {}
+  const accessor = {}
+  for (const op of candidates(client)) { accessor[op.entity] = op.accessor }
+  const slotOf = (point) => null == point.select?.$action ? '' : String(point.select.$action)
+  for (const entity of Object.keys(entities).sort()) {
+    if (null == accessor[entity]) { continue }
+    const ops = entities[entity].op || {}
+    const points = (name) => (ops[name]?.points || [])
+    const reads = points('load').filter((pt) => 'raw' === pt.response?.kind && true === pt.response.binary)
+    const writes = ['update', 'patch', 'create'].flatMap(points)
+      .filter((pt) => 'raw' === pt.body?.kind && true === pt.body.binary).map(slotOf)
+    const read = reads.sort((a, b) => slotOf(a).localeCompare(slotOf(b)))
+      .find((pt) => writes.includes(slotOf(pt)))
+    if (null != read) {
+      const params = {}
+      for (const part of read.parts || []) {
+        const m = /^\{(.+)\}$/.exec(String(part))
+        if (null != m) { params[m[1]] = 'p1' }
+      }
+      return { accessor: accessor[entity], slot: slotOf(read), media: String(read.response.media), params }
+    }
+  }
+  return undefined
+}
+
+
+// The text a case states as a string or as a repeat rule.
+function caseText(body) {
+  return 'string' === typeof body ? body :
+    null != body?.repeat ? String(body.repeat).repeat(Number(body.times) || 0) : ''
+}
+
+
+// A scripted transport for byte bodies: each answer's body is the case's
+// text as bytes, and every request is kept as it was sent.
+function bytesFetcher(res, sent) {
+  let n = -1
+  return async function (_ctx, _url, fetchdef) {
+    n++
+    const headers = {}
+    for (const k of Object.keys(fetchdef?.headers || {})) {
+      headers[k.toLowerCase()] = String(fetchdef.headers[k])
+    }
+    const body = fetchdef?.body
+    sent.push({ headers, body: null == body ? '' : 'string' === typeof body ? body :
+      Buffer.from(body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer()))
+        .toString('utf8') })
+    const spec = res[n < res.length ? n : res.length - 1] || {}
+    const answer = new Map(Object.entries(spec.headers || {})
+      .map(([k, v]) => [k.toLowerCase(), String(v)]))
+    const status = null == spec.status ? 200 : spec.status
+    return {
+      status,
+      statusText: status < 400 ? 'OK' : 'ERR',
+      body: new TextEncoder().encode(caseText(spec.body)),
+      json: async () => JSON.parse(caseText(spec.body) || '{}'),
+      headers: {
+        get: (key) => answer.get(String(key).toLowerCase()),
+        forEach(cb) { answer.forEach((v, k) => cb(v, k, this)) },
+      },
+    }
+  }
+}
+
+
+// A feature.binary case: one handle call on #SLOT1, and what it resolved to,
+// what it refused with, what the handle records, and what was sent.
+async function runBinaryCase(kase, ref) {
+  const sent = []
+  const client = new SDK({
+    ...(kase.options || {}),
+    test: { active: true },
+    feature: kase.feature,
+    utility: { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) },
+  })
+  const ent = client[ref.accessor]()
+  ent.data(ref.params)
+  ent.match(ref.params)
+  const handle = '' === ref.slot ? ent.binary() : ent.binary(ref.slot)
+  const call = kase.slot || {}
+
+  let got = undefined
+  let err = undefined
+  try {
+    got = 'put' === call.call ? await handle.put(call.source, call.opts, call.ctrl) :
+      await handle.bytes(call.opts, call.ctrl)
+  }
+  catch (e) {
+    err = e
+  }
+
+  const out = kase.out || {}
+  if (null == out.err) {
+    ok(undefined === err, `${kase.name}: failed unexpectedly: ${err?.code} ${err?.message}`)
+  }
+  else {
+    ok(undefined !== err, `${kase.name}: was expected to fail, and did not`)
+    const status = /^status:(\d+)$/.exec(out.err)
+    if (null != status) {
+      deepStrictEqual(err.status, Number(status[1]), `${kase.name}: wrong status`)
+    }
+    else {
+      deepStrictEqual(err.code, out.err, `${kase.name}: wrong error code`)
+    }
+  }
+  if (null != out.bytes) {
+    deepStrictEqual(Buffer.from(got).toString('utf8'), caseText(out.bytes), `${kase.name}: bytes`)
+  }
+  if (null != out.info) {
+    subset(handle.info(), out.info, `${kase.name}: info`)
+  }
+  if ('number' === typeof out.sent) {
+    deepStrictEqual(sent.length, out.sent, `${kase.name}: requests sent`)
+  }
+  else if (null != out.sent) {
+    ok(0 < sent.length, `${kase.name}: nothing was sent`)
+    subset(sent[sent.length - 1], out.sent, `${kase.name}: sent`)
+  }
+}
+
+
 // Assert that `actual` contains `expect`, recursively. Cases assert only the
 // fields they are about, so a full deepStrictEqual would force every case to
 // restate the whole record.
@@ -558,6 +683,30 @@ describe('FeatureCorpus', () => {
 
       let ran = 0
       const failed = []
+      if ('binary' === name) {
+        const ref = slotFor(probe)
+        if (null == ref) {
+          t.diagnostic('feature.binary: this SDK has no binary slot to drive')
+          return t.skip('this SDK has no binary slot the corpus can drive')
+        }
+        for (const raw of cases) {
+          const kase = resolve(raw, { '#SLOT1': ref.slot, '#MEDIA': ref.media })
+          ran++
+          try {
+            await runBinaryCase(kase, ref)
+          }
+          catch (err) {
+            const msg = String(err?.message ?? err)
+            failed.push(msg.startsWith(kase.name) ? msg : kase.name + ': ' + msg)
+          }
+        }
+        t.diagnostic(`feature.binary: ran ${ran} of ${cases.length} case(s) against slot ` +
+          JSON.stringify(ref.slot))
+        ok(0 < ran, 'every feature.binary case was skipped')
+        deepStrictEqual(failed, [], `feature.binary: ${failed.length} case(s) failed`)
+        return
+      }
+
       for (const raw of cases) {
         const need = tokensUsed(raw)
         if (ops.length < need) {

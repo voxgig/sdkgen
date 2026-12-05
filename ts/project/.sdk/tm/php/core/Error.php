@@ -23,6 +23,16 @@ class ProjectNameError extends \Exception implements \JsonSerializable
     // same field; php needs it spelled out because the class is typed.
     public int $status;
 
+    // A file transfer's limit that expired: `['kind' => 'connect'|'idle', 'ms' => ...]`.
+    public ?array $timeout = null;
+
+    // A failed download's token for its kept partial, plain data. Not
+    // `token`: clean masks a value under that key name.
+    public ?array $resume = null;
+
+    // What failed beneath this error, kept out of every serialiser.
+    public mixed $cause = null;
+
     // The context stays reachable for a debugger (`ctx()`) and out of every
     // serialiser: print_r and json_encode take the record below, and
     // var_export renders a closure as empty where a property would dump the
@@ -75,7 +85,7 @@ class ProjectNameError extends \Exception implements \JsonSerializable
             'status' => $this->status,
             'result' => $this->result,
             'spec' => $this->spec,
-        ];
+        ] + (null === $this->resume ? [] : ['resume' => $this->resume]);
     }
 
     public function __debugInfo(): array

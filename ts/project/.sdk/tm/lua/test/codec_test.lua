@@ -113,7 +113,15 @@ local function accessors(client)
 end
 
 
--- A value for each path parameter a point names.
+-- An upload session's append is its driver's, not a slot: the generator
+-- marks a session entity with the driver it emits.
+local function session(accessor)
+  return accessor ~= nil and type(PROBE[accessor](PROBE)._binary_session) == "function"
+end
+
+
+-- What a call on a point must give: each path parameter, and each field its
+-- selector requires.
 local function params(point)
   local out = {}
   for _, part in ipairs(point.parts or {}) do
@@ -122,12 +130,53 @@ local function params(point)
       out[name] = "p1"
     end
   end
+  local exist = type(point.select) == "table" and point.select.exist or nil
+  for _, name in ipairs(type(exist) == "table" and exist or {}) do
+    out[name] = out[name] or "p1"
+  end
   return out
 end
 
 
 local function action_of(point)
   return type(point.select) == "table" and point.select["$action"] or nil
+end
+
+
+local function raw_binary(side)
+  return type(side) == "table" and side.kind == "raw" and side.binary == true
+end
+
+
+-- Whether a point moves a slot's bytes, as the generator defines a slot: a
+-- raw binary load is a read; a raw binary update, patch or create a write, an
+-- unnamed one only beside an unnamed read, and by the first of those
+-- operations that writes it.
+local function is_slot(ops, opname, point)
+  if opname == "load" then
+    return raw_binary(point.response)
+  end
+  if not raw_binary(point.body) then
+    return false
+  end
+  local name = action_of(point) or ""
+  if name == "" then
+    local read = false
+    for _, p in ipairs((ops.load or {}).points or {}) do
+      read = read or (raw_binary(p.response) and action_of(p) == nil)
+    end
+    if not read then
+      return false
+    end
+  end
+  for _, writer in ipairs({ "update", "patch", "create" }) do
+    for _, p in ipairs((ops[writer] or {}).points or {}) do
+      if raw_binary(p.body) and (action_of(p) or "") == name then
+        return writer == opname
+      end
+    end
+  end
+  return false
 end
 
 
@@ -256,6 +305,301 @@ local function sorted(tbl)
 end
 
 
+local function code_of(err)
+  return type(err) == "table" and err.code or tostring(err)
+end
+
+
+-- A hook that adds request headers and keeps what the mock answered.
+local function store_hook()
+  local BaseFeature = require("feature.base_feature")
+  local hook = setmetatable(BaseFeature.new(), { __index = BaseFeature })
+  hook.name = "storehook"
+  hook.active = true
+  hook.add = {}
+  hook.init = function() end
+  hook.PreRequest = function(self, ctx)
+    for k, v in pairs(self.add) do
+      ctx.spec.headers[k] = v
+    end
+  end
+  hook.PreResponse = function(self, ctx)
+    local res = ctx.response
+    local headers = {}
+    for k, v in pairs(res.headers or {}) do headers[k] = v end
+    -- The body as the mock sent it, whatever the core read then takes of it.
+    local body
+    if type(res.stream) == "function" then
+      local parts = {}
+      while true do
+        local c = res.stream()
+        if c == nil then break end
+        parts[#parts + 1] = c
+      end
+      body = table.concat(parts)
+      local again = body
+      res.stream = function() local c = again again = nil return c end
+    elseif type(res.body) == "string" then
+      body = res.body
+    end
+    self.seen = { status = res.status, headers = headers, body = body }
+  end
+  return hook
+end
+
+
+local function b64sha(text)
+  local sha = require("utility.sha")
+  return "sha-256=:" .. sha.base64(sha.sha256(text)) .. ":"
+end
+
+
+-- The mock's byte store answered at the transport, as a server would:
+-- ranges, validators and digests on the slot of a seeded record.
+local function mock_store_case(ename, accessor, read, write)
+  local slot = action_of(read) or ""
+  return { name = ename .. ': the mock answers slot "' .. slot .. '" as a server would', run = function()
+    local hook = store_hook()
+    local idmap = {}
+    for k in pairs(params(read)) do idmap[k] = "d1" end
+    local mock = function(opts)
+      local client = sdk.new({ feature = { test = merge({ active = true }, opts) }, extend = { hook } })
+      client.mode = "test"
+      return client
+    end
+    local client = mock({ entity = { [ename] = { d1 = merge({ id = "d1" }, idmap) } },
+      binary = { [ename] = { d1 = { [slot == "" and "$body" or slot] =
+        { data = "0123456789", type = read.response.media } } } } })
+    local handle = function(c)
+      local ent = (c or client)[accessor](c or client)
+      ent:data_set(merge({ id = "d1" }, idmap))
+      ent:match_set(merge({ id = "d1" }, idmap))
+      return ent:binary(slot ~= "" and slot or nil)
+    end
+    local get = function(add)
+      hook.add = add or {}
+      handle():bytes()
+      hook.add = {}
+      return hook.seen
+    end
+    local put = function(source, add)
+      hook.add = add or {}
+      handle():put(source)
+      hook.add = {}
+      return hook.seen.status
+    end
+
+    local whole = get()
+    local etag = whole.headers.etag
+    assert.are.same({ 200, "0123456789", "10", "bytes", b64sha("0123456789") }, { whole.status, whole.body,
+      whole.headers["content-length"], whole.headers["accept-ranges"], whole.headers["repr-digest"] })
+    assert.is_truthy(etag:match('^"%x+"$') and #etag == 34, "a strong etag")
+    for _, r in ipairs({ { "bytes=2-4", "234", "bytes 2-4/10" }, { "bytes=7-", "789", "bytes 7-9/10" },
+      { "bytes=-3", "789", "bytes 7-9/10" }, { "bytes=8-20", "89", "bytes 8-9/10" },
+      { "bytes=-20", "0123456789", "bytes 0-9/10" } }) do
+      local got = get({ range = r[1] })
+      assert.are.same({ 206, r[2], r[3], tostring(#r[2]) },
+        { got.status, got.body, got.headers["content-range"], got.headers["content-length"] }, r[1])
+    end
+    for _, r in ipairs({ "bytes=10-", "bytes=-0" }) do
+      local got = get({ range = r })
+      assert.are.same({ 416, "bytes */10" }, { got.status, got.headers["content-range"] }, r)
+    end
+    for _, r in ipairs({ "bytes=4-2", "bytes=0-1,4-5" }) do
+      local got = get({ range = r })
+      assert.are.same({ 200, "0123456789" }, { got.status, got.body }, r)
+    end
+    for _, inm in ipairs({ etag, '"other", W/' .. etag }) do
+      local got = get({ ["if-none-match"] = inm })
+      assert.are.same({ 304, { etag = etag } }, { got.status, got.headers }, inm)
+    end
+    assert.are.equal(200, get({ ["if-none-match"] = '"other"' }).status)
+    assert.are.equal(412, get({ ["if-match"] = '"other"' }).status)
+    assert.are.equal(200, get({ ["if-match"] = etag }).status)
+    assert.are.equal(412, get({ ["if-match"] = "W/" .. etag }).status)
+    assert.are.equal(200, get({ range = "bytes=0-0", ["if-range"] = '"other"' }).status)
+    assert.are.equal(206, get({ range = "bytes=0-0", ["if-range"] = etag }).status)
+
+    if write ~= nil then
+      local bytes = function(data) return client.binary.bytes(data) end
+      assert.are.equal(412, put(bytes("x"), { ["if-match"] = '"other"' }))
+      assert.are.equal(412, put(bytes("x"), { ["if-none-match"] = "*" }))
+      assert.are.equal(400, put(bytes("x"), { ["repr-digest"] = "sha-256=:AAAA:" }))
+      assert.are.equal(200, put(bytes("\0\255\1"), { ["if-match"] = etag, ["content-type"] = "image/png" }))
+      local after = get()
+      assert.are.same({ "\0\255\1", "image/png" }, { after.body, after.headers["content-type"] })
+      assert.are_not.equal(etag, after.headers.etag)
+      local abc = { "bc", "a" }
+      assert.are.equal(200, put(function() return table.remove(abc) end, { ["repr-digest"] = b64sha("abc") }))
+      assert.are.equal("abc", get().body)
+    end
+
+    local none = mock({ entity = { [ename] = { d1 = merge({ id = "d1" }, idmap) } } })
+    for _, add in ipairs({ {}, { ["if-match"] = "*" } }) do
+      hook.add = add
+      handle(none):bytes()
+      assert.are.equal(404, hook.seen.status)
+    end
+    hook.add = {}
+    if write ~= nil then
+      local gone = none[accessor](none)
+      local gid = { id = "gone" }
+      for k in pairs(params(read)) do gid[k] = "gone" end
+      gone:match_set(gid)
+      gone:binary(slot ~= "" and slot or nil):put(none.binary.bytes("x"))
+      assert.are.equal(404, hook.seen.status)
+    end
+    local described = {}
+    for _, f in ipairs(client.features) do
+      if f.slots ~= nil then described[#described + 1] = f:slots() end
+    end
+    local text = require("dkjson").encode(described)
+    assert.is_nil(text:find("0123456789", 1, true))
+    assert.is_nil(text:find("abc", 1, true))
+  end }
+end
+
+
+-- The slots of an entity that answer bytes, by name, and the write points of
+-- any binary field, so the test feature's byte store is driven offline.
+local function store_cases(acc)
+  local out = {}
+  for _, ename in ipairs(sorted(CONFIG.entity)) do
+    local accessor = acc[ename]
+    local ops = accessor ~= nil and (CONFIG.entity[ename].op or {}) or {}
+    local reads, writes = {}, {}
+    for _, point in ipairs((ops.load or {}).points or {}) do
+      local rs = point.response
+      if type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+        reads[action_of(point) or ""] = point
+      end
+    end
+    for _, opname in ipairs({ "update", "patch", "create" }) do
+      for _, point in ipairs((ops[opname] or {}).points or {}) do
+        local rb = point.body
+        local slot = action_of(point) or ""
+        if type(rb) == "table" and rb.kind == "raw" and rb.binary == true and writes[slot] == nil then
+          writes[slot] = { point = point, op = opname }
+        end
+      end
+    end
+
+    if next(reads) ~= nil then
+      out[#out + 1] = { name = ename .. ": data_set() refuses a binary source, and keeps the record it had",
+        run = function()
+        local client = sdk.new({ base = "http://127.0.0.1:1", auth = false })
+        local ent = client[accessor](client)
+        ent:data_set({ title = "kept" })
+        local ok, refused = pcall(ent.data_set, ent, { title = "lost", meta = { file = client.binary.bytes("x") } })
+        assert.is_false(ok)
+        assert.are.equal("binary_source_refused", code_of(refused))
+        assert.is_truthy(tostring(refused.msg):find("meta.file", 1, true))
+        assert.are.same({ title = "kept" }, ent:data_get())
+      end }
+    end
+
+    local offline = function(point, extra)
+      local client = sdk.test(merge({ entity = { [ename] = { p1 = params(point) } } }, extra or {}))
+      local ent = client[accessor](client)
+      ent:data_set(params(point))
+      ent:match_set(params(point))
+      return client, ent
+    end
+
+    for _, slot in ipairs(sorted(reads)) do
+      local point = reads[slot]
+      out[#out + 1] = mock_store_case(ename, accessor, point, writes[slot])
+      out[#out + 1] = { name = ename .. ': slot "' .. slot .. '" never written answers 404, and a seeded one its bytes',
+        run = function()
+        local _, ent = offline(point)
+        local _, missing = ent:binary(slot ~= "" and slot or nil):bytes()
+        assert.are.equal(404, type(missing) == "table" and missing.status or missing)
+        local _, seeded = offline(point, { binary = { [ename] = { p1 = { [slot == "" and "$body" or slot] =
+          { data = "seed\0" .. slot, type = point.response.media } } } } })
+        assert.are.equal("seed\0" .. slot, (seeded:binary(slot ~= "" and slot or nil):bytes()))
+      end }
+      if writes[slot] ~= nil then
+        local wpoint = writes[slot].point
+        out[#out + 1] = { name = ename .. "." .. writes[slot].op .. ': slot "' .. slot ..
+          '" round-trips offline, outside the record', run = function()
+          local client, ent = offline(wpoint)
+          local bytes = content("offline " .. slot)
+          local h = ent:binary(slot ~= "" and slot or nil)
+          local got, err = h:put(client.binary.bytes(bytes, { type = wpoint.body.media }))
+          assert.is_nil(err)
+          assert.are.equal(ent, got)
+          assert.are.equal(bytes, (h:bytes()))
+          assert.is_nil(require("dkjson").encode(ent:data_get()):find("offline", 1, true))
+          local store
+          for _, f in ipairs(client.features) do
+            if f.name == "test" then store = f:slots() end
+          end
+          local d = store[ename].p1[slot]
+          assert.are.same({ "etag", "size", "type" }, sorted(d))
+          assert.are.equal(#bytes, d.size)
+        end }
+      end
+    end
+
+    for _, point in ipairs((ops.create or {}).points or {}) do
+      local rb = point.body
+      if type(rb) == "table" and rb.kind == "multipart" then
+        for _, field in ipairs(rb.fields or {}) do
+          if field.binary == true and reads[field.name] ~= nil then
+            out[#out + 1] = { name = ename .. '.create: multipart field "' .. field.name .. '" fills its slot offline',
+              run = function()
+              local client = sdk.test()
+              local bytes = content("part " .. field.name)
+              local ent = client[accessor](client)
+              local _, err = ent:create(merge(params(point), select_of(point),
+                { [field.name] = client.binary.bytes(bytes, { type = field.media }) }))
+              assert.is_nil(err)
+              assert.is_nil(require("dkjson").encode(ent:data_get()):find("part ", 1, true))
+              local made = ent:data_get()
+              local m = {}
+              for k in pairs(params(reads[field.name])) do m[k] = made[k] or made.id end
+              ent:match_set(m)
+              assert.are.equal(bytes, (ent:binary(field.name):bytes()))
+            end }
+          end
+        end
+      end
+    end
+
+    -- A raw binary body that is no slot is the operation's own: in test mode
+    -- the operation answers its record, and no bytes are kept.
+    for _, opname in ipairs({ "create", "update", "patch" }) do
+      for _, point in ipairs((ops[opname] or {}).points or {}) do
+        local rb = point.body
+        if type(rb) == "table" and rb.kind == "raw" and rb.binary == true
+          and not is_slot(ops, opname, point) and not session(accessor) then
+          out[#out + 1] = { name = ename .. "." .. opname .. ": a plain raw binary body answers a record offline",
+            run = function()
+            local client = sdk.test({ entity = { [ename] = { p1 = params(point) } } })
+            local ent = client[accessor](client)
+            if opname ~= "create" then
+              ent:data_set(params(point))
+              ent:match_set(params(point))
+            end
+            local got, err = ent[opname](ent, merge(params(point), select_of(point),
+              { ["$body"] = client.binary.bytes(content("plain " .. opname), { type = rb.media }) }))
+            assert.is_nil(err)
+            assert.are.equal(ent, got)
+            local record = ent:data_get()
+            assert.is_not_nil(record.id, "the record has no id")
+            assert.is_nil(require("dkjson").encode(record):find("plain ", 1, true), "the bytes reached the record")
+            for _, f in ipairs(client.features) do
+              if f.name == "test" then assert.are.same({}, f:slots()[ename] or {}) end
+            end
+          end }
+        end
+      end
+    end
+  end
+  return out
+end
+
+
 local function cases()
   local out = {}
   local acc = accessors(PROBE)
@@ -289,7 +633,10 @@ local function cases()
           end }
         end
 
-        if type(rb) == "table" and writes and rb.kind == "raw" then
+        local slot = writes and is_slot(ops, opname, point)
+        -- Beside no slot, an upload session's append is its driver's.
+        if type(rb) == "table" and writes and rb.kind == "raw"
+          and (slot or rb.binary ~= true or not session(accessor)) then
           out[#out + 1] = { name = label .. " sends a raw " .. (rb.binary == true and "binary" or "text") ..
             " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
@@ -297,7 +644,7 @@ local function cases()
             local ent = client[accessor](client)
             ent:data_set(params(point))
             ent:match_set(params(point))
-            if rb.binary == true then
+            if slot then
               local got, err = ent:binary(action):put(client.binary.bytes(content(label), { type = rb.media }))
               local arrived = net.arrived()
               assert.is_nil(err)
@@ -305,12 +652,46 @@ local function cases()
               assert.are.equal(content(label), arrived.body)
               assert.are.equal(rb.media, arrived.type)
             else
-              local _, err = ent[opname](ent, merge(select_of(point), { ["$body"] = 'text "' .. label .. '"\n' }))
+              local text = 'text "' .. label .. '"\n'
+              local sent = rb.binary == true and client.binary.bytes(content(label), { type = rb.media }) or text
+              local got, err = ent[opname](ent, merge(params(point), select_of(point), { ["$body"] = sent }))
               local arrived = net.arrived()
               assert.is_nil(err)
-              assert.are.equal('text "' .. label .. '"\n', arrived.body)
+              assert.are.equal(ent, got)
+              assert.are.equal(rb.binary == true and content(label) or text, arrived.body)
               assert.are.equal(rb.media, arrived.type)
             end
+          end }
+        end
+
+        if type(rb) == "table" and writes and rb.kind == "raw" then
+          out[#out + 1] = { name = label .. " refuses a bare stream past maxBuffer, read no further",
+            run = function()
+            local client = sdk.new({ base = "http://127.0.0.1:1", auth = false, maxBuffer = 1024 })
+            local pulled = 0
+            local stream = function()
+              if 64 <= pulled then return nil end
+              pulled = pulled + 1
+              return string.rep("\0", 512)
+            end
+            local ent = client[accessor](client)
+            ent:data_set(params(point))
+            ent:match_set(params(point))
+            local _, refused = ent[opname](ent, merge(params(point), select_of(point), { ["$body"] = stream }))
+            assert.are.equal("binary_too_large", code_of(refused))
+            assert.is_truthy(tostring(refused.msg):find("binary.stream(", 1, true))
+            assert.is_true(pulled <= 4, "read past the bound: " .. pulled)
+
+            local net = serve({ body = '{"id":"p1"}' })
+            local sclient = sdk.new({ base = net.base, auth = false })
+            local sent = sclient[accessor](sclient)
+            sent:data_set(params(point))
+            sent:match_set(params(point))
+            local once = { string.rep("\1", 1024) }
+            local _, err = sent[opname](sent, merge(params(point), select_of(point),
+              { ["$body"] = function() return table.remove(once) end }))
+            assert.is_nil(err)
+            assert.are.equal(1024, #net.arrived().body)
           end }
         end
 
@@ -346,7 +727,191 @@ local function cases()
       end
     end
   end
+  for _, kase in ipairs(store_cases(acc)) do
+    out[#out + 1] = kase
+  end
   return out
+end
+
+
+-- A listener that serves many connections at once, each by its path, and
+-- appends what arrived to a log: `origins` answers as an API that redirects
+-- or as the other origin, `limits` misbehaves on a schedule. A stall holds
+-- its connection open until the listener stops.
+local MULTI = [==[
+local socket = require("socket")
+local json = require("dkjson")
+local MODE, LOG, STOP, OTHER, CAP = arg[1], arg[2], arg[3], arg[4], arg[5]
+local server = assert(socket.bind("127.0.0.1", 0))
+local _, port = server:getsockname()
+io.write(port, "\n")
+io.flush()
+server:settimeout(0)
+local conns = {}
+local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function reply(status, headers, body)
+  body = body or ""
+  local out = { "HTTP/1.1 " .. status .. " X\r\n" }
+  for k, v in pairs(headers) do out[#out + 1] = k .. ": " .. v .. "\r\n" end
+  out[#out + 1] = "Content-Length: " .. #body .. "\r\nConnection: close\r\n\r\n" .. body
+  return table.concat(out)
+end
+local function plan(c)
+  local path = c.url:gsub("%?.*$", "")
+  local now = socket.gettime()
+  if MODE == "other" then
+    return { { at = now, data = reply(200, { ["Content-Type"] = c.headers["x-want"] or "application/octet-stream" },
+      c.method == "GET" and "FAR-BYTES" or "{}") } }
+  end
+  if MODE == "api" then
+    local to = ({ ["/dl-out"] = { 302, OTHER .. "/file?sig=" .. CAP .. "&x=1" }, ["/dl-in"] = { 302, "/file" },
+      ["/up-out"] = { 307, OTHER .. "/up" }, ["/up-in"] = { 307, "/up-landed" } })[path]
+    if to then return { { at = now, data = reply(to[1], { Location = to[2] }) } } end
+    if path == "/file" or path == "/up-landed" then
+      return { { at = now, data = reply(200, { ["Content-Type"] = "application/octet-stream" }, "BYTES") } }
+    end
+    return { { at = now, data = reply(c.method == "GET" and 302 or 307,
+      { Location = OTHER .. "/far?sig=" .. CAP }) } }
+  end
+  local head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+  if path == "/stall-headers" then return { { at = now, data = head .. "Content-Length: 100\r\n\r\n", hold = true } } end
+  if path == "/stall-body" then return { { at = now, data = head .. "Content-Length: 100\r\n\r\nabc", hold = true } } end
+  if path == "/trickle" then
+    local steps = { { at = now, data = head .. "Content-Length: 8\r\nConnection: close\r\n\r\n" } }
+    for i = 1, 8 do steps[#steps + 1] = { at = now + i * 0.025, data = "x" } end
+    return steps
+  end
+  return { { at = now, hold = true } }
+end
+local function readable(c)
+  local data, err, partial = c.sock:receive(65536)
+  local got = data or partial or ""
+  c.buf = c.buf .. got
+  if err == "closed" then c.closed = true end
+  if c.state == "head" then
+    local split = c.buf:find("\r\n\r\n", 1, true)
+    if split then
+      local head = c.buf:sub(1, split - 1)
+      c.buf = c.buf:sub(split + 4)
+      local line = head:match("^[^\r\n]*")
+      c.method, c.url = line:match("^(%S+)%s+(%S+)")
+      c.headers = {}
+      for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[k:lower()] = v end
+      c.state = (MODE == "limits" and c.url:match("^/stall%-upload")) and "hold" or "body"
+    end
+  end
+  if c.state == "body" then
+    local done, body = false, nil
+    local len = tonumber(c.headers["content-length"] or "")
+    if (c.headers["transfer-encoding"] or ""):lower():find("chunked") then
+      local out, rest = {}, c.buf
+      while true do
+        local size, after = rest:match("^(%x+)\r\n()")
+        if not size then break end
+        size = tonumber(size, 16)
+        if size == 0 then done = true break end
+        if #rest < after + size + 1 then break end
+        out[#out + 1] = rest:sub(after, after + size - 1)
+        rest = rest:sub(after + size + 2)
+      end
+      body = table.concat(out)
+    else
+      len = len or 0
+      done = len <= #c.buf
+      body = c.buf:sub(1, len)
+    end
+    if done or c.closed then
+      local f = io.open(LOG, "a")
+      f:write(json.encode({ where = MODE, method = c.method, url = c.url, headers = c.headers, body = hex(body) }), "\n")
+      f:close()
+      c.state = "answer"
+      c.steps = plan(c)
+    end
+  end
+end
+while not io.open(STOP, "rb") do
+  local conn = server:accept()
+  if conn then
+    conn:settimeout(0)
+    conns[#conns + 1] = { sock = conn, buf = "", state = "head" }
+  end
+  local socks = {}
+  for _, c in ipairs(conns) do
+    if c.state == "head" or c.state == "body" then socks[#socks + 1] = c.sock end
+  end
+  local ready = #socks > 0 and socket.select(socks, nil, 0.005) or {}
+  if #socks == 0 then socket.sleep(0.005) end
+  for _, c in ipairs(conns) do
+    if ready[c.sock] then readable(c) end
+    if c.state == "answer" then
+      local now = socket.gettime()
+      while c.steps[1] and c.steps[1].at <= now do
+        local step = table.remove(c.steps, 1)
+        if step.data then c.sock:settimeout(1) c.sock:send(step.data) c.sock:settimeout(0) end
+        if step.hold then c.state = "hold" end
+      end
+      if c.state == "answer" and #c.steps == 0 then c.sock:close() c.state = "done" end
+    end
+  end
+end
+for _, c in ipairs(conns) do pcall(c.sock.close, c.sock) end
+]==]
+
+
+local function multi(mode, other, cap)
+  local script = os.tmpname()
+  local f = assert(io.open(script, "w"))
+  f:write(MULTI)
+  f:close()
+  local log, stop = os.tmpname(), os.tmpname()
+  os.remove(stop)
+  local proc = assert(io.popen(interpreter() .. " " .. script .. " " .. mode .. " " .. log .. " " .. stop ..
+    " " .. (other or "-") .. " " .. (cap or "-"), "r"))
+  local port = proc:read("*l")
+  assert(port ~= nil, "the listener did not start")
+  local json = require("dkjson")
+  return {
+    base = "http://127.0.0.1:" .. port,
+    port = port,
+    arrived = function()
+      local out = {}
+      local lf = io.open(log, "r")
+      if lf == nil then return out end
+      for line in lf:lines() do
+        if line:find("%S") then
+          local rec = json.decode(line)
+          rec.body = unhex(rec.body or "")
+          out[#out + 1] = rec
+        end
+      end
+      lf:close()
+      return out
+    end,
+    clear = function() local cf = io.open(log, "w") cf:close() end,
+    stop = function()
+      local sf = io.open(stop, "w") sf:close()
+      proc:close()
+      os.remove(script)
+      os.remove(log)
+      os.remove(stop)
+    end,
+  }
+end
+
+
+local function drain(res)
+  if type(res.stream) ~= "function" then
+    return res.body
+  end
+  local out = {}
+  while true do
+    local chunk, err = res.stream()
+    if chunk == nil then
+      if err ~= nil then error(err, 0) end
+      return table.concat(out)
+    end
+    out[#out + 1] = chunk
+  end
 end
 
 
@@ -372,4 +937,373 @@ describe("codec", function()
       end
     end)
   end
+end)
+
+
+-- Other origins on a file transfer: a download follows bare of every
+-- credential, an upload is refused, and the Location's query never reaches a
+-- diagnostic.
+describe("binary: origins", function()
+  local SECRET = "ORIGIN-SECRET-w2e3r4t5"
+  local CAPABILITY = "CAPSIG-q1w2e3r4t5"
+  local tally = { refused = 0, followed = 0, leaked = 0 }
+  local other = multi("other")
+  local otherbase = "http://localhost:" .. other.port
+  local api = multi("api", otherbase, CAPABILITY)
+  local slots = {}
+
+  teardown(function()
+    api.stop()
+    other.stop()
+    local lack = {}
+    for _, way in ipairs({ "read", "write" }) do
+      local found = false
+      for _, s in ipairs(slots) do
+        found = found or s.way == way
+      end
+      if not found then
+        lack[#lack + 1] = way == "read" and "no read slot to follow" or "no write slot to refuse"
+      end
+    end
+    if 0 == #slots then
+      print("binary: origins skipped, this SDK declares no binary slot")
+    elseif 0 < #lack then
+      print("binary: origins has " .. table.concat(lack, " and "))
+    end
+    print("binary: origins refused " .. tally.refused .. " redirect(s), followed " .. tally.followed ..
+      ", leaked " .. tally.leaked .. " credential(s)")
+  end)
+
+  local function wheres()
+    local out = {}
+    for _, a in ipairs(api.arrived()) do out[#out + 1] = a.where end
+    for _, a in ipairs(other.arrived()) do out[#out + 1] = a.where end
+    return out
+  end
+  local function clear() api.clear() other.clear() end
+  -- The credential where a listener may see it: where this API's own auth
+  -- puts it (a header, a Basic pair, a cookie, the query), or in the header
+  -- these cases set, which is all an API declaring no auth carries.
+  local function carries(a)
+    local pair = tostring(a.headers.authorization or ""):match("^[Bb][Aa][Ss][Ii][Cc]%s+(%S+)")
+    return require("dkjson").encode(a.headers):find(SECRET, 1, true) ~= nil
+      or tostring(a.url or ""):find(SECRET, 1, true) ~= nil
+      or (pair ~= nil and (require("mime").unb64(pair) or ""):find(SECRET, 1, true) ~= nil)
+  end
+  local function bare()
+    for _, a in ipairs(other.arrived()) do
+      if carries(a) then
+        tally.leaked = tally.leaked + 1
+      end
+    end
+    assert.are.equal(0, tally.leaked, "a credential reached another origin")
+  end
+  local function client_with(extra)
+    return sdk.new(merge({ base = api.base, apikey = SECRET, secret = SECRET,
+      clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
+  end
+  local function fetch(client, path, def)
+    local ctx = client:get_root_ctx()
+    return ctx.utility.fetcher(ctx, api.base .. path,
+      merge({ method = "GET", headers = { authorization = "Bearer " .. SECRET } }, def))
+  end
+  local function refused(err, why)
+    assert.are.equal("binary_redirect_refused", code_of(err))
+    if why then assert.is_truthy(tostring(err.msg):find(why, 1, true), tostring(err.msg)) end
+    assert.is_nil(tostring(err.msg):find(CAPABILITY, 1, true))
+    tally.refused = tally.refused + 1
+  end
+
+  local acc = accessors(PROBE)
+  for _, ename in ipairs(sorted(CONFIG.entity)) do
+    local ops = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}) or {}
+    for _, opname in ipairs({ "load", "update", "patch", "create" }) do
+      for _, point in ipairs((ops[opname] or {}).points or {}) do
+        local read = opname == "load" and is_slot(ops, opname, point)
+        local write = opname ~= "load" and is_slot(ops, opname, point)
+        if read or write then
+          slots[#slots + 1] = { accessor = acc[ename], slot = action_of(point) or "", point = point,
+            way = read and "read" or "write" }
+        end
+      end
+    end
+  end
+
+  if 0 == #slots then
+    pending("this SDK declares no binary slot")
+  else
+    it("this SDK has a slot to send to another origin", function()
+      assert.is_true(0 < #slots)
+    end)
+  end
+
+  for _, s in ipairs(slots) do
+    it(s.accessor .. ' slot "' .. s.slot .. '": ' .. (s.way == "read" and
+      "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
+      clear()
+      local want = s.way == "read" and s.point.response.media or "application/json"
+      local client = sdk.new({ base = api.base, apikey = SECRET, secret = SECRET,
+        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
+      local ent = client[s.accessor](client)
+      ent:data_set(params(s.point))
+      ent:match_set(params(s.point))
+      local handle = ent:binary(s.slot ~= "" and s.slot or nil)
+      local explain = {}
+      if s.way == "read" then
+        local got, err = handle:bytes(nil, { explain = explain })
+        assert.is_nil(err)
+        assert.are.equal("FAR-BYTES", got)
+        assert.are.same({ "api", "other" }, wheres())
+        assert.is_true(carries(api.arrived()[1]), "the API itself was not sent the credential")
+        bare()
+        tally.followed = tally.followed + 1
+      else
+        local _, err = handle:put(client.binary.bytes("UP", { type = s.point.body.media }), nil, { explain = explain })
+        refused(err, "an upload never follows")
+        assert.are.same({ "api" }, wheres())
+        assert.is_truthy(explain.err ~= nil, "the explain record holds the error")
+        assert.is_nil(require("dkjson").encode(explain, { exception = function() return "x" end }):find(CAPABILITY, 1, true))
+      end
+    end)
+  end
+
+  if 0 < #slots then
+    it("origins at the fetcher (O1 to O8)", function()
+      local client = client_with()
+      local read = { transfer = { direction = "read", slot = "file" } }
+
+      clear()
+      local res, err = fetch(client, "/dl-out", read)
+      assert.is_nil(err)
+      assert.are.equal("FAR-BYTES", drain(res))
+      assert.are.same({ "api", "other" }, wheres())
+      bare()
+      local ctx = client:get_root_ctx()
+      assert.is_nil(ctx.utility.clean(ctx, "went to " .. otherbase .. "/file?sig=" .. CAPABILITY .. "&x=1")
+        :find(CAPABILITY, 1, true), "O1: the capability is masked")
+      tally.followed = tally.followed + 1
+
+      local plain = client_with()
+      clear()
+      res = fetch(plain, "/dl-out", {})
+      assert.are.equal("FAR-BYTES", drain(res))
+      local pctx = plain:get_root_ctx()
+      assert.is_truthy(pctx.utility.clean(pctx, CAPABILITY):find(CAPABILITY, 1, true), "O2: nothing registered")
+      res = fetch(plain, "/up-out", { method = "PUT", body = "UP" })
+      assert.are.equal(307, res.status)
+
+      local streamed = function(...)
+        local parts = { ... }
+        local i = 0
+        return function() i = i + 1 return parts[i] end
+      end
+      for _, up in ipairs({ { { body = "UP", transfer = { direction = "write" } }, "bytes" },
+        { { body = streamed("U", "P"), transfer = { direction = "write" } }, "stream" },
+        { { body = "UP", transfer = { direction = "read" } }, "read direction" } }) do
+        clear()
+        res, err = fetch(client, "/up-out", merge({ method = "PUT" }, up[1]))
+        refused(err, "an upload never follows")
+        assert.are.same({ "api" }, wheres(), up[2])
+      end
+
+      clear()
+      local listed = client_with({ feature = { binary = { hosts = { "localhost" } } } })
+      res, err = fetch(listed, "/up-out", { method = "PUT", body = "UP", transfer = { direction = "write" } })
+      assert.is_nil(err)
+      assert.are.equal(200, res.status)
+      assert.are.equal("UP", other.arrived()[1].body)
+      bare()
+      tally.followed = tally.followed + 1
+
+      clear()
+      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("ON", "CE"),
+        transfer = { direction = "write" } })
+      refused(err, "cannot be sent again")
+      assert.are.equal(1, #api.arrived())
+
+      clear()
+      local reopened = 0
+      res, err = fetch(client, "/up-in", { method = "PUT", body = streamed("RE", "OPEN"),
+        reopen = function() reopened = reopened + 1 return streamed("RE", "OPEN") end,
+        transfer = { direction = "write" } })
+      assert.is_nil(err)
+      assert.are.equal(200, res.status)
+      assert.are.equal(1, reopened)
+      local arr = api.arrived()
+      assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
+      assert.is_true(carries(arr[2]))
+      tally.followed = tally.followed + 1
+
+      clear()
+      local cdn = client_with({ feature = { binary = { hosts = { "cdn.example.com" } } } })
+      res, err = fetch(cdn, "/dl-out", read)
+      refused(err, "hosts option")
+      assert.are.same({ "api" }, wheres())
+
+      local transfer = require("utility.transfer")
+      local hop = function(from, to, hosts, up)
+        local hctx = { options = { feature = { binary = { hosts = hosts or {} } } } }
+        return transfer.hop_refusal(hctx, { direction = up and "write" or "read" }, {}, from, to)
+      end
+      assert.is_nil(hop("https://a.example.com/x", "https://b.example.com/y"))
+      assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y"))
+      assert.is_truthy(hop("https://a.example.com/x", "http://a.example.com/y"))
+      assert.is_truthy(hop("https://127.0.0.1/x", "http://localhost/y"))
+      assert.is_truthy(hop("http://a.example.com/x", "http://b.example.com/y"))
+      assert.is_truthy(hop("http://a.example.com/x", "ftp://b.example.com/y"))
+      assert.is_nil(hop("http://127.0.0.1:1/x", "http://localhost:2/y"))
+      assert.is_nil(hop("http://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
+      assert.is_truthy(hop("https://a.example.com/x", "http://b.example.com/y", { "b.example.com" }))
+      assert.is_truthy(hop("https://a.example.com/x", "https://b.example.com/y", nil, true))
+    end)
+  end
+end)
+
+
+-- Connect and idle limits on a file transfer, in place of a deadline on the
+-- whole exchange; a record request keeps the timeout feature's deadline.
+-- luasocket bounds each socket call, so the default transport puts the
+-- limits on its socket; a supplied system.fetch cannot be interrupted.
+describe("binary: limits", function()
+  local net = multi("limits")
+
+  teardown(function() net.stop() end)
+
+  local function fetch(binary, path, def, extra)
+    local client = sdk.new({ base = net.base, auth = false, feature = merge({ binary = binary }, extra or {}) })
+    local ctx = client:get_root_ctx()
+    return ctx.utility.fetcher(ctx, net.base .. path, merge({ method = "GET" }, def))
+  end
+  local read = { transfer = { direction = "read" } }
+  local function timeout(err, kind, ms)
+    assert.are.equal("timeout", code_of(err))
+    assert.are.same({ kind = kind, ms = ms }, err.timeout)
+  end
+  local function fails(fn)
+    local ok, err = pcall(fn)
+    assert.is_false(ok, "expected a failure")
+    return err
+  end
+
+  it("L1: a silent server fails its connect limit", function()
+    local _, err = fetch({ connect = 60 }, "/silent", read)
+    timeout(err, "connect", 60)
+  end)
+
+  for _, path in ipairs({ "/stall-headers", "/stall-body" }) do
+    it(path .. ": the headers arrive, and the body fails its idle limit", function()
+      local res, err = fetch({ idle = 60 }, path, read)
+      assert.is_nil(err)
+      assert.are.equal(200, res.status)
+      timeout(fails(function() drain(res) end), "idle", 60)
+    end)
+  end
+
+  it("L4: an upload the server never reads fails its idle limit", function()
+    local started = require("socket").gettime()
+    local _, err = fetch({ idle = 100 }, "/stall-upload", { method = "PUT",
+      body = function() return string.rep("u", 65536) end, transfer = { direction = "write" } })
+    timeout(err, "idle", 100)
+    assert.is_true(require("socket").gettime() - started < 10)
+  end)
+
+  it("L5 and L6: a trickle within the limits", function()
+    -- Wider than the trickle's gap by more than a loaded machine's stall.
+    local res = fetch({ idle = 400 }, "/trickle", read)
+    assert.are.equal("xxxxxxxx", drain(res))
+    res = fetch({ connect = 1, idle = 1 }, "/trickle", {})
+    assert.are.equal("xxxxxxxx", drain(res))
+  end)
+
+  it("L7: under the timeout feature", function()
+    if type(CONFIG.feature) ~= "table" or CONFIG.feature.timeout == nil then
+      print("L7: this SDK carries no timeout feature")
+      return
+    end
+    local res = fetch({ idle = 400 }, "/trickle", read, { timeout = { active = true, ms = 50 } })
+    assert.are.equal("xxxxxxxx", drain(res))
+    res = fetch({ idle = 80 }, "/stall-body", read, { timeout = { active = true, ms = 50 } })
+    timeout(fails(function() drain(res) end), "idle", 80)
+  end)
+end)
+
+
+-- The core read, with the binary feature off, holds a file answer to its
+-- coding, its type and its length, by the functions the feature uses.
+describe("codec: core read", function()
+  it("H31: the core read refuses a coded answer, another type and a short body", function()
+    local acc = accessors(PROBE)
+    local read
+    for _, ename in ipairs(sorted(CONFIG.entity)) do
+      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
+      for _, point in ipairs(load ~= nil and load.points or {}) do
+        local rs = point.response
+        if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+          read = { accessor = acc[ename], point = point }
+        end
+      end
+    end
+    if read == nil then
+      print("codec: core read: this SDK has no binary read")
+      return
+    end
+    local FILE = "CORE-" .. string.rep("c", 95)
+    local media = read.point.response.media
+    local function core(status, headers, body)
+      local sent = {}
+      local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = function(_, def)
+        sent[#sent + 1] = def.headers
+        local once = body
+        return { status = status, statusText = "X", headers = headers, json = function() return nil end,
+          stream = type(body) == "function" and body or function() local x = once once = nil return x end }, nil
+      end } })
+      local ent = c[read.accessor](c)
+      ent:data_set(params(read.point))
+      ent:match_set(params(read.point))
+      local action = action_of(read.point)
+      return sent, action ~= nil and ent:binary(action) or ent:binary()
+    end
+    local function refusal(fn)
+      local ok, out, err = pcall(fn)
+      if not ok then return out end
+      assert.is_not_nil(err, "expected a refusal")
+      return err
+    end
+    local function typed(extra)
+      local h = { ["content-type"] = media, ["content-length"] = tostring(#FILE) }
+      for k, v in pairs(extra or {}) do h[k] = v end
+      return h
+    end
+
+    local sent, h = core(200, typed({ ["content-encoding"] = "identity, IDENTITY" }), FILE)
+    assert.are.equal(FILE, assert(h:bytes()))
+    local asked = {}
+    for k, v in pairs(sent[1] or {}) do
+      if string.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
+    end
+    assert.are.same({ "identity" }, asked)
+
+    local coded = refusal(function() return select(2, core(200, typed({ ["content-encoding"] = "gzip" }), FILE)):bytes() end)
+    assert.are.equal("binary_type_unexpected", code_of(coded))
+    assert.is_truthy(tostring(coded.msg):find("content-encoding gzip", 1, true))
+
+    local other = refusal(function() return select(2, core(200, { ["content-type"] = "text/html" }, "<b>x")):bytes() end)
+    assert.are.equal("binary_type_unexpected", code_of(other))
+
+    local short = refusal(function() return select(2, core(200, typed({ ["content-length"] = "200" }), FILE)):bytes() end)
+    assert.are.equal("binary_truncated", code_of(short))
+    assert.is_truthy(tostring(short.msg):find("100 of the 200 bytes", 1, true), tostring(short.msg))
+
+    local n = 0
+    local failed = refusal(function() return select(2, core(200, typed(), function()
+      n = n + 1
+      if n > 1 then return nil, "socket hang up" end
+      return FILE:sub(1, 40)
+    end)):bytes() end)
+    assert.are.equal("binary_truncated", code_of(failed))
+    assert.is_nil(tostring(failed.msg):find("socket hang up", 1, true))
+
+    local status = refusal(function() return select(2, core(304, typed(), nil)):bytes() end)
+    assert.are.equal("request_status", code_of(status))
+  end)
 end)

@@ -47,6 +47,8 @@ module ProjectNameUtilities
     # `err.status` / `err.not_found?` instead of reaching into `err.result`.
     sdk_err.status = result.status.nil? ? -1 : result.status
     sdk_err.code = err.code if err.is_a?(ProjectNameError)
+    sdk_err.timeout = err.timeout if err.is_a?(ProjectNameError) && !err.timeout.nil?
+    sdk_err.resume = clean.call(ctx, err.resume) if err.is_a?(ProjectNameError) && !err.resume.nil?
 
     clean.call(ctx, sdk_err)
 

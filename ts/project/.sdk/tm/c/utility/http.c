@@ -18,8 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The exchange, from the first connection attempt to the last byte read.
-// Name resolution runs before it, bounded by the system resolver alone.
+// A record request's exchange, from the first connection attempt to the last
+// byte read. Name resolution runs before it, bounded by the system resolver
+// alone. A file transfer has no such deadline: its connect and idle limits
+// (utility/transfer.c) bound it instead.
 #ifndef HTTP_TIMEOUT_MS
 #define HTTP_TIMEOUT_MS 30000
 #endif
@@ -275,10 +277,23 @@ static int parse_pin(const char* text, unsigned char pin[32]) {
 
 // ---- the connection -------------------------------------------------------------
 
+// A transfer's limits are measured at the socket: connect runs from the
+// first connection attempt until a byte of the request body is sent or a
+// byte of the response read, then idle between bytes moved. 0 is no limit.
 typedef struct {
   int fd;
   int64_t deadline;
   HttpTls* tls;
+  int transfer;
+  int64_t connect_ms;
+  int64_t idle_ms;
+  int64_t start;
+  int64_t last;
+  int moved;
+  const char* lapsed; // "connect" or "idle" once a limit expired
+  // The call whose signal a blocked transfer read or write listens for.
+  Context* ctx;
+  int aborted;
 } HttpConn;
 
 static int64_t monotonic_ms(void) {
@@ -287,7 +302,35 @@ static int64_t monotonic_ms(void) {
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static int64_t remaining(HttpConn* c) { return c->deadline - monotonic_ms(); }
+#define HTTP_UNBOUNDED ((int64_t)1 << 40)
+
+static int64_t remaining(HttpConn* c) {
+  if (NULL != c->lapsed) return 0;
+  if (!c->transfer) return c->deadline - monotonic_ms();
+  int64_t ms = c->moved ? c->idle_ms : c->connect_ms;
+  if (0 >= ms) return HTTP_UNBOUNDED;
+  int64_t left = (c->moved ? c->last : c->start) + ms - monotonic_ms();
+  if (left <= 0) c->lapsed = c->moved ? "idle" : "connect";
+  return left;
+}
+
+static void conn_moved(HttpConn* c) {
+  c->moved = 1;
+  c->last = monotonic_ms();
+}
+
+// A transfer waits in slices, so that its call's signal ends a read the
+// network holds.
+#define HTTP_SLICE_MS 50
+
+static int64_t slice(HttpConn* c, int64_t left) {
+  return c->transfer && HTTP_SLICE_MS < left ? HTTP_SLICE_MS : left;
+}
+
+static int stop(HttpConn* c) {
+  if (c->transfer && binary_aborted(c->ctx)) c->aborted = 1;
+  return c->aborted;
+}
 
 // What is left of the deadline, as the socket's bound on one call.
 static void bound(int fd, int opt, int64_t ms) {
@@ -306,10 +349,14 @@ static long sock_send(void* io, const char* data, size_t len, const char** why) 
       *why = "timed out";
       return -1;
     }
-    bound(c->fd, SO_SNDTIMEO, left);
+    if (stop(c)) {
+      *why = "request aborted";
+      return -1;
+    }
+    bound(c->fd, SO_SNDTIMEO, slice(c, left));
     ssize_t n = send(c->fd, data, len, HTTP_SEND_FLAGS);
     if (0 <= n) return (long)n;
-    if (EINTR == errno) continue;
+    if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
     *why = EAGAIN == errno || EWOULDBLOCK == errno ? "timed out" : strerror(errno);
     return -1;
   }
@@ -323,17 +370,26 @@ static long sock_recv(void* io, char* data, size_t len, const char** why) {
       *why = "timed out";
       return -1;
     }
-    bound(c->fd, SO_RCVTIMEO, left);
+    if (stop(c)) {
+      *why = "request aborted";
+      return -1;
+    }
+    bound(c->fd, SO_RCVTIMEO, slice(c, left));
     ssize_t n = recv(c->fd, data, len, 0);
     if (0 <= n) return (long)n;
-    if (EINTR == errno) continue;
+    if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
     *why = EAGAIN == errno || EWOULDBLOCK == errno ? "timed out" : strerror(errno);
     return -1;
   }
 }
 
+// The idle limit times the network, not the reader: it runs from the
+// start of each read.
 static long conn_recv(HttpConn* c, char* data, size_t len, const char** why) {
-  return NULL == c->tls ? sock_recv(c, data, len, why) : http_tls_read(c->tls, data, len, why);
+  if (c->transfer && c->moved && NULL == c->lapsed) c->last = monotonic_ms();
+  long n = NULL == c->tls ? sock_recv(c, data, len, why) : http_tls_read(c->tls, data, len, why);
+  if (0 < n) conn_moved(c);
+  return n;
 }
 
 static const char* send_all(HttpConn* c, const char* data, size_t len) {
@@ -391,7 +447,7 @@ static const char* dial(HttpConn* c, const char* host, int port, char* why, size
       wait.revents = 0;
       do {
         int64_t left = remaining(c);
-        ready = left <= 0 ? 0 : poll(&wait, 1, (int)left);
+        ready = left <= 0 ? 0 : poll(&wait, 1, left < 0x7fffffff ? (int)left : -1);
       } while (ready < 0 && EINTR == errno);
       if (0 < ready) {
         int problem = 0;
@@ -430,6 +486,13 @@ typedef struct {
   // The bound on a success body, past which reading stops and `over` is set.
   size_t cap;
   int over;
+  // A success body left on the connection for the caller to read as it
+  // arrives: from raw[from], framed by stream_mode and stream_left.
+  int defer;
+  int deferred;
+  size_t from;
+  int stream_mode;
+  long long stream_left;
 } HttpResp;
 
 static const char* too_large(HttpResp* r) {
@@ -628,6 +691,18 @@ static const char* read_response(HttpConn* c, HttpResp* r, int head) {
 
   if (head || 204 == r->status || 304 == r->status || r->status < 200) return NULL;
   if (400 <= r->status) r->cap = SIZE_MAX;
+  // A length the transfer cannot read is undeclared here: the body runs to
+  // the close, and the feature judges the header.
+  if (r->defer) {
+    const char* dte = get_str(r->headers, "transfer-encoding");
+    const char* dcl = get_str(r->headers, "content-length");
+    r->deferred = 1;
+    r->from = from;
+    r->stream_mode = NULL != dte && ends_chunked(dte) ? 1 : NULL == dte && NULL != dcl &&
+      0 <= content_length(dcl) ? 0 : 2;
+    r->stream_left = 0 == r->stream_mode ? content_length(dcl) : 0;
+    return NULL;
+  }
 
   const char* te = get_str(r->headers, "transfer-encoding");
   const char* cl = get_str(r->headers, "content-length");
@@ -1139,6 +1214,20 @@ static const char* build_request(HttpBuf* req, const char* method, const HttpUrl
   char* encoded = NULL;
   const char* bytes = NULL;
   size_t blen = 0;
+  // A body read from its sources as it is sent: sized where the plan is,
+  // else chunked.
+  if (voxgig_is_func(body)) {
+    const char* declared = response_header(headers, "content-length");
+    if (0 <= content_length(declared) && '\0' != declared[0]) {
+      buf_str(req, "Content-Length: ");
+      buf_str(req, declared);
+      buf_str(req, "\r\n");
+    } else {
+      buf_str(req, "Transfer-Encoding: chunked\r\n");
+    }
+    buf_str(req, "Connection: close\r\n\r\n");
+    return NULL;
+  }
   if (voxgig_is_string(body)) {
     bytes = voxgig_as_string(body);
     blen = voxgig_string_len(body);
@@ -1187,6 +1276,160 @@ static const char* tunnel(HttpConn* c, const HttpUrl* u, const HttpUrl* proxy) {
   }
   return 12 <= n && 0 == strncmp(head, "HTTP/1.", 7) && '2' == head[9]
     ? NULL : "the proxy refused the tunnel";
+}
+
+// Sends a body function's chunks, framed as the head declared.
+static const char* send_body(HttpConn* c, voxgig_value* body, int chunked) {
+  for (;;) {
+    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+    if (voxgig_is_map(chunk)) return "its body could not be read";
+    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
+    size_t n = voxgig_string_len(chunk);
+    const char* bad = NULL;
+    if (chunked) {
+      char size[32];
+      snprintf(size, sizeof(size), "%zx\r\n", n);
+      bad = send_all(c, size, strlen(size));
+    }
+    if (NULL == bad) bad = send_all(c, voxgig_as_string(chunk), n);
+    if (NULL == bad && chunked) bad = send_all(c, "\r\n", 2);
+    if (NULL != bad) return bad;
+    conn_moved(c);
+  }
+  return chunked ? send_all(c, "0\r\n\r\n", 5) : NULL;
+}
+
+// A success body read as it arrives, for a transfer that copies it itself:
+// the connection stays open until the end, a failure or a cancel.
+typedef struct {
+  HttpConn c;
+  HttpBuf raw;
+  size_t at;
+  int mode; // 0 by length, 1 chunked, 2 until the connection closes
+  long long left;
+  int in_chunk;
+  int done;
+  voxgig_value* failed;
+} HttpStream;
+
+static void stream_close(HttpStream* st) {
+  if (st->done) return;
+  st->done = 1;
+  if (NULL != st->c.tls) http_tls_close(st->c.tls);
+  if (0 <= st->c.fd) close(st->c.fd);
+  free(st->raw.data);
+  st->raw.data = NULL;
+  st->raw.len = 0;
+}
+
+// At least `need` unread bytes, or a whole line when need is 0: 1, else 0
+// at the end of the connection, -1 on a failure.
+static int stream_fill(HttpStream* st, size_t need, const char** why) {
+  for (;;) {
+    size_t have = st->raw.len - st->at;
+    if (0 == need ? (0 < have && NULL != memchr(st->raw.data + st->at, '\n', have))
+                  : need <= have) {
+      return 1;
+    }
+    char chunk[16384];
+    long n = conn_recv(&st->c, chunk, sizeof(chunk), why);
+    if (n < 0) return -1;
+    if (0 == n) return 0;
+    buf_add(&st->raw, chunk, (size_t)n);
+  }
+}
+
+// A failed body stays failed: a later read answers the same failure, never
+// the end.
+static voxgig_value* stream_failed(HttpStream* st, const char* why) {
+  if (NULL == st->failed) {
+    const char* kind = st->c.lapsed;
+    if (st->c.aborted) {
+      st->failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
+    } else if (NULL != kind) {
+      int64_t ms = 0 == strcmp(kind, "idle") ? st->c.idle_ms : st->c.connect_ms;
+      char msg[160];
+      snprintf(msg, sizeof(msg), "File transfer %s of %lldms", 0 == strcmp(kind, "connect")
+        ? "did not start within its connect timeout" : "moved no byte within its idle timeout",
+        (long long)ms);
+      st->failed = cmap(3, "error", v_str(msg), "code", v_str("timeout"),
+        "timeout", cmap(2, "kind", v_str(kind), "ms", v_num((double)ms)));
+    } else {
+      char msg[192];
+      snprintf(msg, sizeof(msg), "response: body could not be read (%s)", why);
+      st->failed = cmap(1, "error", v_str(msg));
+    }
+  }
+  stream_close(st);
+  return st->failed;
+}
+
+// Up to `left` of what is buffered, as the next chunk.
+static voxgig_value* stream_take(HttpStream* st, long long left) {
+  size_t have = st->raw.len - st->at;
+  size_t take = 0 <= left && (long long)have > left ? (size_t)left : have;
+  voxgig_value* out = voxgig_new_string_n(st->raw.data + st->at, take);
+  st->at += take;
+  if (st->at == st->raw.len) st->raw.len = st->at = 0;
+  if (0 <= left) st->left -= (long long)take;
+  return out;
+}
+
+static voxgig_value* stream_next(void* ud, voxgig_value* arg) {
+  HttpStream* st = (HttpStream*)ud;
+  if (v_str_eq(arg, "cancel")) {
+    stream_close(st);
+    return voxgig_new_undef();
+  }
+  if (NULL != st->failed) return st->failed;
+  if (st->done) return voxgig_new_undef();
+  const char* why = "the connection closed";
+  if (2 == st->mode) {
+    int got = stream_fill(st, 1, &why);
+    if (got < 0) return stream_failed(st, why);
+    if (0 == got) {
+      stream_close(st);
+      return voxgig_new_undef();
+    }
+    return stream_take(st, -1);
+  }
+  if (0 == st->mode) {
+    if (0 == st->left) {
+      stream_close(st);
+      return voxgig_new_undef();
+    }
+    int got = stream_fill(st, 1, &why);
+    if (got <= 0) return stream_failed(st, got < 0 ? why : "it ended before its content-length");
+    return stream_take(st, st->left);
+  }
+  for (;;) {
+    if (st->in_chunk && 0 < st->left) {
+      int got = stream_fill(st, 1, &why);
+      if (got <= 0) return stream_failed(st, got < 0 ? why : "it ended inside a chunk");
+      return stream_take(st, st->left);
+    }
+    int got = stream_fill(st, 0, &why);
+    if (got <= 0) return stream_failed(st, got < 0 ? why : "it ended before its last chunk");
+    char* line = st->raw.data + st->at;
+    char* lf = (char*)memchr(line, '\n', st->raw.len - st->at);
+    st->at = (size_t)(lf - st->raw.data) + 1;
+    if (st->in_chunk) {
+      st->in_chunk = 0;
+      continue;
+    }
+    long long size = 0;
+    size_t i = 0;
+    for (; line + i < lf && isxdigit((unsigned char)line[i]) && i < 15; i++) {
+      size = size * 16 + hexval(line[i]);
+    }
+    if (0 == i) return stream_failed(st, "its chunked framing is malformed");
+    if (0 == size) {
+      stream_close(st);
+      return voxgig_new_undef();
+    }
+    st->in_chunk = 1;
+    st->left = size;
+  }
 }
 
 voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, PNError** err) {
@@ -1256,9 +1499,22 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
 
   HttpConn c;
   char why[512];
+  memset(&c, 0, sizeof(c));
   c.fd = -1;
   c.tls = NULL;
-  c.deadline = monotonic_ms() + HTTP_TIMEOUT_MS;
+  c.start = monotonic_ms();
+  c.ctx = ctx;
+  TransferView view;
+  c.transfer = transfer_view(ctx, fetchdef, &view);
+  c.connect_ms = c.transfer ? transfer_limit(ctx, "connect") : 0;
+  c.idle_ms = c.transfer ? transfer_limit(ctx, "idle") : 0;
+  // The timeout feature's deadline, where it set one, bounds a record request.
+  int64_t deadline = HTTP_TIMEOUT_MS;
+  voxgig_value* bounded = getp(fetchdef, "timeout");
+  if (voxgig_is_number(bounded) && 0 < to_int(bounded) && to_int(bounded) < deadline) {
+    deadline = to_int(bounded);
+  }
+  c.deadline = c.start + deadline;
   bad = dial(&c, proxied ? proxy.host : u.host, proxied ? proxy.port : u.port, why, sizeof(why));
   if (NULL == bad && proxied && u.tls) bad = tunnel(&c, &u, &proxy);
   if (NULL == bad && u.tls) {
@@ -1278,16 +1534,42 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   }
   if (NULL == bad) bad = send_all(&c, req.data, req.len);
   free(req.data);
+  voxgig_value* reqbody = getp(fetchdef, "body");
+  if (NULL == bad && voxgig_is_func(reqbody)) {
+    const char* declared = response_header(getp(fetchdef, "headers"), "content-length");
+    bad = send_body(&c, reqbody, '\0' == declared[0] || content_length(declared) < 0);
+  }
 
   HttpResp r;
   memset(&r, 0, sizeof(r));
   r.cap = NULL != ctx && binary_raw_response(ctx->point) ? binary_max_buffer(ctx) : SIZE_MAX;
+  // A download is read as it arrives, by the feature or the core read, and
+  // never decoded.
+  r.defer = c.transfer && (0 == strcmp(view.direction, "read") ||
+    (NULL != view.record && NULL != view.record->receive)) && !ieq(method, "HEAD");
   if (NULL == bad) bad = read_response(&c, &r, ieq(method, "HEAD"));
+  if (NULL == bad && r.deferred) {
+    HttpStream* st = (HttpStream*)calloc(1, sizeof(HttpStream));
+    st->c = c;
+    buf_add(&st->raw, r.raw.data + r.from, r.raw.len - r.from);
+    st->mode = r.stream_mode;
+    st->left = r.stream_left;
+    free(r.raw.data);
+    return cmap(5,
+      "status", v_num((double)r.status),
+      "statusText", v_str(r.reason),
+      "headers", r.headers,
+      "json", json_thunk(voxgig_new_undef()),
+      "stream", vfn(stream_next, st));
+  }
   if (NULL != c.tls) http_tls_close(c.tls);
   if (0 <= c.fd) close(c.fd);
   if (NULL == bad) bad = decode_body(&r);
   if (NULL != bad) {
-    *err = transport_error(ctx, url, "the request failed", bad);
+    *err = c.aborted ? context_make_error(ctx, "request_aborted", "request aborted")
+      : NULL != c.lapsed
+      ? transfer_timeout_error(ctx, c.lapsed, 0 == strcmp(c.lapsed, "idle") ? c.idle_ms : c.connect_ms)
+      : transport_error(ctx, url, "the request failed", bad);
     free(r.raw.data);
     free(r.body.data);
     return NULL;

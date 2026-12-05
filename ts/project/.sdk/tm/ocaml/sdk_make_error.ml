@@ -38,6 +38,7 @@ let make_error_util (ctx : ctx) (err_opt : sdk_error option) : value =
     err_code = code; err_msg = msg;
     err_result = (cu ctx).u_clean ctx (result_to_value result);
     err_spec = (match ctx.c_spec with Some s -> (cu ctx).u_clean ctx (spec_to_value s) | None -> Noval);
+    err_resume = Option.map (clean_token ctx) err.err_resume;
   } in
   ctx.c_ctrl.ctrl_err <- Some sdk_err;
   (* Fire PreUnexpected so features hooked on it close/record error paths

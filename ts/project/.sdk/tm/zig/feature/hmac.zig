@@ -71,6 +71,7 @@ pub const HmacFeature = struct {
         const w = h.A().create(WrapCtx) catch unreachable;
         w.* = .{ .inner = util.fetcher, .format = format, .track = self.track };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
+        if (ctx.client) |client| client.hopSigner = .{ .ctx = @ptrCast(w), .call = signCall };
     }
     fn vdispatch(p: *anyopaque, name: []const u8, ctx: *Context) void {
         _ = p;
@@ -101,6 +102,10 @@ fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.
     const w: *WrapCtx = @ptrCast(@alignCast(p));
     const signed = try sign(w, ctx, url, fetchdef);
     return w.inner.invoke(ctx, url, signed);
+}
+
+fn signCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
+    return sign(@ptrCast(@alignCast(p)), ctx, url, fetchdef);
 }
 
 fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
@@ -242,7 +247,7 @@ const Body = union(enum) {
 };
 
 /// The bytes the transport sends, or the kind of a body it would have to
-/// buffer. A string is the only body this target sends, so none is a stream.
+/// buffer: a function body is one the transport reads as it sends.
 pub fn body_bytes(ctx: *Context, fetchdef: Value) Body {
     const kind = h.getpath(&.{ "body", "kind" }, ctx.point);
     if ((kind == .string and std.mem.eql(u8, kind.string, "multipart")) or
@@ -251,6 +256,7 @@ pub fn body_bytes(ctx: *Context, fetchdef: Value) Body {
         return .{ .refused = "multipart" };
     }
     const body = h.getp(fetchdef, "body");
+    if (h.isfunc(body)) return .{ .refused = "stream" };
     return .{ .bytes = if (h.is_noval(body)) "" else h.scalar_str(body) };
 }
 

@@ -12,9 +12,9 @@ main: kit: target: rb: {
   # lives in this target's feature container (tm/rb/feature/secrets/), so
   # a feature that resolves secrets through sekreto can apply here; `sign`:
   # it carries the hmac signer.
-  codec: tier: 'encoded'
+  codec: tier: 'resumable'
 
-  provides: { sekreto: true, schema: true, sign: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true }
   sign: digest: ['sha256', 'sha512']
 
   # Files earlier toolchains generated that this target has RETIRED

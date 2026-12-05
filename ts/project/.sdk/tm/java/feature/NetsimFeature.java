@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Transfer;
 
 // Network behaviour simulation. Wraps the active transport (the live
 // HttpClient fetch or the `test` feature's in-memory mock) and injects
@@ -25,6 +26,7 @@ public class NetsimFeature extends BaseFeature {
   private SdkClient client;
   private Map<String, Object> options;
   private long seed = 1;
+  private Transfer.Faults faults = (ctx, res, fetchdef) -> res;
 
   // Activity tracking (mirrors the ts client._netsim record).
   public int calls = 0;
@@ -44,6 +46,8 @@ public class NetsimFeature extends BaseFeature {
     if (this.seed == 0) {
       this.seed = 1;
     }
+    this.faults = Transfer.bodyFaults(options == null ? null : options.get("body"),
+        (ms) -> FeatureOptions.fwait(this.options, null, ms));
 
     if (!this.active) {
       return;
@@ -119,7 +123,7 @@ public class NetsimFeature extends BaseFeature {
     appliedRec.put("latency", latency);
     track(ctx, appliedRec);
     sleep(ctx, fetchdef, latency);
-    return inner.fetch(ctx, url, fetchdef);
+    return this.faults.apply(ctx, inner.fetch(ctx, url, fetchdef), fetchdef);
   }
 
   // pickLatency yields ms: a fixed number, or a uniform sample from {min,max}.

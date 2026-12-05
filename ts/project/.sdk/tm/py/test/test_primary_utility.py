@@ -19,6 +19,7 @@
 import base64
 import hashlib
 import http.server
+import importlib.util
 import os
 import subprocess
 import sys
@@ -45,14 +46,13 @@ TEST_JSON_FILE = '../SDKREL/.sdk/test/test.json'
 
 
 # The client options of each transport: the default, and the opt-in
-# requests transport where requests is installed.
+# requests transport where requests is installed. Only a missing requests
+# skips it: the SDK's own module failing to import fails the suite.
 def _transports():
     out = [{}]
-    try:
+    if importlib.util.find_spec("requests") is not None:
         from projectname_sdk.utility.requests_fetch import requests_fetch
         out.append({"system": {"fetch": requests_fetch}})
-    except ImportError:
-        pass
     return out
 
 

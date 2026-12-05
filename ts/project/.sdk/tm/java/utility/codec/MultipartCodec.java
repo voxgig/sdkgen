@@ -3,12 +3,16 @@ package JAVAPACKAGE.utility.codec;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.Binary;
+import JAVAPACKAGE.utility.BodyPlan;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The multipart/form-data encoder. */
@@ -51,7 +55,8 @@ public final class MultipartCodec {
     return base.isEmpty() ? null : base;
   }
 
-  private record Part(String name, String filename, String type, byte[] content) {}
+  // The content is bytes, or a source of the binary feature's plugins.
+  private record Part(String name, String filename, String type, Object content) {}
 
   private static Part filePart(Context ctx, String name, Map<String, Object> field,
       Object value) {
@@ -59,9 +64,9 @@ public final class MultipartCodec {
     String filename = null;
     String type = null;
 
-    if (value instanceof BinarySource) {
-      BinarySource source = (BinarySource) value;
-      content = source.data;
+    if (value instanceof BinarySourceBase) {
+      BinarySourceBase source = (BinarySourceBase) value;
+      content = source instanceof BinarySource ? ((BinarySource) source).data : source;
       filename = baseName(source.name);
       type = source.type;
     }
@@ -76,7 +81,8 @@ public final class MultipartCodec {
       type = media instanceof String ? (String) media : OCTET_MEDIA;
     }
 
-    return new Part(name, filename, type, Binary.isBytes(content) ? Binary.toBytes(content)
+    return new Part(name, filename, type, content instanceof BinarySourceBase ? content
+        : Binary.isBytes(content) ? Binary.toBytes(content)
         : Binary.itemText(content).getBytes(StandardCharsets.UTF_8));
   }
 
@@ -92,6 +98,7 @@ public final class MultipartCodec {
     Object body = Struct.getprop(ctx.point, "body");
     String boundary = ctx.utility.multipartBoundary.apply(ctx);
     ByteArrayOutputStream out = new ByteArrayOutputStream();
+    List<Object> plan = new ArrayList<>();
 
     for (Binary.Item item : Binary.bodyItems(body, data, lifted)) {
       Part part = item.binary() ? filePart(ctx, item.name(), item.field(), item.value())
@@ -108,7 +115,14 @@ public final class MultipartCodec {
           + CRLF
           + (part.type() == null ? "" : "Content-Type: " + part.type() + CRLF) + CRLF;
       out.writeBytes(head.getBytes(StandardCharsets.UTF_8));
-      out.writeBytes(part.content());
+      if (part.content() instanceof BinarySourceBase) {
+        plan.add(out.toByteArray());
+        plan.add(part.content());
+        out.reset();
+      }
+      else {
+        out.writeBytes((byte[]) part.content());
+      }
       out.writeBytes(CRLF.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -117,10 +131,16 @@ public final class MultipartCodec {
     Object media = Struct.getprop(body, "media");
     String declared = media instanceof String ? ((String) media).split(";", 2)[0].trim() : "";
 
+    String type = (declared.isEmpty() ? MULTIPART_MEDIA : declared) + "; boundary=" + boundary;
     Map<String, Object> encoded = new LinkedHashMap<>();
-    encoded.put("type", (declared.isEmpty() ? MULTIPART_MEDIA : declared)
-        + "; boundary=" + boundary);
-    encoded.put("body", out.toByteArray());
+    encoded.put("type", type);
+    if (plan.isEmpty()) {
+      encoded.put("body", out.toByteArray());
+    }
+    else {
+      plan.add(out.toByteArray());
+      encoded.put("body", new BodyPlan(plan, type));
+    }
     return encoded;
   }
 }

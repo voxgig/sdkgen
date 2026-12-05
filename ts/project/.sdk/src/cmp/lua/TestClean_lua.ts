@@ -46,8 +46,9 @@ function render(model: any, auth: {
 -- The canary sweep: every credential slot holds a distinctive value, every
 -- diagnostic feature this SDK ships is switched on with a capturing sink, a
 -- real operation runs through every outcome, and every string that leaves
--- is searched for the canaries and their encoded forms; a second sweep does
--- the same for a body of bytes. With clean off the canary MUST show.
+-- is searched for the canaries and their encoded forms; further sweeps do
+-- the same for a body of bytes, a response of bytes and a capability URL.
+-- With clean off the canary MUST show.
 
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
@@ -499,7 +500,8 @@ local function signs()
 end
 
 
-local function make_sdk(scenario, sinks, cleanopts, extra, auth)
+-- Every diagnostic feature this SDK ships, on, with a capturing sink.
+local function diagnostics(sinks)
   local function capture(name)
     return function(rec) append(sinks, surfaces(name, rec)) end
   end
@@ -530,6 +532,12 @@ local function make_sdk(scenario, sinks, cleanopts, extra, auth)
   if has_feature("clienttrack") then
     feature.clienttrack = { active = true }
   end
+  return feature
+end
+
+
+local function make_sdk(scenario, sinks, cleanopts, extra, auth)
+  local feature = diagnostics(sinks)
 
   local clean = { values = CANARY.value }
   for k, v in pairs(cleanopts or {}) do
@@ -617,6 +625,24 @@ end
 
 -- The first operation with a point that sends a raw body the model marks
 -- binary, with every path parameter of that point filled in.
+-- What a call on a point must give: each path parameter, and each field its
+-- selector requires.
+local function given(point)
+  local match = {}
+  local params = type(point.args) == "table" and point.args.params or nil
+  for _, p in ipairs(type(params) == "table" and params or {}) do
+    if type(p) == "table" and type(p.name) == "string" then
+      match[p.name] = "p1"
+    end
+  end
+  local exist = type(point.select) == "table" and point.select.exist or nil
+  for _, name in ipairs(type(exist) == "table" and exist or {}) do
+    match[name] = match[name] or "p1"
+  end
+  return match
+end
+
+
 local function binary_op()
   local plain = construct({ apikey = CANARY.apikey })
   local config = require("config_shared")()
@@ -648,13 +674,7 @@ local function binary_op()
           if type(body) == "table" and body.kind == "raw" and body.binary == true
             and type(inst[op]) == "function"
           then
-            local match = {}
-            local params = type(point.args) == "table" and point.args.params or nil
-            for _, p in ipairs(type(params) == "table" and params or {}) do
-              if type(p) == "table" and type(p.name) == "string" then
-                match[p.name] = "p1"
-              end
-            end
+            local match = given(point)
             local action = type(point.select) == "table" and point.select["$action"] or nil
             if action ~= nil then
               match["$action"] = action
@@ -696,6 +716,279 @@ local function drive(client, target, ctrl, sinks, data)
   if held ~= nil and held ~= ctrl.explain then
     append(sinks, surfaces("explain:held", held))
   end
+  return err
+end
+
+
+-- A capability URL: another origin's presigned address, with a marker in its
+-- path and in a query value.
+local CAP_HOST = "files.example.net"
+local CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5"
+local CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3"
+local CAPABILITY = "https://" .. CAP_HOST .. "/" .. CAP_PATH .. "/object.bin?sig=" .. CAP_SIG .. "&x=1"
+
+local CAP_FORMS = {}
+for _, v in ipairs({ CAP_PATH, CAP_SIG }) do
+  CAP_FORMS[#CAP_FORMS + 1] = v
+  CAP_FORMS[#CAP_FORMS + 1] = base64(v)
+  CAP_FORMS[#CAP_FORMS + 1] = percent(v)
+end
+
+local function capability_leaks(text)
+  local found = {}
+  for _, f in ipairs(CAP_FORMS) do
+    if string.find(text, f, 1, true) ~= nil then
+      found[#found + 1] = f
+    end
+  end
+  return found
+end
+
+
+-- Every transfer this SDK can make, as the generator defines a slot: a read
+-- is a load whose point answers raw bytes; a write the first of update, patch
+-- and create whose point sends them, an unnamed one only beside an unnamed
+-- read.
+local function binary_slots()
+  local plain = construct({ apikey = CANARY.apikey })
+  local config = require("config_shared")()
+  local entities = type(config.entity) == "table" and config.entity or {}
+
+  local accessors = {}
+  for k, v in pairs(getmetatable(plain)) do
+    if type(k) == "string" and string.match(k, "^%u") and type(v) == "function" then
+      accessors[#accessors + 1] = k
+    end
+  end
+  table.sort(accessors)
+
+  local function raw(side)
+    return type(side) == "table" and side.kind == "raw" and side.binary == true
+  end
+  local function named(point)
+    local select = type(point.select) == "table" and point.select or {}
+    return type(select["$action"]) == "string" and select["$action"] or ""
+  end
+
+  local out = {}
+  for _, accessor in ipairs(accessors) do
+    local ok, inst = pcall(plain[accessor], plain)
+    if ok and type(inst) == "table" and type(inst.get_name) == "function"
+      and type(entities[inst:get_name()]) == "table"
+    then
+      local opdefs = entities[inst:get_name()].op or {}
+      local function points(op)
+        local list = type(opdefs[op]) == "table" and opdefs[op].points or nil
+        return type(list) == "table" and list or {}
+      end
+      local found, reads = {}, {}
+      for _, point in ipairs(points("load")) do
+        local slot = type(point) == "table" and named(point) or nil
+        if slot ~= nil and raw(point.response) and reads[slot] == nil then
+          reads[slot] = true
+          found[#found + 1] = { slot = slot, way = "read", point = point, media = point.response.media }
+        end
+      end
+      local writes = {}
+      for _, op in ipairs({ "update", "patch", "create" }) do
+        for _, point in ipairs(points(op)) do
+          local slot = type(point) == "table" and named(point) or nil
+          if slot ~= nil and raw(point.body) and writes[slot] == nil and (slot ~= "" or reads[""]) then
+            writes[slot] = true
+            found[#found + 1] = { slot = slot, way = "write", point = point, media = point.body.media }
+          end
+        end
+      end
+      for _, f in ipairs(found) do
+        out[#out + 1] = { accessor = accessor, slot = f.slot, way = f.way, match = given(f.point),
+          media = f.media }
+      end
+    end
+  end
+  return out
+end
+
+
+-- What the other origin answers once the redirect is followed. The denied
+-- body is written unescaped, as a server writes it.
+local function far_answer(status, body, ctype, url)
+  return { status = status, body = body,
+    headers = { ["content-type"] = ctype, ["content-location"] = url,
+      ["content-length"] = tostring(#body) } }
+end
+
+local FAR = {
+  { name = "ok", answer = function(url, slot)
+    if slot.way == "read" then
+      return far_answer(200, CONTENT, slot.media, url)
+    end
+    return far_answer(200, '{"id":"p1"}', "application/json", url)
+  end },
+  { name = "denied", answer = function(url)
+    return far_answer(403, '{"error":"signature expired","url":"' .. url .. '"}',
+      "application/json", url)
+  end },
+  { name = "transport", answer = function(url)
+    return { fail = 'connection reset (URL was: "' .. url .. '")' }
+  end },
+}
+
+
+-- Whether the SDK's own transport can run here: it needs LuaSocket, and
+-- LuaSec for https.
+local function live_transport()
+  local http_ok = pcall(require, "socket.http")
+  local ssl_ok = pcall(require, "ssl")
+  return http_ok and ssl_ok
+end
+
+
+local function drain(source)
+  if type(source) == "function" then
+    while source() ~= nil do end
+  end
+end
+
+
+-- LuaSocket, scripted where the SDK's transport hands it the built request:
+-- the API redirects every transfer to the capability URL, and that origin
+-- answers as far does. http.request sends a request and http.open reads a
+-- download as it arrives, so both stand in, each in its own shape.
+local function with_transport(far, slot, hops, fn)
+  local http = require("socket.http")
+  local request, open = http.request, http.open
+
+  local function answer(url, method)
+    hops[#hops + 1] = url
+    if string.sub(url, 1, #CAP_HOST + 9) ~= "https://" .. CAP_HOST .. "/" then
+      local get = method == "GET" or method == "HEAD"
+      return { status = get and 302 or 307, body = "",
+        headers = { location = CAPABILITY, ["content-length"] = "0" } }
+    end
+    return far.answer(url, slot)
+  end
+
+  http.request = function(reqt)
+    drain(reqt.source)
+    local a = answer(reqt.url, string.upper(reqt.method or "GET"))
+    if a.fail ~= nil then
+      return nil, a.fail
+    end
+    if type(reqt.sink) == "function" then
+      reqt.sink(a.body)
+      reqt.sink(nil)
+    end
+    return 1, a.status, a.headers, "HTTP/1.1 " .. a.status
+  end
+
+  http.open = function(host, port)
+    local url, method, a
+    local left = ""
+    local conn = {
+      c = {
+        settimeout = function() end,
+        receive = function(_, max)
+          if left == "" then
+            return nil, "closed", ""
+          end
+          local n = type(max) == "number" and max or #left
+          local chunk = string.sub(left, 1, n)
+          left = string.sub(left, n + 1)
+          return chunk
+        end,
+      },
+    }
+    function conn:sendrequestline(m, uri)
+      method = string.upper(m)
+      url = "https://" .. host .. ((port == 443 or port == nil) and "" or ":" .. port) .. uri
+    end
+    function conn:sendheaders() end
+    function conn:sendbody(_, source) drain(source) end
+    function conn:receivestatusline()
+      a = answer(url, method)
+      if a.fail ~= nil then
+        error(a.fail, 0)
+      end
+      left = a.body
+      return a.status
+    end
+    function conn:receiveheaders() return a.headers end
+    function conn:close() end
+    return conn
+  end
+
+  local ok, out = pcall(fn)
+  http.request, http.open = request, open
+  if not ok then
+    error(out, 0)
+  end
+  return out
+end
+
+
+-- A live client, as a transfer's redirect is followed only live; the other
+-- origin is one a write may follow to when listed.
+local function capability_sdk(sinks, listed, cleanopts)
+  local feature = diagnostics(sinks)
+  -- An empty table is a map to the option check, so no host is no option.
+  feature.binary = { active = false }
+  if listed then
+    feature.binary.hosts = { CAP_HOST }
+  end
+  -- Live, a signing scheme is refused without its feature.
+  if signs() then
+    feature.hmac = { active = true }
+  end
+  local clean = { values = CANARY.value }
+  for k, v in pairs(cleanopts or {}) do
+    clean[k] = v
+  end
+  local ok, client = pcall(sdk.new, {
+    base = "https://api.example.test",
+    apikey = CANARY.apikey,
+    secret = CANARY.secret,
+    feature = feature,
+    extend = { CaptureFeature.new(sinks) },
+    clean = clean,
+  })
+  if not ok then
+    error("clean harness: the live client could not be constructed, so nothing was swept: " ..
+      tostring(client), 0)
+  end
+  return client
+end
+
+
+local function transfer(client, slot, ctrl, sinks)
+  local held = ctrl.explain
+  local ent = client[slot.accessor](client)
+  ent:data_set(copy(slot.match))
+  ent:match_set(copy(slot.match))
+  local handle = ent:binary(slot.slot ~= "" and slot.slot or nil)
+  local ok, out, err
+  if slot.way == "read" then
+    ok, out, err = pcall(handle.bytes, handle, nil, ctrl)
+  else
+    ok, out, err = pcall(handle.put, handle, CONTENT, nil, ctrl)
+  end
+  if not ok then
+    err = out
+    out = nil
+  end
+  if err ~= nil then
+    append(sinks, surfaces("error", err))
+  end
+  if out ~= nil then
+    append(sinks, surfaces("result", out))
+  end
+  append(sinks, surfaces("match", ent:match_get()))
+  if ctrl.explain ~= nil then
+    append(sinks, surfaces("explain", ctrl.explain))
+  end
+  if held ~= nil and held ~= ctrl.explain then
+    append(sinks, surfaces("explain:held", held))
+  end
+  append(sinks, surfaces("sdk", client))
   return err
 end
 
@@ -1103,6 +1396,101 @@ describe("clean", function()
       end
     end
     assert.is_true(0 < seen, "with clean off, nothing showed the response: the sweep is blind")
+  end)
+
+  it("no capability URL leaves the SDK in any form", function()
+    local slots = binary_slots()
+    if 0 == #slots then
+      print("clean: capability skipped, this SDK declares no binary slot")
+      print("clean: capability swept 0 surface(s), 0 leak(s)")
+      pending("no slot of this SDK moves bytes; nothing to sweep")
+      return
+    end
+    if not live_transport() then
+      print("clean: capability swept 0 surface(s), 0 leak(s): no transport follows a redirect here")
+      pending("LuaSocket and LuaSec are not both installed: no transport follows a redirect here")
+      return
+    end
+
+    local sinks = {}
+    local hops = {}
+    local errors = {}
+
+    for _, slot in ipairs(slots) do
+      -- A write follows to another origin only where its host is listed.
+      for _, listed in ipairs(slot.way == "write" and { true, false } or { false }) do
+        for _, far in ipairs(FAR) do
+          for _, variant in ipairs({
+            { name = "throw", ctrl = function() return {} end },
+            { name = "explain", ctrl = function() return { explain = {} } end },
+            { name = "nothrow", ctrl = function() return { throw = false, explain = {} } end },
+          }) do
+            local key = slot.way .. "/" .. slot.slot .. "/" .. (listed and "listed" or "unlisted") ..
+              "/" .. far.name .. "/" .. variant.name
+            local err = with_transport(far, slot, hops, function()
+              return transfer(capability_sdk(sinks, listed), slot, variant.ctrl(), sinks)
+            end)
+            if err ~= nil then
+              errors[key] = err
+            end
+          end
+        end
+      end
+    end
+
+    local leaked = {}
+    for _, s in ipairs(sinks) do
+      local found = capability_leaks(s.text)
+      if 0 < #found then
+        leaked[#leaked + 1] = s.name .. " [" .. table.concat(found, ", ") .. "]"
+      end
+    end
+
+    print("clean: capability swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+
+    assert.are.equal(0, #leaked, "a capability URL leaked through: " .. table.concat(leaked, "; "))
+
+    -- The positive half: the redirect was followed, and what was refused says so.
+    local reached = false
+    for _, h in ipairs(hops) do
+      reached = reached or h == CAPABILITY
+    end
+    assert.is_true(reached, "no transfer reached the other origin: the sweep followed nothing")
+    for _, slot in ipairs(slots) do
+      if slot.way == "write" then
+        local refused = errors["write/" .. slot.slot .. "/unlisted/ok/throw"]
+        assert.are.equal("binary_redirect_refused", type(refused) == "table" and refused.code or refused,
+          "an unlisted write must refuse the redirect")
+      end
+    end
+  end)
+
+
+  it("the sweep can see a capability URL: clean switched off shows it", function()
+    local slots = binary_slots()
+    if 0 == #slots then
+      pending("no slot of this SDK moves bytes; nothing to sweep")
+      return
+    end
+    if not live_transport() then
+      pending("LuaSocket and LuaSec are not both installed: no transport follows a redirect here")
+      return
+    end
+
+    local sinks = {}
+    local slot = slots[1]
+    local err = with_transport(FAR[3], slot, {}, function()
+      return transfer(capability_sdk(sinks, true, { active = false }), slot, { explain = {} }, sinks)
+    end)
+    assert.is_not_nil(err, "a transport failure at the other origin must fail the transfer")
+
+    local seen = 0
+    for _, s in ipairs(sinks) do
+      if 0 < #capability_leaks(s.text) then
+        seen = seen + 1
+      end
+    end
+    assert.is_true(0 < seen, "with clean off, nothing showed the capability URL: the sweep is blind")
   end)
 end)
 `
