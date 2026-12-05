@@ -584,7 +584,9 @@ fn cases() []const Case {
                     c.name = std.fmt.allocPrint(A(), "{s}: a plain raw binary body answers a record offline", .{label}) catch "";
                     out.append(A(), c) catch {};
                 }
-                if (eql(rbkind, "raw") and writes and (!isSession(ename) or slotted(ename, opname, point))) {
+                // A session's append is sent through its operation here, as
+                // the reference does; the session's own rules are its driver's.
+                if (eql(rbkind, "raw") and writes) {
                     var c = base;
                     c.kind = .raw_write;
                     out.append(A(), c) catch {};
@@ -706,7 +708,7 @@ test "codec: core read" {
         }
     }
     const read = found orelse {
-        std.debug.print("codec: core read skipped, this SDK has no binary read\n", .{});
+        std.debug.print("codec: core read ran 0 case(s), 0 failed\n", .{});
         return;
     };
     const media = h.get_str(h.getp(read.point, "response"), "media") orelse "";

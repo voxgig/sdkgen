@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each,
-  codecExcludes, codecsUsed,
+  codecExcludes, codecSuite,
   File, Content, Copy, Folder, Fragment,
   inactiveFeatureExcludes,
   pluginExcludes,
@@ -164,7 +164,7 @@ const Main = cmp(async function Main(props: any) {
         },
 
         '#CodecTestStep': ({ indent }: any) => {
-          if (!Object.values(codecsUsed(model)).some((u) => u)) return
+          if (!codecSuite(model)) return
           Content({ indent }, `// The codec suite: part of \`zig build test\`, and alone as
 // \`zig build test-codec\`; the generator's codec lane reads its line.
 {
