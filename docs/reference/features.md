@@ -2466,7 +2466,11 @@ request that no diagnostic reads.
 **Bodies.** A JSON, form, text or byte body is hashed as the transport sends
 it, after the SDK has serialised it. A stream or a multipart body is
 refused with `hmac_body`, naming its kind, because hashing it would mean
-buffering it; the request is not sent.
+buffering it; the request is not sent. A file is no exception: one given as
+bytes is hashed as it is sent, and one the SDK reads while it sends, from a
+stream or a path source of the [`binary`](#binary) feature, is a stream body
+and is refused. So is every part of an upload session, whatever the part is
+cut from.
 
 **The body's type.** Where a template names `{contenttype}` and the
 request sets no `Content-Type`, the signer sets the type the target's HTTP
