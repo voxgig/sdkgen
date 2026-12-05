@@ -12,10 +12,22 @@
 local vs = require("utility.struct.struct")
 
 
+-- The module, or nil when it is absent; one that fails to load is raised.
+local function optional(modname)
+  local ok, mod = pcall(require, modname)
+  if ok then
+    return mod
+  end
+  if type(mod) == "string" and mod:find("module '" .. modname .. "' not found", 1, true) then
+    return nil
+  end
+  error(mod, 0)
+end
+
+
 -- True when this SDK was generated with the named feature.
 local function has_feature(name)
-  local ok = pcall(require, "feature." .. name .. "_feature")
-  return ok
+  return optional("feature." .. name .. "_feature") ~= nil
 end
 
 
@@ -23,8 +35,8 @@ end
 -- factory, falling back to the feature module directly (so this test also
 -- runs against the raw templates).
 local function make_feature(name)
-  local ok, factory = pcall(require, "features")
-  if ok and type(factory) == "table" and type(factory[name]) == "function" then
+  local factory = optional("features")
+  if type(factory) == "table" and type(factory[name]) == "function" then
     return factory[name]()
   end
   local mod = require("feature." .. name .. "_feature")

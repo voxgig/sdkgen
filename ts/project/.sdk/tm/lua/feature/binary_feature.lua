@@ -44,9 +44,19 @@ local function now()
 end
 
 
+-- Only an absent config_plugins (the raw tm/ tree) means no plugins: one
+-- that fails to load is raised, not read as an empty set.
 local function feature_plugins(name)
   local ok, accessor = pcall(require, "config_plugins")
-  if ok and type(accessor) == "function" then
+  if not ok then
+    if type(accessor) == "string"
+      and accessor:find("module 'config_plugins' not found", 1, true) ~= nil
+    then
+      return {}
+    end
+    error(accessor, 0)
+  end
+  if type(accessor) == "function" then
     return accessor(name) or {}
   end
   return {}
