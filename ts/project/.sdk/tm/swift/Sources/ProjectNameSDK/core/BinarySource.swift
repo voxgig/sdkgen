@@ -89,17 +89,23 @@ public final class BinarySource: BinarySourceBase {
     return try openAt(ctx, 0)
   }
 
+  // Bounded chunks from the offset, so an append of a session holds and
+  // copies only its own share of the content.
   public override func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
-    let data = 0 < offset ? Data(self.data.dropFirst(Int(Swift.min(offset, Int64(self.data.count))))) : self.data
-    var sent = false
+    let data = self.data
+    var at = data.startIndex + Int(Swift.max(0, Swift.min(offset, Int64(data.count))))
     return {
-      if sent {
+      if data.endIndex <= at {
         return nil
       }
-      sent = true
-      return data
+      let end = Swift.min(at + BinarySource.chunk, data.endIndex)
+      let chunk = data.subdata(in: at..<end)
+      at = end
+      return chunk
     }
   }
+
+  static let chunk = 65536
 
   // Static, not a client member: an entity named binary owns the client's Binary.
   public static func bytes(_ data: Data, name: String? = nil, type: String? = nil) -> BinarySource {

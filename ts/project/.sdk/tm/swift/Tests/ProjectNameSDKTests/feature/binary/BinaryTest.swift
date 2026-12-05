@@ -2321,6 +2321,25 @@ final class BinaryTest: XCTestCase {
       out.append(Case(name: name, run: run))
     }
 
+    // A session append reads its own share of a bytes source from an offset,
+    // never a copy of the rest of it.
+    add("a bytes source read from an offset hands back bounded chunks that sum to the rest") { _ in
+      let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")))).getRootCtx()
+      let size = 300_000
+      let content = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 * 7 + 3) })
+      for offset in [0, 1, 65_535, 65_536, 200_001, size - 1, size] {
+        let next = try BinarySource.bytes(content).openAt(ctx, Int64(offset))
+        var got = Data()
+        var largest = 0
+        while let chunk = try next() {
+          largest = max(largest, chunk.count)
+          got.append(chunk)
+        }
+        try check(largest <= 65536, "offset \(offset): a chunk of \(largest) bytes")
+        try check(got == content.subdata(in: offset..<size), "offset \(offset): not the rest of the source")
+      }
+    }
+
     if let read = found.read.first {
       add("H1: a 204, a 300 and a redirect past the hop limit are their status errors") { _ in
         for (status, body) in [(204, nil as Data?), (300, Data("CHOICES".utf8))] {
