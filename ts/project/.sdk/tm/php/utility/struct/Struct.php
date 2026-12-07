@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/struct 0.2.2 (php/src/Struct.php)
-// Source: https://github.com/voxgig/struct @ a0b3c17e6a0c0ae09d1dd78567957478925955a6  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/struct 0.2.3 (php/src/Struct.php)
+// Source: https://github.com/voxgig/struct @ e515988779e8cb0417d3981a3c04b9455bdc386b  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 declare(strict_types=1);
@@ -260,16 +260,7 @@ class Struct
         if ($val instanceof ListRef) {
             return true;
         }
-        if (!is_array($val)) {
-            return false;
-        }
-        $i = 0;
-        foreach ($val as $k => $_) {
-            if ($k !== $i++) {
-                return false;
-            }
-        }
-        return true;
+        return is_array($val) && array_is_list($val);
     }
 
     /**
@@ -1247,6 +1238,11 @@ class Struct
     {
         // only valid keys make sense
         if (!self::iskey($key)) {
+            return $parent;
+        }
+
+        // UNDEF is one shared object: a write here would reach every absent read.
+        if ($parent === self::undef()) {
             return $parent;
         }
 
@@ -3947,7 +3943,7 @@ class Struct
             foreach ($q as $key => $val) {
                 $q[$key] = self::_openquery($val);
             }
-        } elseif ($q instanceof \stdClass) {
+        } elseif ($q instanceof \stdClass && $q !== self::undef()) {
             $q->{'`$OPEN`'} = self::getprop($q, '`$OPEN`', true);
             foreach (get_object_vars($q) as $key => $val) {
                 $q->$key = self::_openquery($val);

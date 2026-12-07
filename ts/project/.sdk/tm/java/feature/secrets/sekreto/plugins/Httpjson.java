@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (java/plugins/com/voxgig/sekreto/plugins/Httpjson.java)
-// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
+// VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (java/plugins/com/voxgig/sekreto/plugins/Httpjson.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // One JSON round-trip, shared by every plugin that speaks HTTP - and by
 // nothing in the core. A chain of built-ins never links this file, which
