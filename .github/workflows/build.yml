@@ -10,18 +10,18 @@ on:
     branches: [ main ]
 
 jobs:
+  # The suite in shards, each on a runner of its own; ts/build/pr-shards.js
+  # says what each runs. The toolchain lanes, and the suite on Windows, run
+  # in the nightly.
   build:
+    name: build ${{ matrix.shard }}
 
     strategy:
       fail-fast: false
       matrix:
-        # Every voxgig repository shares one pool of macOS runners, where a
-        # job waits for hours and can be dropped unstarted, so the build runs
-        # on ubuntu and Windows alone; macOS runs in the nightly.
-        os: [ubuntu-latest, windows-latest]
-        node-version: [24.x]
+        shard: [1, 2, 3, 4]
 
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
 
     # The npm package lives in ts/ (ts/ is the self-contained package root).
     # Run all shell steps there.
@@ -31,14 +31,13 @@ jobs:
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-    - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
       with:
-        node-version: ${{ matrix.node-version }}
+        node-version: 24.x
 
     - run: npm ci
-    - run: npm run build --if-present
-    - run: npm test
+    - run: npm run build
+    - run: node build/pr-shards.js ${{ matrix.shard }}
 
   # The text guard over its full matrix of model variations; `npm test` runs
   # its link check on a few of them.
@@ -59,12 +58,17 @@ jobs:
   # Generated ts, js, go, csharp, rust and java projects built, tested and
   # cleaned by their own Makefile recipes, run as plain commands with no
   # shell. Their whole suites read the corpus a project carries, which
-  # create-sdkgen publishes.
+  # create-sdkgen publishes. Windows, slower at each lane, runs them in two
+  # halves of about the same length.
   recipes:
+    name: recipes (${{ matrix.os }}${{ matrix.lanes && format(', {0}', matrix.lanes) || '' }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, lanes: '' }
+          - { os: windows-latest, lanes: 'rust|csharp' }
+          - { os: windows-latest, lanes: 'java|go|ts|js' }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -84,4 +88,7 @@ jobs:
         npm pack @voxgig/create-sdkgen
         tar -xzf voxgig-create-sdkgen-*.tgz
         echo "SDKGEN_PROJECT_CORPUS=$RUNNER_TEMP/csg/package/project/standard/.sdk/test/test.json" >> "$GITHUB_ENV"
-    - run: node --test --test-name-pattern="make build, test and clean run as plain commands" dist-test/generatedcompile.test.js
+    - run: >-
+        node --test
+        --test-name-pattern="${{ matrix.lanes && format('^({0}): ', matrix.lanes) || '' }}make build, test and clean run as plain commands"
+        dist-test/generatedcompile.test.js
