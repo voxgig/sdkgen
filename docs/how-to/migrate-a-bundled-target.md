@@ -132,6 +132,7 @@ membership in closed sets:
 | `ts/project/sdkgen-package.json` | remove `<t>` from `provides.target`. A guard test pins this to the directory listing, so it fails until you do |
 | `ts/test/parity.test.ts` | remove from `FULL` / `MIRRORED` / `UNCOVERED`, and from `RAW_ACCESS` / `NO_RAW_ACCESS`. The tier moves to the package manifest's `parity` field |
 | `ts/test/featuremodel.test.ts` | remove from `SDK_TARGETS` |
+| `ts/build/nightly-parts.js` | remove from the part of the nightly workflow that lists it. A guard test fails until you do |
 | `ts/test/featuresource.test.ts` | remove from the pinned `untrimmable` list, if it is on it |
 | `ts/test/generate.test.ts` | remove its rows from the data-representation and manifest-name tables |
 | `ts/test/entitytypes.test.ts` | remove its typed-model row |
