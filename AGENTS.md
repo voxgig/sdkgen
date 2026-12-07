@@ -31,11 +31,11 @@ Two rules, and they pull in opposite directions on purpose:
 
 So state what the CODE requires and cite what enforces it, rather than what
 some past run found. `ts/package.json` declares `engines.node: >=24`; the
-operating systems and Node versions the suite is run on live in
-`.github/workflows/build.yml`, except macOS, which runs only in
-`.github/workflows/nightly.yml` beside the toolchains whose lanes run only
-nightly; and the Vale release the prose gate measures
-against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
+operating systems and Node versions the whole suite is run on live in
+`.github/workflows/nightly.yml`, beside the toolchains whose lanes run only
+there, while `.github/workflows/build.yml` runs every pull request's shards
+(`ts/build/pr-shards.js`) on ubuntu; and the Vale release the prose gate
+measures against is `VALE_VERSION` in `.github/workflows/docs.yml`, which the
 `Makefile` reads out of that file rather than restating, so `make
 vale-install` fetches exactly what CI ran. Read those rather than copying
 them here, where a copy goes stale unnoticed — and note that `VALE` prefers a
@@ -674,6 +674,19 @@ whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
 without one they skip, by name. A new SDK target needs a row in
 `WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
 guard tests fail until it has.
+
+### Pull-request CI runs the suite in shards
+
+`build.yml` runs `ts/build/pr-shards.js` on four ubuntu runners, each taking
+every fourth unit of the suite: a test file, or a part of one listed in
+`PARTS`, whose tests `test/testpart.ts` divides between that many processes.
+Two files are left out: `generatedcompile.test.ts`, whose toolchain lanes run
+in the nightly, and `textguard.test.ts`, which the textguard job runs over its
+whole matrix. On Windows a pull request runs only the recipes job, its lanes
+in two halves, and the whole suite runs there in the nightly. A file that
+grows past a few minutes is divided by taking `test` from `./testpart` and
+listing it in `PARTS`; `test/prshards.test.ts` fails until both are done, and
+until each lane in `RECIPE_LANES` is in one Windows half.
 
 ### `test/textguard.test.ts` — the documents under every single switch
 
