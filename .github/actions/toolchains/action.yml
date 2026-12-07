@@ -142,8 +142,19 @@ runs:
         ~/Library/Caches/Coursier
       key: jvm-deps-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('ts/project/.sdk/src/cmp/scala/**', 'ts/project/.sdk/src/cmp/clojure/**', 'ts/project/.sdk/tm/scala/**', 'ts/project/.sdk/tm/clojure/**') }}
       restore-keys: jvm-deps-${{ runner.os }}-${{ inputs.cache-key }}-
+  # The setup asks Maven Central for coursier's app index, and Maven Central
+  # answers a burst of jobs that start at once with HTTP 429.
   - name: Scala
+    id: scala
     if: steps.need.outputs.scala == 'true'
+    continue-on-error: true
+    uses: VirtusLab/scala-cli-setup@c2c917d5764319353961bc4e53885c62d3a95db1 # v1
+  - name: Scala, a pause before the second attempt
+    if: steps.need.outputs.scala == 'true' && steps.scala.outcome == 'failure'
+    shell: bash
+    run: sleep 60
+  - name: Scala, second attempt
+    if: steps.need.outputs.scala == 'true' && steps.scala.outcome == 'failure'
     uses: VirtusLab/scala-cli-setup@c2c917d5764319353961bc4e53885c62d3a95db1 # v1
   - name: Clojure
     if: steps.need.outputs.clojure == 'true'
