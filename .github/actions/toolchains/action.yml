@@ -1,0 +1,152 @@
+# The toolchains a hosted runner lacks, for the targets whose lanes a job runs:
+# py, lua, zig, elixir, ocaml, scala and clojure. The other targets' toolchains
+# come with the runner image. The pins and setups are voxgig/struct's, whose CI
+# builds the same languages.
+
+name: toolchains
+description: Installs the toolchains the lanes of the given targets need.
+
+inputs:
+  targets:
+    description: Lane targets, separated by spaces, or all.
+    required: true
+  cache-key:
+    description: Keeps apart the dependency caches of jobs that run at once.
+    required: false
+    default: lanes
+
+runs:
+  using: composite
+  steps:
+  - id: need
+    shell: bash
+    env:
+      TARGETS: ${{ inputs.targets }}
+    run: |
+      want() {
+        for t in "$@"; do
+          case " $TARGETS " in *" all "*|*" $t "*) return 0 ;; esac
+        done
+        return 1
+      }
+      flag() {
+        if want "${@:2}"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"
+      }
+      flag python py py-data zig
+      flag pytest py py-data
+      flag zig zig
+      flag lua lua
+      flag elixir elixir
+      flag ocaml ocaml
+      flag jvm clojure scala
+      flag scala scala
+      flag clojure clojure
+
+  # Homebrew keeps OpenSSL off the compiler's default paths, and the c, cpp,
+  # lua and ocaml secrets helpers include its headers.
+  - name: OpenSSL on the compiler path (macOS)
+    if: runner.os == 'macOS'
+    shell: bash
+    run: |
+      echo "CPATH=$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
+      echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+
+  # c's secrets suite links libcurl and OpenSSL, and skips without their
+  # headers; the luasec rock below builds against OpenSSL's.
+  - name: libcurl and OpenSSL headers
+    if: runner.os == 'Linux'
+    shell: bash
+    run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+
+  - name: Python
+    if: steps.need.outputs.python == 'true'
+    uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+    with:
+      python-version: '3.13'
+      cache: pip
+      cache-dependency-path: .github/*-requirements.txt
+  - name: pytest
+    if: steps.need.outputs.pytest == 'true'
+    shell: bash
+    working-directory: ${{ github.workspace }}
+    run: python -m pip install --disable-pip-version-check -r .github/py-requirements.txt
+
+  # The ziglang wheel's package directory holds the zig executable, which the
+  # lanes spawn directly.
+  - name: Zig
+    if: steps.need.outputs.zig == 'true'
+    shell: bash
+    working-directory: ${{ github.workspace }}
+    run: |
+      python -m pip install --disable-pip-version-check --require-hashes \
+        -r .github/zig-requirements.txt
+      python -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))' >> "$GITHUB_PATH"
+
+  - name: Lua
+    if: steps.need.outputs.lua == 'true'
+    uses: leafo/gh-actions-lua@6919171ccf181b826f44b9bca76307b577217377 # v13
+    with:
+      luaVersion: '5.4'
+  - name: LuaRocks
+    if: steps.need.outputs.lua == 'true'
+    uses: leafo/gh-actions-luarocks@35d062def313a7699a0d513e996bcf4352f05389 # v6
+  # The lanes run `lua5.4`, the name Debian and Homebrew install. LuaSocket is
+  # the lua SDK's transport and LuaSec its https: the redirect tests are
+  # pending without the first, and the tls lanes skip without the second.
+  # LuaRocks reads no CPATH, so on macOS it is told where OpenSSL is.
+  - name: busted, dkjson, luasocket, luasec and lua5.4
+    if: steps.need.outputs.lua == 'true'
+    shell: bash
+    run: |
+      luarocks install busted
+      luarocks install dkjson
+      luarocks install luasocket
+      if [ "$RUNNER_OS" = macOS ]; then
+        luarocks install luasec OPENSSL_DIR="$(brew --prefix openssl@3)"
+      else
+        luarocks install luasec
+      fi
+      ln -sf lua "$(dirname "$(command -v lua)")/lua5.4"
+
+  # setup-beam has no macOS build.
+  - name: Elixir
+    if: steps.need.outputs.elixir == 'true' && runner.os != 'macOS'
+    uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+    with:
+      otp-version: '27'
+      elixir-version: '1.18'
+  - name: Elixir (macOS)
+    if: steps.need.outputs.elixir == 'true' && runner.os == 'macOS'
+    shell: bash
+    run: brew install elixir
+
+  - name: OCaml
+    if: steps.need.outputs.ocaml == 'true'
+    uses: ocaml/setup-ocaml@605a7e998e76e035b82c14d618a6e1010732c4ce # v3
+    with:
+      ocaml-compiler: '5'
+  - name: ocamlc on PATH
+    if: steps.need.outputs.ocaml == 'true'
+    shell: bash
+    run: opam var bin >> "$GITHUB_PATH"
+
+  # Both fetch from Maven Central on first use. Only the first of the jobs that
+  # run at once saves a key, so each passes its own.
+  - name: Scala and Clojure dependency cache
+    if: steps.need.outputs.jvm == 'true'
+    uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: |
+        ~/.m2/repository
+        ~/.cache/coursier
+        ~/Library/Caches/Coursier
+      key: jvm-deps-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('ts/project/.sdk/src/cmp/scala/**', 'ts/project/.sdk/src/cmp/clojure/**', 'ts/project/.sdk/tm/scala/**', 'ts/project/.sdk/tm/clojure/**') }}
+      restore-keys: jvm-deps-${{ runner.os }}-${{ inputs.cache-key }}-
+  - name: Scala
+    if: steps.need.outputs.scala == 'true'
+    uses: VirtusLab/scala-cli-setup@c2c917d5764319353961bc4e53885c62d3a95db1 # v1
+  - name: Clojure
+    if: steps.need.outputs.clojure == 'true'
+    uses: DeLaGuardo/setup-clojure@4c7a6f613e5089821bb3bb2a33a3ee115578580d # 13
+    with:
+      cli: latest
