@@ -18830,9 +18830,10 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
-  // An append is a raw request body.
+  // An append is a raw request body, but its session driver's, so no codec
+  // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
-    codec: true, slot: false, nightly: ['binary'] },
+    codec: false, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
     model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',

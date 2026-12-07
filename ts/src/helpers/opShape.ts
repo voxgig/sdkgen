@@ -192,9 +192,13 @@ function modelCodecs(model: any): { form: boolean, multipart: boolean, raw: bool
 
 
 // A raw request body needs no codec source: the transport sends it as given.
+// A session's raw bodies are its driver's, so they keep no codec suite.
 function modelRawBody(model: any): boolean {
-  return activeEntities(model).some((entity: any) => activePoints(entity)
-    .some((pt: any) => 'raw' === pt?.rb?.kind || 'raw' === pt?.rs?.kind))
+  return activeEntities(model).some((entity: any) => {
+    const session = null != entitySession(entity)
+    return activePoints(entity)
+      .some((pt: any) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind)
+  })
 }
 
 
