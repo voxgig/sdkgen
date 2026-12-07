@@ -116,7 +116,9 @@ describe('nightly parts', () => {
 
 describe('nightly.yml', () => {
 
-  const steps = WORKFLOW.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+  // The parts are the toolchains job's; the windows job runs the whole suite.
+  const job = WORKFLOW.split(/^(?=  \S)/m).find((b) => b.startsWith('  toolchains:')) ?? ''
+  const steps = job.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
 
   test('runs every part once, by its name', () => {
     const m = /^ +part: \[([^\]]*)\]$/m.exec(steps)

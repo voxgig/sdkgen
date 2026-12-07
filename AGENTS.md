@@ -1419,13 +1419,15 @@ workflow's own `npm run build` and `npm test`, on the toolchains the
 visibly. The FULL run, every target's toolchain installed, is
 `.github/workflows/nightly.yml`: once a day, and on demand with
 `gh workflow run nightly.yml --ref main`, which runs macOS only with
-`-f macos=true`. It runs as one job per part on each OS, since a single job
-outruns the hosted runner's job time limit: `ts/build/nightly-parts.js` lists
-the targets whose lanes each part runs, and its `rest` part runs every other
-test and the comment and dependency gates of `npm test`. Dispatch it beside a
-release that touches targets the publish runner cannot build, and read it
-before the next one. The local `make all` takes over an hour where every
-toolchain is present, and a release does not wait for it.
+`-f macos=true`. Its toolchains job runs as one job per part on ubuntu and
+macOS, since a single job outruns the hosted runner's job time limit:
+`ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
+its `rest` part runs every other test and the comment and dependency gates of
+`npm test`. Its windows job runs the whole `npm test` in one job, with only
+the toolchains the runner image carries. Dispatch it beside a release that
+touches targets the publish runner cannot build, and read it before the next
+one. The local `make all` takes over an hour where every toolchain is
+present, and a release does not wait for it.
 
 To drive the dispatch by hand — same mechanism, without the bump:
 
