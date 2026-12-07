@@ -1,4 +1,4 @@
-const { test, describe, before, after } = require('node:test')
+const { test, describe, before, after, mock } = require('node:test')
 const { ok, deepStrictEqual, strictEqual } = require('node:assert')
 const { createServer } = require('node:http')
 const { createHash } = require('node:crypto')
@@ -2929,6 +2929,42 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         })
       }
     }
+  }
+
+  if (null != read && has('fs')) {
+    add('H43: a partial replaced by a file whose 64-bit ID differs only in its low bits is refused',
+      async () => {
+        // NTFS-shaped file IDs past 2^53: equal as numbers, distinct as bigints.
+        const written = (4096n << 48n) + 0x1234n
+        const other = (4096n << 48n) + 0x1235n
+        const dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'probe'), '')
+        const probe = await Fs.promises.open(Path.join(dir, 'probe'), 'r')
+        const proto = Object.getPrototypeOf(probe)
+        await probe.close()
+        const fstat = proto.stat
+        const lstat = Fs.promises.lstat
+        const ided = (stat, ino) => {
+          stat.ino = 'bigint' === typeof stat.ino ? ino : Number(ino)
+          return stat
+        }
+        const opened = mock.method(proto, 'stat', async function (...args) {
+          return ided(await fstat.apply(this, args), written)
+        })
+        const named = mock.method(Fs.promises, 'lstat',
+          async (...args) => ided(await lstat(...args), other))
+        try {
+          const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
+          const file = Path.join(dir, 'out.bin')
+          strictEqual((await refused(handle(via(s.fetch), read).h.save(file))).code, 'binary_path_refused')
+          ok(!Fs.existsSync(file), 'nothing is moved into place')
+          ok(0 < opened.mock.callCount() && 0 < named.mock.callCount(), 'the file IDs were read')
+        }
+        finally {
+          opened.mock.restore()
+          named.mock.restore()
+        }
+      })
   }
 
   const featured = (name) => {

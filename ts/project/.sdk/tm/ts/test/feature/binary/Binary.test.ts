@@ -1,4 +1,4 @@
-import { test, describe, before, after } from 'node:test'
+import { test, describe, before, after, mock } from 'node:test'
 import { ok, deepStrictEqual, strictEqual } from 'node:assert'
 
 import { createServer } from 'node:http'
@@ -2961,6 +2961,42 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         })
       }
     }
+  }
+
+  if (null != read && has('fs')) {
+    add('H43: a partial replaced by a file whose 64-bit ID differs only in its low bits is refused',
+      async () => {
+        // NTFS-shaped file IDs past 2^53: equal as numbers, distinct as bigints.
+        const written = (4096n << 48n) + 0x1234n
+        const other = (4096n << 48n) + 0x1235n
+        const dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'probe'), '')
+        const probe = await Fs.promises.open(Path.join(dir, 'probe'), 'r')
+        const proto = Object.getPrototypeOf(probe)
+        await probe.close()
+        const fstat = proto.stat
+        const lstat: any = Fs.promises.lstat
+        const ided = (stat: any, ino: bigint) => {
+          stat.ino = 'bigint' === typeof stat.ino ? ino : Number(ino)
+          return stat
+        }
+        const opened = mock.method(proto, 'stat', async function (this: any, ...args: any[]) {
+          return ided(await fstat.apply(this, args), written)
+        })
+        const named = mock.method(Fs.promises as any, 'lstat',
+          async (...args: any[]) => ided(await lstat(...args), other))
+        try {
+          const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
+          const file = Path.join(dir, 'out.bin')
+          strictEqual((await refused(handle(via(s.fetch), read).h.save(file))).code, 'binary_path_refused')
+          ok(!Fs.existsSync(file), 'nothing is moved into place')
+          ok(0 < opened.mock.callCount() && 0 < named.mock.callCount(), 'the file IDs were read')
+        }
+        finally {
+          opened.mock.restore()
+          named.mock.restore()
+        }
+      })
   }
 
   const featured = (name: string) => {
