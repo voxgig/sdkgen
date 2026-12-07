@@ -24,6 +24,8 @@ const TALLY_LINES = [
   /^clean: ((content|response|capability) )?swept \d+ surface\(s\), \d+ leak\(s\)(: no transport follows a redirect here)?$/,
   /^binary: origins refused \d+ redirect\(s\), followed \d+, leaked \d+ credential\(s\)$/,
   /^(binary|codec|clean): (ok|FAILED) \S.*$/,
+  // The summary of c's test harness, named after the suite.
+  /^(binary|codec|clean): \d+ checks, \d+ failed$/,
 ]
 
 type PlatformLine = {
@@ -125,9 +127,13 @@ const platformLine = (target: string, line: string) =>
 function heldLines(target: string, out: string): { lines: string[], strange: string[] } {
   const lines: string[] = []
   const strange: string[] = []
+  let pending = false
   for (const raw of out.split(/\r?\n/)) {
     const line = raw.trim().replace(/^#\s*/, '')
-    if (!/^(binary|codec|clean): /.test(line)) continue
+    // busted names a pending test on the line after its location.
+    const named = pending
+    pending = /^Pending (->|→) \S+ @ \d+$/.test(line)
+    if (named || !/^(binary|codec|clean): /.test(line)) continue
     lines.push(line)
     if (TALLY_LINES.some((re) => re.test(line)) || LEFT_OUT_LINES.includes(line) ||
       platformLine(target, line)) continue
