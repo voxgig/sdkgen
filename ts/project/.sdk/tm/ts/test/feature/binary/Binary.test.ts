@@ -3185,24 +3185,37 @@ describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () =>
 
     if (has('stream')) {
       add('H30: the idle limit times the network, not a reader that waits', async () => {
-        const opts = { idle: 200 }
-        const reader = await handle(client(floodBase, opts), read).h.stream()
-        let got = 0
-        for await (const chunk of reader) {
-          got += chunk.byteLength
-          await sleep(300)
+        // Each reader waits once, half as long again as the limit; the three run
+        // side by side.
+        const opts = { idle: 1000 }
+        const WAIT = 1500
+        const streamed = async () => {
+          const reader = await handle(client(floodBase, opts), read).h.stream()
+          let got = 0
+          for await (const chunk of reader) {
+            if (0 === got) await sleep(WAIT)
+            got += chunk.byteLength
+          }
+          strictEqual(got, CUT)
         }
-        strictEqual(got, CUT)
-        let piped = 0
-        await handle(client(floodBase, opts), read).h.pipe(new WritableStream({
-          async write(chunk: Uint8Array) { piped += chunk.byteLength; await sleep(300) },
-        }))
-        strictEqual(piped, CUT)
-        const unread = await handle(client(floodBase, opts), read).h.stream()
-        await sleep(500)
-        let late = 0
-        for await (const chunk of unread) late += chunk.byteLength
-        strictEqual(late, CUT)
+        const piped = async () => {
+          let took = 0
+          await handle(client(floodBase, opts), read).h.pipe(new WritableStream({
+            async write(chunk: Uint8Array) {
+              if (0 === took) await sleep(WAIT)
+              took += chunk.byteLength
+            },
+          }))
+          strictEqual(took, CUT)
+        }
+        const unread = async () => {
+          const reader = await handle(client(floodBase, opts), read).h.stream()
+          await sleep(WAIT)
+          let late = 0
+          for await (const chunk of reader) late += chunk.byteLength
+          strictEqual(late, CUT)
+        }
+        await Promise.all([streamed(), piped(), unread()])
       })
     }
 

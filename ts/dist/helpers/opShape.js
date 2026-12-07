@@ -22,6 +22,7 @@ exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
 exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
+exports.modelRawBody = modelRawBody;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
@@ -154,27 +155,35 @@ function slotMedia(entity, slot) {
     }
     return out;
 }
+function activeEntities(model) {
+    return (0, jostraca_1.each)((0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {});
+}
+function activePoints(entity) {
+    return (0, jostraca_1.each)(entity?.op || {}).flatMap((op) => (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a));
+}
 // The body codecs a model's active points need: a request of each kind
 // besides JSON, and a raw response.
 function modelCodecs(model) {
     const out = { form: false, multipart: false, raw: false, slots: false };
-    const entities = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
-    (0, jostraca_1.each)(entities).forEach((entity) => {
+    activeEntities(model).forEach((entity) => {
         if (0 < entitySlots(entity).length) {
             out.slots = true;
         }
-        (0, jostraca_1.each)(entity?.op || {}).forEach((op) => {
-            (0, jostraca_1.each)(op?.points || []).filter((pt) => false !== pt?.a).forEach((pt) => {
-                if ('form' === pt?.rb?.kind)
-                    out.form = true;
-                if ('multipart' === pt?.rb?.kind)
-                    out.multipart = true;
-                if ('raw' === pt?.rs?.kind)
-                    out.raw = true;
-            });
+        activePoints(entity).forEach((pt) => {
+            if ('form' === pt?.rb?.kind)
+                out.form = true;
+            if ('multipart' === pt?.rb?.kind)
+                out.multipart = true;
+            if ('raw' === pt?.rs?.kind)
+                out.raw = true;
         });
     });
     return out;
+}
+// A raw request body needs no codec source: the transport sends it as given.
+function modelRawBody(model) {
+    return activeEntities(model).some((entity) => activePoints(entity)
+        .some((pt) => 'raw' === pt?.rb?.kind || 'raw' === pt?.rs?.kind));
 }
 function entityPath(entity) {
     const ops = (entity && entity.op) || {};

@@ -274,7 +274,7 @@ tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
 tm/clojure/test/sdk/test/pipeline.clj c670ccd66c53
 tm/clojure/test/sdk/test/primary.clj c0f749def414
 tm/clojure/test/sdk/test/struct_corpus.clj e740f6a9de77
-tm/clojure/test/sdk/test_runner.clj d61b0c781178
+tm/clojure/test/sdk/test_runner.clj 0147379b9ec2
 tm/clojure/test/sdk/testutil.clj 389d40fa6cbc
 tm/clojure/test/vendor/omni/voxgig/omni/json.clj 10b49c68f1e3
 tm/clojure/test/vendor/omni/voxgig/omni/runner.clj 56a83cbf8207
@@ -1986,7 +1986,7 @@ src/cmp/rust/ReadmeTopTest_rust.ts caefcf02393d
 src/cmp/rust/Schema_rust.ts 62516d49914a
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts 12b7a22582ba
-src/cmp/rust/TestCodec_rust.ts 35830c05c435
+src/cmp/rust/TestCodec_rust.ts 3f53e449f9a8
 src/cmp/rust/TestDirect_rust.ts cfeab7c60681
 src/cmp/rust/TestEntity_rust.ts c981198937b4
 src/cmp/rust/Test_rust.ts e939b448d72a
@@ -2021,7 +2021,7 @@ tm/rust/feature/test/store.rs 2eb2f4d95ac0
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
-tm/rust/tests/codec_test.rs 63689ff7c984
+tm/rust/tests/codec_test.rs 079bdcb3ec97
 tm/rust/tests/common/mod.rs 0d7bb4b250b4
 tm/rust/tests/construction_test.rs 1d2169260ea3
 tm/rust/tests/custom_utility_test.rs 958b76f524b2
@@ -2540,7 +2540,7 @@ src/cmp/zig/EntityOperation_zig.ts 04bd390df007
 src/cmp/zig/Entity_zig.ts 33ca65bc93dd
 src/cmp/zig/Gitignore_zig.ts ec49760abeae
 src/cmp/zig/MainEntity_zig.ts d0d2ec1fe12a
-src/cmp/zig/Main_zig.ts f33d9b43dc79
+src/cmp/zig/Main_zig.ts 2bc9c970443a
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
 src/cmp/zig/PrepareAuth_zig.ts 49a294a393ab
 src/cmp/zig/ReadmeEntity_zig.ts 187446105a30
@@ -2557,7 +2557,7 @@ src/cmp/zig/ReadmeTopQuick_zig.ts 776929feedd5
 src/cmp/zig/ReadmeTopTest_zig.ts e820d0c864d0
 src/cmp/zig/Schema_zig.ts c55b2e5555f7
 src/cmp/zig/TestClean_zig.ts a90198a9084c
-src/cmp/zig/TestCodec_zig.ts 67a531f33f5d
+src/cmp/zig/TestCodec_zig.ts d11ec4911c5c
 src/cmp/zig/TestDirect_zig.ts c983974d4450
 src/cmp/zig/TestEntity_zig.ts 29417f84e660
 src/cmp/zig/Test_zig.ts d3244e442a71
@@ -2678,7 +2678,7 @@ tm/zig/src/feature/telemetry/.gitkeep e3b0c44298fc
 tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
-tm/zig/test/codec_test.zig 43c3be4f7e89
+tm/zig/test/codec_test.zig 7ac396a60809
 tm/zig/test/feature/binary/test_binary.zig 7629270a15f1
 tm/zig/test/feature/hmac/hmac_test.zig cfe12a91e90c
 tm/zig/test/feature/secrets/secrets_test.zig c585afeafe14

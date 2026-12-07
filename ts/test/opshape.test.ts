@@ -10,7 +10,7 @@ import {
   opRequestShape, opTypeName, OP_SUFFIX, entityClassName, entityConstructorName, pickExampleEntity,
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
-  entitySlots, modelCodecs, codecExcludes, fileContentDigest, activeArgs, opParams, routeDirectPath,
+  entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1229,6 +1229,42 @@ describe('modelCodecs and codecExcludes: only what the points of a model use shi
     ok(!kept(m, 'src/utility/codec/FormCodec.ts'))
     ok(!kept(m, 'src/utility/codec/RawCodec.ts'))
     ok(kept(m, 'src/utility/MultipartHelper.ts'), 'a file outside a codec folder')
+  })
+
+  const SOURCES = ['src/utility/codec/FormCodec.ts', 'src/utility/codec/MultipartCodec.ts',
+    'src/utility/codec/RawCodec.ts', 'src/utility/codec/HandleCodec.ts']
+  const SUITES = ['test/codec.test.ts', 'feature/codec_test.go', 'src/test/java/CodecTest.java',
+    'tests/test_codec.py']
+
+  test('a raw request body keeps the suite, and needs no codec source', () => {
+    for (const rb of [{ kind: 'raw', media: 'application/pdf', binary: true },
+      { kind: 'raw', media: 'text/plain' }]) {
+      const m = model([{ rb }])
+      deepStrictEqual(modelCodecs(m), { form: false, multipart: false, raw: false, slots: false })
+      strictEqual(codecSuite(m), true)
+      for (const path of SUITES) ok(kept(m, path), path)
+      for (const path of SOURCES) ok(!kept(m, path), path)
+    }
+  })
+
+  test('a raw body on a point switched off keeps nothing', () => {
+    const m = model([{ rb: { kind: 'raw', media: 'application/pdf', binary: true }, a: false }])
+    strictEqual(codecSuite(m), false)
+    for (const path of [...SUITES, ...SOURCES]) ok(!kept(m, path), path)
+  })
+
+  test('a raw response keeps the suite and its reader', () => {
+    const m = model([{ rs: { kind: 'raw', media: 'text/csv' } }])
+    strictEqual(codecSuite(m), true)
+    ok(kept(m, 'test/codec.test.ts'))
+    ok(kept(m, 'src/utility/codec/RawCodec.ts'))
+    ok(!kept(m, 'src/utility/codec/HandleCodec.ts'))
+  })
+
+  test('no body codec and no raw body drops the suite', () => {
+    const m = model([{ rb: { kind: 'json', media: 'application/json' }, rs: { kind: 'json', media: 'application/json' } }])
+    strictEqual(codecSuite(m), false)
+    for (const path of [...SUITES, ...SOURCES]) ok(!kept(m, path), path)
   })
 })
 

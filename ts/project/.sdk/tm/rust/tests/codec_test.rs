@@ -412,8 +412,11 @@ fn cases() -> Vec<Case> {
                 let binary = "raw" == rbkind && getp(&rb, "binary") == Value::Bool(true);
                 let slot = action(&point).unwrap_or_default();
                 let slotted = binary && slots_of(&ename).iter().any(|(s, _, w)| *w && *s == slot);
-                // An upload session's append is its driver's, not a slot.
-                if "raw" == rbkind && writes && !(binary && !slotted && session_entity(&ename)) {
+                // The reference's bare-stream case past maxBuffer has no counterpart:
+                // bytes reach an operation only as a BinarySource, never a bare stream.
+                // A session's append is sent through its operation here, as
+                // the reference does; the session's own rules are its driver's.
+                if "raw" == rbkind && writes {
                     let (ename, opname, point, rb, label2) =
                         (ename.clone(), opname.clone(), point.clone(), rb.clone(), label.clone());
                     let way = if slotted { "binary" } else if binary { "plain binary" } else { "text" };
@@ -1320,7 +1323,7 @@ fn codec_core_read() {
         }
     }
     let Some((ename, slot, point)) = read else {
-        println!("codec: core read skipped, this SDK has no binary read");
+        println!("codec: core read ran 0 case(s), 0 failed");
         return;
     };
     let media = get_str(&getp(&point, "response"), "media").unwrap_or_default();
