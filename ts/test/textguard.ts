@@ -1,3 +1,5 @@
+import { fork } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
@@ -457,9 +459,10 @@ async function run(v: Variation, root: any, model: any): Promise<Record<string, 
 // where each Main placed its templates, not where the scaffold keeps them.
 const written = new Map<string, Set<string>>()
 
-async function writtenPaths(v: Variation): Promise<Set<string>> {
+// Generation changes the model it reads, so the full Root takes a copy.
+async function writtenPaths(v: Variation, compiled: any): Promise<Set<string>> {
   if (!written.has(v.id)) {
-    written.set(v.id, new Set(Object.keys(await run(v, makeRoot(), compile(v)))))
+    written.set(v.id, new Set(Object.keys(await run(v, makeRoot(), structuredClone(compiled)))))
   }
   return written.get(v.id) as Set<string>
 }
@@ -471,11 +474,10 @@ async function generateDocs(
   const holder: { nodes: any[] } = { nodes: [] }
   const reads: Record<string, Set<string>> = {}
   const compiled = compile(v)
+  const present = new Set<string>(null == opts.root ? await writtenPaths(v, compiled) : [])
   const model = opts.reads ? recording(compiled, reads) : compiled
   const files = await run(v, opts.root ?? docsRoot(holder, opts.control), model)
-
-  const present = new Set<string>(Object.keys(files))
-  if (null == opts.root) for (const p of await writtenPaths(v)) present.add(p)
+  for (const p of Object.keys(files)) present.add(p)
   return {
     id: v.id, files, present, ...featureState(compiled),
     lines: 0 === holder.nodes.length ? {} : attribute(holder.nodes, Object.fromEntries(
@@ -745,6 +747,65 @@ function key(f: { relation: string, chain: string, cause: string }): string {
 }
 
 
+function findings(base: Run, run: Run, v: Variation, full: boolean): Finding[] {
+  const out = [...link(run), ...codeFences(run), ...numbering(run)]
+  if (!full) return out
+  out.push(...marker(run))
+  out.push(...startsOff(run))
+  out.push(...emptyTables(run))
+  if (null != v.subject) out.push(...off(run, v.subject))
+  if ('baseline' === v.id) out.push(...parity(run))
+  else out.push(...reaction(base, run, v.family))
+  return out
+}
+
+
+type Survey = { ran: string[], found: Finding[], written: Map<string, Set<string>> }
+
+// Workers take the variations in turn, each against its own baseline run. The
+// findings merge back in matrix order and the full Roots' paths are kept, as
+// if this process had run them all.
+async function survey(ids: string[], full: boolean, jobs = 1): Promise<Survey> {
+  const matrix = variations()
+  const chosen = matrix.filter((v: Variation) => ids.includes(v.id))
+  const n = Math.min(jobs, chosen.length)
+
+  if (n < 2) {
+    const base = await generateDocs(matrix[0], { reads: full && ids.includes(matrix[0].id) })
+    const found: Finding[] = []
+    for (const v of chosen) {
+      const run = 'baseline' === v.id ? base : await generateDocs(v)
+      found.push(...findings(base, run, v, full))
+    }
+    return { ran: chosen.map((v: Variation) => v.id), found, written }
+  }
+
+  const children: ChildProcess[] = []
+  const shares = await Promise.all(Array.from({ length: n }, (_: unknown, j: number) =>
+    surveyWorker(children, chosen.filter((_v: Variation, k: number) => j === k % n)
+      .map((v: Variation) => v.id), full)))
+    .finally(() => children.forEach((child: ChildProcess) => child.kill()))
+  for (const share of shares) for (const [id, paths] of share.written) written.set(id, paths)
+  const at = new Map(chosen.map((v: Variation, k: number) => [v.id, k]))
+  const found = shares.flatMap((share: Survey) => share.found)
+    .sort((a: Finding, b: Finding) => (at.get(a.variation) as number) - (at.get(b.variation) as number))
+  return { ran: chosen.map((v: Variation) => v.id), found, written }
+}
+
+
+function surveyWorker(children: ChildProcess[], ids: string[], full: boolean): Promise<Survey> {
+  return new Promise((resolve, reject) => {
+    const child = fork(Path.join(__dirname, 'textguard-worker.js'), [], { serialization: 'advanced' })
+    children.push(child)
+    child.once('message', (res: any) =>
+      res.ok ? resolve(res.survey) : reject(new Error('textguard worker: ' + res.error)))
+    child.once('error', reject)
+    child.once('exit', (code: number | null) => reject(new Error('textguard worker exited: ' + code)))
+    child.send({ ids, full })
+  })
+}
+
+
 export type {
   Finding,
   Pin,
@@ -772,4 +833,5 @@ export {
   numbering,
   negativeControl,
   key,
+  survey,
 }

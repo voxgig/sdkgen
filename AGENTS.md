@@ -711,7 +711,11 @@ which carries a reason. A pin that matches nothing fails, so fixing a writer
 means deleting its pin. `npm test` runs `link`, `fence` and `numbering` on a
 fixed subset; `npm run textguard` runs the full matrix, which is a CI lane.
 `npm run textguard-update` rewrites the pins from what it finds, keeping each
-reason; a new pin reads `TODO` and fails until it has one.
+reason; a new pin reads `TODO` and fails until it has one. Both spread the
+matrix over one worker process per core (`SDKGEN_TEXTGUARD_JOBS` sets the
+count, and 1 runs it in-process). Each worker generates its own baseline, and
+the findings merge back in matrix order, so a pin's first line and its
+variations do not depend on the count.
 
 A finding keys on the writing component, so split a component that writes
 many sections into labelled ones (`ReadmeTop`, `AgentGuideTop`) rather than
