@@ -15,9 +15,11 @@ const NOFOLLOW = FS.O_NOFOLLOW ?? 0
 const NONBLOCK = FS.O_NONBLOCK ?? 0
 
 
-// Where the platform reports no inode, any file is the same one.
+// Both from a bigint stat: a 64-bit file ID (NTFS) loses its low bits as a
+// number, so different files can share one. Where the platform reports no
+// inode, any file is the same one.
 function sameFile(a, b) {
-  return 0 === a.ino || 0 === b.ino || (a.dev === b.dev && a.ino === b.ino)
+  return 0n === a.ino || 0n === b.ino || (a.dev === b.dev && a.ino === b.ino)
 }
 
 
@@ -37,7 +39,7 @@ class BinaryPathSource extends BinarySourceBase {
     }
     let stat
     try {
-      stat = statSync(path)
+      stat = statSync(path, { bigint: true })
     }
     catch (_e) {
       throw ctx.error('binary_source_refused', 'The file given to binary.path() cannot be read.')
@@ -46,7 +48,7 @@ class BinaryPathSource extends BinarySourceBase {
       throw ctx.error('binary_source_refused', 'The path given to binary.path() is not a file.')
     }
     this.#path = path
-    this.#size = stat.size
+    this.#size = Number(stat.size)
     this.#id = { dev: stat.dev, ino: stat.ino }
   }
 
@@ -73,12 +75,12 @@ class BinaryPathSource extends BinarySourceBase {
       throw failed(ctx, 'binary_source_refused', 'The file given to binary.path() cannot be opened', err)
     }
     try {
-      const stat = await file.stat()
+      const stat = await file.stat({ bigint: true })
       if (!stat.isFile() || !sameFile(stat, this.#id)) {
         throw ctx.error('binary_source_refused', 'The path given to binary.path() is no longer ' +
           'the file it named.')
       }
-      if (stat.size !== this.#size) {
+      if (Number(stat.size) !== this.#size) {
         throw changed()
       }
       let at = offset
@@ -230,23 +232,24 @@ async function resumePart(ctx, file, token) {
   })
   const close = closer(handle)
   try {
-    const stat = await handle.stat()
+    const stat = await handle.stat({ bigint: true })
     const uid = process.getuid?.()
-    if (!stat.isFile() || 1 !== stat.nlink || (null != uid && uid !== stat.uid)) {
+    if (!stat.isFile() || 1n !== stat.nlink || (null != uid && BigInt(uid) !== stat.uid)) {
       throw refused('its partial file is not a file of this download alone')
     }
     // Where the open cannot refuse a link, the name is held to the file
     // that was opened.
-    const named = await Fsp.lstat(part).catch(() => undefined)
+    const named = await Fsp.lstat(part, { bigint: true }).catch(() => undefined)
     if (null == named || named.isSymbolicLink() || !sameFile(named, stat)) {
       throw refused('its partial file is not a file of this download alone')
     }
-    if (stat.size !== token.offset) {
-      throw refused('its partial file holds ' + stat.size + ' bytes, not ' + token.offset)
+    const size = Number(stat.size)
+    if (size !== token.offset) {
+      throw refused('its partial file holds ' + size + ' bytes, not ' + token.offset)
     }
     const hash = createHash('sha256')
-    for (let at = 0; at < stat.size;) {
-      const buf = new Uint8Array(Math.min(CHUNK, stat.size - at))
+    for (let at = 0; at < size;) {
+      const buf = new Uint8Array(Math.min(CHUNK, size - at))
       const { bytesRead } = await handle.read(buf, 0, buf.length, at)
       if (0 === bytesRead) {
         break
@@ -257,7 +260,7 @@ async function resumePart(ctx, file, token) {
     if (hash.copy().digest('base64') !== token.sha256) {
       throw refused('its partial file does not hold the bytes it was kept with')
     }
-    return { part, handle, id: { dev: stat.dev, ino: stat.ino }, size: stat.size, hash, close }
+    return { part, handle, id: { dev: stat.dev, ino: stat.ino }, size, hash, close }
   }
   catch (err) {
     await close().catch(() => undefined)
@@ -277,7 +280,7 @@ async function sink(ctx, file, opts, kept) {
   const close = kept?.close ?? closer(handle)
   let id
   try {
-    id = kept?.id ?? await handle.stat()
+    id = kept?.id ?? await handle.stat({ bigint: true })
   }
   catch (err) {
     await close().catch(() => undefined)
@@ -289,7 +292,7 @@ async function sink(ctx, file, opts, kept) {
 
   // Only the file this sink wrote is ever moved into place or removed.
   const ours = async (path) => {
-    const now = await Fsp.lstat(path).catch(() => undefined)
+    const now = await Fsp.lstat(path, { bigint: true }).catch(() => undefined)
     return null != now && now.isFile() && sameFile(now, id)
   }
   const replaced = () => ctx.error(null == kept ? 'binary_path_refused' : 'binary_resume_invalid',

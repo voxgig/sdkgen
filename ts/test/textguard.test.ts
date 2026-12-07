@@ -2,13 +2,14 @@ import { test, describe, before } from 'node:test'
 import { deepStrictEqual, strictEqual } from 'node:assert'
 
 import { readFileSync, writeFileSync } from 'node:fs'
+import Os from 'node:os'
 import Path from 'node:path'
 
 import {
-  FEATURES, variations, generateDocs, link, off, marker, codeFences, reaction, parity, startsOff,
-  emptyTables, numbering, negativeControl, key,
+  FEATURES, variations, generateDocs, link, off, marker, codeFences, startsOff,
+  emptyTables, numbering, negativeControl, key, survey,
 } from './textguard'
-import type { Finding, Pin, Run, Variation } from './textguard'
+import type { Finding, Pin, Variation } from './textguard'
 import { makeRoot } from './generateharness'
 
 
@@ -23,18 +24,8 @@ const UPDATE = '1' === process.env.SDKGEN_TEXTGUARD_UPDATE
 const SUBSET = ['baseline', 'phase-top-off', 'phase-readme-off-ts', 'phase-agentguide-off-ts',
   'root-ts', 'external-go-cli', 'external-ts', 'targets-lone']
 
-
-function findings(base: Run, run: Run, v: Variation, full: boolean): Finding[] {
-  const out = [...link(run), ...codeFences(run), ...numbering(run)]
-  if (!full) return out
-  out.push(...marker(run))
-  out.push(...startsOff(run))
-  out.push(...emptyTables(run))
-  if (null != v.subject) out.push(...off(run, v.subject))
-  if ('baseline' === v.id) out.push(...parity(run))
-  else out.push(...reaction(base, run, v.family))
-  return out
-}
+// The full matrix runs in one worker process per core.
+const JOBS = parseInt(process.env.SDKGEN_TEXTGUARD_JOBS ?? '', 10) || Os.availableParallelism()
 
 
 function report(found: Finding[], limit = 40): string {
@@ -51,13 +42,11 @@ describe('textguard', () => {
 
   before(async () => {
     matrix = variations()
-    const chosen = FULL || UPDATE ? matrix : matrix.filter((v: Variation) => SUBSET.includes(v.id))
-    const base = await generateDocs(chosen[0], { reads: FULL || UPDATE })
-    for (const v of chosen) {
-      const run = 'baseline' === v.id ? base : await generateDocs(v)
-      ran.add(v.id)
-      found.push(...findings(base, run, v, FULL || UPDATE))
-    }
+    const full = FULL || UPDATE
+    const chosen = full ? matrix : matrix.filter((v: Variation) => SUBSET.includes(v.id))
+    const res = await survey(chosen.map((v: Variation) => v.id), full, full ? JOBS : 1)
+    ran = new Set(res.ran)
+    found = res.found
   })
 
   test('every finding is pinned, and every pin still matches', () => {

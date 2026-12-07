@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261204-2100-0 (clojure/src/voxgig/sekreto/core.clj)
-;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261204-2100-0]
+;; VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (clojure/src/voxgig/sekreto/core.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; The names, the errors and the text helpers - the half of sekreto that
 ;; does not know what a provider is.

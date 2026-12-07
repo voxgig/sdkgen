@@ -1,7 +1,7 @@
-# build.yml's runners lack the toolchains for py, lua, zig, elixir, ocaml,
-# scala and clojure, and build.yml has no macOS runner, so
-# ts/test/generatedcompile.test.ts skips their lanes and the swift lanes on
-# every push. This installs them and runs the same suite once a night, on
+# build.yml's shards leave out ts/test/generatedcompile.test.ts, whose
+# toolchain lanes run here instead, and its recipes job runs only the recipe
+# lanes. This installs the toolchains a hosted runner lacks (py, lua, zig,
+# elixir, ocaml, scala and clojure) and runs the whole suite once a night, on
 # ubuntu and macOS, which is where those lanes run, with the lanes that run
 # each generated SDK's whole suite in a full project (SDKGEN_WHOLE_SUITES),
 # too slow for every push. One job would outrun a hosted runner's job time
@@ -166,3 +166,22 @@ jobs:
     - run: node build/nightly-parts.js ${{ matrix.part }}
       env:
         SDKGEN_WHOLE_SUITES: '1'
+
+  # The whole suite on Windows, with the toolchains the runner image carries;
+  # a pull request runs only build.yml's recipes there.
+  windows:
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        working-directory: ts
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      with:
+        node-version: 24.x
+
+    - run: npm ci
+    - run: npm run build
+    - run: npm test
