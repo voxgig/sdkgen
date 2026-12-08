@@ -3541,10 +3541,7 @@ fn tH38() !void {
     for (slots().read.items) |r| {
         if (0 < r.slot.len) json_op = r;
     }
-    const s = json_op orelse {
-        std.debug.print("binary: H38: no read slot here has an operation of its own beside it, the case is not run\n", .{});
-        return;
-    };
+    const s = json_op orelse return;
     const seed = A().alloc(u8, STORE) catch unreachable;
     for (seed, 0..) |*b, i| b.* = @truncate(i * 5 + 3);
     const testopts = h.jo(&.{
