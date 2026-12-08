@@ -8451,6 +8451,37 @@ describe('SDKs generated from real definitions, built without their credential',
 })
 
 
+// py-data's data() builds its client the way the SDK's keyless construction
+// test does, through the same stub: created and sending no credential, or,
+// where the project requires the credential, refused before the SDK is built.
+describe('data() without a credential, as the SDK it wraps', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
+  after(() => { if ('' !== tmp) removeTree(tmp) })
+
+  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name))) {
+    test('py-data: data() without a credential, ' + model.name, async (t) => {
+      const cmd = pytest(['test/test_keyless.py', '-q', '-s'])
+      if (null == cmd) return t.skip('no python with pytest here')
+      if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
+
+      const root = Path.join(tmp, model.required ? 'required' : 'open')
+      removeTree(root)
+      await generateBeside(['py', 'py-data'], root, model.extra)
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
+      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+      t.diagnostic('py-data: ' + (ran.out.match(/keyless: [^\n]*/)?.[0] ?? 'no keyless line'))
+      ok(line.test(ran.out), 'py-data: data() did not report ' +
+        (model.required ? 'refusing' : 'sending no credential for') +
+        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+    })
+  }
+})
+
+
 // The canary sweep every SDK ships (test/clean.test.<ext>), run for real:
 // generate the SDK per credential placement, since that is fixed at
 // generation time, build it, run the sweep, and read the line it prints.
