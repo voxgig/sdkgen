@@ -5,90 +5,14 @@ import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
 
-import { ApiDef } from '@voxgig/apidef'
-
 import { fact } from '../dist/sdkgen'
 
-import { generateLoadable, makeModel } from './generateharness'
+import { AUTH_REQUIRED, AUTH_SHAPES, apiSource, generateLoadable, makeModel } from './generateharness'
 
 
 // Real definitions, one per way an API treats its credential, taken through
 // apidef, the facts and generation as a project's build takes them.
 const KIT = 'kit'
-const PKG = Path.resolve(__dirname, '..')
-const FIXTURE = Path.join(PKG, 'test', 'fixture', 'authshape')
-
-// The one line a project writes to refuse a client without its credential.
-const REQUIRED = 'main: kit: config: auth: required: true\n'
-
-type Shape = {
-  file: string
-  slug: string
-  // One call the API answers, sent through the client's direct().
-  call: { path: string, method: string, params?: Record<string, string> }
-  // Where the definition says its credential goes, which the call must not carry.
-  absent: { query?: string, header?: string }
-  // What construction is refused without, where the project requires the credential.
-  needs: string[]
-}
-
-const SHAPES: Shape[] = [
-  {
-    file: 'no-scheme.random-fox.json', slug: 'random-fox',
-    call: { path: '/floof', method: 'GET' },
-    absent: { header: 'authorization' }, needs: [],
-  },
-  {
-    file: 'optional-key.agifyio.json', slug: 'agifyio',
-    call: { path: '/', method: 'GET' },
-    absent: { query: 'apikey' }, needs: ['apikey'],
-  },
-  {
-    file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
-    call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
-    absent: { header: 'x-api-key' }, needs: ['apikey'],
-  },
-  {
-    file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',
-    call: { path: '/api/v1/{sport}/{feature}', method: 'GET', params: { sport: 'nba', feature: 'odds' } },
-    absent: { header: 'authorization' }, needs: ['apikey'],
-  },
-]
-
-const QUIET: any = { info() {}, debug() {}, warn() {}, error() {}, trace() {}, fatal() {} }
-QUIET.child = () => QUIET
-
-
-// apidef over the definition as a fresh project runs it: the guide entry file
-// create-sdkgen scaffolds, and the API model built in memory, not written. It
-// runs in the project folder, where a failed build leaves its warnings file.
-async function apiSource(dir: string, shape: Shape): Promise<string> {
-  const base = Path.join(dir, 'model')
-  Fs.mkdirSync(Path.join(base, 'guide'), { recursive: true })
-  Fs.mkdirSync(Path.join(dir, 'def'), { recursive: true })
-  Fs.copyFileSync(Path.join(FIXTURE, shape.file), Path.join(dir, 'def', shape.file))
-  Fs.writeFileSync(Path.join(base, 'guide', 'guide.aontu'),
-    '@"@voxgig/apidef/model/guide.aontu"\n@"./base-guide.aontu"\n')
-  Fs.symlinkSync(Path.join(PKG, 'node_modules'), Path.join(dir, 'node_modules'), 'dir')
-
-  const cwd = process.cwd()
-  let res: any
-  try {
-    process.chdir(dir)
-    res = await ApiDef({ folder: base, def: shape.file, pino: QUIET } as any).generate({
-      model: { name: shape.slug, def: shape.file, main: { [KIT]: {} } },
-      build: { spec: { base } },
-      ctrl: { step: { generate: false } },
-    })
-  }
-  finally {
-    process.chdir(cwd)
-  }
-  ok(res.ok && null != res.apimodel, shape.file + ': apidef did not build the model: ' + res.err?.message)
-  return `name: '${shape.slug}'\n` +
-    `main: ${KIT}: ${JSON.stringify(res.apimodel.main[KIT])}\n` +
-    `main: ${KIT}: config: headers: { 'content-type': 'application/json' }\n`
-}
 
 
 function sdkClass(dir: string): any {
@@ -106,11 +30,11 @@ describe('a real definition, generated: a client without its credential', () => 
 
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-authshape-'))
-    for (const shape of SHAPES) {
+    for (const shape of AUTH_SHAPES) {
       const api = await apiSource(Path.join(tmp, shape.slug, 'project'), shape)
       for (const mode of ['default', 'required']) {
         const key = shape.slug + ':' + mode
-        model[key] = makeModel(['ts', 'js'], undefined, 'required' === mode ? REQUIRED : '',
+        model[key] = makeModel(['ts', 'js'], undefined, 'required' === mode ? AUTH_REQUIRED : '',
           ['test'], undefined, api)
         roots[key] = await generateLoadable(model[key], Path.join(tmp, shape.slug, mode))
       }
@@ -121,7 +45,7 @@ describe('a real definition, generated: a client without its credential', () => 
     if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  for (const shape of SHAPES) {
+  for (const shape of AUTH_SHAPES) {
     test(shape.slug + ': the facts list no credential, and as many as the scheme needs where required', () => {
       const auth = fact(model[shape.slug + ':default'].main[KIT], 'auth')
       deepStrictEqual(auth.credential, [])

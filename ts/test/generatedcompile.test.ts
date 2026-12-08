@@ -33,6 +33,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -362,10 +363,11 @@ function tsc(cwd: string, project: string) {
 
 
 // `top` also writes the project's root files (the root README.md) into the
-// directory above `root`, where a generated suite reading them looks.
+// directory above `root`, where a generated suite reading them looks. `api`
+// replaces the fixture API, as apiSource answers one.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean }, adjust?: (model: any) => void,
+  project?: { name?: string, top?: boolean, api?: string }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -376,7 +378,7 @@ async function generateTo(
     pino: makeLog(),
   })
 
-  const model = makeModel([target], project?.name, extra, features)
+  const model = makeModel([target], project?.name, extra, features, undefined, project?.api)
   adjust?.(model)
 
   const cwd = process.cwd()
@@ -7487,6 +7489,8 @@ type CredNameStep = {
   // The keyless construction test, whose line `ran` is not: KEYLESS_SENT,
   // or KEYLESS_REFUSED under the model whose project requires the credential.
   keyless?: boolean,
+  // Builds what a later step runs, so it runs before the keyless test alone.
+  builds?: boolean,
 }
 
 type CredNameLane = {
@@ -7807,6 +7811,7 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cc = cCompiler()
@@ -7846,6 +7851,7 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cxx = cxxCompiler()
@@ -8333,6 +8339,95 @@ describe('generated auth tests discover the credential name', () => {
             'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
             'and skipped, which every one of these frameworks exits zero ' +
             'for:\n' + tail(ran.out))
+        }
+      })
+    }
+  }
+
+})
+
+
+// The keyless construction test again, on SDKs generated from the real
+// definitions in test/fixture/authshape/ as apidef models them, so each
+// target builds what an API's own operations make of it. The definition
+// whose every operation needs its credential runs once more in a project
+// that requires it, which refuses the client naming only that credential.
+const AUTHSHAPE_UNITS = [
+  ...AUTH_SHAPES.map((shape) => ({ shape, required: false })),
+  ...AUTH_SHAPES.filter((shape) => shape.file.startsWith('all-required.'))
+    .map((shape) => ({ shape, required: true })),
+]
+
+describe('SDKs generated from real definitions, built without their credential', () => {
+
+  let tmp = ''
+  const sources = new Map<string, Promise<string>>()
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-authshape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // One apidef run per definition, whichever units of it this process runs.
+  function source(shape: { file: string, slug: string }): Promise<string> {
+    if (!sources.has(shape.file)) {
+      sources.set(shape.file, apiSource(Path.join(tmp, 'def', shape.slug), shape))
+    }
+    return sources.get(shape.file)!
+  }
+
+  for (const lane of CREDNAME_LANES) {
+    const steps = lane.steps.filter((step) => step.keyless || step.builds)
+    for (const { shape, required } of AUTHSHAPE_UNITS) {
+      const line = required
+        ? new RegExp('keyless: refused without ' + shape.needs.join(', ') + '(?![\\w,])')
+        : KEYLESS_SENT
+
+    test(lane.target + ': the ' + shape.slug + ' definition' +
+      (required ? ', in a project that requires its credential' : ''),
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        removeTree(sdkroot)
+        await generateTo(lane.target, sdkroot, required ? AUTH_REQUIRED : undefined, undefined,
+          { api: await source(shape) })
+
+        const cmds = steps.map((step) => step.cmd(sdkroot))
+        if (cmds.some((cmd) => null == cmd)) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        if (null != notready) {
+          return t.skip(lane.target + ': ' + notready)
+        }
+
+        for (let at = 0; at < steps.length; at++) {
+          const step = steps[at]
+          const cmd = cmds[at]!
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' +
+              tail(ran.out, 3))
+          }
+
+          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          if (null != gap && !ran.ok) {
+            return t.skip(lane.target + ': toolchain present but not usable (' +
+              gap.source + '):\n' + tail(ran.out))
+          }
+
+          ok(true === step.byline || ran.ok,
+            lane.target + ': ' + step.name + ' FAILED for the ' + shape.file + ' definition:\n' +
+            tail(ran.out))
+
+          const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          const want = step.keyless ? line : step.ran
+          ok(want.test(seen), lane.target + ': ' + step.name + ' did not print ' + want.source +
+            ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
         }
       })
     }
