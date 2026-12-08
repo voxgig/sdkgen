@@ -232,8 +232,10 @@ const Main = cmp(async function Main(props: any) {
         },
 
         () => {
+          let first = true
           each(entity, (ent: ModelEntity) => {
-            MainEntity({ target, entity: ent })
+            MainEntity({ target, entity: ent, first })
+            first = false
           })
         })
     })

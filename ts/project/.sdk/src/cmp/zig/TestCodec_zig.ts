@@ -3,7 +3,7 @@ import {
   codecSuite, entityCollection, entitySlots, entitySession, targetFeatures, Folder,
 } from '@voxgig/sdkgen'
 
-import { zigVarName } from './utility_zig'
+import { zigElems, zigVarName } from './utility_zig'
 
 
 const CODEC_OPS = ['load', 'create', 'update', 'patch']
@@ -36,7 +36,6 @@ const TestCodec = cmp(function TestCodec(props: any) {
     const rows = slots.map((s: any) =>
       `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write}, ` +
       `.writer = ${JSON.stringify(s.write ?? '')} }`)
-      .join(', ')
     const handle = 0 === slots.length ? '' : `
     fn bytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Value) Bytes {
         return xbytes(p, slot, opts, .{ .ctrl = ctrl });
@@ -121,7 +120,7 @@ const TestCodec = cmp(function TestCodec(props: any) {
     }`
     return `const ent_${m} = struct {
     const T = @typeInfo(@typeInfo(@TypeOf(sdk.SDK.${m})).@"fn".return_type.?).pointer.child;
-    const slots = [_]SlotInfo{ ${rows} };
+    const slots = [_]SlotInfo${zigElems(rows)};
     fn of(p: *anyopaque) *T {
         return @ptrCast(@alignCast(p));
     }

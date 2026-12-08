@@ -85,8 +85,7 @@ pub fn encode_multipart(ctx: *Context, data: Value, lifted: []const binary.Lifte
         const part = if (item.binary) file_part(item.field, item.value) else text_part(item.field, item.value);
         if (part.ty) |t| {
             if (std.mem.indexOfAny(u8, t, "\r\n") != null) {
-                return ctx.fail("binary_source_refused", std.fmt.allocPrint(A,
-                    "The media type of the multipart field \"{s}\" contains a line break.", .{item.name}) catch "");
+                return ctx.fail("binary_source_refused", std.fmt.allocPrint(A, "The media type of the multipart field \"{s}\" contains a line break.", .{item.name}) catch "");
             }
         }
         out.appendSlice(A, "--") catch {};

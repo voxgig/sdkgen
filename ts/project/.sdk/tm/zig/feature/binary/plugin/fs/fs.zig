@@ -184,8 +184,7 @@ fn target(path: []const u8, overwrite: bool) Res([]const u8) {
             .directory => "directory",
             else => "special file",
         };
-        return .{ .err = mk("binary_path_refused", std.fmt.allocPrint(h.A(),
-            "The destination is a {s}, which a download never writes through.", .{what}) catch "") };
+        return .{ .err = mk("binary_path_refused", std.fmt.allocPrint(h.A(), "The destination is a {s}, which a download never writes through.", .{what}) catch "") };
     }
     if (!overwrite) return .{ .err = exists() };
     return .{ .ok = path };
@@ -296,8 +295,7 @@ const Kept = struct {
 fn resumePart(file: []const u8, token: *const control.ResumeToken) Res(feature.KeptPart) {
     const refused = struct {
         fn f(why: []const u8) Res(feature.KeptPart) {
-            return .{ .err = mk("binary_resume_invalid", std.fmt.allocPrint(h.A(),
-                "The resume token does not fit this download: {s}.", .{why}) catch why) };
+            return .{ .err = mk("binary_resume_invalid", std.fmt.allocPrint(h.A(), "The resume token does not fit this download: {s}.", .{why}) catch why) };
         }
     }.f;
     const io = h.IO();

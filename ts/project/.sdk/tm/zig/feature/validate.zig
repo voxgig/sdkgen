@@ -300,7 +300,6 @@ pub const ValidateFeature = struct {
     };
 };
 
-
 pub const Content = struct { spec: Value, errs: ?[]const u8 };
 
 // A binary field's value was lifted out of the data before this hook: it is

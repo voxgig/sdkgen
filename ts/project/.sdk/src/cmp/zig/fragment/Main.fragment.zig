@@ -214,7 +214,6 @@ pub const ProjectNameSDK = struct {
     }
 
     pub fn prepare(self: *ProjectNameSDK, fetchargs_in: Value) E!Value {
-
         const fetchargs: Value = switch (fetchargs_in) {
             .object => fetchargs_in,
             else => h.omap(),
@@ -246,9 +245,7 @@ pub const ProjectNameSDK = struct {
                 .string => |text| text,
                 else => "",
             };
-            return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(),
-                "Method \"{s}\" not allowed by SDK option allow.method value: \"{s}\"",
-                .{ method, shown }) catch "");
+            return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(), "Method \"{s}\" not allowed by SDK option allow.method value: \"{s}\"", .{ method, shown }) catch "");
         }
 
         const params: Value = utility_mod.direct_params(ctx, path, h.to_map(h.getp(fetchargs, "params")));
@@ -321,8 +318,7 @@ pub const ProjectNameSDK = struct {
             .string => |s| s,
             else => "",
         };
-        const msg = std.fmt.allocPrint(h.A(),
-            "ProjectNameSDK: {s}: operation not allowed by" ++
+        const msg = std.fmt.allocPrint(h.A(), "ProjectNameSDK: {s}: operation not allowed by" ++
             " SDK option allow.op value: \"{s}\"", .{ op, allow }) catch "";
         return h.jo(&.{
             .{ "ok", h.vbool(false) },
@@ -335,7 +331,6 @@ pub const ProjectNameSDK = struct {
     // a caller-supplied marker would let anyone opt straight back out of the
     // gate by passing it.
     fn raw_request(self: *ProjectNameSDK, fetchargs_in: Value) Value {
-
         const fetchdef = self.prepare(fetchargs_in) catch {
             return h.jo(&.{
                 .{ "ok", h.vbool(false) },
@@ -445,7 +440,10 @@ pub const ProjectNameSDK = struct {
     // NOTE: like direct, this bypasses the feature pipeline: no feature
     // hook runs on this path.
     pub fn graphql(
-        self: *ProjectNameSDK, query: []const u8, variables: Value, ctrl: Value,
+        self: *ProjectNameSDK,
+        query: []const u8,
+        variables: Value,
+        ctrl: Value,
     ) Value {
         if (!self.op_allowed("graphql")) return self.op_denied("graphql");
 
@@ -481,8 +479,7 @@ pub const ProjectNameSDK = struct {
                 .string => |x| if (x.len == 0) "graphql error" else x,
                 else => "graphql error",
             };
-            const msg = std.fmt.allocPrint(h.A(),
-                "ProjectNameSDK: graphql: {s}", .{m}) catch "";
+            const msg = std.fmt.allocPrint(h.A(), "ProjectNameSDK: graphql: {s}", .{m}) catch "";
             h.setp(res, "ok", h.vbool(false));
             h.setp(res, "err", h.vstr(msg));
             h.setp(res, "graphql", errors);

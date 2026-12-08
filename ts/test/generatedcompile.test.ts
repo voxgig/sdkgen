@@ -777,6 +777,13 @@ const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault
   'main: kit: config: auth: active: true'
 
 
+// Vendored zig that zig fmt would change, by its path in a generated SDK. Each
+// is fixed upstream and arrives with the next checkpoint.
+const ZIG_FMT_UPSTREAM = [
+  'feature/secrets/plugins/minivault.zig',
+]
+
+
 describe('generated SDK compiles', () => {
 
   let tmp = ''
@@ -1242,6 +1249,40 @@ pub fn main() void {
 
     const built = run(zig, ['build', ...cache], consumer)
     ok(built.ok, 'a consumer of the fetched package does not build:\n' + tail(built.out))
+  })
+
+
+  // A generated zig SDK's `make lint` is `zig fmt --check .`, here over every
+  // feature and plugin. A vendored file is formatted upstream, so its pin
+  // fails once the file is clean.
+  test('zig: the generated SDK passes zig fmt --check', async (t) => {
+    const zig = toolchain('zig')
+    if (null == zig) return t.skip('no zig toolchain here (zig)')
+    const version = run(zig, ['version'], tmp)
+    const found = version.out.trim().split(/\r?\n/)[0] || ''
+    if (!version.ok || !/^0\.16\./.test(found)) {
+      return t.skip('zig 0.16 is required by the generated build.zig; found: ' +
+        (found || tail(version.out, 3)))
+    }
+
+    const sdkroot = Path.join(tmp, 'zig-fmt')
+    await generateTo('zig', sdkroot, binaryModel([], true) + mixed('zig'), FULLSET_FEATURES,
+      undefined, (model: any) => {
+        for (const feature of Object.values(model.main.kit.feature) as any[]) {
+          for (const plugin of Object.values(feature?.plugin ?? {}) as any[]) {
+            if (null != plugin && 'object' === typeof plugin) plugin.active = true
+          }
+        }
+      })
+
+    for (const file of ZIG_FMT_UPSTREAM) {
+      ok(Fs.existsSync(Path.join(sdkroot, file)), file + ' is pinned but not generated')
+      ok(!run(zig, ['fmt', '--check', file], sdkroot).ok, file + ' is formatted now: remove its pin')
+    }
+    const exclude = ZIG_FMT_UPSTREAM.flatMap((file) => ['--exclude', file])
+    const checked = run(zig, ['fmt', '--check', ...exclude, '.'], sdkroot)
+    ok(checked.ok, 'zig fmt --check names files the generated SDK holds unformatted:\n' +
+      tail(checked.out))
   })
 
 

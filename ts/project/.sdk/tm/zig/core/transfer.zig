@@ -492,7 +492,7 @@ pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     const path_at = sep + 3 + (std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len);
     if (std.mem.startsWith(u8, location, "/")) return std.fmt.allocPrint(h.A(), "{s}{s}", .{ base[0..path_at], location }) catch null;
     const path = base[path_at..(path_at + (std.mem.indexOfAny(u8, base[path_at..], "?#") orelse base.len - path_at))];
-    const dir = path[0 .. (std.mem.lastIndexOfScalar(u8, path, '/') orelse 0)];
+    const dir = path[0..(std.mem.lastIndexOfScalar(u8, path, '/') orelse 0)];
     return std.fmt.allocPrint(h.A(), "{s}{s}/{s}", .{ base[0..path_at], dir, location }) catch null;
 }
 

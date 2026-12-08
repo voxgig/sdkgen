@@ -1,7 +1,7 @@
 
 import { cmp, Content, entitySlots, invalidRequest, opReachable } from '@voxgig/sdkgen'
 
-import { zigVarName } from './utility_zig'
+import { zigElems, zigVarName } from './utility_zig'
 
 
 const TestEntity = cmp(function TestEntity(props: any) {
@@ -125,12 +125,12 @@ test "${method}_stream_ctrl" {
   if (null != bad) {
     const args = Object.entries(bad.args).map(([k, v]) => `.{ ${JSON.stringify(k)}, ` +
       ('number' === typeof v ? `h.vnum(${v})` : 'boolean' === typeof v ? `h.vbool(${v})` :
-        `h.vstr(${JSON.stringify(v)})`) + ' }').join(', ')
+        `h.vstr(${JSON.stringify(v)})`) + ' }')
     Content(`
 test "${method}_validate" {
     if (!fh.fh_has_feature("validate")) return error.SkipZigTest;
     const opts = h.jo(&.{.{ "feature", h.jo(&.{.{ "validate", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
-    switch (sdk.test_sdk(vnull(), opts).${method}(vnull()).${bad.op}(h.jo(&.{ ${args} }), vnull())) {
+    switch (sdk.test_sdk(vnull(), opts).${method}(vnull()).${bad.op}(h.jo(&.${zigElems(args)}), vnull())) {
         .err => |er| try std.testing.expect(std.mem.eql(u8, er.code, "validate_failed")),
         .ok => try std.testing.expect(false),
     }

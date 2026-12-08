@@ -616,8 +616,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
     for (items(h.getp(h.getp(ops, "load"), "points"))) |point| {
         if (!slotted(ename, "load", point)) continue;
         const slot = action(point) orelse "";
-        const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "",
-            .kind = .store_read, .entity = ename, .point = point, .slot = slot };
+        const c = Case{ .name = std.fmt.allocPrint(A(), "{s}: slot \"{s}\" never written answers 404, and a seeded one its bytes", .{ ename, slot }) catch "", .kind = .store_read, .entity = ename, .point = point, .slot = slot };
         reads.append(A(), c) catch {};
         out.append(A(), c) catch {};
     }
@@ -628,8 +627,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
             const raw = slotted(ename, opname, point);
             for (reads.items) |r| {
                 if (raw and eql(r.slot, slot)) {
-                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "",
-                        .kind = .store_write, .entity = ename, .point = point, .slot = slot }) catch {};
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.{s}: slot \"{s}\" round-trips offline, outside the record", .{ ename, opname, slot }) catch "", .kind = .store_write, .entity = ename, .point = point, .slot = slot }) catch {};
                 }
             }
             if (!eql(h.get_str(rb, "kind") orelse "", "multipart") or !eql(opname, "create")) continue;
@@ -638,8 +636,7 @@ fn storeCases(out: *std.ArrayList(Case), ename: []const u8, ops: Value) void {
                 const name = h.get_str(f, "name") orelse continue;
                 for (reads.items) |r| {
                     if (!eql(r.slot, name)) continue;
-                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.create: multipart field \"{s}\" fills its slot offline", .{ ename, name }) catch "",
-                        .kind = .store_parts, .entity = ename, .point = point, .slot = name, .read = r.point }) catch {};
+                    out.append(A(), .{ .name = std.fmt.allocPrint(A(), "{s}.create: multipart field \"{s}\" fills its slot offline", .{ ename, name }) catch "", .kind = .store_parts, .entity = ename, .point = point, .slot = name, .read = r.point }) catch {};
                 }
             }
         }
@@ -816,8 +813,8 @@ const OriginFetch = struct {
         const typed = h.jo(&.{.{ "content-type", h.vstr(header(headers, "x-want")) }});
         if (self.self_follows) {
             return h.jo(&.{
-                .{ "status", h.vnum(200) },    .{ "statusText", h.vstr("OK") },  .{ "redirected", h.vbool(true) },
-                .{ "url", h.vstr(OTHER ++ "/far") }, .{ "headers", typed }, .{ "body", h.vstr("FAR-BYTES") },
+                .{ "status", h.vnum(200) },          .{ "statusText", h.vstr("OK") }, .{ "redirected", h.vbool(true) },
+                .{ "url", h.vstr(OTHER ++ "/far") }, .{ "headers", typed },           .{ "body", h.vstr("FAR-BYTES") },
             });
         }
         if (eql(where, "other")) {
