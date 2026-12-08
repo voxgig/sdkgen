@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, entityIdField, opRequestShape, javaMapOf, matchExampleItems, javaMapItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -19,7 +19,8 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   // Server variables (a templated server URL) are REQUIRED at construction
   // - the SDK throws rather than request a URL with a literal
@@ -37,7 +38,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
     ['list', 'load'].filter((op: string) => entityOps(exampleEntity).includes(op))
   const imports = [
     ...(shown.includes('list') ? ['java.util.List'] : []),
-    ...(authActive || '' !== javaServerLines || shown.includes('load') ? ['java.util.Map'] : []),
+    ...(showKey || '' !== javaServerLines || shown.includes('load') ? ['java.util.Map'] : []),
     `${javaPackage(model)}.core.${SDK}`,
     ...(0 < shown.length ? [`${javaPackage(model)}.core.SdkEntity`] : []),
   ]
@@ -47,10 +48,10 @@ ${imports.map((i: string) => 'import ' + i + ';').join('\n')}
 
 `)
 
-  if (authActive) {
+  if (showKey) {
     Content(`Map<String, Object> options = new java.util.LinkedHashMap<>();
 options.put("apikey", System.getenv("${envName(model)}_APIKEY"));
-${fact(model.main[KIT], 'auth').secret ? `options.put("secret", System.getenv("${envName(model)}_SECRET"));\n` : ''}${javaServerLines}${SDK} client = new ${SDK}(options);
+${showSecret ? `options.put("secret", System.getenv("${envName(model)}_SECRET"));\n` : ''}${javaServerLines}${SDK} client = new ${SDK}(options);
 
 `)
   }

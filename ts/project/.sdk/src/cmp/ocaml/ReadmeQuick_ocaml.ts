@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -28,13 +28,14 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const ctorFields = [
-    ...(authActive ? [`("apikey", Str (Sys.getenv "${envName(model)}_APIKEY"))`] : []),
-    ...(fact(model.main[KIT], 'auth').secret ? [`("secret", Str (Sys.getenv "${envName(model)}_SECRET"))`] : []),
+    ...(showKey ? [`("apikey", Str (Sys.getenv "${envName(model)}_APIKEY"))`] : []),
+    ...(showSecret ? [`("secret", Str (Sys.getenv "${envName(model)}_SECRET"))`] : []),
     ...(0 === svars.length ? [] : [`("server", jo [` +
       svars.map((v: any) => `("${v.name}", Str "<${v.name}>")`).join('; ') + `])`]),
   ]

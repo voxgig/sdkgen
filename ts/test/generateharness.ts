@@ -2483,8 +2483,8 @@ const AUTH_REQUIRED = 'main: kit: config: auth: required: true\n'
 
 
 // apidef over a definition as a fresh project in `dir` runs it, building the
-// model in memory. Answers the source makeModel takes as `api`.
-async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
+// model in memory. Answers the API's kit.
+async function apiKit(dir: string, shape: { file: string, slug: string }): Promise<any> {
   // Loaded here, as only the tests reading a definition need it.
   const { ApiDef } = require('@voxgig/apidef')
   const pkg = Path.resolve(__dirname, '..')
@@ -2511,9 +2511,20 @@ async function apiSource(dir: string, shape: { file: string, slug: string }): Pr
     process.chdir(cwd)
   }
   ok(res.ok && null != res.apimodel, shape.file + ': apidef did not build the model: ' + res.err?.message)
-  return `name: '${shape.slug}'\n` +
-    `main: ${KIT}: ${JSON.stringify(res.apimodel.main[KIT])}\n` +
+  return res.apimodel.main[KIT]
+}
+
+
+// The source makeModel takes as `api`, for an API's kit.
+function kitSource(slug: string, kit: any): string {
+  return `name: '${slug}'\n` +
+    `main: ${KIT}: ${JSON.stringify(kit)}\n` +
     `main: ${KIT}: config: headers: { 'content-type': 'application/json' }\n`
+}
+
+
+async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
+  return kitSource(shape.slug, await apiKit(dir, shape))
 }
 
 
@@ -2592,6 +2603,79 @@ function makeRoot(registered: any[] = []): any {
   })
 }
 
+
+
+// A Root that writes only documents, reading the root-plan facts: root
+// documents when the top phase is on, inactive targets skipped, consumers
+// through their Main, which is where their documents come from.
+// generate runs the Root once per pass, so the holder keeps every pass's tree.
+function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
+  return cmp(function Root(props: any) {
+    const { model, ctx$ } = props
+    holder.nodes.push(ctx$.node)
+
+    model.const = { name: model.name }
+    names(model.const, model.name)
+    model.const.year = 2026
+    names(model, model.name)
+    ctx$.model = model
+    ctx$.stdrep = {}
+    names(ctx$.stdrep, model.Name, 'ProjectName')
+
+    // The entity and feature phases derive these names before Readme runs, so
+    // the documents match the full Root's whichever phases are on.
+    const kit = model.main[KIT]
+    each(kit.entity).filter((e: any) => false !== e.active).map((e: any) => names(e, e.name))
+    each(kit.feature).filter((f: any) => f.active).map((f: any) => names(f, f.name))
+
+    Project({}, () => {
+      if (fact(kit, 'top')) {
+        ReadmeTop({})
+        AgentGuideTop({})
+        Security({})
+        Changelog({})
+      }
+      each(kit.target).filter((t: any) => false !== t.active).map((target: any) => {
+        names(target, target.name)
+        const phase = fact(target, 'phase')
+        const docs = () => {
+          if (!phase.readme && !phase.agentguide) {
+            Main({ target })
+            return
+          }
+          if (phase.readme) Readme({ target })
+          if (phase.agentguide) AgentGuide({ target })
+        }
+        if ('root' === fact(target, 'place')) docs()
+        else Folder({ name: target.name }, docs)
+      })
+      if (control) control()
+    })
+  })
+}
+
+
+// The files a Root writes for the model, by path under the project, in memory.
+async function generateFiles(model: any, root: any): Promise<Record<string, string>> {
+  const { fs, vol } = memfs({})
+  const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+  const cwd = process.cwd()
+  try {
+    process.chdir(SCAFFOLD)
+    const res = await generator.generate({ model, root })
+    strictEqual(res.ok, true, 'generation did not report ok')
+  }
+  finally { process.chdir(cwd) }
+
+  const files: Record<string, string> = {}
+  for (const [file, content] of Object.entries(vol.toJSON() as Record<string, string>)) {
+    const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
+    if (null != content && !rel.includes('.jostraca/') && !rel.startsWith('.sdk/') && !rel.startsWith('../')) {
+      files[rel] = content
+    }
+  }
+  return files
+}
 
 
 // A project's own copy of a bundled feature model, switched off: its include.
@@ -2789,7 +2873,11 @@ export {
   generateLoadable,
   AUTH_SHAPES,
   AUTH_REQUIRED,
+  apiKit,
+  kitSource,
   apiSource,
+  generateFiles,
+  docsRoot,
   makeModel,
   makeStampedModel,
   aliasModel,

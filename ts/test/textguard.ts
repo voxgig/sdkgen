@@ -17,7 +17,7 @@ import type { GuardFinding } from '../dist/helpers/textguard.js'
 import { REQUIRED_FEATURE } from '../dist/helpers/targetguard.js'
 
 import {
-  API_MODEL, KIT, STAGE, SCAFFOLD, makeModel, makeRoot, layeredFs, makeLog,
+  API_MODEL, KIT, STAGE, SCAFFOLD, makeModel, makeRoot, docsRoot, layeredFs, makeLog,
 } from './generateharness'
 
 
@@ -290,56 +290,6 @@ function variations(): Variation[] {
   }
 
   return out
-}
-
-
-// A Root that writes only documents, reading the root-plan facts: root
-// documents when the top phase is on, inactive targets skipped, consumers
-// through their Main, which is where their documents come from.
-// generate runs the Root once per pass, so the holder keeps every pass's tree.
-function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
-  return cmp(function Root(props: any) {
-    const { model, ctx$ } = props
-    holder.nodes.push(ctx$.node)
-
-    model.const = { name: model.name }
-    names(model.const, model.name)
-    model.const.year = 2026
-    names(model, model.name)
-    ctx$.model = model
-    ctx$.stdrep = {}
-    names(ctx$.stdrep, model.Name, 'ProjectName')
-
-    // The entity and feature phases derive these names before Readme runs, so
-    // the documents match the full Root's whichever phases are on.
-    const kit = model.main[KIT]
-    each(kit.entity).filter((e: any) => false !== e.active).map((e: any) => names(e, e.name))
-    each(kit.feature).filter((f: any) => f.active).map((f: any) => names(f, f.name))
-
-    Project({}, () => {
-      if (fact(kit, 'top')) {
-        ReadmeTop({})
-        AgentGuideTop({})
-        Security({})
-        Changelog({})
-      }
-      each(kit.target).filter((t: any) => false !== t.active).map((target: any) => {
-        names(target, target.name)
-        const phase = fact(target, 'phase')
-        const docs = () => {
-          if (!phase.readme && !phase.agentguide) {
-            Main({ target })
-            return
-          }
-          if (phase.readme) Readme({ target })
-          if (phase.agentguide) AgentGuide({ target })
-        }
-        if ('root' === fact(target, 'place')) docs()
-        else Folder({ name: target.name }, docs)
-      })
-      if (control) control()
-    })
-  })
 }
 
 

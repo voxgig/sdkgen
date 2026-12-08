@@ -175,6 +175,12 @@ const Main = cmp(function Main(props: any) {
   const needs = environment(model)
   const keyed = needs.some((need) => 'apikey' === need.kind)
   const servered = needs.some((need) => 'server' === need.kind)
+  // What a run is set up with before its first call: the credential only where
+  // the facts show it for the calls this CLI can make.
+  const quick = fact(model.main[KIT], 'quick').surface
+  const setup = quick.key ? needs : needs.filter((need) => 'apikey' !== need.kind && 'secret' !== need.kind)
+  const setupKeyed = quick.key && keyed
+  const said = quick.text.env.text
 
   const CLI_VERB_ROWS: Record<string, string> = {
     list:   '| `list`   | `list <entity>` · `list <query> <entity>`     | First page of records          |',
@@ -234,9 +240,9 @@ const Main = cmp(function Main(props: any) {
   ex.push(`# ${++step}. See usage (words, entities, env vars)`)
   ex.push(`./${bin} --help`)
   ex.push('')
-  if (0 < needs.length) {
-    ex.push(`# ${++step}. ${keyed ? 'Provide credentials' : 'Configure it'} once, via the environment`)
-    needs.forEach((need) => ex.push(`export ${need.name}=${need.value}`))
+  if (0 < setup.length) {
+    ex.push(`# ${++step}. ${setupKeyed ? 'Provide credentials' : 'Configure it'} once, via the environment`)
+    setup.forEach((need) => ex.push(`export ${need.name}=${need.value}`))
     ex.push('')
   }
   ex.push(`# ${++step}. Each command line is ONE boru expression, run against the API:`)
@@ -362,18 +368,18 @@ below does — this SDK exposes ${entityCount} ${entityNoun}.`)
 
   const howtoBlock = howtos.join('\n\n')
 
-  const tutorialEnv = 0 === needs.length ? '' : `2. **Set ${phrase([
-    ...(keyed ? ['your API key'] : []),
-    ...(needs.some((need) => 'secret' === need.kind) ? ['secret'] : []),
+  const tutorialEnv = 0 === setup.length ? '' : `2. **Set ${phrase([
+    ...(setupKeyed ? ['your API key'] : []),
+    ...(setup.some((need) => 'secret' === need.kind) ? ['secret'] : []),
     ...(servered ? ['the server variables'] : []),
   ])}** (read from the environment):
 
    \`\`\`sh
-${needs.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
+${setup.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
    \`\`\`
 
 `
-  const tutorialStep = 0 === needs.length ? 1 : 2
+  const tutorialStep = 0 === setup.length ? 1 : 2
 
   const goSdk = '' !== sdk.dir ? `the sibling Go SDK at \`${sdk.path}\`` :
     sdk.away ? 'the Go SDK in ' + ('' === sdk.url ? 'its own repository' :
@@ -421,7 +427,7 @@ ${goSdk}.
 ${exampleBlock}
 \`\`\`
 
-> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
+${'' === said ? '' : said + '\n\n'}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
 > a hands-on **Tutorial**, task-focused **How-to guides**, a factual
 > **Reference**, and background **Explanation**.
 
@@ -443,7 +449,7 @@ ${tutorialEnv}${tutorialStep + 1}. **Run a query.** Evaluate an boru expression 
 ${tutorialStep + 2}. **Go interactive.** Run the binary with no arguments to open the REPL, then
    type \`/help\` for the word and entity lists and \`/quit\` to leave.
 
-That is the whole loop: *build → ${keyed ? 'set key → ' : 0 < needs.length ? 'configure → ' : ''}evaluate boru expressions*.
+That is the whole loop: *build → ${setupKeyed ? 'set key → ' : 0 < setup.length ? 'configure → ' : ''}evaluate boru expressions*.
 
 ## How-to guides
 

@@ -541,6 +541,64 @@ or 4.63.0 generated for a project without the `netsim` feature, ten tests in
 imported that feature without asking whether the SDK has it. The client is
 not affected. [The safe path](#the-safe-path) is the whole upgrade.
 
+## Upgrade to 4.64.0
+
+4.64.0 shows the API key in a README's quick start only where the calls it
+demonstrates need one, as the API's definition says of each operation. A
+regeneration changes README text and nothing a client does. apidef 8.39.0 is
+the first release to record what an operation needs, so move it with the
+generator, as [Move apidef, the language pack and docgen with the
+generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes. Under an older apidef the quick starts read as they did.
+
+### Read what a regeneration changes in a README
+
+Each quick start reads what the definition says of the calls it makes:
+
+| The calls | The quick start |
+| --- | --- |
+| At least one needs the credential | Sets the key, as before. |
+| None needs it, and the definition says nothing of at least one | Sets the key, as before, and adds a sentence saying the definition does not say which calls need it. |
+| None needs it, and at least one takes it as optional | Makes the client without the key, and adds a sentence naming the option the API also accepts. |
+| None takes it | Makes the client without the key, and says nothing of it. |
+
+The root README judges the calls of its own quick starts, a target's README
+those of its tutorial, and the README of `go-cli` or `go-mcp` every
+operation, since a consumer sets its credential once. A project that sets
+`main: kit: config: auth: required: true` keeps the key in every quick
+start, with no sentence. So does an API that authenticates by a cookie or
+by an `oauth2` scheme. Each point in the generated config also gains a `credential`
+entry, which no runtime reads. The
+[model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+has the whole rule.
+
+### Settle an API whose definition does not say
+
+The sentence "The API's definition declares a credential but does not say
+which calls need it" means the definition names a scheme and no operation
+says whether it needs it. Where you know better, say so in the project's
+own model. Where the API needs the key on every operation, set the opt-in:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
+
+That also makes a client created without the key fail with
+`auth_required`, as [Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes.
+Where the definition is wrong or silent about an operation, correct its
+`security` in the guide, keyed as the generated `base-guide.aontu` keys the
+operation. An empty list says the operation needs no credential:
+
+```aontu
+# .sdk/model/guide/guide.aontu
+guide: entity: age: path: '/': op: load: contract: security: []
+```
+
+A requirement naming a scheme, `[{ <scheme>: [] }]`, says it needs one.
+Regenerate after either change.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

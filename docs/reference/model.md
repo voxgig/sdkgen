@@ -25,8 +25,17 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Arguments use `a`, `k`, `n`, `r`, and `t`; `or`
+body that declares none. Optional `cr` records what the API's definition
+says of the point's credential: `required`, `optional`, `none` or
+`unspecified`, as apidef reads the operation's `security`, or a guide's
+`contract.security` for it. Arguments use `a`, `k`, `n`, `r`, and `t`; `or`
 preserves the original name and `ex` supplies an example.
+
+apidef writes `cr` from 8.39.0. `configDefinition` gives each point
+`credential` from it, and a point without `cr` reads as `unspecified`, which
+is not `none`: the definition did not say. Every target's generated config
+carries it, and no generated runtime reads it. The README quick starts read
+it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -965,6 +974,62 @@ out `extend` and `utility`, since that union holds no feature instance or
 function.
 `ts/test/generate.test.ts` checks the table in every SDK target's
 `REFERENCE.md`.
+
+## `main.kit.quickdoc`
+
+What a README's quick start says of the credential where the calls it makes
+do not need one, or where the definition does not say whether they do. Each
+entry is one sentence, and `{credential}` in it names the client's options,
+or the environment variables a consumer reads them from.
+
+| Field | Type | Default | Said where |
+| --- | --- | --- | --- |
+| `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
+| `unspecified` | string | `The API's definition declares a credential but does not say which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but the definition says nothing of at least one. |
+
+A project writes its own sentence for either in its own model.
+`ts/test/quickstart.test.ts` pins that.
+
+### What a quick start shows of the credential
+
+The fact `main.kit.fact.quick` decides, once, whether a quick start sets the
+key and which sentence follows it, for each of three sets of calls:
+
+| Scope | The calls | Read by |
+| --- | --- | --- |
+| `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
+| `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
+| `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
+
+A target demonstrates a subset of its scope's calls, so the key shows where
+any call in the scope needs it.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `calls` | list | Each call's `entity`, `op` and `credential`: the strongest of its active points', in the order `required`, `unspecified`, `optional`, `none`. |
+| `credential` | string | The strongest over `calls` in the same order, `''` with no call. |
+| `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
+| `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
+| `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+
+`key` is false where the SDK carries no credential code (`fact.auth.apikey`
+is false). It is true, with no sentence, where the client does not take the
+credential as options at construction: a cookie, or a scheme such as
+`oauth2` that is not an API key, a bearer token, HTTP Basic, or HMAC. It is true where
+the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef).
+Otherwise it is false where the scope's `credential` is `optional` or
+`none`, and true where it is `required` or `unspecified`.
+
+`note` is `optional` where the key is hidden and some call takes the
+credential as optional, and `unspecified` where the key shows, no call needs
+it, and a point records `unspecified`. A point with no `cr` reads as
+`unspecified` for `key` and gives no sentence, since its definition may well
+say: a model built before apidef 8.39.0 has quick starts with the key and
+without a sentence, as before. `ts/test/authshape.test.ts` pins each case
+over four public API definitions, in a default project, one that sets
+`required`, and one whose model records no `cr`, and
+`ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
+differ between the scopes.
 
 ## `main.kit.info` (from apidef)
 
