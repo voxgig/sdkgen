@@ -556,12 +556,14 @@ declares a scheme, so a notebook or script that relied on that error to stop
 before its first call now gets a client, which sends no credential, and the
 API answers or refuses each call itself. Where the project requires the
 credential, `data()` raises only where the SDK refuses, and no longer with
-`auth=None`, in test mode, or with an active `secrets` feature. apidef 8.39.0
+`auth=None`, in test mode, or with an active `secrets` feature.
+In a project that requires its credential, the how-to guides pass it to
+each client they build outside test mode, as the quick starts do. apidef 8.39.0
 is the first release to record what an operation needs, so move it with the
 generator, as [Move apidef, the language pack and docgen with the
 generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
 describes. Under an older apidef the quick starts and the notebook read as
-they did, and `data()` changes all the same.
+they did, and `data()` and the how-to guides change all the same.
 
 ### Read what a regeneration changes in a README
 
@@ -602,10 +604,11 @@ A regeneration with 4.64.0 changes these files, and no other:
 | `py-data` | The package's guide for coding agents | The same, in one sentence. |
 | `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step, whose code cell writing a placeholder key is left out where the first table's call needs no key, or, with no table, where no operation does. |
 | `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that the SDK refuses and `data()` says where to set the key where the project requires the credential. It also builds `data()` with `auth=None`, in test mode, and with an active `secrets` feature, each of which the SDK exempts. |
+| `c`, `clojure`, `csharp`, `elixir`, `go`, `java`, `kotlin`, `lua`, `ocaml`, `perl`, `php`, `py`, `rb`, `rust`, `scala`, `swift`, `zig` | `README.md` | In a project that requires its credential, the clients of the how-to guides, as [Read the how-to guides of a project that requires its credential](#read-the-how-to-guides-of-a-project-that-requires-its-credential) lists. |
 
 Under an apidef older than 8.39.0 no quick start changes, so only the config
-files and the `py-data` package's files change. The config file of each SDK
-target:
+files, the `py-data` package's files and the how-to guides of a project that
+requires its credential change. The config file of each SDK target:
 
 | Target | Config file |
 | --- | --- |
@@ -706,6 +709,25 @@ three cases `data()` no longer raises, and returns the client the SDK
 builds. A caller that passes `auth=None` reaches the operations that need
 no credential, as it does with the SDK alone.
 
+### Read the how-to guides of a project that requires its credential
+
+In a project that sets `main: kit: config: auth: required: true`, a how-to
+guide that builds a client outside test mode now passes each option the
+credential fact (`main.kit.fact.auth.credential`) names, read from the
+environment as the target's quick start reads it. Until 4.64.0 those
+clients had no credential, and a reader running one got `auth_required`.
+These files change, and only in a project that requires its credential:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `c` | `README.md` | The clients of "Use a custom fetch function" and "Point at a different server", and the count each options map is built with. |
+| `rust`, `zig` | `README.md` | The client of "Point at a different server". |
+| `clojure`, `csharp`, `elixir`, `go`, `java`, `kotlin`, `lua`, `ocaml`, `perl`, `php`, `rb`, `scala`, `swift` | `README.md` | The client of "Use a custom fetch function". |
+| `py` | `README.md` | The client of "Use a custom fetch function", and the `import os` before it. |
+
+In a project that does not require its credential these files are the
+same, byte for byte. The how-to guides of `ts` and `js` already pass the
+key, and that of `cpp` builds only a test client.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

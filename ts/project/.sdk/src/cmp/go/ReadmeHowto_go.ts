@@ -28,6 +28,10 @@ function cap(s: string): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const gomodule = goModule(model, target.name)
@@ -163,7 +167,7 @@ mockFetch := func(url string, init map[string]any) (map[string]any, error) {
     }, nil
 }
 
-client, err := sdk.New${model.const.Name}SDK(map[string]any{
+client, err := sdk.New${model.const.Name}SDK(map[string]any{${credential.map(([name, env]) => `\n    "${name}": os.Getenv("${env}"),`).join('')}
     "base": "http://localhost:8080",
     "system": map[string]any{
         "fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),

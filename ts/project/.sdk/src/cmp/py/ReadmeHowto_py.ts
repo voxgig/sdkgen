@@ -22,6 +22,10 @@ function pyLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -124,7 +128,7 @@ ${testModeExample}
 Replace the HTTP transport with your own function:
 
 \`\`\`python
-def mock_fetch(url, init):
+${0 === credential.length ? '' : 'import os\n\n'}def mock_fetch(url, init):
     return {
         "status": 200,
         "statusText": "OK",
@@ -132,7 +136,7 @@ def mock_fetch(url, init):
         "json": lambda: {"id": "mock01"},
     }, None
 
-client = ${model.const.Name}SDK({
+client = ${model.const.Name}SDK({${credential.map(([name, env]) => `\n    "${name}": os.environ.get("${env}"),`).join('')}
     "base": "http://localhost:8080",
     "system": {
         "fetch": mock_fetch,

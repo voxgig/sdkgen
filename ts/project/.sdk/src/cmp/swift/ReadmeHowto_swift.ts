@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -25,6 +25,10 @@ function swiftLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const SDK = model.const.Name + 'SDK'
 
@@ -146,7 +150,7 @@ let fetch: SystemFetch = { url, _ in
 
 let system = VMap()
 system.entries["fetch"] = .nat(fetch)
-let options = VMap()
+let options = VMap()${credential.map(([name, env]) => `\noptions.entries["${name}"] = .string(\n    ProcessInfo.processInfo.environment["${env}"] ?? "")`).join('')}
 options.entries["base"] = .string("http://localhost:8080")
 options.entries["system"] = .map(system)
 let client = ${SDK}(options)

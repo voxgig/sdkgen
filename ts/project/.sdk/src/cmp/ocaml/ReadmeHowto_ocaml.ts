@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -24,6 +24,10 @@ function ocamlLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
@@ -117,7 +121,7 @@ Replace the HTTP transport with your own function:
 let mock_fetch = Func (fun _ _args _ _ ->
     jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
         ("json", json_thunk (jo [("id", Str "mock01")]))]) in
-let client = Sdk_client.make (jo [
+let client = Sdk_client.make (jo [${credential.map(([name, env]) => `\n    ("${name}", Str (Sys.getenv "${env}"));`).join('')}
     ("base", Str "http://localhost:8080");
     ("system", jo [("fetch", mock_fetch)]);
 ]) in

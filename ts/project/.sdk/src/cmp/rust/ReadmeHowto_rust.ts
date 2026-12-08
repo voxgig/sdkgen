@@ -25,6 +25,10 @@ function rustLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const rustcrate = crateIdent(model)
@@ -140,7 +144,7 @@ ${testModeExample}
 Override the base URL to reach a local or staging server:
 
 \`\`\`rust
-let client = ${model.const.Name}SDK::new(jo(vec![
+let client = ${model.const.Name}SDK::new(jo(vec![${credential.map(([name, env]) => `\n    ("${name}", Value::str(std::env::var("${env}").unwrap_or_default())),`).join('')}
     ("base", Value::str("http://localhost:8080")),
 ]))
 .expect("valid client options");

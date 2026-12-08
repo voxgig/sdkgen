@@ -22,6 +22,10 @@ function rbLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -150,7 +154,7 @@ mock_fetch = ->(url, init) {
   }, nil
 }
 
-client = ${model.const.Name}SDK.new({
+client = ${model.const.Name}SDK.new({${credential.map(([name, env]) => `\n  "${name}" => ENV["${env}"],`).join('')}
   "base" => "http://localhost:8080",
   "system" => {
     "fetch" => mock_fetch,

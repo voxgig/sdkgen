@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -13,6 +13,10 @@ import { elixirLit, elixirString } from './utility_elixir'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const Name = model.const.Name
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -127,7 +131,7 @@ mock_fetch = fn _url, _fetchdef ->
   {response, nil}
 end
 
-sdk = ${Name}.new(H.deep(%{
+sdk = ${Name}.new(H.deep(%{${credential.map(([name, env]) => `\n  "${name}" => System.get_env("${env}"),`).join('')}
   "base" => "http://localhost:8080",
   "system" => %{"fetch" => mock_fetch}
 }))

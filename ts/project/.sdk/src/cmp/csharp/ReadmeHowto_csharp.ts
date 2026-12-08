@@ -26,6 +26,10 @@ function csLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -164,7 +168,7 @@ Func<string, Dictionary<string, object?>, Dictionary<string, object?>> mockFetch
     };
 
 var client = new ${model.const.Name}SDK(new Dictionary<string, object?>
-{
+{${credential.map(([name, env]) => `\n    ["${name}"] = Environment.GetEnvironmentVariable("${env}"),`).join('')}
     ["base"] = "http://localhost:8080",
     ["system"] = new Dictionary<string, object?>
     {
