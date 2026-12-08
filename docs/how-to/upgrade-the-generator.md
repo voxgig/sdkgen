@@ -567,10 +567,47 @@ those of its tutorial, and the README of `go-cli` or `go-mcp` every
 operation, since a consumer sets its credential once. A project that sets
 `main: kit: config: auth: required: true` keeps the key in every quick
 start, with no sentence. So does an API that authenticates by a cookie or
-by an `oauth2` scheme. Each point in the generated config also gains a `credential`
-entry, which no runtime reads. The
+by an `oauth2` scheme. The
 [model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
 has the whole rule.
+
+### Know which generated files change
+
+A regeneration with 4.64.0 changes these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its config file, in the table below | Each operation point gains a `credential` entry, the definition's `required`, `optional`, `none` or `unspecified`, and `unspecified` under an apidef older than 8.39.0. No runtime reads it. |
+| Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
+| The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
+| `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
+| `py-data` | None | Nothing. |
+
+Under an apidef older than 8.39.0 only the config files change. The config
+file of each SDK target:
+
+| Target | Config file |
+| --- | --- |
+| `c` | `core/config.c` |
+| `clojure` | `src/sdk/config.clj` |
+| `cpp` | `core/config.hpp` |
+| `csharp` | `core/Config.cs` |
+| `elixir` | `lib/config.ex` |
+| `go` | `core/config.go` |
+| `java` | `core/Config.java` |
+| `js` | `src/Config.js` |
+| `kotlin` | `core/Config.kt` |
+| `lua` | `config.lua` |
+| `ocaml` | `sdk_config.ml` |
+| `perl` | `config.pm` |
+| `php` | `config.php` |
+| `py` | `<name>_sdk/config.py` |
+| `rb` | `config.rb` |
+| `rust` | `core/config.rs` |
+| `scala` | `core/Config.scala` |
+| `swift` | `Sources/<Name>Sdk/core/Config.swift` |
+| `ts` | `src/Config.ts` |
+| `zig` | `core/config.zig` |
 
 ### Settle an API whose definition does not say
 
