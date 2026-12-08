@@ -93,6 +93,7 @@ function applyFacts(model) {
     kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
+    (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
@@ -214,7 +215,7 @@ function schemeFacts(schemes, decided) {
         const f = decided[String(i)]?.fact ?? {};
         const out = {
             scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
-            prefix: f.prefix, credential: f.credential,
+            prefix: f.prefix, needs: f.needs, credential: f.credential,
         };
         if ('hmac' === f.kind) {
             out.hmac = signingFormat(s.scheme, f.hmac);
@@ -271,7 +272,7 @@ function schemeListings(decided, auth, schemes) {
     return {
         ...mapOr(decided),
         secret: listed(true === auth.secret ||
-            schemes.some((s) => !s.primary && s.credential.includes('secret'))),
+            schemes.some((s) => !s.primary && s.needs.includes('secret'))),
         'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
         'system.now': listed(signed),
         'system.nonce': listed(signed),
