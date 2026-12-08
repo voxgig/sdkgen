@@ -52,11 +52,36 @@ runs:
       echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
 
   # c's secrets suite links libcurl and OpenSSL, and skips without their
-  # headers; the luasec rock below builds against OpenSSL's.
+  # headers; the luasec rock below builds against OpenSSL's. The Ubuntu mirror
+  # at times serves the packages at tens of kB/s, so they are cached, keyed on
+  # the files this runner would fetch.
+  - name: libcurl and OpenSSL headers, what to fetch
+    id: apt
+    if: runner.os == 'Linux'
+    shell: bash
+    run: |
+      sudo apt-get update
+      empty="$RUNNER_TEMP/apt-empty"
+      mkdir -p "$empty/partial"
+      uris=$(sudo apt-get install -y -qq --print-uris -o Dir::Cache::Archives="$empty" \
+        libcurl4-openssl-dev libssl-dev)
+      echo "key=apt-$RUNNER_OS-$RUNNER_ARCH-$(printf '%s' "$uris" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+  - name: libcurl and OpenSSL headers, the package cache
+    if: runner.os == 'Linux'
+    uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: ~/apt-archives
+      key: ${{ steps.apt.outputs.key }}
+      restore-keys: apt-${{ runner.os }}-${{ runner.arch }}-
   - name: libcurl and OpenSSL headers
     if: runner.os == 'Linux'
     shell: bash
-    run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+    run: |
+      archives=(-o APT::Sandbox::User=root -o Dir::Cache::Archives="$HOME/apt-archives")
+      mkdir -p ~/apt-archives/partial
+      sudo apt-get install -y "${archives[@]}" libcurl4-openssl-dev libssl-dev
+      sudo apt-get autoclean "${archives[@]}"
+      sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
 
   - name: Python
     if: steps.need.outputs.python == 'true'
