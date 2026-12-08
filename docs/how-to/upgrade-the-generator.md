@@ -471,6 +471,14 @@ describes the key.
 where one is set. An application that passes it for a client calling only
 endpoints needing none keeps working, and needs no change.
 
+## Upgrade to 4.63.1
+
+4.63.1 corrects the Python SDK's own feature suite. In an SDK that 4.62.0
+or 4.63.0 generated for a project without the `netsim` feature, ten tests in
+`test/test_feature.py` fail with `ModuleNotFoundError`, because the suite
+imported that feature without asking whether the SDK has it. The client is
+not affected. [The safe path](#the-safe-path) is the whole upgrade.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
