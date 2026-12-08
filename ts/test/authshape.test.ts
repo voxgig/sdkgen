@@ -123,10 +123,10 @@ const SAY: Record<string, (named: string) => string> = {
   '': () => '',
   optional: (named) =>
     `The calls shown here need no credential, though the API also accepts one, as ${named}.`,
-  unspecified: (named) => 'The API\'s definition declares a credential but does not say which ' +
+  unspecified: (named) => 'The API takes a credential, but its definition does not record which ' +
     `calls need it, so the example sets ${named}; without it, the client sends none.`,
 }
-const SAID = /need no credential|does not say which calls need it/
+const SAID = /need no credential|does not record which calls need it/
 
 type Shows = { key: boolean, note: '' | 'optional' | 'unspecified' }
 
@@ -297,4 +297,64 @@ describe('a real definition, generated: the quick start shows the key its calls 
       })
     }
   }
+})
+
+
+// The definition with no scheme, under a scheme the project's guide declares:
+// apidef records every operation `unspecified`, as it does agifyio's, whose
+// definition declares the scheme, and the sentence must hold for both.
+const GUIDE_SCHEME = 'guide: security: bearer: { type: \'http\', scheme: \'bearer\' }\n'
+
+describe('a scheme only the guide declares, generated: the quick start says what is true', () => {
+  const shape = AUTH_SHAPES.find((s) => 'random-fox' === s.slug)!
+  let tmp = ''
+  let model: any
+  let docs: Record<string, string> = {}
+
+  before(async () => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-authguide-'))
+    const kit = await apiKit(Path.join(tmp, shape.slug), shape, GUIDE_SCHEME)
+    model = makeModel([...QUICK_TARGETS, ...SURFACE_TARGETS], undefined, '', ['test'], undefined,
+      kitSource(shape.slug, kit))
+    docs = await generateFiles(model, docsRoot({ nodes: [] }))
+  })
+
+  after(() => {
+    if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('the definition declares no security, and apidef records nothing per operation', () => {
+    const def = JSON.parse(Fs.readFileSync(Path.join(__dirname, '..', 'test', 'fixture', 'authshape',
+      shape.file), 'utf8'))
+    strictEqual(def.components?.securitySchemes, undefined)
+    strictEqual(def.security, undefined)
+    const counts = model.main[KIT].info.credential
+    ok(0 < counts.unspecified, JSON.stringify(counts))
+    deepStrictEqual([counts.required, counts.optional, counts.none], [0, 0, 0])
+  })
+
+  test('every quick start sets the key and says the sentence the definition\'s own scheme gets', () => {
+    const kit = model.main[KIT]
+    const quick = fact(kit, 'quick')
+    for (const scope of ['top', 'readme', 'surface'] as const) {
+      strictEqual(quick[scope].key, true, scope)
+      strictEqual(quick[scope].note, 'unspecified', scope)
+    }
+
+    const env = fact(kit, 'env').apikey
+    const said = SAY.unspecified('the `apikey` option')
+    const root = docs['README.md']
+    ok(section(root, '## Quickstart').includes(said), 'root README:\n' + section(root, '## Quickstart'))
+    strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, 1, 'root README')
+    for (const t of QUICK_TARGETS) {
+      const tutorial = section(docs[t + '/README.md'], '## Tutorial: your first API call')
+      ok(tutorial.split('\n')[2].endsWith(' ' + said), t + ':\n' + tutorial.split('\n')[2])
+      ok(tutorial.includes(env), t + ' README quick start:\n' + tutorial)
+    }
+    for (const t of SURFACE_TARGETS) {
+      const examples = section(docs[t + '/README.md'], '## Examples')
+      ok(examples.includes('\n' + SAY.unspecified('the `' + env + '` environment variable') + '\n'),
+        t + ':\n' + examples)
+    }
+  })
 })

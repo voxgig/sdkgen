@@ -23,7 +23,7 @@ const TARGETS = Fs.readdirSync(Path.join(SCAFFOLD, 'src', 'cmp'))
 const NESTED = DOC_MODELS.find(([name]: [string, string | undefined]) => 'nested' === name)![1]!
 const KEY_HEADER = "main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Key' }\n"
 const REQUIRED = 'main: kit: config: auth: required: true\n'
-const SAID = /need no credential|does not say which calls need it/g
+const SAID = /need no credential|does not record which calls need it/g
 const COOKIE = "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'sid' }\n"
 const OAUTH = "main: kit: config: auth: active: true\nmain: kit: info: security: { type: 'oauth2' }\n"
 const OWN_WORDS = "main: kit: quickdoc: optional: 'No call here needs {credential}.'\n"

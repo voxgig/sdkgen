@@ -577,7 +577,7 @@ A regeneration with 4.64.0 changes these files, and no other:
 
 | Target | File | What changes |
 | --- | --- | --- |
-| Each SDK target | its config file, in the table below | Each operation point gains a `credential` entry, the definition's `required`, `optional`, `none` or `unspecified`, and `unspecified` under an apidef older than 8.39.0. No runtime reads it. |
+| Each SDK target | its config file, in the table below | Each operation point gains a `credential` entry, what apidef records of the operation: `required`, `optional`, `none` or `unspecified`, and `unspecified` under an apidef older than 8.39.0. No runtime reads it. |
 | Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
 | The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
 | `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
@@ -611,14 +611,16 @@ file of each SDK target:
 
 ### Settle an API whose definition does not say
 
-The sentence "The API's definition declares a credential but does not say
-which calls need it" means the definition names a scheme and no operation
-says whether it needs it. Where you know better, say so in the project's
-own model. Where the API needs the key on every operation, the opt-in below
-keeps the key in every quick start and also makes a client created without
-the key fail with `auth_required`, as [Keep the refusal where the API needs
-the credential](#keep-the-refusal-where-the-api-needs-the-credential)
-describes:
+The sentence "The API takes a credential, but its definition does not record
+which calls need it" follows a quick start where a scheme is declared and
+nothing records whether its calls need it. The scheme may be one the
+definition declares, or one the project's guide declares under `security`
+over a definition that declares no security, in which case every operation
+reads that way. Where you know better, say so in the project's own model.
+Where the API needs the key on every operation, the opt-in below keeps the
+key in every quick start and also makes a client created without the key
+fail with `auth_required`, as [Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes:
 
 ```aontu
 # .sdk/model/project.aontu
@@ -635,8 +637,12 @@ operation. An empty list says the operation needs no credential:
 guide: entity: age: path: '/': op: load: contract: security: []
 ```
 
-A requirement naming a scheme, `[{ <scheme>: [] }]`, says it needs one.
-Regenerate after either change.
+A requirement naming a scheme, `[{ <scheme>: [] }]`, says it needs one. The
+guide has no default requirement for every operation: apidef 8.39.0 reads
+one only from each operation's own `contract: security`. So a project whose
+definition declares no security writes one entry per operation, 25 entries
+for an API with 25 operations, or sets the preceding `required` line and
+accepts its refusal. Regenerate after either change.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

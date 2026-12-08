@@ -25,11 +25,16 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Optional `cr` records what the API's definition
-says of the point's credential: `required`, `optional`, `none` or
-`unspecified`, as apidef reads the operation's `security`, or a guide's
-`contract.security` for it. Arguments use `a`, `k`, `n`, `r`, and `t`; `or`
-preserves the original name and `ex` supplies an example.
+body that declares none. Optional `cr` records what apidef reads of the
+point's credential: `required`, `optional`, `none` or `unspecified`, from the
+operation's `security`, or a guide's `contract.security` for it. It is
+`none` where no scheme is declared, and `unspecified` where one is and
+neither says. A scheme counts as declared where the definition declares one
+or the guide's `security` does, and the model does not record which, so
+over a definition that declares no security, a scheme the guide declares
+makes every operation the guide does not correct `unspecified`. Arguments
+use `a`, `k`, `n`, `r`, and `t`; `or` preserves the original name and `ex`
+supplies an example.
 
 apidef writes `cr` from 8.39.0. `configDefinition` gives each point
 `credential` from it, and a point without `cr` reads as `unspecified`, which
@@ -985,7 +990,7 @@ or the environment variables a consumer reads them from.
 | Field | Type | Default | Said where |
 | --- | --- | --- | --- |
 | `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
-| `unspecified` | string | `The API's definition declares a credential but does not say which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but the definition says nothing of at least one. |
+| `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
 
 A project writes its own sentence for either in its own model.
 `ts/test/quickstart.test.ts` pins that.

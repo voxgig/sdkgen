@@ -365,10 +365,10 @@ main: kit: optspec: {
 }
 
 
-# A quick start's sentence where its calls need no key; `{credential}` names the options.
+# A quick start's sentence where its calls need no key, or nothing says; `{credential}` names the options.
 main: kit: quickdoc: {
   optional: *'The calls shown here need no credential, though the API also accepts one, as {credential}.' | string
-  unspecified: *'The API\'s definition declares a credential but does not say which calls need it, so the example sets {credential}; without it, the client sends none.' | string
+  unspecified: *'The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.' | string
 }
 
 
