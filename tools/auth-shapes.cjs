@@ -46,6 +46,11 @@ const RULES = {
     says: 'refuses none unless the project asks for it (sdkgen 4.63.0)',
     refuses: () => false,
   },
+  // fact.auth.apikey, which any declared scheme sets.
+  'py-data': {
+    says: 'py-data\'s data() refuses every API that declares a scheme (to sdkgen 4.63.1)',
+    refuses: (row) => 'static' === row.kind || 'other' === row.kind,
+  },
 }
 
 const DEFINITION_RE = /\.(json|ya?ml|graphql)$/i

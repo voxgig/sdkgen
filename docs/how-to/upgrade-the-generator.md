@@ -543,13 +543,19 @@ not affected. [The safe path](#the-safe-path) is the whole upgrade.
 
 ## Upgrade to 4.64.0
 
-4.64.0 shows the API key in a README's quick start only where the calls it
-demonstrates need one, as the API's definition says of each operation. A
-regeneration changes README text and nothing a client does. apidef 8.39.0 is
-the first release to record what an operation needs, so move it with the
-generator, as [Move apidef, the language pack and docgen with the
-generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
-describes. Under an older apidef the quick starts read as they did.
+4.64.0 changes two things. A README's quick start shows the API key only
+where the calls it demonstrates need one, as the API's definition says of
+each operation; that changes documents, and nothing an SDK client does. And
+the `py-data` package's `data()` builds its client when it finds no
+credential, as the Python SDK it wraps does: up to 4.63.1 it raised
+`ValueError` wherever the API declares a scheme, so a notebook or script
+that relied on that error to stop before its first call now gets a client,
+which sends no credential, and the API answers or refuses each call itself.
+apidef 8.39.0 is the first release to record what an operation needs, so
+move it with the generator, as [Move apidef, the language pack and docgen
+with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes. Under an older apidef the quick starts read as they did, and
+`data()` changes all the same.
 
 ### Read what a regeneration changes in a README
 
@@ -581,10 +587,15 @@ A regeneration with 4.64.0 changes these files, and no other:
 | Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
 | The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
 | `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
-| `py-data` | None | Nothing. |
+| `py-data` | `<name>_data/__init__.py` | `data()` raises for a missing key or secret only where the project requires the credential, and otherwise leaves a credential it did not find out of the client's options. Its documentation comment says which. Where the project requires the credential, that comment is the only change. |
+| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it; elsewhere, that it builds a client that sends none. |
+| `py-data` | The package's guide for coding agents | The same, in one sentence. |
+| `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step. |
+| `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that `data()` refuses where the project requires the credential. |
 
-Under an apidef older than 8.39.0 only the config files change. The config
-file of each SDK target:
+Under an apidef older than 8.39.0 no quick start changes, so only the config
+files and the `py-data` package's files change. The config file of each SDK
+target:
 
 | Target | Config file |
 | --- | --- |
@@ -643,6 +654,17 @@ one only from each operation's own `contract: security`. So a project whose
 definition declares no security writes one entry per operation, 25 entries
 for an API with 25 operations, or sets the preceding `required` line and
 accepts its refusal. Regenerate after either change.
+
+### Keep the error where the API needs the credential
+
+The opt-in that keeps the SDK's refusal keeps this one too. Where the
+project's own model sets `main: kit: config: auth: required: true`,
+`data()` raises the same `ValueError` as before when it finds no key, and
+the message still says where to set it.
+[Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes
+the line.
+
 
 ## Constructors in Go, Rust, Zig and C return an error
 

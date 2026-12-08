@@ -42,6 +42,9 @@ const Main = cmp(function Main(props: any) {
   // URL, since guessing a host produces confusing 404s.
   const keyed = fact(kit, 'auth').apikey
   const secret = fact(kit, 'auth').secret
+  // The options the SDK refuses to construct without, which data() refuses
+  // too: none unless the project requires its credential.
+  const refused: string[] = fact(kit, 'auth').credential
   const needsBase = (fact(kit, 'server') as any[]).some((v: any) => v.required)
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
@@ -74,7 +77,8 @@ const Main = cmp(function Main(props: any) {
       exclude: 0 < files.slotted.length ? [] : [/files\.py$/],
       replace: { ...ctx$.stdrep },
     })
-    DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, write, paging })
+    DataClient({ model, name, lower, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write,
+      paging })
     EntityFrames({ model, frameEnts, seriesEnts, lower, dataModule, paging, files, sdkModule })
   })
 
@@ -86,11 +90,12 @@ const Main = cmp(function Main(props: any) {
   if (0 < files.slotted.length) {
     FilesTest({ files, dataModule, keyed, secret })
   }
-  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
-    paging, files })
-  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write,
+  Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
+    write, paging, files })
+  AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
     paging })
-  Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, sdk, write, paging })
+  Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging })
 })
 
 
@@ -222,7 +227,7 @@ include = ["${dataModule}*"]
 // The DataClient module: `data()` plus the wrapper that owns credential
 // discovery and exposes the raw SDK as an escape hatch.
 const DataClient = cmp(function DataClient(props: any) {
-  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, write, paging } = props
+  const { name, ENV, sdkModule, sdkClass, dataModule, needsBase, keyed, secret, refused, write, paging } = props
 
   const baseCheck = needsBase
     ? `
@@ -240,20 +245,29 @@ const DataClient = cmp(function DataClient(props: any) {
       1. the ${args.map((arg) => '\`' + arg + '\`').join(' / ')} arguments
       2. Colab secrets  — ${found.join(' / ')}
       3. environment    — ${found.join(' / ')}
-`
+${!keyed ? '' : 0 < refused.length ? `
+    A credential found nowhere raises ValueError, which says where to set it.
+` : `
+    A credential found nowhere is left out, and the client sends none.
+`}`
   const params = args.map((arg) => `    ${arg}: str | None = None,\n`).join('')
   const resolve = keyed ? `    token, base_url, _source = auth.resolve("${ENV}", token, base_url)
-
+${refused.includes('apikey') ? `
     if not token:
         raise ValueError(auth.missing_token_message("${ENV}"))
-` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
+` : ''}` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
 `
   const resolveSecret = secret ? `
     secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
-    if not secret:
+${refused.includes('secret') ? `    if not secret:
         raise ValueError(auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret"))
-` : ''
-  const credentials = [...(keyed ? ['"apikey": token'] : []), ...(secret ? ['"secret": secret'] : [])]
+` : ''}` : ''
+  // A credential the SDK requires is always passed; any other only where found.
+  const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['secret', 'secret']] : [])]
+  const credentials = given.filter(([option]) => refused.includes(option))
+    .map(([option, arg]) => `"${option}": ${arg}`)
+  const whereFound = given.filter(([option]) => !refused.includes(option))
+    .map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
 
   File({ name: '__init__.py' }, () => Content(`# ${name} Data — notebook-friendly access to the ${name} API.
 #
@@ -329,7 +343,7 @@ ${discovery}
     """
 ${resolve}${resolveSecret}${baseCheck}
     opts: dict = {${credentials.join(', ')}}
-    if base_url:
+${whereFound}    if base_url:
         opts["base"] = base_url
     opts.update(options)
 ${paging ? `    feature = opts.get("feature")
@@ -864,8 +878,8 @@ def test_the_slots_are_described(base):
 
 
 const Readme = cmp(function Readme(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging,
-    files } = props
+  const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging, files } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -910,8 +924,11 @@ const Readme = cmp(function Readme(props: any) {
 2. **Colab secrets** — ${named([...keys, ...(needsBase ? [ENV + '_BASE'] : [])])}
 3. **environment variables** — the same names
 
-In Colab, open the key panel in the left sidebar, add ${named(keys)}, and
-switch on notebook access for ${1 < keys.length ? 'them' : 'it'}. Elsewhere:
+${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
+an error that says where to set it.` : `Where \`data()\` finds no credential it still builds the client, which then
+sends none: set one for the calls that need it.`} In Colab, open the key panel in
+the left sidebar, add ${named(keys)}, and switch on notebook access for
+${1 < keys.length ? 'them' : 'it'}. Elsewhere:
 
 \`\`\`python
 import os
@@ -1105,11 +1122,13 @@ ${rows.join('\n')}
 
 
 const AgentGuide = cmp(function AgentGuide(props: any) {
-  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, sdk, write, paging } = props
+  const { name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write, paging } = props
 
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
-The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}` : ''
+The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
+${0 < refused.length ? 'This project requires the credential: without it, `data()` raises.' :
+    'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 
   const accessorLines = frameEnts.map((e: any) => {
@@ -1187,7 +1206,8 @@ are overwritten. Change the model and regenerate.
 // A runnable Colab notebook. .ipynb is just JSON; keeping outputs empty means
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
-  const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, sdk, write, paging } = props
+  const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
+    paging } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1221,6 +1241,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
     const keys = [ENV + '_APIKEY', ...(secret ? [ENV + '_SECRET'] : [])]
     cells.push(md([
       `## ${++step}. Credentials`,
+      '',
+      ...(0 < refused.length ? [
+        'This project requires the credential: without it, `data()` raises.',
+      ] : [
+        'Without a credential, `data()` still builds the client, and it sends none;',
+        'the API decides which calls need one.',
+      ]),
       '',
       ...(secret ? [
         `In Colab, add secrets named \`${keys[0]}\` and \`${keys[1]}\` in the key panel`,

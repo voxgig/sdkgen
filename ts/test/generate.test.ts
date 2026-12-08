@@ -7488,9 +7488,30 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(/"tenant": "DEMO_SERVER_TENANT"/.test(main) && /opts\["server"\] = serverVars/.test(main),
         target + ': main.go does not read the server variable')
     }
-    ok(/"secret": secret/.test(basic['py-data/demo_data/__init__.py']), 'py-data data() drops the secret')
+    const found = basic['py-data/demo_data/__init__.py']
+    ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
+    ok(!/missing_token_message/.test(found), 'py-data data() refuses a credential the project does not require')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
+      ok(/still builds the client/.test(basic['py-data/' + file]) &&
+        !/requires the credential/.test(basic['py-data/' + file]),
+      'py-data: ' + file + ' does not say a client is built without the credential')
+    }
+  })
+
+
+  test('py-data: data() refuses a missing credential only where the project requires it', async () => {
+    const out = await generate(['py', 'py-data'], undefined,
+      BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
+    const client = out['py-data/demo_data/__init__.py']
+    ok(client.includes('    if not token:\n        raise ValueError(auth.missing_token_message("DEMO"))\n') &&
+      client.includes('    if not secret:\n        raise ValueError(' +
+        'auth.missing_token_message("DEMO", "DEMO_SECRET", "secret"))\n') &&
+      client.includes('    opts: dict = {"apikey": token, "secret": secret}\n    if base_url:'), client)
+    for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
+      ok(/requires the credential/.test(out['py-data/' + file]) &&
+        !/still builds the client/.test(out['py-data/' + file]),
+      'py-data: ' + file + ' does not say the project requires the credential')
     }
   })
 
