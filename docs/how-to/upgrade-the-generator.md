@@ -541,6 +541,109 @@ or 4.63.0 generated for a project without the `netsim` feature, ten tests in
 imported that feature without asking whether the SDK has it. The client is
 not affected. [The safe path](#the-safe-path) is the whole upgrade.
 
+## Upgrade to 4.64.0
+
+4.64.0 shows the API key in a README's quick start only where the calls it
+demonstrates need one, as the API's definition says of each operation. A
+regeneration changes README text and nothing a client does. apidef 8.39.0 is
+the first release to record what an operation needs, so move it with the
+generator, as [Move apidef, the language pack and docgen with the
+generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes. Under an older apidef the quick starts read as they did.
+
+### Read what a regeneration changes in a README
+
+Each quick start reads what the definition says of the calls it makes:
+
+| The calls | The quick start |
+| --- | --- |
+| At least one needs the credential | Sets the key, as before. |
+| None needs it, and the definition says nothing of at least one | Sets the key, as before, and adds a sentence saying the definition does not say which calls need it. |
+| None needs it, and at least one takes it as optional | Makes the client without the key, and adds a sentence naming the option the API also accepts. |
+| None takes it | Makes the client without the key, and says nothing of it. |
+
+The root README judges the calls of its own quick starts, a target's README
+those of its tutorial, and the README of `go-cli` or `go-mcp` every
+operation, since a consumer sets its credential once. A project that sets
+`main: kit: config: auth: required: true` keeps the key in every quick
+start, with no sentence. So does an API that authenticates by a cookie or
+by an `oauth2` scheme. The
+[model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+has the whole rule.
+
+### Know which generated files change
+
+A regeneration with 4.64.0 changes these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its config file, in the table below | Each operation point gains a `credential` entry, what apidef records of the operation: `required`, `optional`, `none` or `unspecified`, and `unspecified` under an apidef older than 8.39.0. No runtime reads it. |
+| Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
+| The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
+| `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
+| `py-data` | None | Nothing. |
+
+Under an apidef older than 8.39.0 only the config files change. The config
+file of each SDK target:
+
+| Target | Config file |
+| --- | --- |
+| `c` | `core/config.c` |
+| `clojure` | `src/sdk/config.clj` |
+| `cpp` | `core/config.hpp` |
+| `csharp` | `core/Config.cs` |
+| `elixir` | `lib/config.ex` |
+| `go` | `core/config.go` |
+| `java` | `core/Config.java` |
+| `js` | `src/Config.js` |
+| `kotlin` | `core/Config.kt` |
+| `lua` | `config.lua` |
+| `ocaml` | `sdk_config.ml` |
+| `perl` | `config.pm` |
+| `php` | `config.php` |
+| `py` | `<name>_sdk/config.py` |
+| `rb` | `config.rb` |
+| `rust` | `core/config.rs` |
+| `scala` | `core/Config.scala` |
+| `swift` | `Sources/<Name>Sdk/core/Config.swift` |
+| `ts` | `src/Config.ts` |
+| `zig` | `core/config.zig` |
+
+### Settle an API whose definition does not say
+
+The sentence "The API takes a credential, but its definition does not record
+which calls need it" follows a quick start where a scheme is declared and
+nothing records whether its calls need it. The scheme may be one the
+definition declares, or one the project's guide declares under `security`
+over a definition that declares no security, in which case every operation
+reads that way. Where you know better, say so in the project's own model.
+Where the API needs the key on every operation, the opt-in below keeps the
+key in every quick start and also makes a client created without the key
+fail with `auth_required`, as [Keep the refusal where the API needs the
+credential](#keep-the-refusal-where-the-api-needs-the-credential) describes:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
+
+No setting shows the key without that refusal. For that, and where the
+definition is wrong or silent about an operation, correct the operation's
+`security` in the guide, keyed as the generated `base-guide.aontu` keys the
+operation. An empty list says the operation needs no credential:
+
+```aontu
+# .sdk/model/guide/guide.aontu
+guide: entity: age: path: '/': op: load: contract: security: []
+```
+
+A requirement naming a scheme, `[{ <scheme>: [] }]`, says it needs one. The
+guide has no default requirement for every operation: apidef 8.39.0 reads
+one only from each operation's own `contract: security`. So a project whose
+definition declares no security writes one entry per operation, 25 entries
+for an API with 25 operations, or sets the preceding `required` line and
+accepts its refusal. Regenerate after either change.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

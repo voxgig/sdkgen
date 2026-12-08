@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, opRequestShape, entityIdField, entityOps, javaMapOf, matchExampleItems, requiredItems, javaMapItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, opRequestShape, entityIdField, entityOps, javaMapOf, matchExampleItems, requiredItems, javaMapItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -31,14 +31,15 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const ctorLines = [
-    ...(authActive ? [`options.put("apikey", System.getenv("${envName(model)}_APIKEY"))`] : []),
-    ...(fact(model.main[KIT], 'auth').secret ? [`options.put("secret", System.getenv("${envName(model)}_SECRET"))`] : []),
+    ...(showKey ? [`options.put("apikey", System.getenv("${envName(model)}_APIKEY"))`] : []),
+    ...(showSecret ? [`options.put("secret", System.getenv("${envName(model)}_SECRET"))`] : []),
     ...(0 === svars.length ? [] : ['val server = new java.util.LinkedHashMap[String, Object]()',
       ...svars.map((v: any) => `server.put("${v.name}", "<${v.name}>")`), 'options.put("server", server)']),
   ]

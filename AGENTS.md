@@ -550,7 +550,11 @@ Three things follow. Each is checked BEFORE a change is proposed.
   operation's own `security`, and an empty requirement (`{}`) among the
   alternatives, or none at all, means it does not. `main.kit.info.auth` and
   `main.kit.info.security` record that a scheme is declared and nothing
-  more. The model keeps no requirement per operation.
+  more. apidef records the requirement per operation: `cr` on each point,
+  which sdkgen exposes as the point's `credential`, and the four counts in
+  `main.kit.info.credential`. `unspecified` is not `none`: the definition
+  did not say. A model built by an apidef older than 8.39.0 carries
+  neither, which reads as `unspecified`.
 - **A default that refuses, throws or exits carries its count.** Before
   building one, run `make auth-shapes` (`tools/auth-shapes.cjs`) and state,
   in the plan and in the pull request, how many APIs the default stops, and

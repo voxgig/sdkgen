@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -12,6 +12,8 @@ import { exampleValue } from './utility_js'
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const { target, ctx$: { model } } = props
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
@@ -20,9 +22,9 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const serverField = 0 === svars.length ? '' :
     `\n  // Required: this API's server URL is templated on these.\n  server: {` +
     svars.map((v: any) => `\n    ${v.name}: '<${v.name}>',`).join('') + `\n  },`
-  const ctorFields = (isAuthActive(model)
+  const ctorFields = (showKey
     ? `\n  apikey: process.env.${envName(model)}_APIKEY,${
-      fact(model.main[KIT], 'auth').secret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
+      showSecret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
     : '') + serverField
   const ctor = '' === ctorFields
     ? `new ${model.const.Name}SDK()`

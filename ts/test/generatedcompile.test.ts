@@ -74,6 +74,10 @@ import {
   getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
 
+// HTTP Basic, every call of which the definition leaves open: the quick
+// starts make the client without the key and the secret.
+const BASIC_OPEN = BASIC_TEMPLATED + "main: kit: entity: &: op: &: points: [&: { cr: 'optional' }]\n"
+
 
 // A list requiring a Lua keyword and `__proto__`, which an object literal must compute.
 const KEYWORD_LIST = listOnly('crate',
@@ -1319,6 +1323,8 @@ pub fn main() void {
     ['examples with HTTP Basic in the header and a templated server URL', 'ts-readme-basic-templated',
       BASIC_TEMPLATED],
     ['examples with HTTP Basic in the query', 'ts-readme-basic-query', BASIC_QUERY],
+    ['examples with HTTP Basic whose every call is open, built without the key', 'ts-readme-basic-open',
+      BASIC_OPEN],
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
     ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
@@ -1349,6 +1355,15 @@ pub fn main() void {
           /apikey:/.test(code) && /secret:/.test(code) && /tenant:/.test(code) && !/region:/.test(code) :
           /apikey:/.test(code) && !/secret:/.test(code),
           'the README examples do not pass exactly what the constructor needs')
+      }
+      if (BASIC_OPEN === extra) {
+        const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
+        const at = readme.indexOf('\n## Tutorial: your first API call\n')
+        ok(-1 < at, 'the README has no tutorial')
+        const tutorial = readme.slice(at + 1, readme.indexOf('\n## ', at + 4))
+        const code = (tutorial.match(/```[a-z]*\n[\s\S]*?```/g) ?? []).join('\n')
+        ok(!/apikey:|secret:/.test(code) && /tenant:/.test(code),
+          'the README tutorial passes a key no call it makes needs')
       }
 
       const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
@@ -13741,6 +13756,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       ok(/APIKEY/.test(code) && !/SECRET/.test(code),
         lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
     }
+    if ('basic-open' === shape) {
+      ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
+        lane.target + ': the examples build the client with a key no call they make needs')
+    }
 
     check?.(blocks)
 
@@ -13759,8 +13778,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
   }
 
-  // The last model names a load parameter and a create field a"b\c.
-  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')]]
+  // The last two: a load parameter and a create field named a"b\c, and Basic
+  // with every call open, whose quick starts make the client without the key.
+  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
+    ['basic-open', BASIC_OPEN]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)
