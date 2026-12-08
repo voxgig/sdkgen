@@ -108,7 +108,7 @@ pub const StreamResult = union(enum) {
 pub const ParamDef = struct {
     name: []const u8 = "",
     orig: []const u8 = "",
-    @"type": []const u8 = "",
+    type: []const u8 = "",
     kind: []const u8 = "",
     reqd: bool = false,
     example: ?Value = null,
@@ -118,7 +118,7 @@ pub const ParamDef = struct {
         return .{
             .name = h.get_str(pd, "name") orelse "",
             .orig = h.get_str(pd, "orig") orelse "",
-            .@"type" = h.get_str(pd, "type") orelse "",
+            .type = h.get_str(pd, "type") orelse "",
             .kind = h.get_str(pd, "kind") orelse "",
             .reqd = h.get_bool(pd, "reqd") orelse false,
             .example = if (h.is_noval(example)) null else example,

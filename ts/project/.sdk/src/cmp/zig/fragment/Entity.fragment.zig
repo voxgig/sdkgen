@@ -324,20 +324,12 @@ pub const EntyClass = struct {
     }
 
     // ---- CRUD operations ----
-
     // #LoadOp
-
     // #ListOp
-
     // #CreateOp
-
     // #UpdateOp
-
     // #PatchOp
-
     // #RemoveOp
-
     // #BinarySlot
-
     // #SessionDriver
 };

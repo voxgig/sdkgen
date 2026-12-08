@@ -165,8 +165,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
         // What the server said of the last completed transfer of this slot.
         // An unknown slot is refused, not answered empty.
         pub fn info(self: Self) InfoResult {
-            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown",
-                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
             return .{ .ok = self.entity.binary_info.get(self.slot) };
         }
 
@@ -176,8 +175,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
         // copy owned by `a` (free it with deinit), or null. An unknown slot
         // is refused.
         pub fn token(self: Self, a: std.mem.Allocator) TokenResult {
-            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown",
-                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
             const kept = self.entity.binary_tokens.get(self.slot) orelse return .{ .ok = null };
             return .{ .ok = kept.clone(a) catch return .{ .err = SdkError.make("binary_resume_invalid", "The resume token cannot be copied.") } };
         }
@@ -251,8 +249,7 @@ pub fn BinaryHandle(comptime Ent: type) type {
         };
 
         fn direction(self: Self, read: bool) Direction {
-            const def = self.def orelse return .{ .err = SdkError.make("binary_slot_unknown",
-                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            const def = self.def orelse return .{ .err = SdkError.make("binary_slot_unknown", fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
             if ((if (read) def.read else def.write) == null) {
                 return .{ .err = SdkError.make("binary_slot_direction", fmt("The binary slot \"{s}\" of entity " ++
                     "\"{s}\" cannot be {s}.", .{ self.slot, self.entity.name, if (read) "read" else "written" })) };

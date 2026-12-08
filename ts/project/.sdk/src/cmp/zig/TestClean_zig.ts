@@ -513,8 +513,11 @@ const Transport = struct {
         const url = h.scalar_str(h.get_elem(arg, h.vnum(0), vnull()));
         sent = h.getp(h.get_elem(arg, h.vnum(1), vnull()), "body");
         return switch (self.scenario) {
-            .ok => response(200, h.jo(&.{ .{ "id", h.vstr("i1") }, .{ "name", h.vstr("n1") } }),
-                h.jo(&.{.{ "x-session-token", h.vstr("RESP-TOKEN-a1b2c3d4e5") }})),
+            .ok => response(
+                200,
+                h.jo(&.{ .{ "id", h.vstr("i1") }, .{ "name", h.vstr("n1") } }),
+                h.jo(&.{.{ "x-session-token", h.vstr("RESP-TOKEN-a1b2c3d4e5") }}),
+            ),
             .notfound => response(404, h.jo(&.{.{ "error", h.vstr("no such record") }}), vnull()),
             .server => response(500, h.jo(&.{.{ "error", h.vstr("boom") }}), vnull()),
             .transport => h.jo(&.{.{ "__err__", h.vstr(fmt("socket hang up (URL was: \\"{s}\\")", .{url})) }}),
@@ -962,8 +965,12 @@ test "clean: no credential leaves the SDK in any form" {
 
     // A name given at run time replaces the declared one: the match leaves
     // out whichever name prepare_auth placed.
-    _ = drive(makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
-        target, h.omap(), &sinks);
+    _ = drive(
+        makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
+        target,
+        h.omap(),
+        &sinks,
+    );
 
     // A credential mistyped as a map is rejected by validation, whose message
     // quotes the value it rejected.
@@ -1101,8 +1108,12 @@ test "clean: the sweep can see a leak: clean switched off shows the credential" 
 
     // Explaining a failure must not cost it its error.
     var quiet = Sinks{};
-    const explained = drive(makeSdk(.notfound, &quiet, false, null), target,
-        h.jo(&.{.{ "explain", h.omap() }}), &quiet);
+    const explained = drive(
+        makeSdk(.notfound, &quiet, false, null),
+        target,
+        h.jo(&.{.{ "explain", h.omap() }}),
+        &quiet,
+    );
     try testing.expect(explained != null);
     try testing.expectEqualStrings(err.?.msg, explained.?.msg);
 }
@@ -1138,8 +1149,10 @@ test "clean: the generated config's own clean block is honoured" {
         .config = config,
     }, null);
     ctx.options = try utility.make_options(ctx);
-    try testing.expectEqualStrings("a " ++ MASK ++ " b " ++ MASK,
-        sdk.utilmod.clean_str_util(ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"));
+    try testing.expectEqualStrings(
+        "a " ++ MASK ++ " b " ++ MASK,
+        sdk.utilmod.clean_str_util(ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"),
+    );
     const out = sdk.utilmod.clean_util(ctx, h.jo(&.{ .{ "my_zzsens", h.vstr("x") }, .{ "other", h.vstr("y") } }));
     try testing.expectEqualStrings(MASK, h.get_str(out, "my_zzsens") orelse "");
     try testing.expectEqualStrings("y", h.get_str(out, "other") orelse "");
@@ -1181,14 +1194,22 @@ test "clean: a feature's name is read as a name" {
         }) }}) }}) },
     }))).ok;
     const ctx = client.get_root_ctx();
-    try testing.expectEqualStrings("ZZNAME-feat123 " ++ MASK,
-        sdk.utilmod.clean_str_util(ctx, "ZZNAME-feat123 ZZTOKEN-feat456"));
-    try testing.expectEqualStrings("record PLAINRECORD-t5r3e1w9",
-        sdk.utilmod.clean_str_util(ctx, "record PLAINRECORD-t5r3e1w9"));
-    try testing.expectEqualStrings("alias PLAINALIAS-m2n4b6v8",
-        sdk.utilmod.clean_str_util(ctx, "alias PLAINALIAS-m2n4b6v8"));
-    try testing.expectEqualStrings("rule PLAINRULE-k7j5h3g1",
-        sdk.utilmod.clean_str_util(ctx, "rule PLAINRULE-k7j5h3g1"));
+    try testing.expectEqualStrings(
+        "ZZNAME-feat123 " ++ MASK,
+        sdk.utilmod.clean_str_util(ctx, "ZZNAME-feat123 ZZTOKEN-feat456"),
+    );
+    try testing.expectEqualStrings(
+        "record PLAINRECORD-t5r3e1w9",
+        sdk.utilmod.clean_str_util(ctx, "record PLAINRECORD-t5r3e1w9"),
+    );
+    try testing.expectEqualStrings(
+        "alias PLAINALIAS-m2n4b6v8",
+        sdk.utilmod.clean_str_util(ctx, "alias PLAINALIAS-m2n4b6v8"),
+    );
+    try testing.expectEqualStrings(
+        "rule PLAINRULE-k7j5h3g1",
+        sdk.utilmod.clean_str_util(ctx, "rule PLAINRULE-k7j5h3g1"),
+    );
 }
 
 test "clean: no body of bytes leaves the SDK in any form" {
