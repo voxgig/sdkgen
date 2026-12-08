@@ -185,10 +185,10 @@ A corpus case each for original names, both spellings and an unknown field.
 by one line in its project model, `main: kit: config: auth: required:
 true`, and from sdkgen 4.63.0 it is no longer the default for other SDKs.
 Built as D7 to D9 say, it refused a keyless client of every API that
-declares a static scheme, and over the 671 public APIs the SDK fleet is
-built from, at least 96 of the 154 that declare one leave some or all
-operations open, so their SDKs refused a call the API would have
-answered. PayConex itself leaves 1 of its 44 operations open, so nothing
+declares a static scheme, and over the 794 public APIs the SDK fleet is
+built from, 122 of the 184 that declare one leave some or all operations
+open in their own definitions, so their SDKs refused a call that the
+definition says needs no credential. PayConex itself leaves 1 of its 44 operations open, so nothing
 in a definition tells it apart from them, and only its project can ask.
 With the line set, D7 and D8 stand as written: the same error,
 `auth_required`, and the same three exemptions. D9's breaking note now

@@ -1363,19 +1363,25 @@ Where it meets other plans:
 
 To be confirmed and filed, and fixed in P4 unless noted.
 
-- **The refusal of F26 stopped SDKs whose API answers without a key.**
-  Not a P4 item: R28 settled it, and 4.63.0 carries it. Measured on
-  2026-12-08 over the 671 public APIs the SDK fleet is built from, each
-  read from its own OpenAPI definition, each operation by its effective
-  `security`, where an absent or empty requirement, or an empty `{}`
-  alternative, needs no credential. 508 declare no scheme, 9 a
-  non-static one (OAuth, a cookie) and 154 a static one. Of those 154,
-  every operation needs the credential in 53, some in 33 and none in 63
-  (a free tier or an optional key), and 5 definitions could not be read.
-  So the default of 4.61.0 refused a keyless client in at least 96 SDKs
-  whose API answers a keyless call. PayConex itself leaves 1 of its 44
-  operations open, so no rule derived from the definition tells it apart
-  from those 96, and its project has to say. Three lessons, which
+- **The refusal of F26 stopped SDKs whose definition leaves a call open.**
+  Not a P4 item: R28 settled it, and 4.63.0 carries it.
+  `make auth-shapes` (`tools/auth-shapes.cjs`) reads each of the 794
+  public APIs the SDK fleet is built from in its own OpenAPI definition,
+  each operation by its effective `security`, where an absent or empty
+  requirement, or an empty `{}` alternative, needs no credential. Its
+  snapshot of 2026-12-08: 600 declare no scheme, 10 a non-static one
+  (OAuth, a cookie) and 184 a static one. Of those 184, every operation
+  needs the credential in 62, some in 55 and none in 67 (a free tier or an
+  optional key), and no definition is unread. So the default of 4.61.0
+  refused a keyless client in 122 SDKs whose API's own definition says a
+  call needs no credential. The ruling of 2026-12-08 was given on a first
+  scan of the 671 APIs that then had a generated model (508 none, 9
+  non-static, 154 static: 53 all, 33 some, 63 none, 5 unread, so "at least
+  96"). The committed tool then read all 794 definitions and gives the
+  numbers above, which are the ones to quote from now on, and
+  `make auth-shapes` prints the current ones. PayConex itself leaves 1 of
+  its 44 operations open, so no rule derived from the definition tells it
+  apart from those 122, and its project has to say. Three lessons, which
   sdkgen's `AGENTS.md` now states as rules under "A declared scheme is
   not a required credential":
   - A default that refuses, throws or exits is counted before it is

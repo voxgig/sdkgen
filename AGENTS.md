@@ -525,13 +525,19 @@ This rule exists because 4.61.0 broke it. Issue #565 asked for one SDK,
 whose every call but one needs a credential, to refuse a client made
 without its key. The change that answered it (#579) refused a client of
 ANY API whose model declares a static scheme (an API key, a bearer token,
-HTTP Basic or HMAC). Measured afterwards over the 671 public APIs the SDK
-fleet is built from, 154 declare such a scheme, and in at least 96 of them
-the definition leaves some or all operations open: 63 need the key on no
-operation (a free tier, a higher rate limit), 33 on some. Each of those
-SDKs would have refused its documented keyless call. 4.63.0 made the
-refusal opt-in: a project sets `main: kit: config: auth: required: true`,
-and the fact `main.kit.fact.auth.required` says it did. Unless it is true,
+HTTP Basic or HMAC). Measured afterwards over the 794 public APIs the SDK
+fleet is built from, 184 declare such a scheme. Only 62 of them need the
+key on every operation; in the other 122 the definition leaves some or all
+operations open: 67 need it on no operation (a free tier, a higher rate
+limit), 55 on some. Each of those 122 SDKs would have refused a call that
+its API's own definition says needs no credential. The count reads
+definitions, not servers, and that is the point: some definitions declare
+a scheme and mark no operation as requiring it although the server does,
+and a declaration cannot tell the generator the server's rule. The numbers
+here are the snapshot of 2026-12-08; `make auth-shapes` prints the current
+ones. 4.63.0 made the refusal opt-in: a project sets
+`main: kit: config: auth: required: true`, and the fact
+`main.kit.fact.auth.required` says it did. Unless it is true,
 `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
 empty and the constructor requires no credential. An SDK that opts in
 refuses exactly as #579 built it, with `auth_required`, and `auth: null`,
@@ -548,10 +554,10 @@ Three things follow. Each is checked BEFORE a change is proposed.
 - **A default that refuses, throws or exits carries its count.** Before
   building one, run `make auth-shapes` (`tools/auth-shapes.cjs`) and state,
   in the plan and in the pull request, how many APIs the default stops, and
-  how many of those the API itself would have answered. A rule the tool's
-  table does not have is added to its `RULES` first. One SDK's report is
-  never the measure: the SDK that asks for a behaviour is the one API
-  certain to be content with it. Nor is this repository's suite: the
+  in how many of those the API's own definition leaves a call open. A rule
+  the tool's table does not have is added to its `RULES` first. One SDK's
+  report is never the measure: the SDK that asks for a behaviour is the one
+  API certain to be content with it. Nor is this repository's suite: the
   generated README tests run in test mode, which the refusal exempts, so
   they passed on every SDK it would have stopped.
 - **A ruling given on one SDK is scoped to that SDK.** When a plan turns a
@@ -586,7 +592,7 @@ shipped in 4.61.0), and the pull request says so in its first lines.
 | Emit something new from a feature or a pipeline step (a log line, a sink record, a buffer entry, an error field) | pass it through `ctx.utility.clean(ctx, value)` first, in every language | the generated `test/clean.test.<ext>` canary sweep fails on the first raw credential, and `ts/test/cleancoverage.test.ts` scans each target's error, done, log and debug files for the call — see [explanation/secret-redaction](./docs/explanation/secret-redaction.md) and ADR-003 |
 | Change a CLI flag | `ts/bin/voxgig-sdkgen` — parse entry, the closed `Shape`, **and** the help text | plus a row in [reference/cli](./docs/reference/cli.md); the shape is closed, so missing one of the three is a runtime rejection, and an optional flag is `Skip(String)` (see Sharp edges) |
 | Add a rule about a package's `.aontu` files | `ts/src/helpers/modelcheck.ts` | `package check` and `ts/test/model-compile.test.ts` are both callers — the bundled scaffold is checked by the same battery an author runs |
-| Add a default that **refuses, throws or exits** (a construction check, a validation, an exit in the CLI or the MCP server) | an opt-in key in the project's model, off by default, read through a fact; a default for every SDK only on the maintainer's ruling of that wider version | `make auth-shapes` first, with the count of what it stops and what the API would have answered in the plan and the pull request; see [A declared scheme is not a required credential](#a-declared-scheme-is-not-a-required-credential) |
+| Add a default that **refuses, throws or exits** (a construction check, a validation, an exit in the CLI or the MCP server) | an opt-in key in the project's model, off by default, read through a fact; a default for every SDK only on the maintainer's ruling of that wider version | `make auth-shapes` first, with the count of what it stops and of those whose own definition leaves a call open, in the plan and the pull request; see [A declared scheme is not a required credential](#a-declared-scheme-is-not-a-required-credential) |
 | Ignore another build/editor dropping (`__pycache__`, `.DS_Store`, …) | `ts/src/helpers/junk.ts` | every walk already consults it — copy, prune, doctor, feature scan; `ts/test/junk.test.ts` guards the list against the shipped scaffold |
 
 ### Never edit generated output
