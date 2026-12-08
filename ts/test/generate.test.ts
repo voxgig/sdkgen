@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { describe, before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, fail } from 'node:assert'
 
 import Fs, { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -26,6 +26,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY,
 } from './generateharness'
 import { CODEC_MODEL } from './codeccases'
+import { test } from './testpart'
 
 
 const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"

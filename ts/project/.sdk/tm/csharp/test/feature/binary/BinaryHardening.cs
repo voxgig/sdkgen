@@ -728,7 +728,6 @@ public partial class BinaryTest
                 var named = reads.FirstOrDefault(r => "" != r.Name);
                 if (named == null)
                 {
-                    Console.WriteLine("binary: hardening: this SDK has no named slot; the unknown-slot case is not run");
                     return;
                 }
                 foreach (var name in new[] { "toString", "__proto__", "nope" })

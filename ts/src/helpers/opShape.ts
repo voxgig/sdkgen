@@ -162,24 +162,43 @@ function slotMedia(entity: any, slot: BinarySlot): { read?: string, write?: stri
 }
 
 
+function activeEntities(model: any): any[] {
+  return each(getModelPath(model, `main.${KIT}.entity`, { required: false }) || {})
+}
+
+
+function activePoints(entity: any): any[] {
+  return each(entity?.op || {}).flatMap((op: any) =>
+    each(op?.points || []).filter((pt: any) => false !== pt?.a))
+}
+
+
 // The body codecs a model's active points need: a request of each kind
 // besides JSON, and a raw response.
 function modelCodecs(model: any): { form: boolean, multipart: boolean, raw: boolean, slots: boolean } {
   const out = { form: false, multipart: false, raw: false, slots: false }
-  const entities: any = getModelPath(model, `main.${KIT}.entity`, { required: false }) || {}
-  each(entities).forEach((entity: any) => {
+  activeEntities(model).forEach((entity: any) => {
     if (0 < entitySlots(entity).length) {
       out.slots = true
     }
-    each(entity?.op || {}).forEach((op: any) => {
-      each(op?.points || []).filter((pt: any) => false !== pt?.a).forEach((pt: any) => {
-        if ('form' === pt?.rb?.kind) out.form = true
-        if ('multipart' === pt?.rb?.kind) out.multipart = true
-        if ('raw' === pt?.rs?.kind) out.raw = true
-      })
+    activePoints(entity).forEach((pt: any) => {
+      if ('form' === pt?.rb?.kind) out.form = true
+      if ('multipart' === pt?.rb?.kind) out.multipart = true
+      if ('raw' === pt?.rs?.kind) out.raw = true
     })
   })
   return out
+}
+
+
+// A raw request body needs no codec source: the transport sends it as given.
+// A session's raw bodies are its driver's, so they keep no codec suite.
+function modelRawBody(model: any): boolean {
+  return activeEntities(model).some((entity: any) => {
+    const session = null != entitySession(entity)
+    return activePoints(entity)
+      .some((pt: any) => ('raw' === pt?.rb?.kind && !session) || 'raw' === pt?.rs?.kind)
+  })
 }
 
 
@@ -1061,6 +1080,7 @@ export {
   entitySlots,
   slotMedia,
   modelCodecs,
+  modelRawBody,
   entityPath,
   directRoute,
   opRequestShape,

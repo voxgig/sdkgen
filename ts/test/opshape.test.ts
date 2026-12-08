@@ -10,7 +10,7 @@ import {
   opRequestShape, opTypeName, OP_SUFFIX, entityClassName, entityConstructorName, pickExampleEntity,
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
-  entitySlots, modelCodecs, codecExcludes, fileContentDigest, activeArgs, opParams, routeDirectPath,
+  entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1229,6 +1229,59 @@ describe('modelCodecs and codecExcludes: only what the points of a model use shi
     ok(!kept(m, 'src/utility/codec/FormCodec.ts'))
     ok(!kept(m, 'src/utility/codec/RawCodec.ts'))
     ok(kept(m, 'src/utility/MultipartHelper.ts'), 'a file outside a codec folder')
+  })
+
+  const SOURCES = ['src/utility/codec/FormCodec.ts', 'src/utility/codec/MultipartCodec.ts',
+    'src/utility/codec/RawCodec.ts', 'src/utility/codec/HandleCodec.ts']
+  const SUITES = ['test/codec.test.ts', 'feature/codec_test.go', 'src/test/java/CodecTest.java',
+    'tests/test_codec.py']
+
+  test('a raw request body keeps the suite, and needs no codec source', () => {
+    for (const rb of [{ kind: 'raw', media: 'application/pdf', binary: true },
+      { kind: 'raw', media: 'text/plain' }]) {
+      const m = model([{ rb }])
+      deepStrictEqual(modelCodecs(m), { form: false, multipart: false, raw: false, slots: false })
+      strictEqual(codecSuite(m), true)
+      for (const path of SUITES) ok(kept(m, path), path)
+      for (const path of SOURCES) ok(!kept(m, path), path)
+    }
+  })
+
+  // Every codec suite leaves a session's appends to its driver, so a suite
+  // shipped for them alone would find no point to drive.
+  test('an upload session\'s raw append keeps no suite', () => {
+    const rb = { kind: 'raw', media: 'application/offset+octet-stream', binary: true }
+    const session = (active: boolean) => ({
+      main: { kit: { entity: { e: { name: 'e', active: true,
+        session: { dialect: 'tus', append: 'update', offset: 'load', active },
+        op: { update: { name: 'update', points: [{ rb }] }, load: { name: 'load', points: [{}] } } } } } },
+    })
+    strictEqual(codecSuite(session(true)), false)
+    for (const path of SUITES) ok(!kept(session(true), path), path)
+    strictEqual(codecSuite(session(false)), true)
+    const answered = session(true)
+    answered.main.kit.entity.e.op.load.points = [{ rs: { kind: 'raw', media: 'text/csv' } } as any]
+    strictEqual(codecSuite(answered), true)
+  })
+
+  test('a raw body on a point switched off keeps nothing', () => {
+    const m = model([{ rb: { kind: 'raw', media: 'application/pdf', binary: true }, a: false }])
+    strictEqual(codecSuite(m), false)
+    for (const path of [...SUITES, ...SOURCES]) ok(!kept(m, path), path)
+  })
+
+  test('a raw response keeps the suite and its reader', () => {
+    const m = model([{ rs: { kind: 'raw', media: 'text/csv' } }])
+    strictEqual(codecSuite(m), true)
+    ok(kept(m, 'test/codec.test.ts'))
+    ok(kept(m, 'src/utility/codec/RawCodec.ts'))
+    ok(!kept(m, 'src/utility/codec/HandleCodec.ts'))
+  })
+
+  test('no body codec and no raw body drops the suite', () => {
+    const m = model([{ rb: { kind: 'json', media: 'application/json' }, rs: { kind: 'json', media: 'application/json' } }])
+    strictEqual(codecSuite(m), false)
+    for (const path of [...SUITES, ...SOURCES]) ok(!kept(m, path), path)
   })
 })
 

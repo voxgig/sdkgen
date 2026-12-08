@@ -478,9 +478,13 @@ describes [the bodies themselves](./model.md#request-and-response-bodies).
   slot.
 - **`codecsUsed(model)`** — the same answer keyed by codec name, with
   `handle` standing for the slots.
+- **`codecSuite(model) → boolean`** — whether the SDK ships its codec
+  suite: the model uses a codec, or an active point sends or answers a raw
+  body. A raw request body needs no codec source, so a suite shipped for one
+  alone finds none of them.
 - **`codecExcludes(model) → RegExp[]`** — the patterns a target's `Copy`
   excludes: the source of each codec the model does not use, and the codec
-  suite when it uses none.
+  suite when `codecSuite` says no.
 - **`entitySlots(entity)`** — the entity's binary slots, sorted by name. A
   slot is an action whose points answer or take bytes, and the entity's own
   bytes are the slot with the empty name. Each holds its `name`, the

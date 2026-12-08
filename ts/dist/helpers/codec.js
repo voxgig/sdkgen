@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.CODEC_TIERS = exports.CODEC_DIR = exports.CODECS = void 0;
 exports.atTier = atTier;
 exports.codecExcludes = codecExcludes;
+exports.codecSuite = codecSuite;
 exports.codecTier = codecTier;
 exports.codecsUsed = codecsUsed;
 const opShape_1 = require("./opShape");
@@ -29,11 +30,17 @@ function codecsUsed(model) {
     return { form: used.form, multipart: used.multipart, raw: used.raw, handle: used.slots };
 }
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// The codec sources a model does not use, and the suite when it uses none.
+// Whether the SDK ships the codec suite: a codec it uses, or a raw body,
+// sent or answered.
+function codecSuite(model) {
+    const used = codecsUsed(model);
+    return CODECS.some((name) => used[name]) || (0, opShape_1.modelRawBody)(model);
+}
+// The codec sources a model does not use, and the suite where codecSuite says no.
 function codecExcludes(model) {
     const used = codecsUsed(model);
     const out = CODECS.filter((name) => !used[name]).map((name) => new RegExp('(^|/)' + CODEC_DIR + '/' + esc(name) + '([_-]?codec)?(\\.[^/.]+)+$', 'i'));
-    if (!CODECS.some((name) => used[name])) {
+    if (!codecSuite(model)) {
         out.push(/(^|\/)(test_?codec|codec[._-]?test)(\.[^/.]+)+$/i);
     }
     return out;

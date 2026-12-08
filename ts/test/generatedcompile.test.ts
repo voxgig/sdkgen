@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
@@ -35,6 +35,8 @@ import {
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import { test, describe } from './lanepart'
+import { heldLines } from './heldwords'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
@@ -8608,7 +8610,7 @@ const CLEAN_LANES: CleanLane[] = [
 // One sweep: the SDK generated from `model`, its shipped sweep run, and each
 // line it prints required.
 async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
-  features: string[], label: string) {
+  features: string[], label: string): Promise<string | undefined> {
   const files = await generateTo(lane.target, sdkroot, model, features)
 
   ok(null != files[lane.runner],
@@ -8678,6 +8680,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
   strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+  return ran.out
 }
 
 
@@ -16941,7 +16944,7 @@ describe('the binary feature runs from a generated SDK', () => {
       strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
     })
 
-    test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {
+    test(lane.target + ': binary trim: the feature leaves nothing behind when off', async (t) => {
       if (null == lane.command()) {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
@@ -16959,12 +16962,18 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
         'binary_feature_inactive,binary_feature_inactive' +
         (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
+    })
 
-      const sessions = SESSION_TARGETS.includes(lane.target)
-      for (const without of lanePlugins(lane.target)) {
+    for (const without of lanePlugins(lane.target)) {
+      test(lane.target + ': binary trim: the ' + without + ' plugin leaves nothing behind', async (t) => {
+        if (null == lane.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
+            SESSION_TARGETS.includes(lane.target)),
           ['test', 'log', 'binary'])
         // A plugin's folder takes an underscore where a module name takes no hyphen.
         const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
@@ -16980,8 +16989,8 @@ describe('the binary feature runs from a generated SDK', () => {
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
-      }
-    })
+      })
+    }
   }
 })
 
@@ -18820,7 +18829,9 @@ const SHAPES: Shape[] = [
   { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
-    codec: false, slot: false, nightly: [] },
+    codec: true, slot: false, nightly: [] },
+  // An append is a raw request body, but its session driver's, so no codec
+  // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
     codec: false, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
@@ -18851,6 +18862,16 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
 const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
+
+// Every line of a suite's run that begins `binary: `, `codec: ` or `clean: `,
+// logged; any that is no tally must be the reference's words for what was
+// left out, or a platform line of its target.
+function heldToWords(t: any, target: string, out: string): void {
+  const { lines, strange } = heldLines(target, out)
+  for (const line of lines) t.diagnostic(line)
+  deepStrictEqual(strange, [], 'the ' + target + ' suite said what it left out in words ' +
+    'that are not the reference\'s')
+}
 
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
@@ -18910,6 +18931,7 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        heldToWords(t, lane.target, ran.out)
         // A suite whose client could not be built would say the API has no slot.
         ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
           ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
@@ -18946,6 +18968,7 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
           tail(ran.out))
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+        heldToWords(t, lane.target, ran.out)
       })
     }
 
@@ -18958,8 +18981,9 @@ describe('a generated suite passes whatever its API holds', () => {
         // to send, with the binary feature and its plugins shipped.
         const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
           shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
-        await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+        const out = await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
           [...CLEAN_FEATURES, 'binary'], shape.key)
+        if (null != out) heldToWords(t, lane.target, out)
       })
     }
   }
