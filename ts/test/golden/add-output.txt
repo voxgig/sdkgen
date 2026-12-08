@@ -1361,9 +1361,9 @@ src/cmp/ocaml/CodecIndex_ocaml.ts abfdb539d8b8
 src/cmp/ocaml/Config_ocaml.ts ba14f5ea5909
 src/cmp/ocaml/EntityOperation_ocaml.ts 1bdec3348a8d
 src/cmp/ocaml/Entity_ocaml.ts 82675a24c988
-src/cmp/ocaml/Gitignore_ocaml.ts 4f3c1b9a212c
+src/cmp/ocaml/Gitignore_ocaml.ts bd49afaff5cf
 src/cmp/ocaml/MainEntity_ocaml.ts ab4c2d6c3549
-src/cmp/ocaml/Main_ocaml.ts aabad104f52c
+src/cmp/ocaml/Main_ocaml.ts a23ec22b44fc
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
 src/cmp/ocaml/PrepareAuth_ocaml.ts d298f7faa29c
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 546b6edb6bd4
