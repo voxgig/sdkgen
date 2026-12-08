@@ -2444,6 +2444,79 @@ async function generateLoadable(model: any, dir: string): Promise<Record<string,
 }
 
 
+// Real definitions in test/fixture/authshape/, one per way an API treats its credential.
+type AuthShape = {
+  file: string
+  slug: string
+  // A call the API answers, through the client's direct().
+  call: { path: string, method: string, params?: Record<string, string> }
+  // Where the definition places its credential, which the call must not carry.
+  absent: { query?: string, header?: string }
+  // What construction is refused without, in a project requiring the credential.
+  needs: string[]
+}
+
+const AUTH_SHAPES: AuthShape[] = [
+  {
+    file: 'no-scheme.random-fox.json', slug: 'random-fox',
+    call: { path: '/floof', method: 'GET' },
+    absent: { header: 'authorization' }, needs: [],
+  },
+  {
+    file: 'optional-key.agifyio.json', slug: 'agifyio',
+    call: { path: '/', method: 'GET' },
+    absent: { query: 'apikey' }, needs: ['apikey'],
+  },
+  {
+    file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
+    call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
+    absent: { header: 'x-api-key' }, needs: ['apikey'],
+  },
+  {
+    file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',
+    call: { path: '/api/v1/{sport}/{feature}', method: 'GET', params: { sport: 'nba', feature: 'odds' } },
+    absent: { header: 'authorization' }, needs: ['apikey'],
+  },
+]
+
+const AUTH_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+
+// apidef over a definition as a fresh project in `dir` runs it, building the
+// model in memory. Answers the source makeModel takes as `api`.
+async function apiSource(dir: string, shape: { file: string, slug: string }): Promise<string> {
+  // Loaded here, as only the tests reading a definition need it.
+  const { ApiDef } = require('@voxgig/apidef')
+  const pkg = Path.resolve(__dirname, '..')
+  const base = Path.join(dir, 'model')
+  Fs.mkdirSync(Path.join(base, 'guide'), { recursive: true })
+  Fs.mkdirSync(Path.join(dir, 'def'), { recursive: true })
+  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', 'authshape', shape.file),
+    Path.join(dir, 'def', shape.file))
+  Fs.writeFileSync(Path.join(base, 'guide', 'guide.aontu'),
+    '@"@voxgig/apidef/model/guide.aontu"\n@"./base-guide.aontu"\n')
+  Fs.symlinkSync(Path.join(pkg, 'node_modules'), Path.join(dir, 'node_modules'), 'dir')
+
+  const cwd = process.cwd()
+  let res: any
+  try {
+    process.chdir(dir)
+    res = await ApiDef({ folder: base, def: shape.file, pino: makeLog() }).generate({
+      model: { name: shape.slug, def: shape.file, main: { [KIT]: {} } },
+      build: { spec: { base } },
+      ctrl: { step: { generate: false } },
+    })
+  }
+  finally {
+    process.chdir(cwd)
+  }
+  ok(res.ok && null != res.apimodel, shape.file + ': apidef did not build the model: ' + res.err?.message)
+  return `name: '${shape.slug}'\n` +
+    `main: ${KIT}: ${JSON.stringify(res.apimodel.main[KIT])}\n` +
+    `main: ${KIT}: config: headers: { 'content-type': 'application/json' }\n`
+}
+
+
 function makeRoot(registered: any[] = []): any {
   return cmp(function Root(props: any) {
     const { model, ctx$ } = props
@@ -2714,6 +2787,9 @@ export {
   makeLog,
   layeredFs,
   generateLoadable,
+  AUTH_SHAPES,
+  AUTH_REQUIRED,
+  apiSource,
   makeModel,
   makeStampedModel,
   aliasModel,
