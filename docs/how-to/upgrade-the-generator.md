@@ -441,10 +441,12 @@ catch, and the program ends on it.
 
 4.62.0 puts files in the entity model: a stream or a path as the source of a
 file, beside bytes, progress and resumption for a transfer, and the `binary`
-feature that carries them, as [Move files](move-files.md) describes. A
-project that does not add the feature sends what it sent. Four things that
-4.61.0 generated for it change all the same, and each is below. The call the
-reference documents, `client.binary.bytes(...)`, is not among them.
+feature that carries them, as
+[How to move files with a generated SDK](move-files.md) describes. A project
+that does not add the feature is refused a stream or a path source, with
+`binary_feature_inactive`. Four things that 4.61.0 generated for it change
+all the same, and each is below. The call the reference documents,
+`client.binary.bytes(...)`, is not among them.
 
 ### Name the client's `binary` builder by its new type
 
