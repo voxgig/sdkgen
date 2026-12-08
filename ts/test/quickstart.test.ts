@@ -62,6 +62,22 @@ function quickStarts(files: Record<string, string>): { top: string, readme: Reco
 
 const READS = ['list', 'load']
 
+function dataNotebook(files: Record<string, string>): any {
+  const nb = files['py-data/notebooks/quickstart.ipynb']
+  ok(null != nb, 'no py-data notebook')
+  return JSON.parse(nb)
+}
+
+// The py-data notebook's credentials step: its prose, and the code cell after
+// it, if the step has one.
+function credentialsStep(files: Record<string, string>): { prose: string, code: string | null } {
+  const cells = dataNotebook(files).cells
+  const at = cells.findIndex((c: any) => 'markdown' === c.cell_type && /^## \d+\. Credentials/.test(c.source[0]))
+  ok(-1 < at, 'no credentials step')
+  const next = cells[at + 1]
+  return { prose: cells[at].source.join(''), code: 'code' === next.cell_type ? next.source.join('') : null }
+}
+
 
 describe('a quick start shows the key its calls need: hand-built models', () => {
   const files: Record<string, Record<string, string>> = {}
@@ -176,7 +192,7 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
 // key is off; switching every other operation off must then leave the scope's
 // quick starts as they were, or one of them makes a call the fact never judged.
 describe('a quick start makes only the calls its scope judges', () => {
-  const SCOPES = ['top', 'readme']
+  const SCOPES = ['top', 'readme', 'data']
   const MODELS = DOC_MODELS.filter(([name]: [string, string | undefined]) =>
     'singleton' === name || 'nested' === name)
 
@@ -184,14 +200,21 @@ describe('a quick start makes only the calls its scope judges', () => {
   // list every operation. The root README's blocks go by their language tag.
   const blocks = (text: string): string[] => text.match(/```[a-z]*\n[\s\S]*?```/g) ?? []
   const shown = (files: Record<string, string>, scope: string): Record<string, string> => {
-    const quick = quickStarts(files)
     const at: Record<string, string> = {}
     const add = (where: string, block: string) => { at[where] = (at[where] ?? '') + block + '\n' }
     if ('top' === scope) {
-      for (const block of blocks(quick.top)) add('README.md ' + block.slice(3, block.indexOf('\n')), block)
+      for (const block of blocks(quickStarts(files).top)) add('README.md ' + block.slice(3, block.indexOf('\n')), block)
+    }
+    else if ('data' === scope) {
+      // The notebook's code as it runs, and the README's first example: the
+      // write either shows is a comment or sits under what it does not do.
+      for (const cell of dataNotebook(files).cells.filter((c: any) => 'code' === c.cell_type)) {
+        add('py-data notebook', cell.source.join('').split('\n').filter((l: string) => !/^\s*#/.test(l)).join('\n'))
+      }
+      add('py-data README', blocks(files['py-data/README.md'])[0])
     }
     else {
-      for (const [t, text] of Object.entries(quick.readme)) for (const block of blocks(text)) add(t, block)
+      for (const [t, text] of Object.entries(quickStarts(files).readme)) for (const block of blocks(text)) add(t, block)
     }
     return at
   }
@@ -218,7 +241,7 @@ describe('a quick start makes only the calls its scope judges', () => {
   for (const [name, extra] of MODELS) {
     for (const scope of SCOPES) {
       test(name + ', ' + scope + ': no quick start calls an operation its fact does not judge', async () => {
-        const model = makeModel(TARGETS, undefined, extra, ['test'])
+        const model = makeModel('data' === scope ? ['py', 'py-data'] : TARGETS, undefined, extra, ['test'])
         const calls = judged(model, scope)
         saying(model, (entity, op) => calls.includes(entity + '.' + op) ? 'none' : 'required')
         strictEqual(fact(model.main[KIT], 'quick')[scope].key, false)
@@ -231,6 +254,7 @@ describe('a quick start makes only the calls its scope judges', () => {
           return shown(await generateFiles(copy, docsRoot({ nodes: [] })), scope)
         }
         const before = await quickstarts([])
+        ok(0 < Object.keys(before).length, 'no quick start found, so nothing is tested')
         const after = await quickstarts(others)
 
         const moved = Object.keys(before).filter((at) => before[at] !== after[at])
@@ -244,4 +268,64 @@ describe('a quick start makes only the calls its scope judges', () => {
       })
     }
   }
+})
+
+
+// py-data's notebook and README by the `data` scope: the placeholder key only
+// where the facts show the key, and the sentence where they give one.
+describe('py-data shows the key its first table needs', () => {
+  const files: Record<string, Record<string, string>> = {}
+  const env: Record<string, string> = {}
+
+  before(async () => {
+    const make = async (name: string, extra: string, cr: string) => {
+      const model = saying(makeModel(['py', 'py-data'], undefined, CRUD_MODEL + KEY_HEADER + extra, ['test']),
+        () => cr)
+      env[name] = fact(model.main[KIT], 'env').apikey
+      files[name] = await generateFiles(model, docsRoot({ nodes: [] }))
+    }
+    await make('needed', '', 'required')
+    await make('optional', '', 'optional')
+    await make('none', '', 'none')
+    await make('requiredProject', REQUIRED, 'optional')
+  })
+
+  const placeholder = (name: string) => `os.environ["${env[name]}"] = "your-api-key"`
+
+  for (const name of ['needed', 'requiredProject']) {
+    test(name + ': the step sets the placeholder key, and the README shows how', () => {
+      const step = credentialsStep(files[name])
+      ok(null != step.code && step.code.includes(placeholder(name)), JSON.stringify(step))
+      ok(step.prose.includes('the cell below covers both.'), step.prose)
+      strictEqual((step.prose.match(SAID) ?? []).length, 0, step.prose)
+      const readme = files[name]['py-data/README.md']
+      ok(readme.includes(placeholder(name)), section(readme, '## Credentials'))
+      strictEqual((readme.match(SAID) ?? []).length, 0)
+      strictEqual('requiredProject' === name,
+        step.prose.includes('This project requires the credential: without it, `data()` raises.'), step.prose)
+    })
+  }
+
+  test('optional: no placeholder, and the sentence names the variable', () => {
+    const step = credentialsStep(files.optional)
+    const said = 'The calls shown here need no credential, though the API also accepts one, as the `' +
+      env.optional + '` environment variable.'
+    strictEqual(step.code, null, 'a code cell follows the credentials step')
+    ok(step.prose.includes('\n' + said + '\n'), step.prose)
+    ok(!step.prose.includes('the cell below'), step.prose)
+    ok(!files.optional['py-data/notebooks/quickstart.ipynb'].includes('your-api-key'))
+    const readme = files.optional['py-data/README.md']
+    ok(!readme.includes('your-api-key'), section(readme, '## Credentials'))
+    ok(section(readme, '## Credentials').includes(said), section(readme, '## Credentials'))
+  })
+
+  test('none: no placeholder and no sentence', () => {
+    const step = credentialsStep(files.none)
+    strictEqual(step.code, null, 'a code cell follows the credentials step')
+    strictEqual((step.prose.match(SAID) ?? []).length, 0, step.prose)
+    ok(!files.none['py-data/notebooks/quickstart.ipynb'].includes('your-api-key'))
+    const readme = files.none['py-data/README.md']
+    ok(!readme.includes('your-api-key'), section(readme, '## Credentials'))
+    strictEqual((readme.match(SAID) ?? []).length, 0)
+  })
 })

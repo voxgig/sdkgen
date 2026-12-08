@@ -570,7 +570,11 @@ Each quick start reads what the definition says of the calls it makes:
 
 The root README judges the calls of its own quick starts, a target's README
 those of its tutorial, and the README of `go-cli` or `go-mcp` every
-operation, since a consumer sets its credential once. A project that sets
+operation, since a consumer sets its credential once. The `py-data`
+notebook and README judge the call that loads their first table, as
+[A notebook sets a placeholder key only where its call needs
+one](#a-notebook-sets-a-placeholder-key-only-where-its-call-needs-one)
+describes. A project that sets
 `main: kit: config: auth: required: true` keeps the key in every quick
 start, with no sentence. So does an API that authenticates by a cookie or
 by an `oauth2` scheme. The
@@ -588,9 +592,9 @@ A regeneration with 4.64.0 changes these files, and no other:
 | The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
 | `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
 | `py-data` | `<name>_data/__init__.py` | `data()` raises for a missing key or secret only where the project requires the credential, and otherwise leaves a credential it did not find out of the client's options. Its documentation comment says which. Where the project requires the credential, that comment is the only change. |
-| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it; elsewhere, that it builds a client that sends none. |
+| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it; elsewhere, that it builds a client that sends none. It shows the assignment of a placeholder key only where the first table's call needs the key, and names the variable where that call takes the key as optional. |
 | `py-data` | The package's guide for coding agents | The same, in one sentence. |
-| `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step. |
+| `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step, whose code cell writing a placeholder key is left out where the first table's call needs no key. |
 | `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that `data()` refuses where the project requires the credential. |
 
 Under an apidef older than 8.39.0 no quick start changes, so only the config
@@ -619,6 +623,20 @@ target:
 | `swift` | `Sources/<Name>Sdk/core/Config.swift` |
 | `ts` | `src/Config.ts` |
 | `zig` | `core/config.zig` |
+
+### A notebook sets a placeholder key only where its call needs one
+
+The `py-data` quickstart notebook writes a placeholder key, `your-api-key`,
+into the environment where it finds none, and the package's README shows
+the same assignment. From 4.64.0 both do so only where the call that loads
+the notebook's first table needs the key, by the rule every other quick
+start follows: where the definition says the call needs it, where nothing
+records whether it does, and where the project requires the credential.
+Elsewhere a notebook run as written no longer sends `your-api-key`, a key
+the API never issued and may refuse even on a call that needs none. Where
+the call takes the key as optional, the step names the variable that sets
+it. A notebook that relied on the placeholder to reach `data()` needs no
+change: `data()` builds its client without a key.
 
 ### Settle an API whose definition does not say
 

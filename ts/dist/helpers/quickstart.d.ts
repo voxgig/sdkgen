@@ -12,7 +12,7 @@ type QuickCounts = {
     unspecified: number;
     unrecorded: number;
 };
-type QuickScope = 'top' | 'readme' | 'surface';
+type QuickScope = 'top' | 'readme' | 'surface' | 'data';
 declare function quickCalls(model: any): Record<QuickScope, QuickCall[]>;
 declare function quickCounts(calls: QuickCall[]): QuickCounts;
 export type { QuickCall, QuickScope, };

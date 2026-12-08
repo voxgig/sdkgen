@@ -24,8 +24,9 @@ function opCall(entity, op, opname) {
     };
 }
 // The calls each scope's quick starts make, across every target, which make a
-// subset: `top` the root README's, `readme` a target README's tutorial, and
-// `surface` every call, since a consumer sets its credential once.
+// subset: `top` the root README's, `readme` a target README's tutorial,
+// `surface` every call, since a consumer sets its credential once, and `data`
+// the first table py-data's notebook and README load, found as py-data finds it.
 function quickCalls(model) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
     const active = Object.entries(entity).filter(([, e]) => null != e && false !== e.active);
@@ -33,6 +34,7 @@ function quickCalls(model) {
     const first = named[0];
     const nested = named.find(({ e }) => 0 < (e.relations?.ancestors?.length ?? 0) && (0, opShape_1.entityOps)(e).includes('load') &&
         (0, opShape_1.opRequestShape)(e, 'load').items.some((it) => !it.optional && it.name !== (0, opShape_1.entityIdField)(e)));
+    const table = (0, jostraca_1.each)(entity).find((e) => null != e && null != e.name && false !== e.active && (0, opShape_1.entityOps)(e).includes('list'));
     const ops = null == first ? [] : (0, opShape_1.entityOps)(first.e);
     const primary = null == first ? null : (0, opShape_1.entityPrimaryOp)(first.e);
     const call = (at, opname) => opCall(at.name, at.e.op[opname], opname);
@@ -43,6 +45,7 @@ function quickCalls(model) {
             .map((op) => call(first, op))),
         readme: withNested(ops.map((op) => call(first, op))),
         surface: named.flatMap((at) => (0, opShape_1.entityOps)(at.e).map((op) => call(at, op))),
+        data: null == table ? [] : [call({ name: String(table.name), e: table }, 'list')],
     };
 }
 function quickCounts(calls) {

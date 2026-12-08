@@ -45,6 +45,9 @@ const Main = cmp(function Main(props: any) {
   // The options the SDK refuses to construct without, which data() refuses
   // too: none unless the project requires its credential.
   const refused: string[] = fact(kit, 'auth').credential
+  // Whether the notebook and README set the key, and what they say of it, by
+  // what the first table's call needs.
+  const quick = fact(kit, 'quick').data
   const needsBase = (fact(kit, 'server') as any[]).some((v: any) => v.required)
   // With the SDK's paging feature, data() switches it on and an accessor
   // fetches every page; without it there is one page to fetch.
@@ -91,11 +94,11 @@ const Main = cmp(function Main(props: any) {
     FilesTest({ files, dataModule, keyed, secret })
   }
   Readme({ target, model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk,
-    write, paging, files })
+    write, paging, files, quick })
   AgentGuide({ model, name, lower, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
     paging })
   Quickstart({ target, model, name, lower, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging })
+    paging, quick })
 })
 
 
@@ -879,7 +882,7 @@ def test_the_slots_are_described(base):
 
 const Readme = cmp(function Readme(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, seriesEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging, files } = props
+    paging, files, quick } = props
   const ctx$ = props.ctx$
 
   const distName = packageName(model, target.name)
@@ -926,15 +929,18 @@ const Readme = cmp(function Readme(props: any) {
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
 an error that says where to set it.` : `Where \`data()\` finds no credential it still builds the client, which then
-sends none: set one for the calls that need it.`} In Colab, open the key panel in
+sends none: set one for the calls that need it.`}${'' === quick.text.env.text ? '' : `
+${quick.text.env.text}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
-${1 < keys.length ? 'them' : 'it'}. Elsewhere:
+${1 < keys.length ? 'them' : 'it'}. ${quick.key ? `Elsewhere:
 
 \`\`\`python
 import os
 ${keys.map((key) => `os.environ["${key}"] = "your-api-${key === ENV + '_SECRET' ? 'secret' : 'key'}"`).join('\n')}
 \`\`\`
-`
+` : `Elsewhere, set the environment variable${1 < keys.length ? 's' : ''} of the same
+name${1 < keys.length ? 's' : ''}.
+`}`
   const tenant = !needsBase ? '' : `${0 === keys.length ? `## Base URL
 
 \`data()\` takes the base URL from its \`base_url=\` argument, then the Colab
@@ -1207,7 +1213,7 @@ are overwritten. Change the model and regenerate.
 // the file is diffable and CI can execute it as a smoke test.
 const Quickstart = cmp(function Quickstart(props: any) {
   const { target, model, name, ENV, dataModule, frameEnts, needsBase, keyed, secret, refused, sdk, write,
-    paging } = props
+    paging, quick } = props
 
   const pending = 'active' !== registryState(model, target.name)
   const distName = packageName(model, target.name)
@@ -1248,26 +1254,31 @@ const Quickstart = cmp(function Quickstart(props: any) {
         'Without a credential, `data()` still builds the client, and it sends none;',
         'the API decides which calls need one.',
       ]),
+      ...('' === quick.text.env.text ? [] : ['', quick.text.env.text]),
       '',
       ...(secret ? [
         `In Colab, add secrets named \`${keys[0]}\` and \`${keys[1]}\` in the key panel`,
         '(left sidebar) and enable notebook access for them. Outside Colab, set the',
-        'same names as environment variables — the cell below covers both.',
+        'same names as environment variables' + (quick.key ? ' — the cell below covers both.' : '.'),
       ] : [
         `In Colab, add a secret named \`${keys[0]}\` in the key panel (left`,
         'sidebar) and enable notebook access for it. Outside Colab, set the same',
-        'name as an environment variable — the cell below covers both.',
+        'name as an environment variable' + (quick.key ? ' — the cell below covers both.' : '.'),
       ]),
     ]))
-    cells.push(code([
-      `import os`,
-      ``,
-      `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
-      ...keys.flatMap((key) => [
-        `if not os.environ.get("${key}"):`,
-        `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
-      ]),
-    ]))
+    // A placeholder only where the table's call needs the key: elsewhere the
+    // client would send a key the API never issued.
+    if (quick.key) {
+      cells.push(code([
+        `import os`,
+        ``,
+        `# Colab: prefer the secrets panel. This is the non-Colab fallback.`,
+        ...keys.flatMap((key) => [
+          `if not os.environ.get("${key}"):`,
+          `    os.environ["${key}"] = "your-api-${key === keys[1] ? 'secret' : 'key'}"  # <- replace`,
+        ]),
+      ]))
+    }
   }
 
   cells.push(md([`## ${++step}. Connect`]))
