@@ -1,11 +1,12 @@
 # Plan: a standard set of SDK options
 
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
-and revised 2026-12-03 and 2026-12-04, approved 2026-12-04). The packages
-are built in the order of section 11, starting with P1. Checked against
-sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d (8.38.0),
-and read beside sdkgen pull request #579 at 0ddd61b3, which is the
-PayConex review's second release and changes the options, and beside the
+and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
+2026-12-08 by R28, which makes #579's credential refusal opt-in). The
+packages are built in the order of section 11, starting with P1. Checked
+against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
+(8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
+the PayConex review's second release and changes the options, and beside the
 HMAC work that follows it, in review as #596 and read at 191db509
 (section 3.7). #579 merged as built on 2026-12-04, and sdkgen `main` was
 read again at ef62c08d: F29 and F30 record what reached it beside #579.
@@ -17,11 +18,13 @@ is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the twenty-seven rulings given on it: one replaces another, R24
-approves the plan, and R25 to R27 settle the binary feature's names.
-Sections 6 to 11 are written to them. The draft the first thirteen were
-given on is commit 06453bf7 of this file; decisions and packages are
-renumbered here.
+records the twenty-eight rulings given on it: one replaces another, R24
+approves the plan, R25 to R27 settle the binary feature's names, and R28
+makes the refusal of a client without its credential opt-in per project.
+Sections 6 to 11 are written to them, and where R28 changed one of them
+after approval the amendment is dated in place. The draft the first
+thirteen were given on is commit 06453bf7 of this file; decisions and
+packages are renumbered here.
 
 **Identifiers.** RQ names a requirement of the request, F a finding about
 what exists, R a ruling of the maintainer, D a decision this plan makes
@@ -255,7 +258,10 @@ the auth facts.
 - **F12.** An operation's own security requirement feeds the choice of
   the primary scheme and the list of alternatives. Which operation asked
   for which is not kept: the client sends one credential to every
-  operation.
+  operation. Nor is it kept whether an operation needs a credential at
+  all. An empty requirement (`{}`) among its alternatives, or none, leaves
+  it open, and `main.kit.info.auth` and `main.kit.info.security` say only
+  that a scheme is declared (R28).
 - **F13.** `auth` holds a scheme's settings and no credential, and
   `auth: null` is a second meaning of the same key.
 
@@ -319,6 +325,15 @@ sections 3.1 to 3.6, which describe `main` at 3b14ad14.
   `main.kit.fact.auth.credential`: `apikey`, or `apikey` and `secret`.
   `auth: null`, test mode in either spelling and an active `secrets`
   feature are exempt.
+  *Amended 2026-12-08 (R28).* From 4.63.0 this holds only where the
+  project sets `main.kit.config.auth.required: true` in its model, and a
+  fact, `main.kit.fact.auth.required`, says that it did. Without it,
+  `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
+  empty and the constructor refuses no client for a missing credential.
+  The error, `auth_required`, and the three exemptions are unchanged for a
+  project that sets it. In 4.61.0 and 4.62.0 the refusal was the default
+  for every SDK whose API declares a static scheme, and section 12 records
+  what that stopped.
 - **F27.** The `debug` feature gains a `trace` option, which makes 110
   feature options.
 - **F28.** The pull request also carries the design note for HMAC signing,
@@ -702,11 +717,26 @@ target keeps literal keys.
   whose every slot has a value. The first two are ruling H3 of the HMAC
   note (F28), and the third is what several keys sent together and
   alternatives need, the first two shapes of R8.
-- **D28.** The refusal that #579 builds (F26) generalises: the constructor
-  refuses a client when the API declares security and no set can be
-  satisfied, with the same exemptions. The error names the options of the
-  first set by path. `main.kit.fact.auth.credential` is then computed from
-  the records, so PayConex #565 keeps one rule.
+- **D28.** *Amended 2026-12-08 by R28.* The refusal that #579 builds
+  (F26) is a requirement the project states, and it no longer generalises
+  to every API that declares security: a declared scheme is not a required
+  credential. In the records' terms a credential record's `required` is
+  `false` unless the project sets it, as the record table of section 6.1
+  has it. `main.kit.config.auth.required: true` is today's spelling of
+  that, and the records take it over. With the requirement on, the
+  constructor refuses a client when no set can be satisfied, with the same
+  exemptions: `auth: null`, test mode and an active `secrets` feature. The
+  error names the options of the first set by path.
+  `main.kit.fact.auth.credential` is then computed from the records, and
+  is empty where the project requires nothing, so PayConex #565 keeps one
+  rule, switched on in PayConex's own model. Where an API accepts
+  alternatives, `required` on each record would demand every set at once,
+  so how the records spell a requirement that any one set satisfies is
+  settled in the design note of D33.
+  As approved on 2026-12-04, D28 began: "The refusal that #579 builds
+  (F26) generalises: the constructor refuses a client when the API
+  declares security and no set can be satisfied". R28 replaced that
+  generalisation, for the reason section 12 records.
 - **D29.** `auth.active`, default `true`, replaces `auth: null`.
   `auth.basic` (R21) and `auth.in` are retired: the kind and the placement
   of a scheme are facts of the model, and no caller's option.
@@ -734,14 +764,15 @@ target keeps literal keys.
   as that repository requires. `mutualTLS` waits with its kind.
 - **D33.** A design note precedes P7 and is put to the maintainer before
   any target is written. It settles the model keys of a scheme and its
-  binding, the apidef keys of D32, how `clean` treats each slot, and what
+  binding, the apidef keys of D32, how `clean` treats each slot, what
   the `secrets` feature asks its provider chain for once credentials have
-  role names. It is written beside the HMAC note, since the two share
-  `auth.scheme`, the binding and the kinds. A caller may give a kind as
-  `auth.scheme` (F28), so a kind's name is something a caller types, and
-  by ruling R17 the kinds are D23's: the HMAC work's `key` becomes
-  `apikey` or `bearer`. The note settles how `auth.scheme` names a set of
-  several schemes.
+  role names, and how the records spell a project's requirement where any
+  one of several sets satisfies it (D28, R28). It is written beside the
+  HMAC note, since the two share `auth.scheme`, the binding and the kinds.
+  A caller may give a kind as `auth.scheme` (F28), so a kind's name is
+  something a caller types, and by ruling R17 the kinds are D23's: the
+  HMAC work's `key` becomes `apikey` or `bearer`. The note settles how
+  `auth.scheme` names a set of several schemes.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -782,7 +813,8 @@ layout writes `path`.
 - **D40.** `test.active` switches the `test` feature on, as
   `feature.test.active` does, so either switch puts a client in test
   mode: the mock transport, a templated `base` built without its
-  variables, and with #579 no credential check. Today the top-level
+  variables, and with #579 no credential check, which since R28 runs only
+  where the project requires a credential at all. Today the top-level
   option relaxes construction alone (F20), so a client built with it and
   without the feature's switch still sends live requests, to a
   placeholder host where `base` is templated. Ruling R21 kept the option
@@ -923,9 +955,10 @@ option. `__derived__` leaves the map as well (D18): it was never declared.
 
 Ruling R21 keeps `test.active`. Today it relaxes construction and nothing
 more: a templated `base` is built without its variables, and with #579
-the credential check is skipped. Only `feature.test.active` puts a client
-in test mode, with the mock transport (F20). D40 makes `test.active`
-switch the `test` feature on as well.
+the credential check is skipped, in an SDK whose project requires a
+credential (R28). Only `feature.test.active` puts a client in test mode,
+with the mock transport (F20). D40 makes `test.active` switch the `test`
+feature on as well.
 
 ### 8.4 The feature options
 
@@ -1003,7 +1036,14 @@ and in no feature's code.
 - **A client certificate, and a requirement per operation.** `tls.cert`,
   `tls.key` and the `mtls` kind wait for a need, as does keeping which
   operation asked for which scheme (F12). Ruling R8 left both out of the
-  first credentials release.
+  first credentials release. Without a requirement per operation, no rule
+  read from the model can tell an API that needs its key on every
+  operation from one that leaves some open, which is why a refusal at
+  construction is the project's to ask for (R28).
+- **A refusal at construction by default.** #579 built it for every API
+  whose model declares a static scheme (F26), and D28 as approved
+  generalised it. R28 withdrew it on 2026-12-08. A project that wants it
+  sets `main.kit.config.auth.required: true`.
 
 ## 9. Rulings
 
@@ -1012,7 +1052,11 @@ thirteen points on 2026-12-03. Ten more were put when the revised plan
 was reported, and ruled on 2026-12-04; R14 replaces R13. The maintainer
 approved the plan the same day (R24) and ruled on the binary feature it
 had missed (R25 to R27). Three rulings were given in the maintainer's own
-words and are quoted. The others chose one of the answers offered.
+words and are quoted. The others chose one of the answers offered,
+except R28, which answers no question this plan put. On 2026-12-08 the
+maintainer called the refusal that #579 built a flaw and ruled on it,
+after the measurement section 12 records, and its row states the
+question it settles.
 
 | | Question | Ruling |
 | --- | --- | --- |
@@ -1043,6 +1087,7 @@ words and are quoted. The others chose one of the answers offered.
 | R25 | What is the binary feature's `maxBytes` called? | `size.max`. |
 | R26 | What is the binary feature's `requireDigest` called? | `digest.required`. |
 | R27 | When do #596's scheme kind and #606's two options take their new names? | In P6, the 5.0.0 release. Both pull requests merge as they are. |
+| R28 | Does an SDK refuse a client made without its credential? | Only where the project asks, in its model (`main: kit: config: auth: required: true`); off by default, because a declared scheme is not a required credential. It replaces the default that #579 built from PayConex Q8, and ships in 4.63.0. |
 
 What the rulings changed, against the draft:
 
@@ -1077,6 +1122,11 @@ What the rulings changed, against the draft:
   36 feature options change (section 8.4).
 - **R27** put the renames in two pull requests under review into P6: the
   HMAC work's kind `key`, and the binary feature's two options.
+- **R28** made the refusal of F26 opt-in per project, after approval. It
+  amends F26, D28, D40, P1 and P7: a credential record's `required` stays
+  `false` unless the project sets it, the `refused` corpus cases run only
+  on a model that sets it, and a new case pins that a client made without
+  its credential constructs where it is not set.
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
@@ -1120,7 +1170,8 @@ target whose toolchain is absent named as unverified in the pull request.
 - #579's options parts become records (section 3.7, R14):
   `main.kit.optdoc` is folded in (D2), `params` and the string form of
   `server` are records at today's keys, `main.kit.fact.auth.credential`
-  is computed from the records, and its options table reads them.
+  is computed from the records and from the project's requirement (D28,
+  R28), empty without it, and its options table reads them.
 - Proof: the `OPTSPEC` of every bundled target, characterised before and
   after, is the same text, and so is each REFERENCE's options table;
   `test/generate.test.ts` and the text guard pass with no new pin.
@@ -1213,14 +1264,19 @@ alone, so it is one window.
 - The design note of D33, put to the maintainer before any target is
   written.
 - The apidef change of D32, released first.
-- Kinds, slots, binding, requirement sets, alternatives and the refusal,
-  in every target's `PrepareAuth` and make-options (D23 to D30).
+- Kinds, slots, binding, requirement sets, alternatives and the refusal
+  where the project requires a credential, in every target's
+  `PrepareAuth` and make-options (D23 to D30, R28). No target refuses by
+  default.
 - The `client` and `refresh` kinds bound to the `secrets` exchange (D31).
   The exchange keeps its source. The `hmac` kind is bound to its feature
   the same way, where the HMAC release has landed.
 - A corpus case per kind, with a scripted token endpoint for `client`; a
   `refused` case for a requirement no set can satisfy, and one for each
-  exemption.
+  exemption, which run only on a model that sets the requirement and skip
+  by name on one that does not (R28); and a case in which a client of a
+  declared scheme, made without its credential and with no requirement
+  set, constructs and sends no credential.
 - The redaction sweep's canaries cover each new credential option.
 
 ### P8. Outside this repository
@@ -1266,6 +1322,9 @@ Where it meets other plans:
   change: #564's `params` and #566's string form of `server` at today's
   keys, #565's refusal as D28 for the three static kinds, and #568's
   table as the start of D34. P6 then moves them with every other key.
+  Since R28 (2026-12-08) that refusal is opt-in: P1 takes over the
+  project's requirement with it, and PayConex's project is the one that
+  sets it.
 - **The named server, #566.** The canonical set has it as `server.name`.
   It cannot stand beside a map of variables at `server`, where a variable
   may itself be called `name`, so the string form that #579 ships moves
@@ -1304,6 +1363,32 @@ Where it meets other plans:
 
 To be confirmed and filed, and fixed in P4 unless noted.
 
+- **The refusal of F26 stopped SDKs whose API answers without a key.**
+  Not a P4 item: R28 settled it, and 4.63.0 carries it. Measured on
+  2026-12-08 over the 671 public APIs the SDK fleet is built from, each
+  read from its own OpenAPI definition, each operation by its effective
+  `security`, where an absent or empty requirement, or an empty `{}`
+  alternative, needs no credential. 508 declare no scheme, 9 a
+  non-static one (OAuth, a cookie) and 154 a static one. Of those 154,
+  every operation needs the credential in 53, some in 33 and none in 63
+  (a free tier or an optional key), and 5 definitions could not be read.
+  So the default of 4.61.0 refused a keyless client in at least 96 SDKs
+  whose API answers a keyless call. PayConex itself leaves 1 of its 44
+  operations open, so no rule derived from the definition tells it apart
+  from those 96, and its project has to say. Three lessons, which
+  sdkgen's `AGENTS.md` now states as rules under "A declared scheme is
+  not a required credential":
+  - A default that refuses, throws or exits is counted before it is
+    built (`make auth-shapes`), and the count is in the plan and the pull
+    request. This plan generalised the refusal in D28 without one, and
+    the generated README tests did not see what it stopped, since they
+    run in test mode, which the refusal exempts.
+  - A ruling given on one SDK's report is scoped to that SDK. PayConex Q8
+    was given on one integrator's report and became a rule for every SDK
+    without the maintainer ruling on that wider version.
+  - An upgrade note goes under the version the change ships in. The
+    refusal was filed under 4.58.0 in the upgrade guide and shipped in
+    4.61.0.
 - java rethrows an invalid option as `IllegalArgumentException`
   (`tm/java/utility/MakeOptions.java`), where the other targets raise the
   SDK's own error. Its comment gives the reason, so this may be a ruling.
@@ -1374,6 +1459,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `docs/explanation/secret-redaction.md` says. P6 starts by finding which
   port needs that, before `allow` and `clean` are retyped.
 - **The design note of D33**, before P7.
+- **How the records spell a requirement of one set among several** (D28,
+  R28): `required` on each credential record demands every set, so the
+  note of D33 settles the form an API with alternatives takes.
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
   them.

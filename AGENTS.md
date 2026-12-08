@@ -513,6 +513,61 @@ Rules:
 
 ---
 
+## A declared scheme is not a required credential
+
+**A generated SDK never refuses what the API would accept.** No default of
+the generator (a construction check, a validation, an exit in the CLI or
+the MCP server) may stop a client or a call that the API itself would
+answer. A project can ask for a stricter client in its own model. The
+generator does not decide it for every project.
+
+This rule exists because 4.61.0 broke it. Issue #565 asked for one SDK,
+whose every call but one needs a credential, to refuse a client made
+without its key. The change that answered it (#579) refused a client of
+ANY API whose model declares a static scheme (an API key, a bearer token,
+HTTP Basic or HMAC). Measured afterwards over the 671 public APIs the SDK
+fleet is built from, 154 declare such a scheme, and in at least 96 of them
+the definition leaves some or all operations open: 63 need the key on no
+operation (a free tier, a higher rate limit), 33 on some. Each of those
+SDKs would have refused its documented keyless call. 4.63.0 made the
+refusal opt-in: a project sets `main: kit: config: auth: required: true`,
+and the fact `main.kit.fact.auth.required` says it did. Unless it is true,
+`main.kit.fact.auth.credential` and each scheme's `fact.credential` are
+empty and the constructor requires no credential. An SDK that opts in
+refuses exactly as #579 built it, with `auth_required`, and `auth: null`,
+test mode and an active `secrets` feature are still exempt.
+
+Three things follow. Each is checked BEFORE a change is proposed.
+
+- **A declared scheme is not a required one.** `components.securitySchemes`
+  says a credential exists. Whether an operation needs it is that
+  operation's own `security`, and an empty requirement (`{}`) among the
+  alternatives, or none at all, means it does not. `main.kit.info.auth` and
+  `main.kit.info.security` record that a scheme is declared and nothing
+  more. The model keeps no requirement per operation.
+- **A default that refuses, throws or exits carries its count.** Before
+  building one, run `make auth-shapes` (`tools/auth-shapes.cjs`) and state,
+  in the plan and in the pull request, how many APIs the default stops, and
+  how many of those the API itself would have answered. A rule the tool's
+  table does not have is added to its `RULES` first. One SDK's report is
+  never the measure: the SDK that asks for a behaviour is the one API
+  certain to be content with it. Nor is this repository's suite: the
+  generated README tests run in test mode, which the refusal exempts, so
+  they passed on every SDK it would have stopped.
+- **A ruling given on one SDK is scoped to that SDK.** When a plan turns a
+  maintainer's ruling on one SDK's report into a rule for every SDK, it
+  says so in those words, beside the count, and the maintainer rules on the
+  wider version before it is built. The narrow form is nearly always
+  available: a key in the project's model, off by default.
+
+A change that makes an existing example, README or test need an edit to
+keep working is a breaking change, whatever it is called. It gets a section
+in [docs/how-to/upgrade-the-generator.md](./docs/how-to/upgrade-the-generator.md)
+headed with the version it SHIPS in (the refusal was filed under 4.58.0 and
+shipped in 4.61.0), and the pull request says so in its first lines.
+
+---
+
 ## Where do I make this change?
 
 | Goal | Edit | Then |
@@ -531,6 +586,7 @@ Rules:
 | Emit something new from a feature or a pipeline step (a log line, a sink record, a buffer entry, an error field) | pass it through `ctx.utility.clean(ctx, value)` first, in every language | the generated `test/clean.test.<ext>` canary sweep fails on the first raw credential, and `ts/test/cleancoverage.test.ts` scans each target's error, done, log and debug files for the call — see [explanation/secret-redaction](./docs/explanation/secret-redaction.md) and ADR-003 |
 | Change a CLI flag | `ts/bin/voxgig-sdkgen` — parse entry, the closed `Shape`, **and** the help text | plus a row in [reference/cli](./docs/reference/cli.md); the shape is closed, so missing one of the three is a runtime rejection, and an optional flag is `Skip(String)` (see Sharp edges) |
 | Add a rule about a package's `.aontu` files | `ts/src/helpers/modelcheck.ts` | `package check` and `ts/test/model-compile.test.ts` are both callers — the bundled scaffold is checked by the same battery an author runs |
+| Add a default that **refuses, throws or exits** (a construction check, a validation, an exit in the CLI or the MCP server) | an opt-in key in the project's model, off by default, read through a fact; a default for every SDK only on the maintainer's ruling of that wider version | `make auth-shapes` first, with the count of what it stops and what the API would have answered in the plan and the pull request; see [A declared scheme is not a required credential](#a-declared-scheme-is-not-a-required-credential) |
 | Ignore another build/editor dropping (`__pycache__`, `.DS_Store`, …) | `ts/src/helpers/junk.ts` | every walk already consults it — copy, prune, doctor, feature scan; `ts/test/junk.test.ts` guards the list against the shipped scaffold |
 
 ### Never edit generated output
@@ -1219,6 +1275,9 @@ docs/                  human-oriented documentation (docs/design/ is working not
 STYLE-GUIDE.md         the documentation style guide; normative for the pages
 tools/check_prose.py   the second prose gate, and the page set both gates read
 tools/dep-gate.cjs     the dependency-source gate (allowlist: tools/dep-gate.json)
+tools/auth-shapes.cjs  the count of what a refusing default would stop, over the
+                       public-API corpus (make auth-shapes; its rules are the
+                       RULES table; snapshot: tools/auth-shapes.json)
 .vale.ini .vale/       the Vale half of the gate: rule levels, vocabulary, banned list
 ts/                    the self-contained npm package root (@voxgig/sdkgen)
   package.json         the npm manifest (main: dist/sdkgen.js)

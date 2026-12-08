@@ -75,7 +75,10 @@ never reaches the transport.
   sign ships the signer or the second copy of the crypto module.
 - Credentials are the existing pair: `apikey` is the key id and `secret`
   the signing secret, so `clean` already registers both, and #565's
-  refusal at construction covers it as a static scheme.
+  refusal at construction covers it as a static scheme. Since 2026-12-08
+  that refusal applies only where the project asks for it,
+  `main: kit: config: auth: required: true`, as PayConex's does (R28 of
+  `docs/design/sdk-options-plan.md`).
 - The `Authorization` header and the `signature` key are already in
   `clean.keys`; the nonce, timestamp and body hash are not secret and
   stay readable in diagnostics.
