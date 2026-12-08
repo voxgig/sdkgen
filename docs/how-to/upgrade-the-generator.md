@@ -235,8 +235,10 @@ rename or an old add leaves behind, raises the generator's peers in the
 same install, keeps the request body out of the explain record, fills a
 `direct()` placeholder from the `params` option, refuses a feature the SDK
 does not generate, and keeps a field the language reserves in the typed
-models. [The safe path](#the-safe-path) is the whole upgrade. What follows
-is what a project then changes.
+models. It also narrows the `param` utility to a parameter record in every
+target, and gives every target's pipeline utilities a typed signature in the
+language's own form. [The safe path](#the-safe-path) is the whole upgrade.
+What follows is what a project then changes.
 
 ### Link the C++ library
 
@@ -365,13 +367,6 @@ compile. The typed models now keep it: backquoted in Scala and Kotlin, and
 with a trailing underscore in Java and C++, which have no escaped form. An
 application reads such a field from the typed model under that spelling;
 the wire name is unchanged.
-
-## Upgrade to 4.63.0
-
-4.63.0 narrows the `param` utility to a parameter record in every target,
-and gives every target's pipeline utilities a typed signature in the
-language's own form. [The safe path](#the-safe-path) is the whole upgrade.
-What follows is what a project then changes.
 
 ### Pass `param` a parameter record
 

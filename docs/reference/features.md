@@ -6,11 +6,11 @@ tracing, an offline mock transport, and so on. Features are the answer to
 "the SDK needs to do X on every call" that does not involve forking
 generated code.
 
-Twenty-two features ship with `@voxgig/sdkgen`. All but one are
-implemented for **every bundled language target**, so `retry` means the
-same thing in Go as it does in TypeScript; [`hmac`](#hmac) reaches `ts` and
-`js` so far. A consumer target such as `seneca-provider` is the exception:
-it delegates to the SDK it wraps rather than implementing features itself.
+Twenty-two features ship with `@voxgig/sdkgen`. Each is implemented for
+**every bundled language target**, so `retry` means the same thing in Go
+as it does in TypeScript. A consumer target such as `seneca-provider` is
+the exception: it delegates to the SDK it wraps rather than implementing
+features itself.
 
 Everything below is generated into *your* repo, under your license. There
 is no runtime to install and no service to call.
@@ -2548,9 +2548,9 @@ transport, and the wrapping features in the order you want them to nest.
 
 ## Language parity
 
-Every bundled language target implements every feature but `hmac`, which
-`ts` and `js` carry so far. The behaviour, the option names, and the
-recorded state are the same across languages; only syntax and idiom differ,
+Every bundled language target implements every feature. The behaviour, the
+option names, and the recorded state are the same across languages; only
+syntax and idiom differ,
 including how an error reaches the caller (see
 [Idiomatic error returns](./hooks.md#idiomatic-error-returns)).
 

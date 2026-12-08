@@ -4964,6 +4964,32 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A program a target's Makefile links is build output, so its .gitignore
+  // names it.
+  test('every program a Makefile links is gitignored', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets)
+    const unignored: string[] = []
+
+    for (const target of targets) {
+      const makefile = out[target + '/Makefile']
+      if (null == makefile) continue
+      const ignore = (out[target + '/.gitignore'] ?? '').split('\n')
+        .map((l: string) => l.trim().replace(/^\/|\/$/g, ''))
+        .filter((l: string) => '' !== l && !l.startsWith('#'))
+        .map((l: string) => new RegExp('^' + l.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '.*') + '$'))
+      for (const m of makefile.matchAll(/(?:^|\s)-o\s+([A-Za-z_][\w.-]*)(?=\s|$)/gm)) {
+        if (!ignore.some((p: RegExp) => p.test(m[1]))) {
+          unignored.push(target + '/' + m[1])
+        }
+      }
+    }
+
+    deepStrictEqual([...new Set(unignored)], [])
+  })
+
+
   // What `npm publish` actually ships.
   //
   // With no `files` entry npm packs everything not gitignored — the whole

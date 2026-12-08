@@ -28,7 +28,7 @@ import {
 import { Package } from './Package_ocaml'
 import { Config, binaryBuild, secretsBuild } from './Config_ocaml'
 import { Schema } from './Schema_ocaml'
-import { Gitignore } from './Gitignore_ocaml'
+import { Gitignore, TEST_BINARIES } from './Gitignore_ocaml'
 import { MainEntity } from './MainEntity_ocaml'
 import { SdkError } from './SdkError_ocaml'
 import { PrepareAuth } from './PrepareAuth_ocaml'
@@ -66,8 +66,7 @@ const Main = cmp(async function Main(props: any) {
   Copy({
     from: 'tm/' + target.name,
     exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /src\//, /\.(cmi|cmo|cmx|cma|cmxa|o|a)$/, /a\.out$/,
-      /run_sdk_test$/, /run_omni_smoke$/, /run_struct_corpus$/, /run_primary_corpus$/,
-      /run_codec_test$/, /run_binary_test$/,
+      ...TEST_BINARIES.map((name: string) => new RegExp(name + '$')),
       ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
     replace: {
