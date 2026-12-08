@@ -905,6 +905,7 @@ const Readme = cmp(function Readme(props: any) {
   const first = frameEnts[0]
   const firstAcc = first ? pluralAccessor(first) : null
   const firstCol = first ? exampleGroupField(entFields(first)) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const baseArg = needsBase ? `base_url="https://your-instance.example.com"` : ''
 
@@ -935,8 +936,8 @@ const Readme = cmp(function Readme(props: any) {
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
 an error that says where to set it, unless \`auth=None\`, test mode or an active
 \`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
-sends none: set one for the calls that need it.`}${'' === quick.text.env.text ? '' : `
-${quick.text.env.text}`} In Colab, open the key panel in
+sends none: set one for the calls that need it.`}${'' === said ? '' : `
+${said}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
 ${1 < keys.length ? 'them' : 'it'}. ${quick.key ? `Elsewhere:
 
@@ -1235,6 +1236,7 @@ const Quickstart = cmp(function Quickstart(props: any) {
   const firstAcc = first ? pluralAccessor(first) : null
   const fields = first ? entFields(first) : []
   const firstCol = first ? exampleGroupField(fields) : 'id'
+  const said = quickSaid(quick, firstAcc)
 
   const cells: any[] = []
   let step = 0
@@ -1261,7 +1263,7 @@ const Quickstart = cmp(function Quickstart(props: any) {
         'Without a credential, `data()` still builds the client, and it sends none;',
         'the API decides which calls need one.',
       ]),
-      ...('' === quick.text.env.text ? [] : ['', quick.text.env.text]),
+      ...('' === said ? [] : ['', said]),
       '',
       ...(secret ? [
         `In Colab, add secrets named \`${keys[0]}\` and \`${keys[1]}\` in the key panel`,
@@ -1349,6 +1351,13 @@ const Quickstart = cmp(function Quickstart(props: any) {
   File({ name: 'notebooks/quickstart.ipynb' }, () =>
     Content(JSON.stringify(nb, null, 1) + '\n'))
 })
+
+
+// The `optional` sentence speaks of the calls shown, so a package with no
+// table, which shows none, leaves it out.
+function quickSaid(quick: any, firstAcc: string | null): string {
+  return null == firstAcc && 'optional' === quick.note ? '' : quick.text.env.text
+}
 
 
 // nbformat source arrays keep the trailing newline on every line but the last,

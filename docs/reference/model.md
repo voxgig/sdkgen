@@ -1005,13 +1005,15 @@ key and which sentence follows it, for each of four sets of calls:
 | `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
 | `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
-| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
+| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
 
 A target demonstrates a subset of its scope's calls, so the key shows where
 any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
 every SDK target and in `py-data`, that no quick start makes a call outside
 its scope. Where `key` is false, the `py-data` notebook writes no placeholder
-key into the environment, and its README shows no assignment of one.
+key into the environment, and its README shows no assignment of one. Where
+the package has no table, it leaves out the `optional` sentence, which
+speaks of the calls shown.
 
 | Field | Type | Description |
 | --- | --- | --- |
