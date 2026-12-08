@@ -17,7 +17,10 @@ defmodule ProjectName.ResultBasic do
 
       cond do
         is_integer(status) and status >= 400 ->
-          msg = "request: " <> Integer.to_string(status) <> ": " <> H.or_(S.getprop(result, "status_text"), "")
+          msg =
+            "request: " <> Integer.to_string(status) <> ": " <> H.or_(S.getprop(result, "status_text"), "") <>
+              credential_hint(ctx, status)
+
           re = S.getprop(result, "err")
 
           if re != nil do
@@ -36,6 +39,27 @@ defmodule ProjectName.ResultBasic do
     end
 
     result
+  end
+
+  # A 401 or 403 to a request the auth step marked as sent without a
+  # credential says so, and names the options that set one. No mark, no hint.
+  defp credential_hint(ctx, status) do
+    mark = S.getprop(S.getprop(ctx, "out"), "credential")
+    needs = S.getprop(mark, "needs")
+    count = if S.islist(needs), do: S.size(needs), else: 0
+    names = if count > 0, do: Enum.map(0..(count - 1), &S.getelem(needs, &1)), else: []
+
+    cond do
+      status not in [401, 403] or S.getprop(mark, "sent") != false or names == [] ->
+        ""
+
+      S.getprop(mark, "off") == true ->
+        ": no credential was sent: auth is switched off for this client"
+
+      true ->
+        ": no credential was sent: set the " <> Enum.join(names, " and ") <> " option" <>
+          if(count > 1, do: "s", else: "") <> " to send one"
+    end
   end
 
   def err_msg(e) do

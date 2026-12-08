@@ -96,4 +96,76 @@ describe("construction", function()
     end
     print("keyless: sent 1 request, no credential")
   end)
+
+
+  -- The keyless client's request answered 401, through the steps an operation
+  -- takes from its point to its response: the error says no credential was
+  -- sent and names the options that set one. With auth switched off it says
+  -- that, and with a credential it reads as it always has.
+  it("keyless 401", function()
+    local options = type(config.options) == "table" and config.options or {}
+    local schemes = type(config.schemes) == "table" and config.schemes or {}
+    local scheme = type(schemes[1]) == "table" and schemes[1] or {}
+    local credential = type(scheme.credential) == "table" and scheme.credential
+      or (type(config.credential) == "table" and config.credential or {})
+    local needs = type(scheme.needs) == "table" and scheme.needs
+      or (type(config.needs) == "table" and config.needs or {})
+    if scheme.kind == "hmac" then
+      pending("keyless: skipped, the first scheme signs, which the hmac feature does")
+      return
+    end
+    for _, name in ipairs({ "apikey", "secret" }) do
+      if type(options[name]) == "string" and options[name] ~= "" then
+        pending("keyless: skipped, this SDK's config sets a credential")
+        return
+      end
+    end
+
+    local fetcher = function()
+      return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
+        json = function() return {} end, body = "{}" }, nil
+    end
+    local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
+
+    local function answer(given)
+      local opts = { base = KEYLESS_BASE, utility = { fetcher = fetcher } }
+      for key, val in pairs(given) do
+        opts[key] = val
+      end
+      local client = sdk.new(opts)
+      local utility = client:get_utility()
+      local ctx = utility.make_context({ opname = "list", point = point }, client:get_root_ctx())
+      for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
+        local _, err = step(ctx)
+        if err ~= nil then
+          error(err)
+        end
+      end
+      local err = ctx.result ~= nil and ctx.result.err or nil
+      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      assert.are.equal("request_status", type(err) == "table" and err.code or nil, msg)
+      assert.are.equal(401, ctx.result.status)
+      return msg
+    end
+
+    local bare = "request: 401: Unauthorized"
+    local named = table.concat(needs, " and ")
+    if #credential == 0 then
+      assert.are.equal(#needs == 0 and bare or bare .. ": no credential was sent: set the " .. named ..
+        " option" .. (1 < #needs and "s" or "") .. " to send one", answer({}))
+      print("keyless: 401 names " .. (#needs == 0 and "no option" or named))
+    end
+    if #needs > 0 then
+      assert.are.equal(bare .. ": no credential was sent: auth is switched off for this client",
+        answer({ auth = false }))
+      print("keyless: 401 with auth off says so")
+    end
+    local keys = {}
+    for _, name in ipairs(#needs > 0 and needs or { "apikey" }) do
+      keys[name] = "k1"
+    end
+    local keyed = answer(keys)
+    assert.are.equal(bare, keyed)
+    print("keyless: 401 with a credential reads " .. keyed)
+  end)
 end)

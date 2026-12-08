@@ -88,6 +88,18 @@ function credName(name: any): string {
 }
 
 
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes.
+function credentialMark(ctx: Context, options: any, sent: boolean): void {
+  if (null == ctx.out) {
+    return
+  }
+  const needs = options.__derived__?.scheme?.needs ?? ctx.config?.needs
+  ctx.out.credential = sent ? { sent } :
+    { sent, off: null == options.auth, needs: Array.isArray(needs) ? [...needs] : [] }
+}
+
+
 function prepareAuth(ctx: Context): Spec | Error {
   const utility = ctx.utility
 
@@ -110,6 +122,7 @@ ${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
+    credentialMark(ctx, options, false)
     return spec
   }
 ${signedBlock(spec.signed, spec.where)}
@@ -148,18 +161,21 @@ ${credential(spec.secrets)}`
       setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
     }
 
+    credentialMark(ctx, options, !noApikey)
     return spec
   }
 ` : ''
 
   return head + preamble + basicBlock + `
-  if (NOTFOUND === apikey || null == apikey || '' === apikey) {
-    ${clear(spec.where, 'name')}
-  }
-  else {
+  const sent = !(NOTFOUND === apikey || null == apikey || '' === apikey)
+  if (sent) {
 ${place(spec.where, 'name')}
   }
+  else {
+    ${clear(spec.where, 'name')}
+  }
 
+  credentialMark(ctx, options, sent)
   return spec
 }
 
@@ -206,6 +222,7 @@ function ownHeader(where: string): string {
   if (0 < own.length) {
     // A redirect to another origin drops what the registry knows.
     for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    credentialMark(ctx, options, true)
     return spec
   }
 `

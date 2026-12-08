@@ -231,11 +231,92 @@ static void keyless() {
   if (fails == sdktest::fails()) std::cout << "keyless: sent 1 request, no credential\n";
 }
 
+// The keyless client's request answered 401, through the steps an operation
+// takes from its point to its response: the error says no credential was
+// sent and names the options that set one. With auth switched off it says
+// that, and with a credential it reads as it always has.
+static void keyless_401() {
+  int fails = sdktest::fails();
+  Value config = makeConfig();
+  Value options = getp(config, "options");
+  Value schemes = getp(config, "schemes");
+  Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
+  auto listed = [&](const std::string& key) {
+    Value list = getp(scheme, key).is_list() ? getp(scheme, key) : getp(config, key);
+    std::vector<std::string> out;
+    if (list.is_list()) {
+      for (const Value& name : *list.as_list()) out.push_back(textOf(name));
+    }
+    return out;
+  };
+  std::vector<std::string> credential = listed("credential");
+  std::vector<std::string> needs = listed("needs");
+  if ("hmac" == textOf(getp(scheme, "kind"))) {
+    std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
+    return;
+  }
+  if (!textOf(getp(options, "apikey")).empty() || !textOf(getp(options, "secret")).empty()) {
+    std::cout << "keyless: skipped, this SDK's config sets a credential\n";
+    return;
+  }
+
+  vs::Injector fetch = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    Value response = fh::fhResponse(401, vmap(), vmap({{"content-type", Value("application/json")}}));
+    map_put(response, "statusText", Value("Unauthorized"));
+    return response;
+  };
+  Value point = vmap({{"parts", vlist()}, {"args", vmap({{"params", vlist()}})}, {"params", vlist()},
+                      {"alias", vmap()}, {"transform", vmap()}});
+
+  auto answer = [&](const Value& extra) -> std::string {
+    Value opts = vmap({{"base", Value(KEYLESS_BASE)}, {"system", vmap({{"fetch", Value(fetch)}})}});
+    for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
+    auto client = std::make_shared<ProjectNameSDK>(opts);
+    UtilityPtr utility = client->getUtility();
+    CtxSpec cs;
+    cs.setOpname("list");
+    cs.point = point;
+    CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
+    utility->makeSpec(ctx);
+    utility->makeRequest(ctx);
+    utility->makeResponse(ctx);
+    ASSERT_TRUE(ctx->result && ctx->result->err, "keyless: a 401 is an error");
+    if (!ctx->result || !ctx->result->err) return "";
+    ASSERT_EQ(ctx->result->err->code, std::string("request_status"), ctx->result->err->getMessage());
+    ASSERT_EQ(ctx->result->status, 401, "keyless: the status is 401");
+    return ctx->result->err->getMessage();
+  };
+
+  const std::string bare = "request: 401: Unauthorized";
+  std::string named;
+  for (const auto& name : needs) named += (named.empty() ? "" : " and ") + name;
+  if (credential.empty()) {
+    ASSERT_EQ(answer(vmap()), needs.empty() ? bare : bare + ": no credential was sent: set the " + named +
+      " option" + (1 < needs.size() ? "s" : "") + " to send one", "keyless: the keyless client's error");
+    if (fails != sdktest::fails()) return;
+    std::cout << "keyless: 401 names " << (needs.empty() ? "no option" : named) << "\n";
+  }
+  if (!needs.empty()) {
+    ASSERT_EQ(answer(vmap({{"auth", Value(nullptr)}})),
+      bare + ": no credential was sent: auth is switched off for this client", "keyless: the error with auth off");
+    if (fails != sdktest::fails()) return;
+    std::cout << "keyless: 401 with auth off says so\n";
+  }
+  Value keyedOpts = vmap();
+  for (const auto& name : needs.empty() ? std::vector<std::string>{"apikey"} : needs) {
+    map_put(keyedOpts, name, Value("k1"));
+  }
+  std::string keyed = answer(keyedOpts);
+  ASSERT_EQ(keyed, bare, "keyless: the error with a credential");
+  if (fails == sdktest::fails()) std::cout << "keyless: 401 with a credential reads " << keyed << "\n";
+}
+
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
   T_RUN(names_a_server);
   T_RUN(refuses_an_unknown_feature);
   T_RUN(keyless);
+  T_RUN(keyless_401);
   return sdktest::summary("construction_test");
 }

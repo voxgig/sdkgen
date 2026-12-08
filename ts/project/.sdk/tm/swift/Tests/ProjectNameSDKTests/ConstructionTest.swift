@@ -94,4 +94,72 @@ final class ConstructionTest: XCTestCase {
     }
     print("keyless: sent 1 request, no credential")
   }
+
+  // The keyless client's request answered 401, through the steps an operation
+  // takes from its point to its response: the error says no credential was
+  // sent and names the options that set one. With auth switched off it says
+  // that, and with a credential it reads as it always has.
+  func testKeyless401() throws {
+    let config = SdkConfig.makeConfig()
+    let options = gp(config, "options").asMap ?? VMap()
+    let scheme = gp(config, "schemes").asList?.items.first?.asMap
+    func listed(_ key: String) -> [String] {
+      let list = scheme.flatMap { gp($0, key).asList } ?? gp(config, key).asList
+      return (list?.items ?? []).map { $0.asString ?? "\($0)" }
+    }
+    let credential = listed("credential")
+    let needs = listed("needs")
+    if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
+      throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    }
+    for name in ["apikey", "secret"] where !(gp(options, name).asString ?? "").isEmpty {
+      throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
+    }
+
+    let fetcher: FetcherFunc = { _, _, _ in
+      let res = VMap()
+      res.entries["status"] = .int(401)
+      res.entries["statusText"] = .string("Unauthorized")
+      res.entries["headers"] = .map(vm(("content-type", .string("application/json"))))
+      res.entries["json"] = .nat({ () -> Value in .map(VMap()) } as NativeCall0)
+      return .map(res)
+    }
+    let point = vm(
+      ("parts", .list(VList())), ("args", .map(vm(("params", .list(VList()))))),
+      ("params", .list(VList())), ("alias", .map(VMap())), ("transform", .map(VMap())))
+
+    func answer(_ extra: [(String, Value)]) throws -> String {
+      let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
+      for (key, value) in extra { opts.entries[key] = value }
+      let client = ProjectNameSDK(opts)
+      let utility = client.getUtility()
+      let ctx = utility.makeContext(["opname": "list", "point": point], client.getRootCtx())
+      _ = try utility.makeSpec(ctx)
+      _ = try utility.makeRequest(ctx)
+      _ = try utility.makeResponse(ctx)
+      let err = try XCTUnwrap(ctx.result?.err as? ProjectNameError, "a 401 gave no error")
+      XCTAssertEqual("request_status", err.code, err.message)
+      XCTAssertEqual(401, ctx.result?.status)
+      return err.message
+    }
+
+    let bare = "request: 401: Unauthorized"
+    let named = needs.joined(separator: " and ")
+    if credential.isEmpty {
+      XCTAssertEqual(
+        try answer([]),
+        needs.isEmpty ? bare : bare + ": no credential was sent: set the " + named + " option"
+          + (1 < needs.count ? "s" : "") + " to send one")
+      print("keyless: 401 names " + (needs.isEmpty ? "no option" : named))
+    }
+    if !needs.isEmpty {
+      XCTAssertEqual(
+        try answer([("auth", .null)]),
+        bare + ": no credential was sent: auth is switched off for this client")
+      print("keyless: 401 with auth off says so")
+    }
+    let keyed = try answer((needs.isEmpty ? ["apikey"] : needs).map { ($0, Value.string("k1")) })
+    XCTAssertEqual(keyed, bare)
+    print("keyless: 401 with a credential reads " + keyed)
+  }
 }
