@@ -13,7 +13,7 @@ import { resolvesBundled } from '../action/resolve'
 import { providedBy } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
-import { optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
+import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -104,6 +104,7 @@ function applyFacts(model: any): any {
     schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes))
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
+  chooseOptionDescs(kit, optdoc)
   kit.fact.field = mapOr(kit.fact.field)
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
@@ -221,6 +222,7 @@ type SchemeFact = {
   in: string
   name: string
   prefix: string
+  needs: string[]
   credential: string[]
   hmac?: Record<string, any>
 }
@@ -272,7 +274,7 @@ function schemeFacts(schemes: any[], decided: any): SchemeFact[] {
     const f = decided[String(i)]?.fact ?? {}
     const out: SchemeFact = {
       scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
-      prefix: f.prefix, credential: f.credential,
+      prefix: f.prefix, needs: f.needs, credential: f.credential,
     }
     if ('hmac' === f.kind) {
       out.hmac = signingFormat(s.scheme, f.hmac)
@@ -335,7 +337,7 @@ function schemeListings(decided: any, auth: any, schemes: SchemeFact[]): any {
   return {
     ...mapOr(decided),
     secret: listed(true === auth.secret ||
-      schemes.some((s) => !s.primary && s.credential.includes('secret'))),
+      schemes.some((s) => !s.primary && s.needs.includes('secret'))),
     'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
     'system.now': listed(signed),
     'system.nonce': listed(signed),

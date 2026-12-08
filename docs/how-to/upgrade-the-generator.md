@@ -102,10 +102,12 @@ out, with `ERESOLVE`. Then take the safe path.
 
 ## Upgrade to 4.58.0
 
-4.58.0 refuses a client made without the credential its API needs, lets a
-client choose a server by name and set path and query parameters once, and
-drops `pino` from the TS and JS SDKs. Move the packages the generator works
-with, regenerate, then change what calls the SDK.
+4.58.0 lets a client choose a server by name and set path and query
+parameters once, and drops `pino` from the TS and JS SDKs. Move the packages
+the generator works with, regenerate, then change what calls the SDK. The
+refusal of a client made without its credential came later, in
+[4.61.0](#pass-the-credential-or-build-without-one), and
+[4.63.0](#upgrade-to-4630) leaves it to the project.
 
 ### Move apidef, the language pack and docgen with the generator
 
@@ -173,31 +175,6 @@ source:
 (cd ../js && npm install)
 ```
 
-### Pass the credential, or build without one
-
-A client of an API whose scheme takes a credential at construction (HTTP
-Basic, a bearer token or an API key) is refused when it is made without
-that credential, with the error code `auth_required`, where earlier
-releases made the client. The message names each missing option:
-`apikey`, and `secret` as well under HTTP Basic. Three clients still
-construct without it:
-
-- One built with `auth: null`, for an application that calls only
-  endpoints needing no credential. The message spells this in the SDK's
-  own language, and the Lua SDK takes `auth = false`.
-- One in test mode.
-- One with the `secrets` feature active, which supplies the credential
-  later.
-
-Look for each place the application makes a client, and each component or
-template the project keeps in `.sdk` that makes one, and pass the
-credential or say there is none. `ts/test/construction.test.ts` pins the
-refusal and the three exemptions.
-A README's quick start constructs the client in its first step, so run it
-with the variables set. In C++ the refusal is an exception the steps do not
-catch, and the program ends on it.
-
-
 ### Choose a server by name
 
 The `server` option also takes the name of a server the API declares, and
@@ -234,8 +211,8 @@ rule, and `ts/test/paramdefault.test.ts` pins it.
 rename or an old add leaves behind, raises the generator's peers in the
 same install, keeps the request body out of the explain record, fills a
 `direct()` placeholder from the `params` option, refuses a feature the SDK
-does not generate, and keeps a field the language reserves in the typed
-models. It also narrows the `param` utility to a parameter record in every
+does not generate, refuses a client made without the credential its API
+needs, and keeps a field the language reserves in the typed models. It also narrows the `param` utility to a parameter record in every
 target, and gives every target's pipeline utilities a typed signature in the
 language's own form. [The safe path](#the-safe-path) is the whole upgrade.
 What follows is what a project then changes.
@@ -434,6 +411,65 @@ PHP, Perl, Lua, and Clojure utilities document their types in YARD tags,
 PHP comment blocks, signature comments, annotations, and documentation
 strings, which no checker reads. In the compiled targets the `param` slot's type is the
 record, so a custom `param` that took a string no longer compiles.
+
+### Pass the credential, or build without one
+
+In 4.61.0 and 4.62.0, a client of an API whose scheme takes a credential at
+construction (HTTP Basic, a bearer token or an API key) is refused when it
+is made without that credential, with the error code `auth_required`, where
+earlier releases made the client. [4.63.0](#upgrade-to-4630) refuses it only
+where the project asks, so a project going straight to 4.63.0 or later skips
+this step. The message names each missing option: `apikey`, and `secret` as
+well under HTTP Basic. Three clients still construct without it:
+
+- One built with `auth: null`, for an application that calls only
+  endpoints needing no credential. The message spells this in the SDK's
+  own language, and the Lua SDK takes `auth = false`.
+- One in test mode.
+- One with the `secrets` feature active, which supplies the credential
+  later.
+
+Look for each place the application makes a client, and each component or
+template the project keeps in `.sdk` that makes one, and pass the
+credential or say there is none. `ts/test/construction.test.ts` pins the
+refusal and the three exemptions.
+A README's quick start constructs the client in its first step, so run it
+with the variables set. In C++ the refusal is an exception the steps do not
+catch, and the program ends on it.
+
+## Upgrade to 4.63.0
+
+4.63.0 creates a client with or without its credential. 4.61.0 and 4.62.0
+refused a client made without the credential its API's scheme takes, with
+`auth_required`; 4.63.0 refuses one only where the project asks. A client
+made without a credential sends none: no header, query parameter, or cookie
+carries an empty one. Most projects need do nothing beyond
+[the safe path](#the-safe-path).
+
+### Keep the refusal where the API needs the credential
+
+A project whose API needs the credential on every operation can keep the
+refusal, so a client made without it fails at construction rather than at
+its first call. Add one line to the project's own model,
+`.sdk/model/project.aontu`, and regenerate:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
+
+The refusal then reads as it did in 4.62.0: the error code
+`auth_required`, a message naming each missing option, and the same three
+exemptions, as [Pass the credential, or build without
+one](#pass-the-credential-or-build-without-one) lists them. The
+[model reference](../reference/model.md#mainkitconfig-from-apidef)
+describes the key.
+
+### Keep `auth: null` where it is
+
+`auth: null`, and `auth = false` in Lua, still sends no credential, even
+where one is set. An application that passes it for a client calling only
+endpoints needing none keeps working, and needs no change.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

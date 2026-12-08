@@ -4,19 +4,15 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
-import { spawnSync } from 'node:child_process'
 
-import { memfs } from 'memfs'
-
-import { SdkGen, configDefinition, fact } from '../dist/sdkgen'
+import { configDefinition, fact } from '../dist/sdkgen'
 import { optionSpec } from '../dist/helpers/optspec'
 
-import { API_MODEL, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot } from './generateharness'
+import { API_MODEL, generateLoadable, makeModel } from './generateharness'
 import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
 
 
 const KIT = 'kit'
-const PKG = Path.resolve(__dirname, '..')
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
 
@@ -31,6 +27,12 @@ function defOf(model: any): any {
 
 const scheme = (fields: string) => `main: kit: info: security: { ${fields} }\n`
 const BASIC = scheme("scheme: 'basicAuth', type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic'")
+const BEARER = scheme("type: 'http', prefix: 'Bearer'")
+const HEADER_KEY = scheme("type: 'apiKey', in: 'header', name: 'X-Api-Key'")
+const QUERY_KEY = scheme("type: 'apiKey', in: 'query', name: 'api_key'")
+
+// The one line a project writes to refuse a client without its credential.
+const REQUIRED = 'main: kit: config: auth: required: true\n'
 
 // The first server is templated, one has no description, two share one, and
 // one is described as the name the shared one would take next.
@@ -45,15 +47,17 @@ const SERVERS = `main: kit: info: servers: [
 `
 
 
+// A declared scheme is not a required credential: by default no scheme lists
+// one, and a project that requires its credential lists what the scheme needs.
 describe('construction facts: the credential a static scheme needs', () => {
 
   const CASES: [string, string, string, string[]][] = [
     ['HTTP Basic', SECURED, BASIC, ['apikey', 'secret']],
-    ['HTTP bearer', SECURED, scheme("type: 'http', prefix: 'Bearer'"), ['apikey']],
+    ['HTTP bearer', SECURED, BEARER, ['apikey']],
     ['Swagger basic, whose secret no PrepareAuth composes', SECURED,
       scheme("type: 'basic', prefix: 'Basic'"), ['apikey']],
-    ['an API key in a header', SECURED, scheme("type: 'apiKey', in: 'header', name: 'X-Api-Key'"), ['apikey']],
-    ['an API key in the query', SECURED, scheme("type: 'apiKey', in: 'query', name: 'api_key'"), ['apikey']],
+    ['an API key in a header', SECURED, HEADER_KEY, ['apikey']],
+    ['an API key in the query', SECURED, QUERY_KEY, ['apikey']],
     ['an API key in a cookie', SECURED, scheme("type: 'apiKey', in: 'cookie', name: 'session'"), []],
     ['OAuth 2', SECURED, scheme("type: 'oauth2', prefix: 'Bearer'"), []],
     ['OpenID Connect', SECURED, scheme("type: 'openIdConnect', prefix: 'Bearer'"), []],
@@ -64,12 +68,22 @@ describe('construction facts: the credential a static scheme needs', () => {
     ['a project that switches the scheme off', SECURED, BASIC + 'main: kit: config: auth: active: false\n', []],
   ]
 
-  for (const [label, api, extra, credential] of CASES) {
-    test(label, () => {
+  for (const [label, api, extra, needs] of CASES) {
+    test(label + ': none by default', () => {
       const model = makeModel(['ts'], undefined, extra, ['test'], undefined, api)
-      deepStrictEqual(fact(model.main[KIT], 'auth').credential, credential)
+      deepStrictEqual(fact(model.main[KIT], 'auth').needs, needs)
+      deepStrictEqual(fact(model.main[KIT], 'auth').credential, [])
+      strictEqual(defOf(model).credential, undefined)
+      for (const s of fact(model.main[KIT], 'schemes')) {
+        deepStrictEqual(s.credential, [], s.scheme)
+      }
+    })
+
+    test(label + ': where the project requires it', () => {
+      const model = makeModel(['ts'], undefined, extra + REQUIRED, ['test'], undefined, api)
+      deepStrictEqual(fact(model.main[KIT], 'auth').credential, needs)
       deepStrictEqual(defOf(model).credential,
-        0 === credential.length ? undefined : credential)
+        0 === needs.length ? undefined : needs)
     })
   }
 })
@@ -157,7 +171,8 @@ function refused(run: () => any, code: string, ...words: string[]): void {
 
 
 for (const lang of ['ts', 'js'] as const) {
-  describe(lang + ' makeOptions: a secured API refuses a client with no credential', () => {
+  // A hand-built config that lists the credential, as a project requiring it generates.
+  describe(lang + ' makeOptions: a config that lists a credential refuses a client without it', () => {
     const makeOptions = shipped(lang)
 
     test('no credential at all is refused, naming both options and the opt-out', () => {
@@ -185,7 +200,7 @@ for (const lang of ['ts', 'js'] as const) {
       refused(() => construct(makeOptions, { feature: { secrets: { active: false } } }), 'auth_required')
     })
 
-    test('an API whose scheme needs nothing at construction constructs', () => {
+    test('a config that lists no credential constructs', () => {
       for (const credential of [[], undefined]) {
         construct(makeOptions, {}, { ...CONFIG, credential })
       }
@@ -324,8 +339,9 @@ for (const lang of ['ts', 'js'] as const) {
 }
 
 
-// A secured API with several servers, generated and loaded as a consumer would.
-describe('a generated client: the refusal and the named server', () => {
+// A secured API with several servers, generated and loaded as a consumer would:
+// as its model declares it, and with the project requiring its credential.
+describe('a generated client: the credential and the named server', () => {
   let tmp = ''
   const mods: Record<string, any> = {}
   const sent: string[] = []
@@ -337,36 +353,48 @@ describe('a generated client: the refusal and the named server', () => {
 
   async function generateTo(target: string, extra: string, api: string): Promise<string> {
     const model = makeModel([target], undefined, extra, ['test'], undefined, api)
-    const { fs, vol } = memfs({})
-    const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
-    const cwd = process.cwd()
-    try {
-      process.chdir(SCAFFOLD)
-      await generator.generate({ model, root: makeRoot() })
-    }
-    finally { process.chdir(cwd) }
-    const root = Path.join(tmp, target + '-' + Object.keys(mods).length)
-    for (const [file, content] of Object.entries(vol.toJSON())) {
-      const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
-      if (!rel.startsWith(target + '/') || null == content) continue
-      const dest = Path.join(root, rel.slice(target.length + 1))
-      Fs.mkdirSync(Path.dirname(dest), { recursive: true })
-      Fs.writeFileSync(dest, content)
-    }
-    Fs.symlinkSync(Path.join(PKG, 'node_modules'), Path.join(root, 'node_modules'), 'dir')
-    if ('ts' === target) {
-      const compiled = spawnSync(process.execPath,
-        [Path.join(PKG, 'node_modules/typescript/bin/tsc'), '--build', 'src'],
-        { cwd: root, encoding: 'utf8', timeout: 120000 })
-      strictEqual(compiled.status, 0, compiled.stdout + compiled.stderr)
-    }
-    return root
+    const roots = await generateLoadable(model, Path.join(tmp, String(Object.keys(mods).length)))
+    return roots[target]
   }
+
+  // The client is built with no options at all, so the request goes through
+  // the default transport, global fetch, which is scripted for the call.
+  async function keyless(SDK: any): Promise<{ url: string, headers: Record<string, string> }[]> {
+    const seen: { url: string, headers: Record<string, string> }[] = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (url: any, init: any) => {
+      const headers: Record<string, string> = {}
+      for (const [name, value] of Object.entries(init?.headers ?? {})) {
+        headers[name.toLowerCase()] = String(value)
+      }
+      seen.push({ url: String(url), headers })
+      return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as any
+    try {
+      const client = new SDK()
+      await client.direct({ path: 'ping', method: 'GET' })
+    }
+    finally {
+      globalThis.fetch = original
+    }
+    return seen
+  }
+
+  const SHAPES: [string, string][] = [
+    ['HTTP Basic', BASIC + SERVERS],
+    ['HTTP bearer', BEARER + SERVERS],
+    ['an API key in a header', HEADER_KEY + SERVERS],
+    ['an API key in the query', QUERY_KEY + SERVERS],
+  ]
 
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-construct-'))
     for (const target of ['ts', 'js']) {
       mods[target] = require(await generateTo(target, BASIC + SERVERS, SECURED))
+      mods[target + ':required'] = require(await generateTo(target, BASIC + SERVERS + REQUIRED, SECURED))
+    }
+    for (const [label, extra] of SHAPES.slice(1)) {
+      mods['js:' + label] = require(await generateTo('js', extra, SECURED))
     }
     mods.oauth = require(await generateTo('js', scheme("type: 'oauth2', prefix: 'Bearer'"), SECURED))
     mods.cookie = require(await generateTo('js',
@@ -377,23 +405,45 @@ describe('a generated client: the refusal and the named server', () => {
     if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  for (const target of ['ts', 'js']) {
-    test(target + ': a client with no credential is refused with the SDK\'s own error', () => {
-      for (const options of [{}, { apikey: 'k1' }, { apikey: 'k1', secret: '' }]) {
-        throws(() => new mods[target].DemoSDK(options), (err: any) => {
-          strictEqual(err.code, 'auth_required')
-          strictEqual(err.isDemoError, true)
-          ok(err.message.includes('auth: null'), err.message)
-          return true
-        })
-      }
-    })
+  const shaped = (target: string, label: string) => 'HTTP Basic' === label ? mods[target] : mods[target + ':' + label]
 
-    test(target + ': the exemptions construct', () => {
-      new mods[target].DemoSDK({ apikey: 'k1', secret: 's1' })
-      new mods[target].DemoSDK({ auth: null })
-      mods[target].DemoSDK.test()
-      new mods[target].DemoSDK({ test: { active: true } })
+  for (const target of ['ts', 'js']) {
+    for (const [label] of SHAPES) {
+      if ('ts' === target && 'HTTP Basic' !== label) continue
+
+      test(target + ': ' + label + ', no options outside test mode: it constructs and sends no credential',
+        async () => {
+          const seen = await keyless(shaped(target, label).DemoSDK)
+          strictEqual(seen.length, 1, 'one request')
+          const url = new URL(seen[0].url)
+          strictEqual(url.origin + url.pathname, 'https://eu.api.example.test/ping', seen[0].url)
+          deepStrictEqual([...url.searchParams.keys()], [], 'a query parameter was sent: ' + seen[0].url)
+          for (const name of ['authorization', 'x-api-key', 'cookie']) {
+            strictEqual(seen[0].headers[name], undefined, name + ' was sent: ' + JSON.stringify(seen[0].headers))
+          }
+          ok(!Object.values(seen[0].headers).some((v) => /^(Basic|Bearer)\b/.test(v)),
+            'a credential header was sent: ' + JSON.stringify(seen[0].headers))
+        })
+    }
+
+    test(target + ': where the project requires it, a client with no credential is refused with the SDK\'s own error',
+      () => {
+        for (const options of [undefined, {}, { apikey: 'k1' }, { apikey: 'k1', secret: '' }]) {
+          throws(() => new mods[target + ':required'].DemoSDK(options), (err: any) => {
+            strictEqual(err.code, 'auth_required')
+            strictEqual(err.isDemoError, true)
+            ok(err.message.includes('auth: null'), err.message)
+            return true
+          })
+        }
+      })
+
+    test(target + ': where the project requires it, the exemptions construct', () => {
+      const SDK = mods[target + ':required'].DemoSDK
+      new SDK({ apikey: 'k1', secret: 's1' })
+      new SDK({ auth: null })
+      SDK.test()
+      new SDK({ test: { active: true } })
     })
 
     test(target + ': a request goes to the server the caller names', async () => {

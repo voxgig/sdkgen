@@ -4,7 +4,9 @@
 
 #include "ctest.h"
 
+#include <ctype.h>
 #include <stdlib.h>
+#include <strings.h>
 
 static ProjectNameSDK* CLIENT = NULL;
 
@@ -49,6 +51,133 @@ static void constructs(voxgig_value* options, const char* msg) {
 static const char* base_of(voxgig_value* options) {
   voxgig_value* opts = construct(options, NULL);
   return NULL == opts ? NULL : get_str(opts, "base");
+}
+
+// A base of its own, so the client takes the first scheme, not a server's.
+#define KEYLESS_BASE "https://keyless.example.test"
+
+static int KEYLESS_SENT = 0;
+static char* KEYLESS_URL = NULL;
+static voxgig_value* KEYLESS_HEADERS = NULL;
+
+// Records the request, args = [url, fetchdef], and answers 200.
+static voxgig_value* keyless_fetch(void* ud, voxgig_value* args) {
+  (void)ud;
+  voxgig_list* al = v_is_list(args) ? voxgig_as_list(args) : NULL;
+  KEYLESS_SENT++;
+  if (NULL != al && 2 <= al->len) {
+    free(KEYLESS_URL);
+    KEYLESS_URL = strdup(voxgig_is_string(al->items[0]) ? voxgig_as_string(al->items[0]) : "");
+    KEYLESS_HEADERS = v_clone(getp(al->items[1], "headers"));
+  }
+  return cmap(4,
+    "status", v_num(200),
+    "statusText", v_str("OK"),
+    "headers", cmap(1, "content-type", v_str("application/json")),
+    "json", json_thunk(v_map()));
+}
+
+// A value that begins with the word basic or bearer, in any case.
+static bool keyless_prefixed(const char* value) {
+  const char* words[] = {"basic", "bearer"};
+  for (int w = 0; w < 2; w++) {
+    size_t n = strlen(words[w]);
+    char next = 0 == strncasecmp(value, words[w], n) ? value[n] : 'x';
+    if ('\0' == next || !(isalnum((unsigned char)next) || '_' == next)) return true;
+  }
+  return false;
+}
+
+static bool keyless_query_has(const char* url, const char* name) {
+  const char* at = NULL == url ? NULL : strchr(url, '?');
+  size_t n = strlen(name);
+  while (NULL != at) {
+    at++;
+    if (0 == strncmp(at, name, n) && ('=' == at[n] || '&' == at[n] || '\0' == at[n])) return true;
+    at = strchr(at, '&');
+  }
+  return false;
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+static void keyless(void) {
+  int fails = CT_FAILS;
+  char msg[512];
+  voxgig_value* config = make_config();
+  voxgig_value* options = getp(config, "options");
+  voxgig_value* schemes = getp(config, "schemes");
+  voxgig_value* scheme = v_is_list(schemes) && 0 < voxgig_as_list(schemes)->len
+    ? voxgig_as_list(schemes)->items[0] : NULL;
+  voxgig_value* credential = NULL != scheme && v_is_list(getp(scheme, "credential"))
+    ? getp(scheme, "credential") : getp(config, "credential");
+  voxgig_value* auth = NULL != scheme && v_is_map(getp(scheme, "auth"))
+    ? getp(scheme, "auth") : getp(options, "auth");
+  const char* kind = NULL == scheme ? NULL : get_str(scheme, "kind");
+  if (NULL != kind && 0 == strcmp(kind, "hmac")) {
+    printf("keyless: skipped, the first scheme signs, which the hmac feature does\n");
+    return;
+  }
+  const char* apikey = get_str(options, "apikey");
+  const char* secret = get_str(options, "secret");
+  if ((NULL != apikey && '\0' != apikey[0]) || (NULL != secret && '\0' != secret[0])) {
+    printf("keyless: skipped, this SDK's config sets a credential\n");
+    return;
+  }
+
+  voxgig_value* opts = cmap(2,
+    "base", v_str(KEYLESS_BASE),
+    "system", cmap(1, "fetch", vfn(keyless_fetch, NULL)));
+  PNError* err = NULL;
+
+  voxgig_list* names = v_is_list(credential) ? voxgig_as_list(credential) : NULL;
+  if (NULL != names && 0 < names->len) {
+    ProjectNameSDK* refused_client = projectname_sdk_new(opts, &err);
+    CHECK(NULL == refused_client, "keyless: a client built without its credential is refused");
+    CHECK(NULL != err && 0 == strcmp(err->code, "auth_required"), "keyless: the refusal is auth_required");
+    char line[512] = "keyless: refused without ";
+    for (size_t i = 0; i < names->len; i++) {
+      const char* name = voxgig_is_string(names->items[i]) ? voxgig_as_string(names->items[i]) : "";
+      snprintf(msg, sizeof(msg), "keyless: the refusal names %s", name);
+      CHECK(NULL != err && NULL != strstr(err->msg, name), msg);
+      if (0 < i) strncat(line, ", ", sizeof(line) - strlen(line) - 1);
+      strncat(line, name, sizeof(line) - strlen(line) - 1);
+    }
+    CHECK(NULL != err && NULL != strstr(err->msg, "cmap(1, \"auth\", v_null())"),
+      "keyless: the refusal names the opt-out");
+    CHECK_INT_EQ(KEYLESS_SENT, 0, "keyless: a refused client sends nothing");
+    if (fails == CT_FAILS) printf("%s\n", line);
+    return;
+  }
+
+  ProjectNameSDK* client = projectname_sdk_new(opts, &err);
+  CHECK(NULL != client && NULL == err, "keyless: a client built without a credential is created");
+  if (NULL == client) return;
+  voxgig_value* res = sdk_direct(client, cmap(2, "path", v_str("/keyless"), "method", v_str("GET")), &err);
+  voxgig_value* okv = getp(res, "ok");
+  CHECK(NULL == err && voxgig_is_bool(okv) && voxgig_as_bool(okv), "keyless: the request succeeds");
+  CHECK_INT_EQ(KEYLESS_SENT, 1, "keyless: one request");
+  if (1 != KEYLESS_SENT) return;
+
+  const char* name = NULL == auth ? NULL : get_str(auth, "name");
+  const char* where = NULL == auth ? NULL : get_str(auth, "in");
+  if (NULL == where || '\0' == where[0]) where = "header";
+  bool named = NULL != name && '\0' != name[0];
+  voxgig_map* hm = v_is_map(KEYLESS_HEADERS) ? voxgig_as_map(KEYLESS_HEADERS) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    const char* header = hm->entries[i].key;
+    voxgig_value* value = hm->entries[i].value;
+    snprintf(msg, sizeof(msg), "keyless: the header %s was sent", header);
+    CHECK(!(0 == strcasecmp(header, "authorization") || 0 == strcasecmp(header, "cookie") ||
+      (0 == strcmp(where, "header") && named && 0 == strcasecmp(header, name))), msg);
+    snprintf(msg, sizeof(msg), "keyless: the header %s carries a credential", header);
+    CHECK(!(voxgig_is_string(value) && keyless_prefixed(voxgig_as_string(value))), msg);
+  }
+  if (0 == strcmp(where, "query") && named) {
+    CHECK(!keyless_query_has(KEYLESS_URL, name), "keyless: the credential parameter was sent");
+  }
+  if (fails == CT_FAILS) printf("keyless: sent 1 request, no credential\n");
 }
 
 int main(void) {
@@ -103,6 +232,8 @@ int main(void) {
     cmap(1, "nosuch", cmap(1, "active", v_bool(false)))), "an unknown inactive feature constructs");
   constructs(cmap(2, "auth", v_null(), "feature", cmap(1, "nosuch", v_map())),
     "an unknown feature with no active flag constructs");
+
+  keyless();
 
   TEST_SUMMARY("construction_test");
 }

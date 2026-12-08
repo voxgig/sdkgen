@@ -5,6 +5,9 @@ package sdktest
 // is chosen by name, and only a generated feature can be switched on.
 
 import (
+	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -116,5 +119,118 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 		if _, err := constructOptions(options); nil != err {
 			t.Errorf("%v: expected a client, got %v", options, err)
 		}
+	}
+}
+
+// A base of its own, so the client takes the first scheme, not a server's.
+const keylessBase = "https://keyless.example.test"
+
+type keylessRequest struct {
+	url     string
+	headers map[string]string
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+func TestConstructionKeyless(t *testing.T) {
+	config := sdk.MakeConfig()
+	options, _ := config["options"].(map[string]any)
+	var scheme map[string]any
+	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
+		scheme, _ = schemes[0].(map[string]any)
+	}
+	credential, has := scheme["credential"].([]any)
+	if !has {
+		credential, _ = config["credential"].([]any)
+	}
+	auth, has := scheme["auth"].(map[string]any)
+	if !has {
+		auth, _ = options["auth"].(map[string]any)
+	}
+	if "hmac" == scheme["kind"] {
+		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	for _, name := range []string{"apikey", "secret"} {
+		if value, _ := options[name].(string); "" != value {
+			t.Skip("keyless: skipped, this SDK's config sets a credential")
+		}
+	}
+
+	var sent []keylessRequest
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		headers := map[string]string{}
+		if given, ok := fetchdef["headers"].(map[string]any); ok {
+			for name, value := range given {
+				headers[strings.ToLower(name)] = fmt.Sprint(value)
+			}
+		}
+		sent = append(sent, keylessRequest{url: fullurl, headers: headers})
+		return map[string]any{"status": 200, "ok": true,
+			"json": func() (any, error) { return map[string]any{}, nil }}, nil
+	})
+	opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
+
+	if 0 < len(credential) {
+		names := []string{}
+		for _, one := range credential {
+			names = append(names, fmt.Sprint(one))
+		}
+		_, err := sdk.NewProjectNameSDK(opts)
+		perr, ok := err.(*sdk.ProjectNameError)
+		if !ok || "auth_required" != perr.Code {
+			t.Fatalf("expected an auth_required error, got %#v", err)
+		}
+		for _, name := range append(names, `"auth": nil`) {
+			if !strings.Contains(perr.Msg, name) {
+				t.Errorf("the error should name %s: %s", name, perr.Msg)
+			}
+		}
+		if 0 != len(sent) {
+			t.Errorf("a refused client sent %d request(s)", len(sent))
+		}
+		if !t.Failed() {
+			fmt.Println("keyless: refused without " + strings.Join(names, ", "))
+		}
+		return
+	}
+
+	client, err := sdk.NewProjectNameSDK(opts)
+	if nil != err {
+		t.Fatalf("a client built without a credential was refused: %v", err)
+	}
+	res, err := client.Direct(map[string]any{"path": "/keyless", "method": "GET"})
+	if nil != err || true != res["ok"] {
+		t.Fatalf("the request failed: %v %v", err, res["err"])
+	}
+	if 1 != len(sent) {
+		t.Fatalf("expected one request, got %d", len(sent))
+	}
+
+	seen := fmt.Sprintf("%s %v", sent[0].url, sent[0].headers)
+	name, _ := auth["name"].(string)
+	where, _ := auth["in"].(string)
+	absent := []string{"authorization", "cookie"}
+	if "" == where || "header" == where {
+		absent = append(absent, strings.ToLower(name))
+	}
+	for _, header := range absent {
+		if _, has := sent[0].headers[header]; has && "" != header {
+			t.Errorf("%s was sent: %s", header, seen)
+		}
+	}
+	prefixed := regexp.MustCompile(`(?i)^(basic|bearer)\b`)
+	for _, value := range sent[0].headers {
+		if prefixed.MatchString(value) {
+			t.Errorf("a credential header was sent: %s", seen)
+		}
+	}
+	if "query" == where && "" != name {
+		if parsed, err := url.Parse(sent[0].url); nil != err || parsed.Query().Has(name) {
+			t.Errorf("the credential parameter was sent: %s", seen)
+		}
+	}
+	if !t.Failed() {
+		fmt.Println("keyless: sent 1 request, no credential")
 	}
 }

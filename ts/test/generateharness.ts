@@ -1,17 +1,19 @@
 
 import Fs, { writeFileSync } from 'node:fs'
 import Path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 import { ok, strictEqual } from 'node:assert'
 
 import { Aontu } from 'aontu'
 import { each, names, Project, Folder } from 'jostraca'
+import { memfs } from 'memfs'
 
 import {
   cmp,
   Main, Entity, Feature, Readme, Test as TestCmp, AgentGuide,
   ReadmeTop, AgentGuideTop, License, Security, Changelog, Deploy,
-  registerComponent, applyFacts, fact,
+  registerComponent, applyFacts, fact, SdkGen,
 } from '../dist/sdkgen.js'
 import { provenanceReplace } from '../dist/helpers/stdrep.js'
 import { BUNDLED } from '../dist/action/resolve.js'
@@ -2406,6 +2408,42 @@ const RegisteredQuick = registerComponent('ReadmeTopQuick')
 const RegisteredAbsent = registerComponent('NoSuchThing')
 
 
+// Generates the model's active targets as a checkout holds them, each in
+// `<dir>/<target>` with this package's node_modules beside it, and compiles a
+// ts target's source so the SDK loads as a consumer's would. Answers the roots.
+async function generateLoadable(model: any, dir: string): Promise<Record<string, string>> {
+  const { fs, vol } = memfs({})
+  const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
+  const cwd = process.cwd()
+  try {
+    process.chdir(SCAFFOLD)
+    await generator.generate({ model, root: makeRoot() })
+  }
+  finally { process.chdir(cwd) }
+
+  const roots: Record<string, string> = Object.fromEntries((fact(model.main[KIT], 'active') as string[])
+    .map((target: string) => [target, Path.join(dir, target)]))
+  for (const [file, content] of Object.entries(vol.toJSON())) {
+    const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
+    const target = rel.slice(0, rel.indexOf('/'))
+    if (null == roots[target] || null == content) continue
+    const dest = Path.join(roots[target], rel.slice(target.length + 1))
+    Fs.mkdirSync(Path.dirname(dest), { recursive: true })
+    Fs.writeFileSync(dest, content)
+  }
+  for (const [target, root] of Object.entries(roots)) {
+    Fs.symlinkSync(Path.resolve(__dirname, '..', 'node_modules'), Path.join(root, 'node_modules'), 'dir')
+    if ('ts' === target) {
+      const compiled = spawnSync(process.execPath,
+        [Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc'), '--build', 'src'],
+        { cwd: root, encoding: 'utf8', timeout: 120000 })
+      strictEqual(compiled.status, 0, compiled.stdout + compiled.stderr)
+    }
+  }
+  return roots
+}
+
+
 function makeRoot(registered: any[] = []): any {
   return cmp(function Root(props: any) {
     const { model, ctx$ } = props
@@ -2675,6 +2713,7 @@ export {
   REQUEST_SHAPED_ENTITY,
   makeLog,
   layeredFs,
+  generateLoadable,
   makeModel,
   makeStampedModel,
   aliasModel,

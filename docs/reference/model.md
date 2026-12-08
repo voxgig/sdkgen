@@ -262,6 +262,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.version` | The port's own release version. Every manifest emitter used to hardcode `0.0.1`, so a project that had published `0.0.2` got its manifest reset on the next run. |
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
+| `main.kit.config.auth.required` | Whether a client made without its credential is refused at construction, with `auth_required`. Unset, it is created and sends no credential, which suits an API that leaves some operations open (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
@@ -857,7 +858,7 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it there too. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `basic`, `key` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
@@ -997,6 +998,23 @@ Build/runtime configuration. The generator reads `config.auth.active`
 (set `false` to disable auth code, `true` to keep it when the spec
 declares no security scheme), among others. See
 [`isAuthActive`](./api.md#isauthactivemodel--boolean).
+
+`config.auth.required` is the project's to set. Unset, a client is created
+with or without the credential its API's scheme takes, and one made without
+it sends none: no header, query parameter, or cookie carries an empty
+credential. Set `true`, a client made outside test mode without the
+`apikey` option, and the `secret` option under HTTP Basic or an HMAC
+scheme, is refused with `auth_required`, naming each missing option. A
+client built with `auth: null`, one in test mode and one with the `secrets`
+feature active are still made. The generated config lists the options a
+client is refused without in `credential`, and each scheme's in its own
+`credential`; both are empty unless the project sets the key. Set it in the
+project's own model:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
 
 ## Index files
 

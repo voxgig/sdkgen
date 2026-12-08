@@ -71,6 +71,7 @@ main: kit: config: auth: {
   in: *'' | top
   name: *'' | top
   prefix: *false | top
+  required: *'' | top
 }
 main: kit: info: {
   auth: *'' | top
@@ -114,11 +115,15 @@ main: kit: fact: auth: {
     match(maybe($.main.kit.derive.auth.hmac), true, true,
       match(maybe($.main.kit.fact.auth.basic), true,
         match(maybe($.main.kit.fact.auth.in), "header", true, false), false)))
-  # The options construction is refused without; the API sets a cookie itself.
-  credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
+  required: match(maybe($.main.kit.config.auth.required), true,
+    match(maybe($.main.kit.fact.auth.suppressed), true, false, true), false)
+  # The options the scheme authenticates with; the API sets a cookie itself.
+  needs: match(maybe($.main.kit.fact.auth.suppressed), true, [],
     match(maybe($.main.kit.fact.auth.in), "cookie", [],
       match(maybe($.main.kit.derive.auth.static), false, [],
         match(maybe($.main.kit.fact.auth.secret), true, ["apikey", "secret"], ["apikey"]))))
+  # The options construction is refused without: none unless the project requires them.
+  credential: match(maybe($.main.kit.fact.auth.required), true, maybe($.main.kit.fact.auth.needs), [])
 }
 
 # Every scheme the client can be told to use, the primary first, as the pass
@@ -152,12 +157,13 @@ schemes: &: {
     prefix: match(maybe(..primary), true, maybe($.main.kit.fact.auth.prefix),
       match(maybe(..prefix), false, "Bearer", maybe(..prefix)))
     static: match(lower(maybe(..type)), "http", true, "basic", true, "apikey", true, "hmac", true, false)
-    credential: match(maybe($.main.kit.fact.auth.suppressed), true, [],
+    needs: match(maybe($.main.kit.fact.auth.suppressed), true, [],
       match(maybe(.kind), "hmac", ["apikey", "secret"],
-        match(maybe(..primary), true, maybe($.main.kit.fact.auth.credential),
+        match(maybe(..primary), true, maybe($.main.kit.fact.auth.needs),
           match(maybe(.in), "cookie", [], match(maybe(.static), false, [],
             match(maybe(.kind), "basic", match(maybe(.in), "header", ["apikey", "secret"], ["apikey"]),
               ["apikey"]))))))
+    credential: match(maybe($.main.kit.fact.auth.required), true, maybe(.needs), [])
     hmac: match(maybe(.kind), "hmac", {
       header: lower(maybe(...hmac.header))
       value: split(maybe(...hmac.value), re("[{}]"))
