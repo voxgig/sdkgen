@@ -7359,8 +7359,12 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 // credential, so its corpus step must skip the section and say why.
 const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig', 'elixir', 'ocaml']
 
+// The one model whose project requires the credential, where a client built
+// without it is refused; in every other one it is created without it.
+const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
+
 const CREDNAME_MODELS: {
-  name: string, extra: string, lanes?: string[], public?: boolean,
+  name: string, extra: string, lanes?: string[], public?: boolean, required?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -7407,7 +7411,24 @@ main: kit: config: auth: { active: false }
 `,
     public: true,
   },
+  {
+    name: CREDNAME_REQUIRED,
+    extra: `
+main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
+`,
+    required: true,
+  },
 ]
+
+// What each SDK's keyless construction test prints once it has passed: the
+// one request a client built with no credential sent, carrying none; or,
+// where the project requires the credential, the options it was refused
+// without. A test that skipped prints neither.
+const KEYLESS_SENT = /keyless: sent 1 request, no credential/
+const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
+
+// The models a lane with no prepareAuth step runs its keyless test under.
+const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
 
 
 // The prepareAuth corpus section, in the shape create-sdkgen compiles. The
@@ -7463,6 +7484,9 @@ type CredNameStep = {
   // For a public API, what the step prints in place of `ran`: the corpus
   // step skips the section and says why. Null where the step cannot run.
   public?: RegExp | null,
+  // The keyless construction test, whose line `ran` is not: KEYLESS_SENT,
+  // or KEYLESS_REFUSED under the model whose project requires the credential.
+  keyless?: boolean,
 }
 
 type CredNameLane = {
@@ -7470,6 +7494,8 @@ type CredNameLane = {
   needs: string,
   prepare?: (sdkroot: string) => string | null,
   steps: CredNameStep[],
+  // The models the lane runs, where not every one.
+  only?: string[],
 }
 
 
@@ -7514,6 +7540,18 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => Fs.existsSync(TSC)
+          ? {
+            bin: process.execPath,
+            args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'construction.test.js')],
+            env: nestedTestEnv(),
+          }
+          : null,
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7544,6 +7582,16 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => ({
+          bin: process.execPath,
+          args: ['--test', '--test-reporter=tap', Path.join('test', 'construction.test.js')],
+          env: nestedTestEnv(),
+        }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7576,6 +7624,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic/,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
+      {
+        name: 'the construction suite, keyless test and refusals',
+        keyless: true,
+        cmd: () => {
+          const go = toolchain('go')
+          return null == go ? null : { bin: go, args: ['test', './test/', '-run', 'TestConstruction', '-v'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7594,6 +7651,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /1 passed/,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7611,6 +7674,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => minitest(['test/primary_utility_test.rb', '-v', '-n', 'test_prepare_auth_basic']),
         ran: /1 runs, \d+ assertions, 0 failures, 0 errors/,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => minitest(['test/construction_test.rb', '-v']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7632,6 +7701,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the summary is what is read.
         public: /Tests: 1, Assertions: \d+, Skipped: 1\./,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => phpunit(['test/ConstructionTest.php']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7651,6 +7726,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => busted(['--filter', 'prepareAuth', 'test/primary_utility_test.lua']),
         ran: /1 success \/ 0 failures \/ 0 errors/,
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => busted(['test/construction_test.lua']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7681,6 +7762,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const perl = toolchain('perl')
+          return null == perl ? null : { bin: perl, args: ['-Ilib', 't/construction.t'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7700,6 +7790,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /test result: ok\. 1 passed; 0 failed/,
         public: /^SKIP prepareAuth: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => cargoTest(['--test', 'construction_test', '--', '--nocapture']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7716,7 +7812,8 @@ const CREDNAME_LANES: CredNameLane[] = [
           const cc = cCompiler()
           return null == make || null == cc ? null : {
             bin: make,
-            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out'],
+            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out',
+              'tests/construction_test.out'],
           }
         },
         ran: /primary_corpus_test\.out/,
@@ -7735,6 +7832,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\(s\) FAILED$/m,
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7748,7 +7851,8 @@ const CREDNAME_LANES: CredNameLane[] = [
           const cxx = cxxCompiler()
           return null == make || null == cxx ? null : {
             bin: make,
-            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out'],
+            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out',
+              'test/construction_test.out'],
           }
         },
         ran: /primary_utility_test\.out/,
@@ -7766,6 +7870,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7795,6 +7905,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*Total tests: 1\s*\n\s*Passed: 1\s*$/m,
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => dotnetTest('ConstructionTest', 'detailed'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7814,6 +7930,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => junitReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => gradleTest('*ConstructionTest*'),
+        report: (sdkroot) => junitReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7840,6 +7963,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /Executed 1 test, with 0 failures/,
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => swiftTest('ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7858,6 +7987,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /primary prepareAuth: [1-9]\d* case/,
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => zigTest('construction keyless'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7875,6 +8010,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => mixTest([Path.join('test', 'primary_utility_test.exs'), '--only', 'prepare_auth']),
         ran: /^PRIMARY prepareAuth: CASES [1-9]\d* /m,
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => mixTest([Path.join('test', 'construction_test.exs')]),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7896,6 +8037,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         // no case but the one a public API skips.
         public: null,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        // Linked into the sdk suite, which this reruns, built.
+        cmd: () => ocamlMake('test-sdk'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7914,6 +8062,46 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => maven(['-Dtest=ConstructionTest']),
+        report: (sdkroot) => surefireReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const scalacli = toolchain('scala-cli')
+          return null == scalacli ? null
+            : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConstructionTestMain'] }
+        },
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const clj = toolchain('clojure')
+          return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+        },
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -8081,6 +8269,7 @@ describe('generated auth tests discover the credential name', () => {
     const strict = CREDNAME_STRICT.includes(lane.target)
     for (const model of CREDNAME_MODELS) {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
+      if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public))
 
     test(lane.target + ': ' + model.name,
@@ -8119,11 +8308,20 @@ describe('generated auth tests discover the credential name', () => {
           }
 
           ok(true === step.byline || ran.ok,
-            lane.target + ': ' + step.name + ' FAILED for ' + model.name +
-            ' - the generated test names the credential instead of reading ' +
-            'where prepareAuth put it:\n' + tail(ran.out))
+            lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
+              ? ' - a client built without its credential was refused, or sent one,' +
+                ' or a construction case failed:\n'
+              : ' - the generated test names the credential instead of reading ' +
+                'where prepareAuth put it:\n') + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless) {
+            const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+            ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
+              (model.required ? 'refusing' : 'sending no credential for') +
+              ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+            continue
+          }
           if (model.public && null != step.public) {
             ok(step.public.test(seen),
               lane.target + ': ' + step.name + ' did not report what a public API ' +

@@ -3,6 +3,10 @@
 // exempt, a server is chosen by name, and only a generated feature can be
 // switched on.
 
+#include <algorithm>
+#include <cctype>
+#include <memory>
+
 #include "harness.hpp"
 
 using namespace sdk;
@@ -110,10 +114,128 @@ static void refuses_an_unknown_feature() {
                "an unknown feature with no active flag constructs");
 }
 
+// A base of its own, so the client takes the first scheme, not a server's.
+static const char* KEYLESS_BASE = "https://keyless.example.test";
+
+struct KeylessRequest {
+  std::string url;
+  std::vector<std::pair<std::string, std::string>> headers;
+};
+
+static std::string lower(std::string text) {
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return text;
+}
+
+static std::string textOf(const Value& v) { return v.is_string() ? v.as_string() : std::string(); }
+
+// A value that begins with the word basic or bearer, in any case.
+static bool prefixed(const std::string& value) {
+  for (const std::string word : {"basic", "bearer"}) {
+    std::string head = lower(value.substr(0, word.size()));
+    char next = value.size() > word.size() ? value[word.size()] : '\0';
+    if (head == word && !(std::isalnum(static_cast<unsigned char>(next)) || '_' == next)) return true;
+  }
+  return false;
+}
+
+static bool queryHas(const std::string& url, const std::string& name) {
+  size_t at = url.find('?');
+  while (std::string::npos != at) {
+    size_t end = url.find_first_of("=&", at + 1);
+    if (url.substr(at + 1, std::string::npos == end ? std::string::npos : end - at - 1) == name) return true;
+    at = url.find('&', at + 1);
+  }
+  return false;
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+static void keyless() {
+  int fails = sdktest::fails();
+  Value config = makeConfig();
+  Value options = getp(config, "options");
+  Value schemes = getp(config, "schemes");
+  Value scheme = schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
+  Value credential = getp(scheme, "credential").is_list() ? getp(scheme, "credential") : getp(config, "credential");
+  Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth") : getp(options, "auth");
+  if ("hmac" == textOf(getp(scheme, "kind"))) {
+    std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
+    return;
+  }
+  if (!textOf(getp(options, "apikey")).empty() || !textOf(getp(options, "secret")).empty()) {
+    std::cout << "keyless: skipped, this SDK's config sets a credential\n";
+    return;
+  }
+
+  auto sent = std::make_shared<std::vector<KeylessRequest>>();
+  vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    KeylessRequest request{textOf(vs::getelem(args, Value(int64_t(0)))), {}};
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) request.headers.push_back({lower(kv.first), textOf(kv.second)});
+    }
+    sent->push_back(request);
+    return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
+  };
+  Value opts = vmap({{"base", Value(KEYLESS_BASE)}, {"system", vmap({{"fetch", Value(fetch)}})}});
+
+  std::vector<std::string> names;
+  if (credential.is_list()) {
+    for (const Value& name : *credential.as_list()) names.push_back(textOf(name));
+  }
+  if (!names.empty()) {
+    SdkErrorPtr err;
+    try {
+      auto refused = std::make_shared<ProjectNameSDK>(opts);
+      (void)refused;
+    } catch (const SdkErrorPtr& e) {
+      err = e;
+    }
+    ASSERT_TRUE((bool)err, "keyless: a client built without its credential is refused");
+    std::string line = "keyless: refused without ";
+    for (size_t i = 0; i < names.size(); i++) {
+      ASSERT_TRUE(err && std::string::npos != err->msg.find(names[i]), "keyless: the refusal names " + names[i]);
+      line += (0 < i ? ", " : "") + names[i];
+    }
+    if (err) {
+      ASSERT_EQ(err->code, std::string("auth_required"), err->msg);
+      ASSERT_TRUE(std::string::npos != err->msg.find("{\"auth\", Value(nullptr)}"), err->msg);
+    }
+    ASSERT_EQ((int)sent->size(), 0, "keyless: a refused client sends nothing");
+    if (fails == sdktest::fails()) std::cout << line << "\n";
+    return;
+  }
+
+  auto client = std::make_shared<ProjectNameSDK>(opts);
+  Value res = client->direct(vmap({{"path", Value("/keyless")}, {"method", Value("GET")}}));
+  ASSERT_TRUE(getp(res, "ok").is_bool() && getp(res, "ok").as_bool(), "keyless: the request failed: " + sdktest::vstr(res));
+  ASSERT_EQ((int)sent->size(), 1, "keyless: one request");
+  if (1 != sent->size()) return;
+
+  const KeylessRequest& request = (*sent)[0];
+  std::string name = textOf(getp(auth, "name"));
+  std::string where = textOf(getp(auth, "in"));
+  if (where.empty()) where = "header";
+  for (const auto& header : request.headers) {
+    bool credential_header = "authorization" == header.first || "cookie" == header.first ||
+                             ("header" == where && !name.empty() && lower(name) == header.first);
+    ASSERT_FALSE(credential_header, "keyless: the header " + header.first + " was sent");
+    ASSERT_FALSE(prefixed(header.second), "keyless: the header " + header.first + " carries a credential");
+  }
+  if ("query" == where && !name.empty()) {
+    ASSERT_FALSE(queryHas(request.url, name), "keyless: the credential parameter was sent: " + request.url);
+  }
+  if (fails == sdktest::fails()) std::cout << "keyless: sent 1 request, no credential\n";
+}
+
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
   T_RUN(names_a_server);
   T_RUN(refuses_an_unknown_feature);
+  T_RUN(keyless);
   return sdktest::summary("construction_test");
 }

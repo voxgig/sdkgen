@@ -1,11 +1,12 @@
 ;; ProjectName SDK test runner (tools.deps main entry point).
 ;; Runs the vendored omni runner's smoke test, the API-agnostic suites
-;; (primary utility, pipeline, features, netsim, concurrency), the generated API-specific
+;; (primary utility, pipeline, construction, features, netsim, concurrency), the generated API-specific
 ;; suite, and the vendored struct corpus, then reports counts and exits
 ;; non-zero on any failure. `--sdk-only` skips the corpus steps (see -main).
 (ns sdk.test-runner
   (:require [sdk.test.primary :as primary]
             [sdk.test.pipeline :as pipeline]
+            [sdk.test.construction :as construction]
             [sdk.test.feature :as feature]
             [sdk.test.netsim :as netsim]
             [sdk.test.struct-corpus :as corpus]
@@ -132,6 +133,7 @@
     ;; The shared corpus, driven through this SDK's utilities.
     (when-not sdk-only? (primary/run-corpus rec))
     (pipeline/run rec)
+    (construction/run rec)
     (let [ran (atom 0)]
       (feature/run (fn [name ok? msg] (swap! ran inc) (rec name ok? msg)))
       (println (str "feature: ran " @ran " check(s)")))
