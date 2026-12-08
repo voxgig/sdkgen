@@ -681,12 +681,42 @@ guard tests fail until it has.
 every fourth unit of the suite: a test file, or a part of one listed in
 `PARTS`, whose tests `test/testpart.ts` divides between that many processes.
 Two files are left out: `generatedcompile.test.ts`, whose toolchain lanes run
-in the nightly, and `textguard.test.ts`, which the textguard job runs over its
-whole matrix. On Windows a pull request runs only the recipes job, its lanes
+in `lanes.yml` and the nightly, and `textguard.test.ts`, which the textguard
+job runs over its whole matrix. On Windows a pull request runs only the recipes job, its lanes
 in two halves, and the whole suite runs there in the nightly. A file that
 grows past a few minutes is divided by taking `test` from `./testpart` and
 listing it in `PARTS`; `test/prshards.test.ts` fails until both are done, and
 until each lane in `RECIPE_LANES` is in one Windows half.
+
+### Toolchain lanes are remembered by fingerprint
+
+`lanes.yml` runs the target lanes of `generatedcompile.test.ts` on every push
+to `main`, one job per shard (`ts/build/lanes.js run <target> <k>/<n>`), and
+`publish.yml` calls it too. A target's fingerprint digests what its lanes
+read: its own `tm/<t>/`, `src/cmp/<t>/` and `model/target/<t>.aontu`, with
+those of the target a consumer wraps (`SIBLINGS`); every package file no
+target owns; the harness (`.github/actions/toolchains`, `lanes.yml`); and
+its entry in `ts/build/lanes.json`. Versions are blanked, so the commit
+`make publish` adds moves nothing, and `test/` and `build/` are not read at
+all, so a lane changed only in its test first runs in the nightly. A passing
+shard uploads `lane-<target>-<fingerprint>-<k>of<n>`, kept 30 days. Only a
+run on `main` of this repository counts, and a target with any shard missing
+runs whole.
+
+A unit is a test or suite named `<target>: ...` whose ancestors carry no
+target prefix, taken whole: `test/lanepart.ts` wraps `test` and `describe` in
+the lane file so a shard registers only its own units, and a suite there
+must register its tests synchronously. The units `lanes.json` weighs (ten
+seconds or more) go heaviest first into the lightest shard, any other by a
+hash of its name, so adding a test moves no other. A shard fails when the run
+does, when a unit it registered never reported, or on a skip outside
+`EXPECTED_SKIPS` (those a fully provisioned runner gives too), so a lane that
+lost its toolchain is never remembered as passed. Reweigh with
+`node build/lanes.js weights <report.json>...` over the reports the shards
+upload, and raise a target's `shards` when its heaviest shard nears the
+release budget (see [Releasing](#releasing)). A lane that needs a new
+toolchain gets it in `.github/actions/toolchains`, which the nightly uses
+too. `test/lanes.test.ts` guards all of this and the workflows' wiring.
 
 ### `test/textguard.test.ts` — the documents under every single switch
 
@@ -1413,10 +1443,22 @@ origin), bumps `ts/package.json`, runs `embed-version`, commits, pushes
 dispatches `publish.yml` pinned to it. The workflow builds and tests, then
 publishes to npm and writes the `v<V>` tag.
 
-**The release runs no suite on the workstation.** Its gate is the publish
-workflow's own `npm run build` and `npm test`, on the toolchains the
-`ubuntu-latest` runner has; a lane whose toolchain is missing there skips
-visibly. The FULL run, every target's toolchain installed, is
+**The release runs no suite on the workstation, and takes minutes on CI.**
+Its budget is about twice a pull request's CI, so that a fix for a critical
+defect is never hours from the registry. `publish.yml` runs `guard`, then
+three jobs at once: `suite` (`build.yml`, called whole), `rest`
+(`make check-model` and the `generatedcompile.test.ts` tests no lane owns)
+and `lanes` (`lanes.yml`, which runs only the lanes `main` has not passed at
+the same fingerprint; see
+[Toolchain lanes are remembered by fingerprint](#toolchain-lanes-are-remembered-by-fingerprint)).
+`publish` needs all four. A change to one target's code reruns that target's
+lanes at release; a change to shared code reruns them all, so release once
+the `lanes` run on that merge has finished, or the release runs what is
+missing itself and overruns its budget. Rehearse a change to the workflow
+with `gh workflow run publish.yml --ref <branch> -f dry_run=true`: every
+guard that does not need `main`, every test and lane, and no publish or tag.
+
+The FULL run, every target's toolchain installed, is
 `.github/workflows/nightly.yml`: once a day, and on demand with
 `gh workflow run nightly.yml --ref main`, which runs macOS only with
 `-f macos=true`. Its toolchains job runs as one job per part on ubuntu and
@@ -1424,9 +1466,9 @@ macOS, since a single job outruns the hosted runner's job time limit:
 `ts/build/nightly-parts.js` lists the targets whose lanes each part runs, and
 its `rest` part runs every other test and the comment and dependency gates of
 `npm test`. Its windows job runs the whole `npm test` in one job, with only
-the toolchains the runner image carries. Dispatch it beside a release that
-touches targets the publish runner cannot build, and read it before the next
-one. The local `make all` takes over an hour where every toolchain is
+the toolchains the runner image carries. It is the only run on macOS and
+Windows, and the first of a lane changed only in its test: read it before a
+release that follows such a change. The local `make all` takes over an hour where every toolchain is
 present, and a release does not wait for it.
 
 To drive the dispatch by hand — same mechanism, without the bump:
@@ -1459,8 +1501,8 @@ until the remote agrees. If you dispatch by hand, do the same.
 
 ### The version must be stamped before the dispatch
 
-**The publish workflow does not run `embed-version`.** It runs `npm ci`,
-`npm run build`, `npm test`, `npm publish` — nothing else. So the version must
+**The publish workflow does not run `embed-version`.** Its jobs run
+`npm ci`, `npm run build`, the suite and `npm publish` — nothing else. So the version must
 already be stamped into the tree *before* the dispatch, or the release ships a
 CLI that reports the previous version and a scaffold manifest that disagrees
 with `package.json` (which is exactly what `package update @voxgig/sdkgen`

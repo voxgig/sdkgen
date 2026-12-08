@@ -8,6 +8,8 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # publish.yml runs this whole, beside the lanes.
+  workflow_call:
 
 jobs:
   # The suite in shards, each on a runner of its own; ts/build/pr-shards.js

@@ -129,8 +129,9 @@ reset:
 # dispatches publish.yml — which builds and tests on CI, publishes to npm and
 # writes the v<V> tag.
 #
-# NO SUITE RUNS HERE. The release gate is the publish workflow's own build
-# and test, with the toolchains its runner has. The full run, every target's
+# NO SUITE RUNS HERE. The release gate is the publish workflow's own jobs:
+# the pull-request suite, and the toolchain lanes main has not already passed
+# at the same fingerprint (ts/build/lanes.js). The full run, every target's
 # toolchain included, is nightly.yml: once a day, or on demand with
 # `gh workflow run nightly.yml --ref main`.
 #

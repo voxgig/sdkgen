@@ -1244,7 +1244,6 @@ describe("codec: core read", function()
       end
     end
     if read == nil then
-      print("codec: core read: this SDK has no binary read")
       return
     end
     local FILE = "CORE-" .. string.rep("c", 95)

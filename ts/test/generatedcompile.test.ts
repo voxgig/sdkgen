@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
@@ -35,6 +35,7 @@ import {
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
@@ -16943,7 +16944,7 @@ describe('the binary feature runs from a generated SDK', () => {
       strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
     })
 
-    test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {
+    test(lane.target + ': binary trim: the feature leaves nothing behind when off', async (t) => {
       if (null == lane.command()) {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
@@ -16961,12 +16962,18 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
         'binary_feature_inactive,binary_feature_inactive' +
         (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
+    })
 
-      const sessions = SESSION_TARGETS.includes(lane.target)
-      for (const without of lanePlugins(lane.target)) {
+    for (const without of lanePlugins(lane.target)) {
+      test(lane.target + ': binary trim: the ' + without + ' plugin leaves nothing behind', async (t) => {
+        if (null == lane.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
+            SESSION_TARGETS.includes(lane.target)),
           ['test', 'log', 'binary'])
         // A plugin's folder takes an underscore where a module name takes no hyphen.
         const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
@@ -16982,8 +16989,8 @@ describe('the binary feature runs from a generated SDK', () => {
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
-      }
-    })
+      })
+    }
   }
 })
 
@@ -18823,9 +18830,10 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
     codec: true, slot: false, nightly: [] },
-  // An append is a raw request body.
+  // An append is a raw request body, but its session driver's, so no codec
+  // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
-    codec: true, slot: false, nightly: ['binary'] },
+    codec: false, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
     model: () => apidefShape('shape-file-slot.json'), codec: true, slot: true, nightly: [] },
   { key: 'request-body', holds: 'what apidef builds from its request-body definition',

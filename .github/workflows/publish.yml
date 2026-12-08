@@ -14,15 +14,27 @@
 #
 # — a 404, not a 403, so as not to leak whether the package exists.
 #
-# TWO JOBS, BECAUSE THEY NEED DIFFERENT PRIVILEGES.
+# A RELEASE TAKES MINUTES, NOT HOURS, so that the fix for a critical defect
+# reaches the registry quickly. The tests run in parallel jobs, and the
+# toolchain lanes, hours of work, run only where main has not already passed
+# them at the same fingerprint (ts/build/lanes.js):
 #
-#   publish  id-token: write, contents: READ. Runs npm ci, the build and the
-#            tests — i.e. dependency lifecycle scripts and project code.
+#   guard    checks what is being released, before anything else runs.
+#   suite    build.yml, the pull-request suite, called whole.
+#   rest     the model pre-flight, and the generatedcompile tests no lane owns.
+#   lanes    lanes.yml: each lane main has not passed at this fingerprint.
+#   publish  id-token: write, contents: READ. Needs all four, and runs npm ci
+#            and the build, i.e. dependency lifecycle scripts.
 #   tag      contents: write. Runs git and nothing else.
 #
-# Keeping them in one job would hand a repository-write credential to every
-# dependency postinstall script that runs during `npm ci`, because checkout
-# persists its token into the git config for the whole job.
+# A change to one target's templates reruns that target's lanes alone; a
+# change to shared code reruns them all, unless main's own lanes run for the
+# commit finished first.
+#
+# THE PUBLISH AND THE TAG ARE SEPARATE JOBS, BECAUSE THEY NEED DIFFERENT
+# PRIVILEGES. Keeping them in one job would hand a repository-write credential
+# to every dependency postinstall script that runs during `npm ci`, because
+# checkout persists its token into the git config for the whole job.
 #
 # A ref pushed with GITHUB_TOKEN does NOT start another workflow run (GitHub
 # suppresses that so workflows cannot trigger themselves), so the tag job
@@ -31,6 +43,8 @@
 # TWO WAYS IN:
 #
 #   workflow_dispatch  the normal path. Publishes if missing, then tags.
+#                      With dry_run, from any branch, it runs every check and
+#                      test and publishes and tags nothing.
 #   push: tags v*      the manual path, for a tag pushed by hand. Publishes
 #                      only; the tag job does not run.
 #
@@ -54,23 +68,21 @@ on:
         description: 'Optional: refuse unless main is still at this commit (set by `make publish`)'
         type: string
         default: ''
+      dry_run:
+        description: 'Rehearse: run every check and test, publish and tag nothing'
+        type: boolean
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  publish:
-    name: npm publish
+  guard:
+    name: guard
     runs-on: ubuntu-latest
-    # Room for the whole suite on a slow runner, about twice its usual time.
-    # The build workflow sets no limit on the same suite, so nothing warns as
-    # the suite grows.
-    timeout-minutes: 180
+    timeout-minutes: 10
 
-    # Deliberately NOT contents: write — see the header. This job runs
-    # dependency lifecycle scripts.
     permissions:
-      id-token: write
       contents: read
 
     outputs:
@@ -80,11 +92,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with:
-          node-version: 24.x
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Resolve the version being released
         id: versions
@@ -101,7 +108,7 @@ jobs:
       # Actions UI or a stray API call could publish and tag a feature branch,
       # irreversibly.
       - name: Dispatches must come from main
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF_NAME" != "main" ]; then
@@ -121,6 +128,7 @@ jobs:
       # trivially, on a tag push it does the work. The branch-name check above
       # stays because it fails earlier and says so more clearly.
       - name: The released commit must be on main
+        if: ${{ !inputs.dry_run }}
         run: |
           set -euo pipefail
           # FETCH_HEAD, not origin/main: `--depth=0` is not a thing (git
@@ -174,16 +182,43 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           PKG_VERSION: ${{ steps.versions.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           TAG="v$PKG_VERSION"
           HEAD_SHA="$(git rev-parse HEAD)"
           AT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null || true)"
           if [ -n "$AT" ] && [ "$AT" != "$HEAD_SHA" ]; then
-            echo "::error::tag $TAG already exists on $AT, not this commit — bump ts/package.json"
-            exit 1
+            if [ "$DRY_RUN" = true ]; then
+              echo "::warning::tag $TAG already exists on $AT, not this commit — a release would need ts/package.json bumped"
+            else
+              echo "::error::tag $TAG already exists on $AT, not this commit — bump ts/package.json"
+              exit 1
+            fi
           fi
           if [ -n "$AT" ]; then echo "$TAG already points here; nothing to create"; fi
+
+  suite:
+    name: suite
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  rest:
+    name: rest
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24.x
 
       # `npm ci` FIRST. The pre-flight below runs `node build/check-model.js`,
       # which requires aontu — so with the install after it, the pre-flight
@@ -197,11 +232,52 @@ jobs:
       - name: Pre-flight check
         run: make check-model
 
-      - name: Build and test
+      - name: Build
         working-directory: ts
-        run: |
-          npm run build
-          npm test
+        run: npm run build
+
+      - name: The generatedcompile tests no lane owns
+        working-directory: ts
+        run: node build/lanes.js rest
+
+  lanes:
+    name: lanes
+    needs: guard
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/lanes.yml
+    with:
+      release: true
+
+  publish:
+    name: npm publish
+    needs: [guard, suite, rest, lanes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Deliberately NOT contents: write — see the header. This job runs
+    # dependency lifecycle scripts.
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24.x
+          registry-url: 'https://registry.npmjs.org'
+
+      # The jobs this one needs tested this commit; this builds what ships.
+      - name: Install dependencies
+        working-directory: ts
+        run: npm ci
+
+      - name: Build
+        working-directory: ts
+        run: npm run build
 
       # Trusted publishing requires npm >= 11.5.1.
       - name: Use a trusted-publishing capable npm
@@ -215,7 +291,7 @@ jobs:
       - name: Is this version already on npm?
         id: registry
         env:
-          PKG_VERSION: ${{ steps.versions.outputs.version }}
+          PKG_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           set -euo pipefail
           V="$PKG_VERSION"
@@ -238,9 +314,9 @@ jobs:
       # Absent gitHead (an old or non-git publish) cannot be verified, so warn
       # rather than block — refusing would make legitimate recovery impossible.
       - name: A published version must come from this commit
-        if: ${{ steps.registry.outputs.published == 'true' }}
+        if: ${{ steps.registry.outputs.published == 'true' && !inputs.dry_run }}
         env:
-          PKG_VERSION: ${{ steps.versions.outputs.version }}
+          PKG_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           set -euo pipefail
           V="$PKG_VERSION"
@@ -257,10 +333,12 @@ jobs:
       # Publish BEFORE tagging (the tag job `needs` this one), so a tag only
       # ever exists for a release that reached the registry.
       - name: Publish to npm
-        if: ${{ steps.registry.outputs.published == 'false' }}
+        if: ${{ steps.registry.outputs.published == 'false' || inputs.dry_run }}
         working-directory: ts
         env:
-          PKG_VERSION: ${{ steps.versions.outputs.version }}
+          PKG_VERSION: ${{ needs.guard.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISHED: ${{ steps.registry.outputs.published }}
         run: |
           set -euo pipefail
           V="$PKG_VERSION"
@@ -271,6 +349,15 @@ jobs:
             *-*) DIST=next ;;
             *)   DIST=latest ;;
           esac
+          if [ "$DRY_RUN" = true ]; then
+            # npm refuses even a dry run over a published version.
+            if [ "$PUBLISHED" = true ]; then
+              npm pack --dry-run
+            else
+              npm publish --dry-run --access public --tag "$DIST"
+            fi
+            exit 0
+          fi
           echo "publishing $V under dist-tag $DIST"
           npm publish --access public --tag "$DIST"
 
@@ -278,8 +365,8 @@ jobs:
   # repository-write credential is never in scope while third-party code runs.
   tag:
     name: tag
-    needs: publish
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: [guard, publish]
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -293,7 +380,7 @@ jobs:
 
       - name: Tag the release
         env:
-          PKG_VERSION: ${{ needs.publish.outputs.version }}
+          PKG_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           set -euo pipefail
           TAG="v$PKG_VERSION"

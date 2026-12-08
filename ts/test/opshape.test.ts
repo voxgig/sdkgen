@@ -1247,6 +1247,23 @@ describe('modelCodecs and codecExcludes: only what the points of a model use shi
     }
   })
 
+  // Every codec suite leaves a session's appends to its driver, so a suite
+  // shipped for them alone would find no point to drive.
+  test('an upload session\'s raw append keeps no suite', () => {
+    const rb = { kind: 'raw', media: 'application/offset+octet-stream', binary: true }
+    const session = (active: boolean) => ({
+      main: { kit: { entity: { e: { name: 'e', active: true,
+        session: { dialect: 'tus', append: 'update', offset: 'load', active },
+        op: { update: { name: 'update', points: [{ rb }] }, load: { name: 'load', points: [{}] } } } } } },
+    })
+    strictEqual(codecSuite(session(true)), false)
+    for (const path of SUITES) ok(!kept(session(true), path), path)
+    strictEqual(codecSuite(session(false)), true)
+    const answered = session(true)
+    answered.main.kit.entity.e.op.load.points = [{ rs: { kind: 'raw', media: 'text/csv' } } as any]
+    strictEqual(codecSuite(answered), true)
+  })
+
   test('a raw body on a point switched off keeps nothing', () => {
     const m = model([{ rb: { kind: 'raw', media: 'application/pdf', binary: true }, a: false }])
     strictEqual(codecSuite(m), false)

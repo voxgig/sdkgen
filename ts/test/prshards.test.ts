@@ -19,6 +19,7 @@ const SHARDS: number[] = Array.from({ length: PR.SHARDS }, (_, i) => i + 1)
 
 function source(file: string): string {
   return Fs.readFileSync(Path.join(TS, 'test', Path.basename(file, '.js') + '.ts'), 'utf8')
+    .replace(/\r\n/g, '\n')
 }
 
 

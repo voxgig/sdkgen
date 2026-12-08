@@ -70,6 +70,19 @@ describe('heldwords: a suite\'s platform lines are accepted by name', () => {
     }
   })
 
+  test('c\'s harness summary is a tally', () => {
+    for (const t of TARGETS) ok(held(t, 'codec: 4 checks, 0 failed'), t)
+    ok(!held('c', 'codec: 4 checks'))
+  })
+
+  test('busted\'s report of a pending test is the runner\'s, not the suite\'s', () => {
+    const name = 'binary: origins this SDK declares no binary slot'
+    deepStrictEqual(heldLines('lua', 'Pending -> test/codec_test.lua @ 1033\n' + name + '\n').strange, [])
+    deepStrictEqual(heldLines('lua', 'Pending → test/codec_test.lua @ 1033\n' + name + '\n').strange, [])
+    deepStrictEqual(heldLines('lua', name + '\n').strange, [name])
+    deepStrictEqual(heldLines('lua', 'Pending -> test/codec_test.lua @ 1033\n\n' + name + '\n').strange, [name])
+  })
+
   test('a run keeps the lines it held and names the strange ones', () => {
     const out = [
       'binary: ran 3 case(s), 0 failed',
