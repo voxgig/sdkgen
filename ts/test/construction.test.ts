@@ -4,19 +4,15 @@ import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
-import { spawnSync } from 'node:child_process'
 
-import { memfs } from 'memfs'
-
-import { SdkGen, configDefinition, fact } from '../dist/sdkgen'
+import { configDefinition, fact } from '../dist/sdkgen'
 import { optionSpec } from '../dist/helpers/optspec'
 
-import { API_MODEL, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot } from './generateharness'
+import { API_MODEL, generateLoadable, makeModel } from './generateharness'
 import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
 
 
 const KIT = 'kit'
-const PKG = Path.resolve(__dirname, '..')
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
 
@@ -357,30 +353,8 @@ describe('a generated client: the credential and the named server', () => {
 
   async function generateTo(target: string, extra: string, api: string): Promise<string> {
     const model = makeModel([target], undefined, extra, ['test'], undefined, api)
-    const { fs, vol } = memfs({})
-    const generator = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
-    const cwd = process.cwd()
-    try {
-      process.chdir(SCAFFOLD)
-      await generator.generate({ model, root: makeRoot() })
-    }
-    finally { process.chdir(cwd) }
-    const root = Path.join(tmp, target + '-' + Object.keys(mods).length)
-    for (const [file, content] of Object.entries(vol.toJSON())) {
-      const rel = Path.relative(STAGE, file).split(Path.sep).join('/')
-      if (!rel.startsWith(target + '/') || null == content) continue
-      const dest = Path.join(root, rel.slice(target.length + 1))
-      Fs.mkdirSync(Path.dirname(dest), { recursive: true })
-      Fs.writeFileSync(dest, content)
-    }
-    Fs.symlinkSync(Path.join(PKG, 'node_modules'), Path.join(root, 'node_modules'), 'dir')
-    if ('ts' === target) {
-      const compiled = spawnSync(process.execPath,
-        [Path.join(PKG, 'node_modules/typescript/bin/tsc'), '--build', 'src'],
-        { cwd: root, encoding: 'utf8', timeout: 120000 })
-      strictEqual(compiled.status, 0, compiled.stdout + compiled.stderr)
-    }
-    return root
+    const roots = await generateLoadable(model, Path.join(tmp, String(Object.keys(mods).length)))
+    return roots[target]
   }
 
   // The client is built with no options at all, so the request goes through
