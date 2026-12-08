@@ -12,7 +12,7 @@ import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 
 import { memfs } from 'memfs'
 
-import { SdkGen } from '../dist/sdkgen.js'
+import { SdkGen, findFeatureSources } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
 import { shippedProvides } from '../dist/helpers/applicability'
 
@@ -10375,11 +10375,44 @@ describe('the go concurrency lane', () => {
 })
 
 
+// A feature suite names the features it drives, and must pass in an SDK that
+// lacks some by skipping their tests. Each lane below runs with its whole
+// set, then with these left out: netsim, which a project carries only where
+// it adds it, and all but the test feature.
+const FEATURE_SUITE_LEAVES: { title: string, keep: (feature: string) => boolean }[] = [
+  { title: ' in an SDK without netsim', keep: (feature) => 'netsim' !== feature },
+  { title: ' in an SDK with the test feature alone', keep: (feature) => 'test' === feature },
+]
+
+// Generates an SDK with part of a feature set. The rest is declared and off:
+// generation drops the source and tests of a declared feature only, which
+// leaves the SDK as `target add` leaves a project that never added it. A lane
+// whose SDK still carries that source proves nothing, so it must be gone.
+async function generateLeaving(
+  target: string, sdkroot: string, features: string[], keep: (feature: string) => boolean,
+): Promise<Record<string, string>> {
+  const on = features.filter(keep)
+  const off = EVERY_FEATURE.filter((feature) => !on.includes(feature))
+  const files = await generateTo(target, sdkroot,
+    off.map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join(''),
+    on)
+  const left = findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .filter((source: { name: string }) => off.includes(source.name))
+    .map((source: { path: string }) => source.path)
+  deepStrictEqual(left, [], target + ': the SDK still carries the source of a feature that is off')
+  return files
+}
+
 // The feature suite a generated SDK ships drives each present feature through
 // the SDK's own offline harness, which no other lane runs.
 const FEATURE_SUITE_LANES: { target: string, runner: string }[] = [
   { target: 'ts', runner: Path.join('dist-test', 'feature.test.js') },
   { target: 'js', runner: Path.join('test', 'feature.test.js') },
+]
+
+// netsim too: the audit test, and the failure-path tests, skip without it.
+const FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout',
 ]
 
 // The features that pass what they record through clean, and the cache, which
@@ -10708,9 +10741,7 @@ describe('the feature suite runs from a generated SDK', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
       }
       const sdkroot = Path.join(tmp, lane.target)
-      // netsim too: the audit test, and the failure-path tests, skip without it.
-      await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout'])
+      await generateTo(lane.target, sdkroot, undefined, FEATURE_SUITE_FEATURES)
       const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
@@ -10729,6 +10760,26 @@ describe('the feature suite runs from a generated SDK', () => {
       strictEqual(tapRan(ran.out, 'action-keys-clean'), FEATURE_SUITE_ACTION_KEY_CLEAN_TESTS,
         lane.target + ': not every test of a cleaned action ran in the generated feature suite:\n' +
         tail(ran.out))
+    })
+
+    FEATURE_SUITE_LEAVES.forEach((leaves, at) => {
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const clean = CLEAN_LANES.find((l) => l.target === lane.target)!
+        if (null == clean.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        await generateLeaving(lane.target, sdkroot, FEATURE_SUITE_FEATURES, leaves.keep)
+        const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.runner],
+          sdkroot, nestedTestEnv())
+        ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED' + leaves.title + ':\n' +
+          tail(ran.out, 60))
+        ok(/^# pass [1-9]\d*$/m.test(ran.out), lane.target + ': the feature suite ran no test' +
+          leaves.title + ':\n' + tail(ran.out))
+      })
     })
   }
 
@@ -18093,6 +18144,10 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
 // Each generated SDK's own suites, run as its consumer runs them. The targeted
 // lanes above read one line each; these read the exit of a whole suite.
 
+const NATIVE_FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout',
+]
+
 // The feature suites of the dynamic targets, beside the ts and js lane above.
 const NATIVE_FEATURE_SUITE_LANES: {
   target: string,
@@ -18180,22 +18235,27 @@ describe('the native feature suites run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const whole = { title: '', keep: null as null | ((feature: string) => boolean) }
   for (const lane of NATIVE_FEATURE_SUITE_LANES) {
-    test(lane.target + ': the generated feature suite passes', async (t) => {
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-      const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout'])
-      ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
-        'expected ' + lane.runner)
+    [whole, ...FEATURE_SUITE_LEAVES].forEach((leaves, at) => {
+      const what = 'feature suite' + leaves.title
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        const files = null == leaves.keep
+          ? await generateTo(lane.target, sdkroot, undefined, NATIVE_FEATURE_SUITE_FEATURES)
+          : await generateLeaving(lane.target, sdkroot, NATIVE_FEATURE_SUITE_FEATURES, leaves.keep)
+        ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
+          'expected ' + lane.runner)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      const skip = suiteVerdict(lane.target, 'feature suite', ran)
-      if (null != skip) return t.skip(skip)
-      ok(lane.ran.test(ran.out), lane.target + ': the feature suite ran no test:\n' + tail(ran.out))
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        const skip = suiteVerdict(lane.target, what, ran)
+        if (null != skip) return t.skip(skip)
+        ok(lane.ran.test(ran.out), lane.target + ': the ' + what + ' ran no test:\n' + tail(ran.out))
+      })
     })
   }
 })
