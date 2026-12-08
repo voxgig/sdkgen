@@ -169,3 +169,79 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
   })
 })
 
+
+
+// Every call a quick start makes is one its scope's fact judges. The judged
+// calls need no credential here and every other operation needs one, so the
+// key is off; switching every other operation off must then leave the scope's
+// quick starts as they were, or one of them makes a call the fact never judged.
+describe('a quick start makes only the calls its scope judges', () => {
+  const SCOPES = ['top', 'readme']
+  const MODELS = DOC_MODELS.filter(([name]: [string, string | undefined]) =>
+    'singleton' === name || 'nested' === name)
+
+  // The code a scope's quick starts show, by where it is shown: the prose may
+  // list every operation. The root README's blocks go by their language tag.
+  const blocks = (text: string): string[] => text.match(/```[a-z]*\n[\s\S]*?```/g) ?? []
+  const shown = (files: Record<string, string>, scope: string): Record<string, string> => {
+    const quick = quickStarts(files)
+    const at: Record<string, string> = {}
+    const add = (where: string, block: string) => { at[where] = (at[where] ?? '') + block + '\n' }
+    if ('top' === scope) {
+      for (const block of blocks(quick.top)) add('README.md ' + block.slice(3, block.indexOf('\n')), block)
+    }
+    else {
+      for (const [t, text] of Object.entries(quick.readme)) for (const block of blocks(text)) add(t, block)
+    }
+    return at
+  }
+
+  const ops = (model: any): string[] =>
+    Object.entries(model.main[KIT].entity).filter(([, e]: [string, any]) => false !== e.active)
+      .flatMap(([ename, e]: [string, any]) => Object.entries(e.op ?? {})
+        .filter(([, op]: [string, any]) => null != op && false !== op.active)
+        .map(([opname]) => ename + '.' + opname))
+
+  const judged = (model: any, scope: string): string[] =>
+    fact(applyFacts(model).main[KIT], 'quick')[scope].calls.map((c: any) => c.entity + '.' + c.op)
+
+  // Generation changes the model it is given, so each run takes a copy.
+  const without = (model: any, calls: string[]): any => {
+    const copy = structuredClone(model)
+    for (const call of calls) {
+      const [ename, opname] = call.split('.')
+      copy.main[KIT].entity[ename].op[opname].active = false
+    }
+    return copy
+  }
+
+  for (const [name, extra] of MODELS) {
+    for (const scope of SCOPES) {
+      test(name + ', ' + scope + ': no quick start calls an operation its fact does not judge', async () => {
+        const model = makeModel(TARGETS, undefined, extra, ['test'])
+        const calls = judged(model, scope)
+        saying(model, (entity, op) => calls.includes(entity + '.' + op) ? 'none' : 'required')
+        strictEqual(fact(model.main[KIT], 'quick')[scope].key, false)
+        const others = ops(model).filter((call) => !calls.includes(call))
+        ok(0 < others.length, 'every operation is judged, so nothing is tested')
+
+        const quickstarts = async (off: string[]) => {
+          const copy = without(model, off)
+          deepStrictEqual(judged(copy, scope), calls, 'switching operations off moved the judged calls')
+          return shown(await generateFiles(copy, docsRoot({ nodes: [] })), scope)
+        }
+        const before = await quickstarts([])
+        const after = await quickstarts(others)
+
+        const moved = Object.keys(before).filter((at) => before[at] !== after[at])
+        const blame: string[] = []
+        for (const call of 0 < moved.length ? others : []) {
+          const one = await quickstarts([call])
+          blame.push(...moved.filter((at) => before[at] !== one[at]).map((at) => at + ' shows ' + call))
+        }
+        deepStrictEqual(blame.concat(moved.filter((at) => !blame.some((b) => b.startsWith(at + ' ')))
+          .map((at) => at + ' changed with every other operation off')), [])
+      })
+    }
+  }
+})

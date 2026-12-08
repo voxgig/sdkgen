@@ -577,17 +577,19 @@ has the whole rule.
 The sentence "The API's definition declares a credential but does not say
 which calls need it" means the definition names a scheme and no operation
 says whether it needs it. Where you know better, say so in the project's
-own model. Where the API needs the key on every operation, set the opt-in:
+own model. Where the API needs the key on every operation, the opt-in below
+keeps the key in every quick start and also makes a client created without
+the key fail with `auth_required`, as [Keep the refusal where the API needs
+the credential](#keep-the-refusal-where-the-api-needs-the-credential)
+describes:
 
 ```aontu
 # .sdk/model/project.aontu
 main: kit: config: auth: required: true
 ```
 
-That also makes a client created without the key fail with
-`auth_required`, as [Keep the refusal where the API needs the
-credential](#keep-the-refusal-where-the-api-needs-the-credential) describes.
-Where the definition is wrong or silent about an operation, correct its
+No setting shows the key without that refusal. For that, and where the
+definition is wrong or silent about an operation, correct the operation's
 `security` in the guide, keyed as the generated `base-guide.aontu` keys the
 operation. An empty list says the operation needs no credential:
 

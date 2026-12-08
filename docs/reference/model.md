@@ -1002,7 +1002,8 @@ key and which sentence follows it, for each of three sets of calls:
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
 
 A target demonstrates a subset of its scope's calls, so the key shows where
-any call in the scope needs it.
+any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
+every SDK target, that no quick start makes a call outside its scope.
 
 | Field | Type | Description |
 | --- | --- | --- |
