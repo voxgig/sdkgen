@@ -42,8 +42,8 @@ const Main = cmp(function Main(props: any) {
   // URL, since guessing a host produces confusing 404s.
   const keyed = fact(kit, 'auth').apikey
   const secret = fact(kit, 'auth').secret
-  // The options the SDK refuses to construct without, which data() refuses
-  // too: none unless the project requires its credential.
+  // The options the SDK refuses to construct without, none unless the project
+  // requires its credential: the SDK decides, and data() says where to set one.
   const refused: string[] = fact(kit, 'auth').credential
   // Whether the notebook and README set the key, and what they say of it, by
   // what the first table's call needs.
@@ -249,28 +249,34 @@ const DataClient = cmp(function DataClient(props: any) {
       2. Colab secrets  — ${found.join(' / ')}
       3. environment    — ${found.join(' / ')}
 ${!keyed ? '' : 0 < refused.length ? `
-    A credential found nowhere raises ValueError, which says where to set it.
+    Where the SDK refuses a client without its credential, data() raises
+    ValueError, which says where to set it. auth=None, test mode and an
+    active secrets feature build the client without one, as the SDK does.
 ` : `
     A credential found nowhere is left out, and the client sends none.
 `}`
   const params = args.map((arg) => `    ${arg}: str | None = None,\n`).join('')
   const resolve = keyed ? `    token, base_url, _source = auth.resolve("${ENV}", token, base_url)
-${refused.includes('apikey') ? `
-    if not token:
-        raise ValueError(auth.missing_token_message("${ENV}"))
-` : ''}` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
+` : `    base_url = auth.resolve("${ENV}", None, base_url)[1]
 `
-  const resolveSecret = secret ? `
-    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
-${refused.includes('secret') ? `    if not secret:
-        raise ValueError(auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret"))
-` : ''}` : ''
-  // A credential the SDK requires is always passed; any other only where found.
+  const resolveSecret = secret ? `    secret = auth.resolve("${ENV}", secret, None, token_key="${ENV}_SECRET")[0]
+` : ''
   const given = [...(keyed ? [['apikey', 'token']] : []), ...(secret ? [['secret', 'secret']] : [])]
-  const credentials = given.filter(([option]) => refused.includes(option))
-    .map(([option, arg]) => `"${option}": ${arg}`)
-  const whereFound = given.filter(([option]) => !refused.includes(option))
-    .map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  const whereFound = given.map(([option, arg]) => `    if ${arg}:\n        opts["${option}"] = ${arg}\n`).join('')
+  // Whether a client without its credential is refused is the SDK's rule, with
+  // its exemptions; data() only turns the refusal into where to set the key.
+  const build = keyed ? `    try:
+        sdk = ${sdkClass}(opts)
+    except Exception as err:
+        if "auth_required" != getattr(err, "code", None):
+            raise
+${secret ? `        if token:
+            raise ValueError(
+                auth.missing_token_message("${ENV}", "${ENV}_SECRET", "secret")) from err
+` : ''}        raise ValueError(auth.missing_token_message("${ENV}")) from err
+    return ${name}Data(sdk, base_url, opts)
+` : `    return ${name}Data(${sdkClass}(opts), base_url, opts)
+`
 
   File({ name: '__init__.py' }, () => Content(`# ${name} Data — notebook-friendly access to the ${name} API.
 #
@@ -345,7 +351,7 @@ ${discovery}
     unless \`feature\` sets it.` : ''}
     """
 ${resolve}${resolveSecret}${baseCheck}
-    opts: dict = {${credentials.join(', ')}}
+    opts: dict = {}
 ${whereFound}    if base_url:
         opts["base"] = base_url
     opts.update(options)
@@ -355,8 +361,7 @@ ${paging ? `    feature = opts.get("feature")
         feature.setdefault("paging", {"active": True})
         opts["feature"] = feature
 ` : ''}
-    return ${name}Data(${sdkClass}(opts), base_url, opts)
-`))
+${build}`))
 })
 
 
@@ -928,7 +933,8 @@ const Readme = cmp(function Readme(props: any) {
 3. **environment variables** — the same names
 
 ${0 < refused.length ? `This project requires the credential, so where \`data()\` finds none it raises
-an error that says where to set it.` : `Where \`data()\` finds no credential it still builds the client, which then
+an error that says where to set it, unless \`auth=None\`, test mode or an active
+\`secrets\` feature lets the SDK build the client without one.` : `Where \`data()\` finds no credential it still builds the client, which then
 sends none: set one for the calls that need it.`}${'' === quick.text.env.text ? '' : `
 ${quick.text.env.text}`} In Colab, open the key panel in
 the left sidebar, add ${named(keys)}, and switch on notebook access for
@@ -1133,7 +1139,8 @@ const AgentGuide = cmp(function AgentGuide(props: any) {
   const credentials = keyed ? `Credentials resolve from, in order: the \`token=\` argument, the Colab secret
 \`${ENV}_APIKEY\`, then the environment variable \`${ENV}_APIKEY\`.${secret ? `
 The secret resolves the same way, from \`secret=\` and \`${ENV}_SECRET\`.` : ''}
-${0 < refused.length ? 'This project requires the credential: without it, `data()` raises.' :
+${0 < refused.length ? 'This project requires the credential: without it, `data()` raises, as the SDK\n' +
+    'refuses, unless `auth=None`, test mode or an active `secrets` feature exempts the client.' :
     'Without a credential, `data()` still builds the client, and it sends none.'}` : ''
   const tenant = needsBase ? `This API is multi-tenant: \`base_url\` (or \`${ENV}_BASE\`) is REQUIRED.` : ''
 

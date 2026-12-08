@@ -543,19 +543,25 @@ not affected. [The safe path](#the-safe-path) is the whole upgrade.
 
 ## Upgrade to 4.64.0
 
-4.64.0 changes two things. A README's quick start shows the API key only
-where the calls it demonstrates need one, as the API's definition says of
-each operation; that changes documents, and nothing an SDK client does. And
-the `py-data` package's `data()` builds its client when it finds no
-credential, as the Python SDK it wraps does: up to 4.63.1 it raised
-`ValueError` wherever the API declares a scheme, so a notebook or script
-that relied on that error to stop before its first call now gets a client,
-which sends no credential, and the API answers or refuses each call itself.
-apidef 8.39.0 is the first release to record what an operation needs, so
-move it with the generator, as [Move apidef, the language pack and docgen
-with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
-describes. Under an older apidef the quick starts read as they did, and
-`data()` changes all the same.
+4.64.0 changes what the generated documents show of the credential, and
+what the `py-data` package does without one. A README's quick start shows
+the API key only where the calls it demonstrates need one, as the API's
+definition says of each operation; that changes documents, and nothing an
+SDK client does. The `py-data` quickstart notebook writes its placeholder
+key on the same terms, so a notebook run as written no longer sends
+`your-api-key` where its call needs no key. And `data()` builds its client
+when it finds no credential, as the Python SDK it wraps does, leaving to the
+SDK whether to refuse: up to 4.63.1 it raised `ValueError` wherever the API
+declares a scheme, so a notebook or script that relied on that error to stop
+before its first call now gets a client, which sends no credential, and the
+API answers or refuses each call itself. Where the project requires the
+credential, `data()` raises only where the SDK refuses, and no longer with
+`auth=None`, in test mode, or with an active `secrets` feature. apidef 8.39.0
+is the first release to record what an operation needs, so move it with the
+generator, as [Move apidef, the language pack and docgen with the
+generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes. Under an older apidef the quick starts and the notebook read as
+they did, and `data()` changes all the same.
 
 ### Read what a regeneration changes in a README
 
@@ -591,11 +597,11 @@ A regeneration with 4.64.0 changes these files, and no other:
 | Each SDK target | `README.md` | The tutorial's client and the sentence introducing it, where the definition says its calls need no key or does not say. |
 | The project | the root `README.md` | The quick starts' clients, and the sentence under the first, on the same terms. |
 | `go-cli`, `go-mcp` | `README.md` | The `export` line in Examples and in the tutorial, and the sentence after Examples, on the same terms over every operation. |
-| `py-data` | `<name>_data/__init__.py` | `data()` raises for a missing key or secret only where the project requires the credential, and otherwise leaves a credential it did not find out of the client's options. Its documentation comment says which. Where the project requires the credential, that comment is the only change. |
-| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it; elsewhere, that it builds a client that sends none. It shows the assignment of a placeholder key only where the first table's call needs the key, and names the variable where that call takes the key as optional. |
+| `py-data` | `<name>_data/__init__.py` | `data()` leaves a credential it did not find out of the client's options and lets the SDK decide whether to refuse the client; where the SDK refuses, `data()` raises `ValueError` with the message that says where to set the key. Its documentation comment says which applies. |
+| `py-data` | `README.md` | The Credentials section says whether `data()` needs the key: where the project requires it, that `data()` raises without it unless the SDK exempts the client; elsewhere, that it builds a client that sends none. It shows the assignment of a placeholder key only where the first table's call needs the key, and names the variable where that call takes the key as optional. |
 | `py-data` | The package's guide for coding agents | The same, in one sentence. |
 | `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step, whose code cell writing a placeholder key is left out where the first table's call needs no key. |
-| `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that `data()` refuses where the project requires the credential. |
+| `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that the SDK refuses and `data()` says where to set the key where the project requires the credential. It also builds `data()` with `auth=None`, in test mode, and with an active `secrets` feature, each of which the SDK exempts. |
 
 Under an apidef older than 8.39.0 no quick start changes, so only the config
 files and the `py-data` package's files change. The config file of each SDK
@@ -682,6 +688,18 @@ the message still says where to set it.
 [Keep the refusal where the API needs the
 credential](#keep-the-refusal-where-the-api-needs-the-credential) describes
 the line.
+
+### `data()` refuses only where the SDK does
+
+Up to 4.63.1, and in a project that requires the credential, `data()`
+decided the refusal itself, before it built the SDK, and so raised where
+the SDK builds its client: with `auth=None`, in test mode, and with an
+active `secrets` feature that holds the credential. From 4.64.0 the SDK
+decides: `data()` passes what it found, and turns the SDK's refusal into
+the same `ValueError`, whose message says where to set the key. In those
+three cases `data()` no longer raises, and returns the client the SDK
+builds. A caller that passes `auth=None` reaches the operations that need
+no credential, as it does with the SDK alone.
 
 
 ## Constructors in Go, Rust, Zig and C return an error

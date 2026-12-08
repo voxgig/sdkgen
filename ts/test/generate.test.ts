@@ -7490,7 +7490,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     }
     const found = basic['py-data/demo_data/__init__.py']
     ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
-    ok(!/missing_token_message/.test(found), 'py-data data() refuses a credential the project does not require')
+    ok(!/if not (token|secret):/.test(found), 'py-data data() refuses a credential before the SDK does')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
       ok(/still builds the client/.test(basic['py-data/' + file]) &&
@@ -7500,14 +7500,20 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
-  test('py-data: data() refuses a missing credential only where the project requires it', async () => {
+  // The SDK decides, with its exemptions; data() turns its refusal into where to set the key.
+  test('py-data: data() refuses a missing credential only where the SDK does', async () => {
     const out = await generate(['py', 'py-data'], undefined,
       BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
     const client = out['py-data/demo_data/__init__.py']
-    ok(client.includes('    if not token:\n        raise ValueError(auth.missing_token_message("DEMO"))\n') &&
-      client.includes('    if not secret:\n        raise ValueError(' +
-        'auth.missing_token_message("DEMO", "DEMO_SECRET", "secret"))\n') &&
-      client.includes('    opts: dict = {"apikey": token, "secret": secret}\n    if base_url:'), client)
+    ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
+    ok(client.includes('    opts: dict = {}\n    if token:\n        opts["apikey"] = token\n' +
+      '    if secret:\n        opts["secret"] = secret\n    if base_url:'), client)
+    ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
+      '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
+      '        if token:\n            raise ValueError(\n' +
+      '                auth.missing_token_message("DEMO", "DEMO_SECRET", "secret")) from err\n' +
+      '        raise ValueError(auth.missing_token_message("DEMO")) from err\n' +
+      '    return DemoData(sdk, base_url, opts)\n'), client)
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(/requires the credential/.test(out['py-data/' + file]) &&
         !/still builds the client/.test(out['py-data/' + file]),
