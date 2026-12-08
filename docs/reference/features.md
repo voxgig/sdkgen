@@ -2444,10 +2444,12 @@ A template's tokens are `{method}`, `{path}`, `{query}`, `{host}`,
 set, on braces that do not pair, and on a value the table does not list.
 
 **Credentials.** The `apikey` option is the key id, which `{id}` sends, and
-the `secret` option is the key. A client built outside test mode without
-both is refused at construction, as any client of a credential scheme is.
-With [`secrets`](#secrets) active, the credential it resolves is the key id;
-the key is still the `secret` option.
+the `secret` option is the key. A live request without both fails with
+`hmac_credential`. Where the project sets `main.kit.config.auth.required`,
+a client built outside test mode without both is refused at construction
+instead, as any client of a credential scheme is there. With
+[`secrets`](#secrets) active, the credential it resolves is the key id; the
+key is still the `secret` option.
 
 **Choosing the scheme.** The `auth.scheme` client option names one of the
 API's schemes, as the API declares it, or a kind that only one of them has:
