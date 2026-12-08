@@ -42,6 +42,7 @@ function steps(part) {
       { args: ['../tools/comment-gate.cjs'] },
       { args: ['../tools/dep-gate.cjs'] },
       { args: ['--test', '../tools/dep-gate.test.cjs'] },
+      { args: ['--test', '../tools/auth-shapes.test.cjs'] },
       {
         args: ['--enable-source-maps', '--test', ...testFiles().filter((f) => LANES !== f)],
         show: '--enable-source-maps --test <' + TESTS + ' but ' + LANES + '>',
