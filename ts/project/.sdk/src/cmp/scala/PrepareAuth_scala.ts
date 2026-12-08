@@ -118,12 +118,14 @@ ${authName(true)}
       if (ctx.utility != null && ctx.utility.cleanAdd != null) {
         own.foreach { case (_, _, v) => ctx.utility.cleanAdd(ctx, Struct.stringify(v)) }
       }
+      credentialMark(ctx, options, true)
       return spec
     }
 
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       headers.remove(CRED_NAME)
+      credentialMark(ctx, options, false)
       return spec
     }
 ` + signedBlock(spec.signed, 'headers.remove(CRED_NAME)') + `
@@ -155,6 +157,7 @@ ${basicBlock(spec)}
       else headers.put(name, authPrefix + " " + apikeyVal)
     }
 
+    credentialMark(ctx, options, !skip)
     spec
   }
 }
@@ -196,6 +199,7 @@ function basicBlock(spec: AuthSpec): string {
         else headers.put(name, basicPrefix + " " + b64)
       }
 
+      credentialMark(ctx, options, !noApikey)
       return spec
     }
 `
@@ -224,6 +228,7 @@ ${authName(false)}
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       query.remove(CRED_NAME)
+      credentialMark(ctx, options, false)
       return spec
     }
 ` + signedBlock(spec.signed, 'query.remove(CRED_NAME)') + `
@@ -254,6 +259,7 @@ ${authName(false)}
       query.put(name, apikeyVal)
     }
 
+    credentialMark(ctx, options, !skip)
     spec
   }
 }
@@ -309,6 +315,7 @@ ${authName(false)}
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       place(headers, CRED_NAME, null)
+      credentialMark(ctx, options, false)
       return spec
     }
 ` + signedBlock(spec.signed, 'place(headers, CRED_NAME, null)') + `
@@ -337,6 +344,7 @@ ${authName(false)}
       place(headers, name, apikeyVal)
     }
 
+    credentialMark(ctx, options, !skip)
     spec
   }
 }
@@ -366,6 +374,28 @@ function authName(header: boolean): string {
       case s: String if "" != s => ${header ? 's.toLowerCase(java.util.Locale.ROOT)' : 's'}
       case _ => CRED_NAME
     }
+
+  // Whether a credential went onto this request under the scheme's name, kept on
+  // the call's context for the error a 401 or 403 becomes.
+  private def credentialMark(ctx: Context, options: java.util.Map[String, Object], sent: Boolean): Unit = {
+    if (ctx.out == null) return
+    val mark = new java.util.LinkedHashMap[String, Object]()
+    mark.put("sent", java.lang.Boolean.valueOf(sent))
+    if (!sent) {
+      val needs = Struct.getpath(options, java.util.List.of("__derived__", "scheme", "needs")) match {
+        case l: java.util.List[?] => l
+        case _ => if (ctx.config == null) null else ctx.config.get("needs") match {
+          case l: java.util.List[?] => l
+          case _ => null
+        }
+      }
+      val copy = new java.util.ArrayList[Object]()
+      if (needs != null) needs.toArray.foreach(one => copy.add(one))
+      mark.put("off", java.lang.Boolean.valueOf(options.get("auth") == null))
+      mark.put("needs", copy)
+    }
+    ctx.out.put("credential", mark)
+  }
 `
 }
 

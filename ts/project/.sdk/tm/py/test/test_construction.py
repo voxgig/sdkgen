@@ -156,3 +156,59 @@ def test_construction_keyless():
         assert name not in parse_qs(urlparse(sent[0]["url"]).query, keep_blank_values=True), \
             "the credential parameter was sent: " + seen
     print("keyless: sent 1 request, no credential")
+
+
+# The keyless client's request answered 401, through the steps an operation
+# takes from its point to its response: the error says no credential was
+# sent and names the options that set one. With auth switched off it says
+# that, and with a credential it reads as it always has.
+def test_construction_keyless_401():
+    config = shared_config()
+    options = config.get("options") or {}
+    schemes = config.get("schemes") or []
+    scheme = schemes[0] if schemes else {}
+    credential = scheme.get("credential")
+    if not isinstance(credential, list):
+        credential = config.get("credential") or []
+    needs = scheme.get("needs")
+    if not isinstance(needs, list):
+        needs = config.get("needs") or []
+    if "hmac" == scheme.get("kind"):
+        pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if any(isinstance(options.get(name), str) and "" != options.get(name)
+           for name in ("apikey", "secret")):
+        pytest.skip("keyless: skipped, this SDK's config sets a credential")
+
+    def fetcher(ctx, fullurl, fetchdef):
+        return {"status": 401, "statusText": "Unauthorized",
+                "headers": {"content-type": "application/json"},
+                "json": lambda: {}, "body": "{}"}, None
+
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
+
+    def answer(given):
+        client = ProjectNameSDK(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **given))
+        utility = client.get_utility()
+        ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
+        for step in (utility.make_spec, utility.make_request, utility.make_response):
+            _, err = step(ctx)
+            if err is not None:
+                raise err
+        err = ctx.result.err if ctx.result is not None else None
+        assert "request_status" == getattr(err, "code", None), str(err)
+        assert 401 == ctx.result.status
+        return str(err)
+
+    bare = "request: 401: Unauthorized"
+    named = " and ".join(needs)
+    if 0 == len(credential):
+        assert answer({}) == (bare if 0 == len(needs) else bare +
+            ": no credential was sent: set the " + named + " option" +
+            ("s" if 1 < len(needs) else "") + " to send one")
+        print("keyless: 401 names " + ("no option" if 0 == len(needs) else named))
+    if 0 < len(needs):
+        assert answer({"auth": None}) == bare + ": no credential was sent: auth is switched off for this client"
+        print("keyless: 401 with auth off says so")
+    keyed = answer({name: "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
+    assert keyed == bare
+    print("keyless: 401 with a credential reads " + keyed)

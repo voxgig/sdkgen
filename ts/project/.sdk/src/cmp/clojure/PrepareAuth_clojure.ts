@@ -100,15 +100,17 @@ ${authName('HEADER-AUTH', true)}
         (let [headers (oget spec :headers)
               options (client-options-map (oget ctx :client))]
           (cond
-            (own-header? ctx options) [spec nil]
+            (own-header? ctx options) (do (credential-mark! ctx options true) [spec nil])
             ;; Public APIs that need no auth omit the options.auth block entirely.
-            ${unauthed(spec.signed)} (do (vs/delprop headers HEADER-AUTH) [spec nil])
+            ${unauthed(spec.signed)} (do (vs/delprop headers HEADER-AUTH) ${offMark(spec.signed)} [spec nil])
             :else
             (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)]
+                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
+                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
               ;; A credential left under the declared name would travel beside the renamed one.
               (when (not= cred HEADER-AUTH) (vs/delprop headers HEADER-AUTH))
 ${spec.basic ? basicBlock() : headerPlace(14)}
+              (credential-mark! ctx options sent)
               [spec nil]))))))
 `
 }
@@ -122,9 +124,16 @@ function unauthed(signed: boolean): string {
 }
 
 
+// The no-auth exit marks the call; the signing exit it shares leaves no mark.
+function offMark(signed: boolean): string {
+  return !signed ? '(credential-mark! ctx options false)'
+    : '(when (nil? (vs/getprop options "auth")) (credential-mark! ctx options false))'
+}
+
+
 function headerPlace(col: number): string {
   const p = ' '.repeat(col)
-  return `${p}(if (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey ""))))
+  return `${p}(if (not sent)
 ${p}  (vs/delprop headers cred)
 ${p}  (let [auth-prefix (or (vs/getpath options "auth.prefix") "")
 ${p}        apikey-val (if (string? apikey) apikey "")]
@@ -173,18 +182,20 @@ ${authName('QUERY-AUTH', false)}
               options (client-options-map (oget ctx :client))]
           (if ${unauthed(spec.signed)}
             ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (vs/delprop query QUERY-AUTH) [spec nil])
+            (do (vs/delprop query QUERY-AUTH) ${offMark(spec.signed)} [spec nil])
             (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)]
+                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
+                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
               ;; A credential left under the declared name would travel beside the renamed one.
               (when (not= cred QUERY-AUTH) (vs/delprop query QUERY-AUTH))
-              (if (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey ""))))
+              (if (not sent)
                 (vs/delprop query cred)
                 (let [apikey-val (if (string? apikey) apikey "")]
                   ;; NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
                   ;; thing any API reads: the prefix is a header convention, so it is
                   ;; dropped here deliberately rather than silently concatenated.
                   (.put ^java.util.Map query cred apikey-val)))
+              (credential-mark! ctx options sent)
               [spec nil]))))))
 `
 }
@@ -224,16 +235,18 @@ ${authName('COOKIE-AUTH', false)}
               options (client-options-map (oget ctx :client))]
           (if ${unauthed(spec.signed)}
             ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (apply-cookie! headers COOKIE-AUTH nil) [spec nil])
+            (do (apply-cookie! headers COOKIE-AUTH nil) ${offMark(spec.signed)} [spec nil])
             (let [cred (prepare-auth-name options)
-                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)]
+                  apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)
+                  sent (not (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey "")))))]
               ;; A credential left under the declared name would travel beside the renamed one.
               (when (not= cred COOKIE-AUTH) (apply-cookie! headers COOKIE-AUTH nil))
-              (if (or (nil? apikey) (and (string? apikey) (or (= apikey NOT-FOUND) (= apikey ""))))
+              (if (not sent)
                 (apply-cookie! headers cred nil)
                 ;; NO PREFIX IN A COOKIE either - a cookie carries a bare
                 ;; \`name=value\` pair, not a header's scheme-prefixed credential.
                 (apply-cookie! headers cred (if (string? apikey) apikey "")))
+              (credential-mark! ctx options sent)
               [spec nil]))))))
 `
 }
@@ -268,6 +281,18 @@ function authName(declared: string, header: boolean): string {
 (defn- prepare-auth-name [options]
   (let [given (vs/getpath options "auth.name")]
     (if (and (string? given) (not= "" given)) ${header ? '(.toLowerCase ^String given java.util.Locale/ROOT)' : 'given'} ${declared})))
+
+;; Whether a credential went onto this request under the scheme's name, kept on
+;; the call's context for the error a 401 or 403 becomes.
+(defn- credential-mark! [ctx options sent]
+  (when (some-> (ctx-out ctx) deref)
+    (out-set! ctx "credential"
+              (if sent
+                (vs/jm "sent" true)
+                (let [needs (vs/getpath options "__derived__.scheme.needs")
+                      needs (if (vs/islist needs) needs (vs/getprop (oget ctx :config) "needs"))]
+                  (vs/jm "sent" false "off" (nil? (vs/getprop options "auth"))
+                         "needs" (java.util.ArrayList. ^java.util.Collection (if (vs/islist needs) needs []))))))))
 `
 }
 

@@ -234,3 +234,113 @@ func TestConstructionKeyless(t *testing.T) {
 		fmt.Println("keyless: sent 1 request, no credential")
 	}
 }
+
+// The keyless client's request answered 401, through the steps an operation
+// takes from its point to its response: the error says no credential was
+// sent and names the options that set one. With auth switched off it says
+// that, and with a credential it reads as it always has.
+func TestConstructionKeyless401(t *testing.T) {
+	config := sdk.MakeConfig()
+	options, _ := config["options"].(map[string]any)
+	var scheme map[string]any
+	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
+		scheme, _ = schemes[0].(map[string]any)
+	}
+	credential, has := scheme["credential"].([]any)
+	if !has {
+		credential, _ = config["credential"].([]any)
+	}
+	needs, has := scheme["needs"].([]any)
+	if !has {
+		needs, _ = config["needs"].([]any)
+	}
+	if "hmac" == scheme["kind"] {
+		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	for _, name := range []string{"apikey", "secret"} {
+		if value, _ := options[name].(string); "" != value {
+			t.Skip("keyless: skipped, this SDK's config sets a credential")
+		}
+	}
+
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		return map[string]any{"status": 401, "statusText": "Unauthorized",
+			"headers": map[string]any{"content-type": "application/json"},
+			"json":    func() any { return map[string]any{} }}, nil
+	})
+	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
+		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
+
+	answer := func(given map[string]any) string {
+		t.Helper()
+		opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
+		for name, value := range given {
+			opts[name] = value
+		}
+		client, err := sdk.NewProjectNameSDK(opts)
+		if nil != err {
+			t.Fatalf("%v: expected a client, got %v", given, err)
+		}
+		utility := client.GetUtility()
+		ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
+		if _, err := utility.MakeSpec(ctx); nil != err {
+			t.Fatal(err)
+		}
+		if _, err := utility.MakeRequest(ctx); nil != err {
+			t.Fatal(err)
+		}
+		if _, err := utility.MakeResponse(ctx); nil != err {
+			t.Fatal(err)
+		}
+		perr, _ := ctx.Result.Err.(*sdk.ProjectNameError)
+		if nil == perr || "request_status" != perr.Code {
+			t.Fatalf("%v: expected a request_status error, got %#v", given, ctx.Result.Err)
+		}
+		if 401 != ctx.Result.Status {
+			t.Fatalf("%v: expected status 401, got %d", given, ctx.Result.Status)
+		}
+		return perr.Msg
+	}
+
+	bare := "request: 401: Unauthorized"
+	names := []string{}
+	for _, name := range needs {
+		names = append(names, fmt.Sprint(name))
+	}
+	named := strings.Join(names, " and ")
+	if 0 == len(credential) {
+		want, said := bare, "no option"
+		if 0 < len(needs) {
+			plural := ""
+			if 1 < len(needs) {
+				plural = "s"
+			}
+			want = bare + ": no credential was sent: set the " + named + " option" + plural + " to send one"
+			said = named
+		}
+		if got := answer(map[string]any{}); want != got {
+			t.Fatalf("expected %q, got %q", want, got)
+		}
+		fmt.Println("keyless: 401 names " + said)
+	}
+	if 0 < len(needs) {
+		want := bare + ": no credential was sent: auth is switched off for this client"
+		if got := answer(map[string]any{"auth": nil}); want != got {
+			t.Fatalf("expected %q, got %q", want, got)
+		}
+		fmt.Println("keyless: 401 with auth off says so")
+	}
+	keys := names
+	if 0 == len(keys) {
+		keys = []string{"apikey"}
+	}
+	given := map[string]any{}
+	for _, name := range keys {
+		given[name] = "k1"
+	}
+	keyed := answer(given)
+	if bare != keyed {
+		t.Fatalf("expected %q, got %q", bare, keyed)
+	}
+	fmt.Println("keyless: 401 with a credential reads " + keyed)
+}

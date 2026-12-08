@@ -96,7 +96,7 @@ const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
 const OPTION_APIKEY = "apikey";
 ` + (withBasic ? `const OPTION_SECRET = "secret";
 ` : '') + `const NOT_FOUND = "__NOTFOUND__";
-` + authName(true) + (withBasic ? basicHelpers() : '') + `
+` + authName(true) + MARK_HELPER + (withBasic ? basicHelpers() : '') + `
 // A call passing the credential header as an argument its operation
 // declares sends that value, under the declared or the run-time name.
 // A redirect to another origin drops what the registry knows.
@@ -124,12 +124,16 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 
     const headers = spec.headers;
     const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
-    if (own_header(ctx, auth_name(options))) return spec;
+    if (own_header(ctx, auth_name(options))) {
+        credential_mark(ctx, options, true);
+        return spec;
+    }
 
     // Public APIs that need no auth omit the options.auth block entirely.
     const auth = h.getp(options, "auth");
     if (h.is_noval(auth)) {
         h.del_prop(headers, h.vstr(CRED_NAME));
+        credential_mark(ctx, options, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
@@ -168,6 +172,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         }
     }
 
+    credential_mark(ctx, options, !skip);
     return spec;
 }
 `
@@ -180,7 +185,7 @@ function renderQuery(spec: AuthSpec): string {
 const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
 const OPTION_APIKEY = "apikey";
 const NOT_FOUND = "__NOTFOUND__";
-` + authName(false) + `
+` + authName(false) + MARK_HELPER + `
 pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
@@ -191,6 +196,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const auth = h.getp(options, "auth");
     if (h.is_noval(auth)) {
         h.del_prop(query, h.vstr(CRED_NAME));
+        credential_mark(ctx, options, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'h.del_prop(query, h.vstr(CRED_NAME));') + `
@@ -224,6 +230,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         h.setp(query, name, h.vstr(apikey_val));
     }
 
+    credential_mark(ctx, options, !skip);
     return spec;
 }
 `
@@ -241,7 +248,7 @@ const COOKIE_HEADER = "cookie";
 const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
 const OPTION_APIKEY = "apikey";
 const NOT_FOUND = "__NOTFOUND__";
-` + authName(false) + `
+` + authName(false) + MARK_HELPER + `
 // The cookie header minus the named pair, every other cookie left alone.
 fn cookies_without_cred(headers: Value, name: []const u8) []const u8 {
     const existing: []const u8 = switch (h.getp(headers, COOKIE_HEADER)) {
@@ -282,6 +289,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const auth = h.getp(options, "auth");
     if (h.is_noval(auth)) {
         apply_cookie(headers, CRED_NAME, null);
+        credential_mark(ctx, options, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'apply_cookie(headers, CRED_NAME, null);') + `
@@ -310,6 +318,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         apply_cookie(headers, name, apikey_val);
     }
 
+    credential_mark(ctx, options, !skip);
     return spec;
 }
 `
@@ -327,6 +336,25 @@ function signedBlock(signed: boolean, clear: string): string {
     }
 `
 }
+
+
+const MARK_HELPER = `
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes.
+fn credential_mark(ctx: *Context, options: Value, sent: bool) void {
+    if (sent) {
+        ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
+        return;
+    }
+    var needs = h.getpath(&.{ "__derived__", "scheme", "needs" }, options);
+    if (needs != .array) needs = h.getp(ctx.config, "needs");
+    ctx.out_set("credential", .{ .val = h.jo(&.{
+        .{ "sent", h.vbool(false) },
+        .{ "off", h.vbool(h.is_noval(h.getp(options, "auth"))) },
+        .{ "needs", if (needs == .array) h.clone(needs) else h.olist() },
+    }) });
+}
+`
 
 
 // The client's `auth.name` option, when set, replaces the declared name; a
@@ -431,6 +459,7 @@ function basicBlock(): string {
             }
         }
 
+        credential_mark(ctx, options, !skip);
         return spec;
     }
 `

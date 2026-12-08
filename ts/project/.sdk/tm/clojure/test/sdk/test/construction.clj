@@ -66,6 +66,47 @@
           (t/is-false (some #{name} names) (str "the credential parameter was sent: " seen))))
       (println "keyless: sent 1 request, no credential"))))
 
+(defn- unauthorized [credential needs]
+  (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
+                     "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
+        answer (fn [given]
+                 (let [opts (vs/jm "base" keyless-base
+                                   "utility"
+                                   (vs/jm "fetcher"
+                                          (fn [_ctx _url _fetchdef]
+                                            [(vs/jm "status" 401 "statusText" "Unauthorized"
+                                                    "headers" (vs/jm "content-type" "application/json")
+                                                    "body" "{}" "json" (fn [] (vs/jm)))
+                                             nil])))
+                       _ (.putAll ^java.util.Map opts ^java.util.Map given)
+                       cl (client/make-sdk opts)
+                       utility (client/get-utility cl)
+                       ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
+                                                                (client/get-root-ctx cl))]
+                   (doseq [step [:make-spec :make-request :make-response]]
+                     (let [[_ err] ((get (deref utility) step) ctx)]
+                       (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+                   (let [result (core/oget ctx :result)
+                         err (core/oget result :err)]
+                     (t/is-eq (core/err-code err) "request_status" (core/err-msg err))
+                     (t/is-eq (core/oget result :status) 401 "status")
+                     (core/err-msg err))))
+        bare "request: 401: Unauthorized"
+        named (str/join " and " needs)]
+    (when (empty? credential)
+      (t/is-eq (answer (vs/jm)) (if (empty? needs) bare
+                                    (str bare ": no credential was sent: set the " named " option"
+                                         (if (< 1 (count needs)) "s" "") " to send one"))
+               "the keyless client's 401")
+      (println (str "keyless: 401 names " (if (empty? needs) "no option" named))))
+    (when (seq needs)
+      (t/is-eq (answer (vs/jm "auth" nil)) (str bare ": no credential was sent: auth is switched off for this client")
+               "a 401 with auth off")
+      (println "keyless: 401 with auth off says so"))
+    (let [keyed (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) (if (seq needs) needs ["apikey"]))))]
+      (t/is-eq keyed bare "a 401 with a credential")
+      (println (str "keyless: 401 with a credential reads " keyed)))))
+
 (defn run [rec]
   (t/run-check rec "construction-keyless"
     (fn []
@@ -83,4 +124,24 @@
 
           (seq credential) (refused credential)
 
-          :else (sends auth))))))
+          :else (sends auth)))))
+
+  ;; The keyless client's request answered 401, through the steps an operation
+  ;; takes from its point to its response: the error says no credential was
+  ;; sent and names the options that set one. With auth switched off it says
+  ;; that, and with a credential it reads as it always has.
+  (t/run-check rec "construction-keyless-401"
+    (fn []
+      (let [cfg (config/make-config)
+            options (map-or (vs/getprop cfg "options") (vs/jm))
+            scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
+            credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
+            needs (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) []))]
+        (cond
+          (= "hmac" (vs/getprop scheme "kind"))
+          (println "keyless: skipped, the first scheme signs, which the hmac feature does")
+
+          (some #(let [v (vs/getprop options %)] (and (string? v) (seq v))) ["apikey" "secret"])
+          (println "keyless: skipped, this SDK's config sets a credential")
+
+          :else (unauthorized credential needs))))))

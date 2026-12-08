@@ -467,16 +467,18 @@ describe('security scheme facts', () => {
   })
 
   test('config: every target carries the schemes a client chooses between', () => {
+    const needs = ['apikey', 'secret']
     const basic = (credential: string[]) => ({
-      name: 'basicAuth', kind: 'basic', credential,
+      name: 'basicAuth', kind: 'basic', credential, needs,
       auth: { prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' },
     })
     for (const [extra, credential] of [[REQUIRED, ['apikey', 'secret']], ['', []]] as [string, string[]][]) {
       const model = payconex(extra)
       for (const target of ['ts', 'go']) {
         const def = configDefinition(model, target).def
-        deepStrictEqual(def.schemes, [{ ...PAYCONEX_SCHEME, credential }, basic(credential)], target)
+        deepStrictEqual(def.schemes, [{ ...PAYCONEX_SCHEME, credential, needs }, basic(credential)], target)
         deepStrictEqual(def.credential, 0 === credential.length ? undefined : credential, target)
+        deepStrictEqual(def.needs, needs, target)
         deepStrictEqual(def.servers.map((s: any) => s.scheme), ['hmac', 'basicAuth'], target)
         strictEqual(def.feature.hmac.transport, 'sign', target)
       }

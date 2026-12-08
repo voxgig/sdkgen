@@ -83,3 +83,66 @@ let () =
           print_endline "keyless: sent 1 request, no credential"
         end
       end)
+
+(* The keyless client's request answered 401, through the steps an operation
+ * takes from its point to its response: the error says no credential was
+ * sent and names the options that set one. With auth switched off it says
+ * that, and with a credential it reads as it always has. *)
+let () =
+  test "construction.keyless 401" (fun () ->
+      let config = Sdk_config.make_config () in
+      let options = getp config "options" in
+      let scheme = match getp config "schemes" with
+        | List r when !r <> [] -> List.hd !r | _ -> Noval in
+      let listed key = match getp scheme key with
+        | List r -> List.map text !r
+        | _ -> (match getp config key with List r -> List.map text !r | _ -> []) in
+      let credential = listed "credential" in
+      let needs = listed "needs" in
+      if text (getp scheme "kind") = "hmac" then
+        print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if text (getp options "apikey") <> "" || text (getp options "secret") <> "" then
+        print_endline "keyless: skipped, this SDK's config sets a credential"
+      else begin
+        let fetch = Func (fun _ _ _ _ ->
+            jo [("status", Num 401.); ("statusText", Str "Unauthorized");
+                ("headers", jo [("content-type", Str "application/json")]);
+                ("json", json_thunk (empty_map ()))]) in
+        let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
+                        ("alias", jo []); ("transform", jo [])] in
+        let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+        let answer extra =
+          let client = Sdk_client.make
+              (jo ([("base", Str keyless_base); ("system", jo [("fetch", fetch)])] @ extra)) in
+          let u = client.cl_utility in
+          let cs = { (Sdk_make_context.default_ctxspec ()) with
+                     cs_opname = Some "list"; cs_point = Some point } in
+          let ctx = u.u_make_context cs client.cl_rootctx in
+          step (u.u_make_spec ctx);
+          step (u.u_make_request ctx);
+          step (u.u_make_response ctx);
+          match ctx.c_result with
+          | Some { rt_err = Some e; rt_status; _ } ->
+            check_str "keyless: the error's code" e.err_code "request_status";
+            check_int "keyless: the status" rt_status 401;
+            e.err_msg
+          | _ -> failwith "keyless: a 401 gave no error" in
+        let bare = "request: 401: Unauthorized" in
+        let named = String.concat " and " needs in
+        if credential = [] then begin
+          check_str "keyless: the keyless client's error" (answer [])
+            (if needs = [] then bare
+             else bare ^ ": no credential was sent: set the " ^ named ^ " option"
+                  ^ (if 1 < List.length needs then "s" else "") ^ " to send one");
+          print_endline ("keyless: 401 names " ^ (if needs = [] then "no option" else named))
+        end;
+        if needs <> [] then begin
+          check_str "keyless: the error with auth off" (answer [("auth", Null)])
+            (bare ^ ": no credential was sent: auth is switched off for this client");
+          print_endline "keyless: 401 with auth off says so"
+        end;
+        let keyed = answer (List.map (fun name -> (name, Str "k1"))
+                              (if needs = [] then ["apikey"] else needs)) in
+        check_str "keyless: the error with a credential" keyed bare;
+        print_endline ("keyless: 401 with a credential reads " ^ keyed)
+      end)
