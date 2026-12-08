@@ -437,6 +437,68 @@ A README's quick start constructs the client in its first step, so run it
 with the variables set. In C++ the refusal is an exception the steps do not
 catch, and the program ends on it.
 
+## Upgrade to 4.62.0
+
+4.62.0 puts files in the entity model: a stream or a path as the source of a
+file, beside bytes, progress and resumption for a transfer, and the `binary`
+feature that carries them, as
+[How to move files with a generated SDK](move-files.md) describes. A project
+that does not add the feature is refused a stream or a path source, with
+`binary_feature_inactive`. Four things that 4.61.0 generated for it change
+all the same, and each is below. The call the reference documents,
+`client.binary.bytes(...)`, is not among them.
+
+### Name the client's `binary` builder by its new type
+
+The builder of file sources is made for each client, so that a stream or a
+path source reaches the `binary` feature of the client that asked for it.
+Its type changed with that in these targets:
+
+| Target | 4.61.0 | 4.62.0 |
+| --- | --- | --- |
+| `ts` | `binary = binary`, one builder for every client | `binary: BinarySources = makeBinary(this)` |
+| `js` | `binary = binary` | `binary = makeBinary(this)` |
+| `java` | `public final Binary binary` | `public final BinarySources binary`, and the `Binary` class is gone |
+| `kotlin` | `val binary: Binary` | `val binary: BinarySources`, and the `Binary` class is gone |
+| `php` | `binary(): <Name>Binary` | `binary(): <Name>BinaryMaker` |
+| `rb` | `binary` returns the `<Name>Binary` module | `binary` returns a `<Name>BinaryMaker` |
+| `py` | `binary` is an attribute of the class, from `<package>.core.binary` | `binary` is an attribute of each client, from `<package>.core.binary_source` |
+
+Change code that names the builder's type, that reads `binary` from the
+Python class, or that imports `<package>.core.binary`. The `bytes` method
+takes what it took in each of them. The Scala client gains a builder,
+`lazy val binary: BinarySources`. Every other target keeps the builder and
+the functions it had.
+
+### Send a file with the operation, not through `data()`
+
+An entity's `data()` refuses a record that holds a binary source anywhere in
+it, with `binary_source_refused`, and keeps the record it had. 4.61.0
+refused such a source later, when the request was made. Go's `Data()` panics
+with the error. The refusal is in `ts`, `js`, `go`, `py`, `rb`, `php`,
+`perl`, `lua`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `clojure` and
+`elixir`. Pass the source in the data of the operation that declares the
+field, or through the entity's `binary` slot, as the message says.
+
+### Let the upgrade remove four templates
+
+4.62.0 no longer provides `tm/go/core/binary.go`, `tm/java/core/Binary.java`,
+`tm/kotlin/core/Binary.kt` or `tm/py/pkg/core/binary.py`. `package update`
+removes the project's copies, and the next `generate` removes the files they
+wrote. Where `doctor` still reports one as superseded,
+[Leftover output and model files](#leftover-output-and-model-files) clears
+it. A project that changed one of those copies moves its change to the file
+that replaces it, in the same folder: `binary_source.go`,
+`BinarySources.java`, `BinarySources.kt` or `binary_source.py`.
+
+### Rebuild the Rust SDK's lockfile
+
+The Rust SDK's `Cargo.toml` takes `ureq` without its default features,
+`ureq = { version = "2", default-features = false, features = ["tls"] }`,
+and adds `ring = "0.17"`. Without the `gzip` feature of `ureq`, a request no
+longer carries `Accept-Encoding: gzip`. An application that pins the SDK's
+dependencies rebuilds its `Cargo.lock`.
+
 ## Upgrade to 4.63.0
 
 4.63.0 creates a client with or without its credential. 4.61.0 and 4.62.0
