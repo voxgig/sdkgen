@@ -29,6 +29,7 @@ const GATES = [
   ['../tools/comment-gate.cjs'],
   ['../tools/dep-gate.cjs'],
   ['--test', '../tools/dep-gate.test.cjs'],
+  ['--test', '../tools/auth-shapes.test.cjs'],
 ]
 
 

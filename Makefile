@@ -192,7 +192,7 @@ publish:
 	@echo
 	@echo "dispatched. watch with:  gh run list --workflow=publish.yml --limit 1"
 
-.PHONY: comments comments-test deps deps-test hooks
+.PHONY: comments comments-test deps deps-test auth-shapes auth-shapes-test hooks
 comments:
 	node tools/comment-gate.cjs
 
@@ -208,6 +208,14 @@ deps:
 
 deps-test:
 	node --test tools/dep-gate.test.cjs
+
+# How many APIs a refusing default would stop, from the committed snapshot
+# (tools/auth-shapes.json). CORPUS=<dir> scans a corpus directory instead.
+auth-shapes:
+	node tools/auth-shapes.cjs $(if $(CORPUS),--corpus "$(CORPUS)")
+
+auth-shapes-test:
+	node --test tools/auth-shapes.test.cjs
 
 hooks:
 	git config core.hooksPath .githooks
