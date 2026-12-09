@@ -467,13 +467,13 @@ final class HmacFeatureTest: XCTestCase {
   }
 
   // The initializer cannot throw, so the refusal it traps on is asked of the
-  // check it calls.
+  // check it calls, over the options a test client resolved. Switched off by
+  // name: an empty map keeps a model default that turns it on.
   func testLiveWithoutFeatureRefused() throws {
     try skipped(noScheme())
     var o = HmacOver()
-    o.live = true
-    o.feature = .map(VMap())
-    let opts = options(o, HmacWire())
+    o.feature = .map(vm(("hmac", .map(vm(("active", .bool(false)))))))
+    let opts = client(o, HmacWire()).optionsMap()
     XCTAssertThrowsError(try requireSigner(opts, SdkConfig.sharedConfig(), hmacScheme()!,
                                            "SDK", false, nil)) { error in
       let why = (error as? ProjectNameError)?.message ?? String(describing: error)

@@ -5524,6 +5524,194 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
 
 
 
+// Every port's secrets suite, run as its other lanes run it.
+type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'prepare' | 'command' | 'basic'> & {
+  // Why the exchange cases did not run, where the suite itself skipped them.
+  unrun?: (out: string) => string | null,
+  // A failed build that says this machine lacks what it needs, not a defect.
+  unbuildable?: RegExp,
+}
+
+const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
+  ...SECRETS_SKIP_LANES,
+  {
+    target: 'ts',
+    suite: 'test/feature/secrets/Secrets.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      return src.ok ? tsc(sdkroot, 'test') : src
+    },
+    command: () => Fs.existsSync(TSC)
+      ? {
+        bin: process.execPath,
+        args: ['--test', '--test-reporter=tap',
+          Path.join('dist-test', 'feature', 'secrets', 'Secrets.test.js')],
+        env: nestedTestEnv(),
+      }
+      : null,
+  },
+  {
+    target: 'py',
+    suite: 'test/feature/secrets/test_secrets.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/feature/secrets/test_secrets.py', '-q', '-s', '-rs']),
+    unrun: (out) => /SKIPPED.*the default transport needs the requests module/.test(out)
+      ? 'the exchange tests skipped: no requests module here' : null,
+  },
+  {
+    target: 'php',
+    suite: 'test/feature/secrets/SecretsTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/feature/secrets/SecretsTest.php']),
+  },
+  {
+    target: 'java',
+    suite: 'test/feature/secrets/SecretsFeatureTest.java',
+    needs: 'java and maven',
+    command: () => {
+      const mvn = toolchain('mvn')
+      return null == mvn || null == toolchain('java') ? null : {
+        bin: mvn,
+        args: ['-q', '-B', 'test', '-Dtest=SecretsFeatureTest', '-DfailIfNoSpecifiedTests=false'],
+      }
+    },
+  },
+  {
+    target: 'kotlin',
+    suite: 'test/feature/secrets/SecretsTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*SecretsTest*'),
+  },
+  {
+    target: 'scala',
+    suite: 'sdktest/feature/secrets/SecretsTestMain.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SecretsTestMain'] }
+    },
+  },
+  {
+    target: 'lua',
+    suite: 'test/feature/secrets/secrets_feature_test.lua',
+    needs: 'lua 5.4 with busted, the dkjson rock, make and the OpenSSL headers',
+    prepare: (sdkroot) => run(toolchain('make')!, ['build'], sdkroot),
+    unbuildable: /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/,
+    command: () => {
+      const lua = toolchain('lua5.4')
+      return null == lua || null == toolchain('make') || !probeOk(lua, ['-e', 'require "dkjson"'])
+        ? null : busted(['-p', '_test', Path.join('test', 'feature', 'secrets')])
+    },
+  },
+  {
+    target: 'elixir',
+    suite: 'test/feature/secrets/secrets_test.exs',
+    needs: 'elixir + mix',
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'secrets', 'secrets_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    suite: 'test/sdk/test/feature/secrets.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    suite: 'Tests/DemoSdkTests/feature/secrets/SecretsFeatureTest.swift',
+    needs: 'swift',
+    prepare: (sdkroot) => run(toolchain('swift')!, ['build', '--build-tests', '-j', '2'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => swiftTest('SecretsFeatureTest'),
+  },
+  {
+    target: 'csharp',
+    suite: 'test/feature/secrets/SecretsFeatureTest.cs',
+    needs: 'dotnet',
+    prepare: (sdkroot) => run(toolchain('dotnet')!, ['build', '--nologo', '-v', 'quiet', 'test'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => dotnetTest('SecretsFeatureTest', 'detailed'),
+  },
+]
+
+
+// PayConex as its project declares it, the secrets feature on beside the
+// signer. A client of the primary signs, so each suite pins the HTTP Basic
+// alternative, and a token bought on a refusal must be placed as prepareAuth
+// places it for the same options: a Basic pair, not the raw token.
+describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-secrets-signing-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of SECRETS_SUITE_LANES) {
+    test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+          ['test', 'log', 'secrets', 'hmac'])
+        ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
+          lane.target + ': the gated secrets suite was not generated')
+
+        const cmd = lane.command(sdkroot)
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        if (null != lane.prepare) {
+          const built = lane.prepare(sdkroot)
+          if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
+          if (!built.ok && null != lane.unbuildable && lane.unbuildable.test(built.out)) {
+            return t.skip(lane.target + ': not buildable here:\n' + tail(built.out, 10))
+          }
+          ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
+        }
+
+        const probe = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (probe.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' +
+            tail(probe.out, 3))
+        }
+        if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
+        const gap = UNUSABLE.find((re) => re.test(probe.out))
+        if (null != gap && !probe.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(probe.out))
+        }
+
+        const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
+        ok(probe.ok, lane.target + ' secrets suite failed where the primary signs:\n' +
+          failureExcerpt(out))
+        const unrun = lane.unrun?.(out)
+        if (null != unrun) return t.skip(lane.target + ': ' + unrun)
+        ok(!out.includes(UNKEYED_REASON),
+          lane.target + ': the secrets suite found no scheme to pin:\n' + tail(out))
+        authOff(lane.target, out, 'option')
+        clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
+        exchangeUrl(lane.target, out)
+        refusalBare(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
+        removeTree(sdkroot)
+      })
+  }
+})
+
+
 const AUTHNULL_STANDALONE = ['go', 'js', 'elixir']
 
 
@@ -6068,6 +6256,24 @@ const HMAC_SUITE_FEATURES = [
   'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
 ]
 
+// PayConex as its project declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer on for every client.
+const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
+  'main: kit: feature: hmac: config: options: active: true\n'
+
+// What a suite prints, skipping, where a client of its options would sign
+// and no declared scheme places a key where the primary does.
+const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
+  'placing a credential where its primary does'
+
+// The suite where the API declares the scheme, and again where the project
+// also switches the signer on, which a test that wants a client without the
+// feature must then switch off itself.
+const HMAC_SUITE_MODELS = [
+  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
+]
+
 const HMAC_SUITE_TESTS = 11
 
 type HmacSuiteLane = {
@@ -6234,24 +6440,26 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
   })
 
   for (const lane of HMAC_SUITE_LANES) {
-    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target)
-      const command = lane.command(sdkroot)
-      if (null == command) return t.skip('needs ' + lane.needs)
-      await generateTo(lane.target, sdkroot,
-        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
-      const failed = lane.prepare?.(sdkroot)
-      ok(null == failed, lane.target + ': ' + failed)
-      const ran = run(command.bin, command.args, sdkroot, command.env)
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
-      const counted = lane.tally(ran.out)
-      const tests = lane.tests ?? HMAC_SUITE_TESTS
-      t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
-      ok(null != counted && tests === counted.passed && 0 === counted.skipped,
-        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
-        tail(ran.out))
-    })
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const command = lane.command(sdkroot)
+        if (null == command) return t.skip('needs ' + lane.needs)
+        await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
+        const failed = lane.prepare?.(sdkroot)
+        ok(null == failed, lane.target + ': ' + failed)
+        const ran = run(command.bin, command.args, sdkroot, command.env)
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const counted = lane.tally(ran.out)
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
+        ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
+          tail(ran.out))
+      })
+    }
   }
 })
 
@@ -6446,41 +6654,43 @@ describe('the shipped hmac suite runs in each port', () => {
   })
 
   for (const lane of HMAC_PORT_LANES) {
-    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot,
-        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
-        'expected ' + lane.runner)
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const files = await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+          'expected ' + lane.runner)
 
-      const cmd = lane.command(files[lane.runner])
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
+        const cmd = lane.command(files[lane.runner])
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
 
-      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-      ok(null == notready, lane.target + ': ' + notready)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
-      if (ran.unlaunchable) {
-        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
-      }
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
-      if (null != gap && !ran.ok) {
-        return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
-          tail(ran.out))
-      }
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        if (null != gap && !ran.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(ran.out))
+        }
 
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
-      const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
-        (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      const tests = lane.tests ?? HMAC_SUITE_TESTS
-      strictEqual(lane.passed(seen), tests,
-        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
-      const skipped = platformSkips(seen)
-      t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
-        (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
-    })
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+          (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        strictEqual(lane.passed(seen), tests,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+        const skipped = platformSkips(seen)
+        t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+          (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
+      })
+    }
   }
 })
 
@@ -7565,10 +7775,15 @@ const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig',
 // without it is refused; in every other one it is created without it.
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
 
+// A client of the primary signs rather than placing a key, so only the corpus
+// step runs, on the alternative its runner pins.
+const CREDNAME_SIGNING = 'a signing primary with an HTTP Basic alternative, the signer on'
+
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
+  features?: string[], signs?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -7629,6 +7844,13 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 `,
     names: 'apikey and secret',
     required: true,
+  },
+  {
+    name: CREDNAME_SIGNING,
+    extra: SIGNING_ON,
+    names: 'apikey and secret',
+    features: ['test', 'log', 'hmac'],
+    signs: true,
   },
 ]
 
@@ -8505,7 +8727,9 @@ describe('generated auth tests discover the credential name', () => {
     for (const model of CREDNAME_MODELS) {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
-      const steps = lane.steps.filter((step) => !(model.public && null === step.public))
+      const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
+        !(model.signs && !step.corpus && !step.builds))
+      if (model.signs && !steps.some((step) => step.corpus)) continue
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -8513,7 +8737,7 @@ describe('generated auth tests discover the credential name', () => {
           JSON.stringify(strict ? credNameCorpusKeeping() : CREDNAME_CORPUS, null, 2))
         const sdkroot = Path.join(tmp, lane.target)
         removeTree(sdkroot)
-        await generateTo(lane.target, sdkroot, model.extra)
+        await generateTo(lane.target, sdkroot, model.extra, model.features)
 
         const cmds = steps.map((step) => step.cmd(sdkroot))
         if (cmds.some((cmd) => null == cmd)) {
@@ -8546,8 +8770,11 @@ describe('generated auth tests discover the credential name', () => {
             lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
               ? ' - a client built without its credential was refused, or sent one,' +
                 ' or a construction case failed:\n'
-              : ' - the generated test names the credential instead of reading ' +
-                'where prepareAuth put it:\n') + tail(ran.out))
+              : model.signs
+                ? ' - the case ran on the signing scheme, which places no key, instead of' +
+                  ' one that does:\n'
+                : ' - the generated test names the credential instead of reading ' +
+                  'where prepareAuth put it:\n') + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.keyless) {
@@ -8572,6 +8799,8 @@ describe('generated auth tests discover the credential name', () => {
             'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
             'and skipped, which every one of these frameworks exits zero ' +
             'for:\n' + tail(ran.out))
+          ok(!seen.includes(UNKEYED_REASON), lane.target + ': ' + step.name +
+            ' found no scheme to pin for ' + model.name + ':\n' + tail(ran.out))
         }
       })
     }

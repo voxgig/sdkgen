@@ -92,7 +92,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   ocaml: {
     file: 'ocaml/test/primary_utility_test.ml',
     reads: /match getp \(getp \(Sdk_config\.make_config \(\)\) "options"\) "auth" with\s*\| Map _ ->/,
-    runs: /\(client_for r "prepareAuth"\) "prepareAuth"/,
+    runs: /\(Sdk_client\.test_with Noval setup\) "prepareAuth"/,
   },
   csharp: {
     file: 'csharp/test/PrimaryUtilityTest.cs',
@@ -102,12 +102,12 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   kotlin: {
     file: 'kotlin/test/PrimaryUtilityTest.kt',
     reads: /Assumptions\.assumeTrue\(\s*true == Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\)\?\.containsKey\("auth"\),/,
-    runs: /runsection\("prepareAuth"\)/,
+    runs: /runsection\("prepareAuth", scheme\)/,
   },
   scala: {
     file: 'scala/sdktest/PrimaryCorpus.scala',
-    reads: /if \(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\) \{\s*runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
-    runs: /runset\("prepareAuth", clientFor/,
+    reads: /if \(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
+    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, pinned\)\)/,
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
@@ -121,7 +121,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   clojure: {
     file: 'clojure/test/sdk/test/primary.clj',
-    reads: /\(if \(vs\/ismap \(vs\/getprop \(vs\/getprop \(config\/make-config\) "options"\) "auth"\)\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println "PRIMARY-SKIP prepareAuth - /,
+    reads: /\(if \(vs\/ismap \(vs\/getprop \(vs\/getprop \(config\/make-config\) "options"\) "auth"\)\)\s*\(if \(some\? auth-sdk\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println \(str "PRIMARY-SKIP prepareAuth - " t\/UNKEYED\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
     runs: /\(runset "prepareAuth" auth-sdk/,
   },
 }

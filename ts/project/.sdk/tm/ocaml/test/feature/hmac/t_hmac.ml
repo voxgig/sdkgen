@@ -325,9 +325,11 @@ let () =
       check_int "unsigned: signed none" (record c "signed") 0;
       check_int "unsigned: refused none" (record c "refused") 0);
 
+  (* Switched off by name: an empty map keeps a model default that turns it on. *)
   case "a live client without the feature is refused" no_scheme (fun () ->
+      let off = jo [("hmac", jo [("active", Bool false)])] in
       let msg =
-        try ignore (client { (over ()) with live = true; feature = empty_map () }); ""
+        try ignore (client { (over ()) with live = true; feature = off }); ""
         with Sdk_error_exc e -> e.err_msg in
       check "inactive: refused at construction" (msg <> "");
       check ("inactive: " ^ msg) (contains msg "signs every request"));

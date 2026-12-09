@@ -78,12 +78,19 @@ static int CASES = 0;
     T_RUN(fn);   \
   } while (0)
 
+// Where the API's scheme signs, each client is pinned to one placing a key.
+static Value keyedOr(const Value& opts) {
+  Value pinned = fhKeyed(opts);
+  return pinned.is_undef() ? opts : pinned;
+}
+
 // The header the credential travels in: the DEFAULT client's auth.name,
 // lower-cased as prepareAuth sends it. Read from a default client because a
 // test's `auth: null` leaves no name to read.
 static const std::string& credHeader() {
   static const std::string name = [] {
-    std::string n = as_str(Struct::getpath(ProjectNameSDK::testSDK()->options, {"auth", "name"}));
+    std::string n = as_str(Struct::getpath(
+        ProjectNameSDK::testSDK(Value::undef(), keyedOr(Value::undef()))->options, {"auth", "name"}));
     if (n.empty()) return std::string("authorization");
     for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
     return n;
@@ -177,7 +184,7 @@ static std::shared_ptr<ProjectNameSDK> liveClient(std::shared_ptr<Rec> rec, cons
   if (extra.is_map()) {
     for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
   }
-  return std::make_shared<ProjectNameSDK>(opts);
+  return std::make_shared<ProjectNameSDK>(keyedOr(opts));
 }
 
 static Value memoryProvider(const std::string& key, const std::string& value) {
@@ -402,7 +409,7 @@ static void t_provider_error_fails_entity_op() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMake(server, {fhF(std::make_shared<SecretsFeature>(),
+  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
                               fhMap({{"providers", vlist({brokenProvider()})}}))});
   FhOpResult r = h->op(fhOp("load"));
   ASSERT_FALSE(r.ok, "entity: the op must FAIL");
@@ -415,7 +422,7 @@ static void t_provider_error_fails_entity_op() {
   auto cserver = [crec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return crec->fetch(ctx, url, fd);
   };
-  auto ch = fhMake(cserver, {fhF(std::make_shared<SecretsFeature>(),
+  auto ch = fhMakeOpts(keyedOr(Value::undef()), cserver, {fhF(std::make_shared<SecretsFeature>(),
                                 fhMap({{"providers", vlist({memoryProvider("APIKEY", "CHAINKEY")})}}))});
   FhOpResult cr = ch->op(fhOp("load"));
   ASSERT_TRUE(cr.ok, "entity control: op failed: " + (cr.err ? cr.err->msg : std::string("")));
@@ -689,6 +696,27 @@ static void t_exchange_retry_paired() {
             "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
+// Whichever scheme the client chose, and whatever it says of Basic, the
+// re-placed token is what prepareAuth places with it as the credential.
+static void t_exchange_retry_as_prepare_auth() {
+  for (bool basic : {false, true}) {
+    std::string what = basic ? "auth {basic: true}" : "auth {}";
+    auto auth = [basic] { return basic ? vmap({{"basic", Value(true)}}) : vmap(); };
+    auto rec = std::make_shared<Rec>();
+    rec->script = {401, 200};
+    direct(liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                       vmap({{"exchange", exchangeOn()}})),
+                      vmap({{"secret", Value(std::string("PASS01"))}, {"auth", auth()}})));
+    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), keyedOr(vmap({
+      {"secret", Value(std::string("PASS01"))}, {"auth", auth()},
+      {"apikey", Value(std::string("ACCESS02"))}})))->prepare(vmap({{"path", Value(std::string("/"))}}));
+    ASSERT_EQ(rec->api, 2, what + ": retried once");
+    // calls: token, api(401), token, api(200)
+    ASSERT_EQ(rec->auth(3), as_str(getp(getp(fetchdef, "headers"), credHeader())),
+              what + ": the re-placed token differs from prepareAuth's");
+  }
+}
+
 // The refresh grant renews a token past its expires_in before it is sent, as
 // the client grant does, and keeps one still in its life.
 static void t_exchange_renews_on_expiry() {
@@ -872,7 +900,7 @@ static void t_exchange_test_mode_buys_nothing() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMake(server, {fhF(std::make_shared<SecretsFeature>(),
+  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
                               fhMap({{"providers", vlist({memoryProvider("APIKEY", "REFRESH1")})},
                                      {"exchange", exchangeOn()}}))});
   FhOpResult r = h->op(fhOp("load"));
@@ -890,7 +918,7 @@ static void t_entity_op_gets_chain_credential() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMake(server, {fhF(std::make_shared<SecretsFeature>(),
+  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
                               fhMap({{"providers", vlist({memoryProvider("APIKEY", "CHAINKEY")})}}))});
   FhOpResult r = h->op(fhOp("list"));
   ASSERT_TRUE(r.ok, "entity: op failed: " + (r.err ? r.err->msg : std::string("")));
@@ -918,7 +946,7 @@ static Value redirectClient(const std::string& base, const Value& fetch,
       {"name", Value(std::string("refresh_token"))},
       {"exchange", x}})}})}});
   if (fetch.is_injector()) map_put(opts, "system", vmap({{"fetch", fetch}}));
-  return direct(std::make_shared<ProjectNameSDK>(opts));
+  return direct(std::make_shared<ProjectNameSDK>(keyedOr(opts)));
 }
 
 static std::string redirectWant(int status, const std::string& base) {
@@ -1309,9 +1337,9 @@ static void t_exchange_client_credentials() {
 #else
   setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1);
 #endif
-  auto guarded = std::make_shared<ProjectNameSDK>(vmap({
+  auto guarded = std::make_shared<ProjectNameSDK>(keyedOr(vmap({
     {"base", Value(std::string("http://127.0.0.1:9/api"))},
-    {"feature", vmap({{"secrets", grantOpts()}})}}));
+    {"feature", vmap({{"secrets", grantOpts()}})}})));
   res = direct(guarded);
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "");
@@ -1489,49 +1517,56 @@ int main() {
     return sdktest::summary("secrets_test");
   }
 
-  RUN(t_inactive_apikey_as_before);
-  RUN(t_inactive_no_apikey_no_header);
-  RUN(t_apikey_wins_over_chain);
-  RUN(t_omitted_apikey_defers);
-  RUN(t_empty_apikey_defers);
-  RUN(t_auth_null_suppresses);
-  RUN(t_resolved_key_paired);
-  RUN(t_custom_provider_verbatim);
-  RUN(t_miss_everywhere_no_header);
-  RUN(t_provider_error_fails_direct);
-  RUN(t_provider_error_fails_graphql);
-  RUN(t_provider_error_fails_entity_op);
-  RUN(t_recovers_after_transient_failure);
-  RUN(t_cache_false_asks_every_time);
-  RUN(t_cache_false_miss_retracts);
-  RUN(t_secret_name_configurable);
-  RUN(t_chain_is_live);
-  RUN(t_unknown_kind_refused);
-  RUN(t_malformed_entry_never_dropped);
-  RUN(t_selected_kinds_in_vocabulary);
-  RUN(t_raw_paths_get_chain_credential);
-  RUN(t_entity_op_gets_chain_credential);
-  RUN(t_exchange_buys_and_carries);
-  RUN(t_exchange_explicit_refresh_wins);
-  RUN(t_exchange_one_purchase_many_requests);
-  RUN(t_exchange_401_rebuys_and_retries);
-  RUN(t_refusal_reads_bare);
-  RUN(t_exchange_retry_paired);
-  RUN(t_exchange_renews_on_expiry);
-  RUN(t_exchange_url);
-  RUN(t_exchange_retry_once_not_loop);
-  RUN(t_exchange_other_status_not_expiry);
-  RUN(t_exchange_statuses_configurable);
-  RUN(t_exchange_fields_configurable);
-  RUN(t_exchange_explicit_apikey_spent_first);
-  RUN(t_exchange_expired_apikey_falls_through);
-  RUN(t_exchange_no_refresh_is_error);
-  RUN(t_exchange_failing_endpoint_surfaces_refusal);
-  RUN(t_exchange_auth_null_suppresses);
-  RUN(t_exchange_test_mode_buys_nothing);
-  RUN(t_exchange_redirect_refused);
-  RUN(t_exchange_redirect_same_origin);
-  RUN(t_exchange_client_credentials);
+  // Where the API's scheme signs, each client is pinned to one placing a key.
+  if (fhKeyed(Value::undef()).is_undef()) {
+    std::cout << "  SKIP [secrets]: " << fhUnkeyed << "\n";
+  }
+  else {
+    RUN(t_inactive_apikey_as_before);
+    RUN(t_inactive_no_apikey_no_header);
+    RUN(t_apikey_wins_over_chain);
+    RUN(t_omitted_apikey_defers);
+    RUN(t_empty_apikey_defers);
+    RUN(t_auth_null_suppresses);
+    RUN(t_resolved_key_paired);
+    RUN(t_custom_provider_verbatim);
+    RUN(t_miss_everywhere_no_header);
+    RUN(t_provider_error_fails_direct);
+    RUN(t_provider_error_fails_graphql);
+    RUN(t_provider_error_fails_entity_op);
+    RUN(t_recovers_after_transient_failure);
+    RUN(t_cache_false_asks_every_time);
+    RUN(t_cache_false_miss_retracts);
+    RUN(t_secret_name_configurable);
+    RUN(t_chain_is_live);
+    RUN(t_unknown_kind_refused);
+    RUN(t_malformed_entry_never_dropped);
+    RUN(t_selected_kinds_in_vocabulary);
+    RUN(t_raw_paths_get_chain_credential);
+    RUN(t_entity_op_gets_chain_credential);
+    RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_explicit_refresh_wins);
+    RUN(t_exchange_one_purchase_many_requests);
+    RUN(t_exchange_401_rebuys_and_retries);
+    RUN(t_refusal_reads_bare);
+    RUN(t_exchange_retry_paired);
+    RUN(t_exchange_retry_as_prepare_auth);
+    RUN(t_exchange_renews_on_expiry);
+    RUN(t_exchange_url);
+    RUN(t_exchange_retry_once_not_loop);
+    RUN(t_exchange_other_status_not_expiry);
+    RUN(t_exchange_statuses_configurable);
+    RUN(t_exchange_fields_configurable);
+    RUN(t_exchange_explicit_apikey_spent_first);
+    RUN(t_exchange_expired_apikey_falls_through);
+    RUN(t_exchange_no_refresh_is_error);
+    RUN(t_exchange_failing_endpoint_surfaces_refusal);
+    RUN(t_exchange_auth_null_suppresses);
+    RUN(t_exchange_test_mode_buys_nothing);
+    RUN(t_exchange_redirect_refused);
+    RUN(t_exchange_redirect_same_origin);
+    RUN(t_exchange_client_credentials);
+  }
   RUN(t_auth_off);
 
   std::printf("secrets: ran %d case(s)\n", CASES);

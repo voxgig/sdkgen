@@ -478,9 +478,11 @@ object HmacTestMain {
     same((0, 0), counts(sdk))
   }
 
+  // Switched off by name: an empty map keeps a model default that turns it on.
   def aLiveClientOfTheSchemeWithoutTheFeatureIsRefused(): Unit = {
     scheme()
-    val err = try { client(test = false, feature = new LinkedHashMap[String, Object]()); null }
+    val off = jmap("hmac" -> jmap("active" -> java.lang.Boolean.FALSE))
+    val err = try { client(test = false, feature = off); null }
       catch { case e: SdkError => e }
     check(err != null, "the client was constructed")
     check("hmac_inactive|signs every request".r.findFirstIn(err.code + " " + err.getMessage).isDefined,

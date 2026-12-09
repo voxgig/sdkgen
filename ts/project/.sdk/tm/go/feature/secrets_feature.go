@@ -104,11 +104,18 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	f.liveopts = ctx.Options
 	f.Active = foptBool(options, "active", false)
 
-	// PrepareAuth's generation inputs: auth where it places, Basic where it composes.
+	// PrepareAuth's generation inputs: auth where it places, Basic where the
+	// primary or a scheme the caller may choose composes it.
 	configopts, _ := ctx.Config["options"].(map[string]any)
 	declared, _ := configopts["auth"].(map[string]any)
 	f.declared = nil != declared
 	f.basic, _ = declared["basic"].(bool)
+	schemes, _ := ctx.Config["schemes"].([]any)
+	for _, s := range schemes {
+		if scheme, _ := s.(map[string]any); "basic" == scheme["kind"] {
+			f.basic = true
+		}
+	}
 
 	if !f.Active {
 		return

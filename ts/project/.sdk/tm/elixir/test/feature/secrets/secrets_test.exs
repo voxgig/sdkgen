@@ -44,6 +44,10 @@ defmodule ProjectName.SecretsTest do
             do: "this SDK's config declares no auth, so it places no credential")
   if @noauth, do: IO.puts("SKIP secrets: " <> @noauth)
 
+  # Where the API's scheme signs, each client is pinned to one placing a key.
+  @keyless if(nil == ProjectName.Omni.keyed(nil), do: ProjectName.Omni.unkeyed())
+  if @keyless, do: IO.puts("SKIP secrets: " <> @keyless)
+
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
@@ -53,7 +57,7 @@ defmodule ProjectName.SecretsTest do
   defp default_auth do
     case :persistent_term.get({__MODULE__, :default_auth}, nil) do
       nil ->
-        auth = S.getprop(ProjectName.options_map(ProjectName.test()), "auth")
+        auth = S.getprop(ProjectName.options_map(ProjectName.test(nil, keyed(nil))), "auth")
         name = S.getprop(auth, "name")
         prefix = S.getprop(auth, "prefix")
 
@@ -174,8 +178,10 @@ defmodule ProjectName.SecretsTest do
       ])
 
     Enum.each(extra, fn {k, v} -> S.setprop(opts, k, v) end)
-    ProjectName.new(opts)
+    ProjectName.new(keyed(opts))
   end
+
+  defp keyed(opts), do: ProjectName.Omni.keyed(opts) || opts
 
   defp secrets(fopts) do
     node = S.jm(["active", true])
@@ -262,6 +268,7 @@ defmodule ProjectName.SecretsTest do
 
   describe "secrets" do
     if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
 
     test "active: a resolved key is placed as prepare_auth places it, the secret kept" do
       System.put_env(@envprefix <> "APIKEY", "ENVKEY05")
@@ -873,6 +880,7 @@ defmodule ProjectName.SecretsTest do
   # buys nothing, which is the subject of its own test at the end.
   describe "secrets exchange" do
     if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
 
     @refresh "REFRESH01"
 
@@ -986,6 +994,25 @@ defmodule ProjectName.SecretsTest do
       assert length(api(r)) == 2, "expected the request to be retried"
       auth_is(Enum.at(api(r), 0), "ACCESS01", "PASS01")
       auth_is(Enum.at(api(r), 1), "ACCESS02", "PASS01")
+    end
+
+    # Whichever scheme the client chose, and whatever it says of Basic, the
+    # re-placed token is what prepare_auth places with it as the credential.
+    test "a token bought on a refusal is re-placed as prepare_auth places it for the same options" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      Enum.each([S.jm([]), S.jm(["basic", true])], fn auth ->
+        r = recorder(%{api: [401, 200]})
+        sdkopts = [{"secret", "PASS01"}, {"auth", S.clone(auth)}]
+        ProjectName.direct(exchange_sdk(r, [], sdkopts), S.jm(["path", "/thing"]))
+
+        prepared = S.jm([{"apikey", "ACCESS02"} | sdkopts] |> Enum.flat_map(fn {k, v} -> [k, S.clone(v)] end))
+        fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(prepared)), S.jm(["path", "/"]))
+        placed = ProjectName.Feature.header_get(S.getprop(fetchdef, "headers"), credheader())
+
+        assert Enum.at(api(r), 1).auth == placed,
+               "auth " <> S.jsonify(auth) <> ": the re-placed token differs from prepare_auth's"
+      end)
     end
 
     # The refresh grant renews a token past its expires_in before it is sent,
@@ -1173,7 +1200,7 @@ defmodule ProjectName.SecretsTest do
             base = "http://127.0.0.1:#{elem(origin, 1)}/api"
 
             client =
-              ProjectName.new(S.jm([
+              ProjectName.new(keyed(S.jm([
                 "base", base,
                 "allow", S.jm(["op", "direct,graphql,list,load"]),
                 "feature",
@@ -1181,7 +1208,7 @@ defmodule ProjectName.SecretsTest do
                   {"name", "refresh_token"},
                   {"exchange", S.jm(["active", true, "refresh", @refresh])}
                 ])
-              ]))
+              ])))
 
             res = ProjectName.direct(client, S.jm(["path", "/thing"]))
             :gen_tcp.close(elem(origin, 0))
@@ -1247,7 +1274,7 @@ defmodule ProjectName.SecretsTest do
             Agent.update(answer, fn _ -> {status, location} end)
 
             client =
-              ProjectName.new(S.jm([
+              ProjectName.new(keyed(S.jm([
                 "base", base,
                 "allow", S.jm(["op", "direct,graphql,list,load"]),
                 "feature",
@@ -1256,7 +1283,7 @@ defmodule ProjectName.SecretsTest do
                   {"exchange",
                    S.jm(["active", true, "refresh", @refresh, "redirect", "same-origin"])}
                 ])
-              ]))
+              ])))
 
             res = ProjectName.direct(client, S.jm(["path", "/thing"]))
             seen = received([])
@@ -1336,7 +1363,7 @@ defmodule ProjectName.SecretsTest do
       r = recorder()
 
       client =
-        ProjectName.test(S.jm([]), S.jm([
+        ProjectName.test(S.jm([]), keyed(S.jm([
           "base", @base,
           "allow", S.jm(["op", "direct,graphql,list,load"]),
           "system", S.jm(["fetch", r.fetch]),
@@ -1346,7 +1373,7 @@ defmodule ProjectName.SecretsTest do
             {"providers", providers([S.jm(["kind", "env", "prefix", @envprefix])])},
             {"exchange", S.jm(["active", true])}
           ])
-        ]))
+        ])))
 
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
@@ -1361,6 +1388,7 @@ defmodule ProjectName.SecretsTest do
   # credentials, and the token renewed on a refusal or once its life is spent.
   describe "secrets client credentials" do
     if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
 
     @clientid "CLIENT01"
     # Each half is form-encoded before the pair is joined: the colon, the
@@ -1466,11 +1494,11 @@ defmodule ProjectName.SecretsTest do
       res =
         try do
           ProjectName.direct(
-            ProjectName.new(S.jm([
+            ProjectName.new(keyed(S.jm([
               "base", "http://127.0.0.1:9/api",
               "allow", S.jm(["op", "direct,graphql,list,load"]),
               "feature", grant_feature([])
-            ])),
+            ]))),
             path
           )
         after
@@ -1524,6 +1552,7 @@ defmodule ProjectName.SecretsTest do
   # server sent it.
   describe "secrets refusal" do
     if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
 
     test "reads bare with the feature active" do
       refused = fn env, fextra, statuses ->

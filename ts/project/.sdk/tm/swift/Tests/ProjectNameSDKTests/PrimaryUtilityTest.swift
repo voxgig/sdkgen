@@ -115,8 +115,9 @@ final class PrimaryUtilityTest: XCTestCase {
   // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
   // credential, which rides the header bag under "cookie".
   private func authCredential() -> (query: Bool, name: String, pair: String)? {
-    let probe = ProjectNameSDK.testSDK(nil, vm(("apikey", .string("PROBE")),
-      ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false)))))))
+    let probeopts = vm(("apikey", .string("PROBE")),
+      ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false))))))
+    let probe = ProjectNameSDK.testSDK(nil, SdkRunner.keyed(probeopts) ?? probeopts)
     let utility = probe.getUtility()
     let ctx = utility.makeContext(["opname": "load", "client": probe, "utility": utility],
       probe.getRootCtx())
@@ -957,7 +958,10 @@ final class PrimaryUtilityTest: XCTestCase {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
 
-    let setupOpts = try setupOptions("prepareAuth", "a")
+    let setup = try setupOptions("prepareAuth", "a")
+    guard let setupOpts = SdkRunner.keyed(setup) else {
+      throw XCTSkip(SdkRunner.UNKEYED)
+    }
     let authClient = ProjectNameSDK.testSDK(nil, setupOpts)
     let authUtility = authClient.getUtility()
 

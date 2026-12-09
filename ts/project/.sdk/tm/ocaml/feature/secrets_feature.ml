@@ -260,7 +260,8 @@ let make ?(plugins : Defs.definition list = [])
   let clientsecret = ref "" in
   let renewat = ref 0. in
   (* What prepare_auth was generated from: the config declares auth only
-   * where it places a credential, and Basic only where it composes one. *)
+   * where it places a credential, and composes Basic where the primary or a
+   * scheme the caller may choose is Basic. *)
   let declared = ref false in
   let basic = ref false in
   (* The transport's refusal of the last purchase, which the gate answers in
@@ -582,7 +583,10 @@ let make ?(plugins : Defs.definition list = [])
         setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
         let declared_auth = getpath_s ctx.c_config "options.auth" in
         declared := (match declared_auth with Map _ -> true | _ -> false);
-        basic := (match getp declared_auth "basic" with Bool b -> b | _ -> false);
+        basic := (match getp declared_auth "basic" with Bool b -> b | _ -> false)
+                 || (match getp ctx.c_config "schemes" with
+                     | List r -> List.exists (fun s -> getp s "kind" = Str "basic") !r
+                     | _ -> false);
         secretname := (let n = opt_str opts "name" ~default:"apikey" in if "" = n then "apikey" else n);
         cache := (getp opts "cache" <> Bool false);
 

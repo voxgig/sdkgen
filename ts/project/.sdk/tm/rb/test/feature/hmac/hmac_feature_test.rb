@@ -374,9 +374,12 @@ class HmacFeatureTest < Minitest::Test
     assert_equal({ "signed" => 0, "refused" => 0 }, signed(sdk))
   end
 
+  # Switched off by name: an empty map keeps a model default that turns it on.
   def test_a_live_client_of_the_scheme_without_the_feature_is_refused
     skip_unless(NO_SCHEME)
-    err = assert_raises(StandardError) { client(test: false, feature: {}) }
+    err = assert_raises(StandardError) do
+      client(test: false, feature: { "hmac" => { "active" => false } })
+    end
     assert_match(/hmac_inactive|signs every request/, err.to_s)
   end
 

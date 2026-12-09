@@ -139,12 +139,14 @@ let publish (ctxmap : value) (c : ctx) =
 
 (* Where this SDK's prepare_auth puts the credential, probed once over empty
  * headers and query. `ac_pair` is the `<scheme>=` lead-in of a cookie
- * credential, which rides the header bag under "cookie". *)
+ * credential, which rides the header bag under "cookie". A `scheme` given is
+ * the one the section's own client was pinned to. *)
 type auth_cred = { ac_query : bool; ac_name : string; ac_pair : string }
 
-let auth_credential () : auth_cred option =
-  let cl = Sdk_client.test_with Noval
-      (jo [("apikey", Str "PROBE"); ("auth", jo [("prefix", Str ""); ("basic", Bool false)])]) in
+let auth_credential (scheme : value) : auth_cred option =
+  let auth = jo [("prefix", Str ""); ("basic", Bool false)] in
+  if not (is_noval scheme) then setp auth "scheme" scheme;
+  let cl = Sdk_client.test_with Noval (jo [("apikey", Str "PROBE"); ("auth", auth)]) in
   let c = ctx_from cl (jo []) in
   let sp = new_spec (jo [("headers", empty_map ()); ("query", empty_map ())]) in
   c.c_spec <- Some sp;
@@ -303,14 +305,19 @@ let () =
    * credential is the regression this section exists to catch. *)
   (match getp (getp (Sdk_config.make_config ()) "options") "auth" with
    | Map _ ->
-     (match auth_credential () with
-      | None ->
-        r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
-                        :: r.R.failures
-      | Some cred ->
-        primary_ctx_with ~prep:(auth_retarget cred) (client_for r "prepareAuth") "prepareAuth"
-          (fun c -> ignore (prepare_auth_util c);
-            match c.c_spec with Some s -> spec_to_value s | None -> Noval))
+     let setup = match R.tostruct (R.getset r ["prepareAuth"; "DEF"; "setup"; "a"]) with
+       | Map _ as m -> m | _ -> empty_map () in
+     (match Testutil.keyed setup with
+      | None -> r.R.skipped <- ("prepareAuth (" ^ Testutil.unkeyed ^ ")") :: r.R.skipped
+      | Some setup ->
+        match auth_credential (getpath_s setup "auth.scheme") with
+        | None ->
+          r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
+                          :: r.R.failures
+        | Some cred ->
+          primary_ctx_with ~prep:(auth_retarget cred) (Sdk_client.test_with Noval setup) "prepareAuth"
+            (fun c -> ignore (prepare_auth_util c);
+              match c.c_spec with Some s -> spec_to_value s | None -> Noval))
    | _ -> r.R.skipped <- "prepareAuth (this SDK's config declares no auth, so it places no credential)" :: r.R.skipped);
   primary_ctx "prepareBody" (fun c -> prepare_body_util c);
   primary_ctx "prepareHeaders" (fun c -> prepare_headers_util c);

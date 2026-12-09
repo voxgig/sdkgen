@@ -459,11 +459,12 @@ static void t_test_client_unsigned() {
   ASSERT_EQ(refusedOf(sdk), 0, "unsigned: refused none");
 }
 
+// Switched off by name: an empty map keeps a model default that turns it on.
 static void t_live_without_feature_refused() {
   if (skipped(noScheme())) return;
   Over o;
   o.live = true;
-  o.feature = vmap();
+  o.feature = vmap({{"hmac", vmap({{"active", Value(false)}})}});
   std::string msg;
   try {
     client(o, std::make_shared<Wire>());

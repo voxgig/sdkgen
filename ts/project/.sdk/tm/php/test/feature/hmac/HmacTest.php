@@ -458,11 +458,12 @@ class ProjectNameHmacTest extends TestCase
         $this->assertSame(['signed' => 0, 'refused' => 0], $sdk->_hmac);
     }
 
+    // Switched off by name: an empty map keeps a model default that turns it on.
     public function testALiveClientOfTheSchemeWithoutTheFeatureIsRefused(): void
     {
         $this->skipUnless(self::noScheme());
         try {
-            self::client([], null, null, false);
+            self::client(['hmac' => ['active' => false]], null, null, false);
         } catch (\Throwable $e) {
             // preg_match rather than assertMatchesRegularExpression, which
             // PHPUnit 8 does not have.

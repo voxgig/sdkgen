@@ -180,7 +180,7 @@ class SecretsTest {
     // lower-cased as prepareAuth sends it. Read from a default client
     // because a test's `auth: null` leaves no name to read.
     val CREDHEADER: String by lazy {
-      val auth = ProjectNameSDK.testSDK(null, null).optionsMap()["auth"]
+      val auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap()["auth"]
       val name = if (auth is Map<*, *>) auth["name"] else null
       if (name is String && "" != name) name.lowercase() else "authorization"
     }
@@ -189,9 +189,13 @@ class SecretsTest {
     // Basic the token is the key half of the encoded pair, and a prefix is
     // space-joined.
     val CREDFORM: Pair<String, Boolean> by lazy {
-      val auth = ProjectNameSDK.testSDK(null, null).optionsMap()["auth"] as? Map<*, *>
+      val auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap()["auth"] as? Map<*, *>
       Pair(auth?.get("prefix") as? String ?: "", true == auth?.get("basic"))
     }
+
+    // Where the API's scheme signs, each client is pinned to one placing a key.
+    fun keyed(opts: Map<String, Any?>?): MutableMap<String, Any?> =
+      RunnerSupport.keyed(opts) ?: LinkedHashMap(opts ?: mapOf())
 
     const val CLIENTID = "CLIENT01"
 
@@ -231,11 +235,11 @@ class SecretsTest {
 
     // A grant client with no system.fetch, asked once: the refusal it gets.
     fun getOnlyGrantProbe(): String {
-      val opts = linkedMapOf<String, Any?>(
+      val opts = keyed(linkedMapOf<String, Any?>(
         "base" to "http://127.0.0.1:9/api",
         "allow" to linkedMapOf<String, Any?>("op" to "direct,graphql"),
         "feature" to grantOpts(linkedMapOf(), clientStore()),
-      )
+      ))
       var client = ProjectNameSDK(LinkedHashMap(opts))
       if (client.features.none { it is SecretsFeature }) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
@@ -295,9 +299,10 @@ class SecretsTest {
       "system" to map("fetch" to w.fetch),
     )
     opts.putAll(sdkopts)
+    val pinned = keyed(opts)
 
     return withSecrets { extend ->
-      val use = LinkedHashMap(opts)
+      val use = LinkedHashMap(pinned)
       if (extend) {
         use["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
@@ -407,6 +412,7 @@ class SecretsTest {
       true == Helpers.toMapAny(Config.sharedConfig()["options"])?.containsKey("auth"),
       "this SDK's config declares no auth, so it places no credential",
     )
+    Assumptions.assumeTrue(null != RunnerSupport.keyed(null), RunnerSupport.UNKEYED)
   }
 
   // ===================================================================
@@ -414,7 +420,7 @@ class SecretsTest {
 
   @Test
   fun inactiveApikeyOptionBehavesExactlyAsBefore() {
-    val client = ProjectNameSDK.testSDK(null, map("apikey" to "OPTKEY01"))
+    val client = ProjectNameSDK.testSDK(null, keyed(map("apikey" to "OPTKEY01")))
     val fetchdef = client.prepare(map("path" to "/"))
     val headers = fetchdef["headers"] as MutableMap<String, Any?>
     credentialIs(headers[CREDHEADER] as? String, "OPTKEY01")
@@ -427,7 +433,7 @@ class SecretsTest {
 
   @Test
   fun inactiveNoApikeyMeansNoCredentialHeader() {
-    val client = ProjectNameSDK.testSDK(null, null)
+    val client = ProjectNameSDK.testSDK(null, keyed(null))
     val fetchdef = client.prepare(map("path" to "/"))
     val headers = fetchdef["headers"] as MutableMap<String, Any?>
     assertFalse(headers.containsKey(CREDHEADER),
@@ -1188,6 +1194,28 @@ class SecretsTest {
     credentialIs(w.api()[1].auth, "ACCESS02", "PASS01")
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  @Test
+  fun aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    for (basic in listOf(false, true)) {
+      val auth = { if (basic) map("basic" to true) else map() }
+      val w = Wire()
+      w.apistatus = listOf(401, 200)
+      exchangeClient(w, "REFRESH01", null, map("secret" to "PASS01", "auth" to auth()))
+        .direct(map("path" to "/thing"))
+
+      val fetchdef = ProjectNameSDK.testSDK(null,
+        keyed(map("secret" to "PASS01", "auth" to auth(), "apikey" to "ACCESS02")))
+        .prepare(map("path" to "/"))
+      val headers = fetchdef["headers"] as MutableMap<String, Any?>
+
+      assertEquals(2, w.api().size, "expected the request to be retried")
+      assertEquals(headers[CREDHEADER], w.api()[1].auth,
+        "auth ${auth()}: the re-placed token differs from prepareAuth's")
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   @Test
@@ -1526,7 +1554,7 @@ class SecretsTest {
       if (extend) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK.testSDK(null, opts)
+      ProjectNameSDK.testSDK(null, keyed(opts))
     }
 
     client.direct(map("path" to "/thing"))
@@ -1615,7 +1643,7 @@ class SecretsTest {
       if (extend) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK(opts)
+      ProjectNameSDK(keyed(opts))
     }
 
   // The direct call's result, and its error message (the result when none).

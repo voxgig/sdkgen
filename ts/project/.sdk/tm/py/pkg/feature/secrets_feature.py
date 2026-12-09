@@ -128,11 +128,15 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._client = client
 
         # What prepare_auth was generated from: the config declares auth only
-        # where it places a credential, and Basic only where it composes one.
+        # where it places a credential, and composes Basic where the primary
+        # or a scheme the caller may choose is Basic.
         configopts = vs.getprop(ctx.config, "options")
         declared = vs.getprop(configopts, "auth") if isinstance(configopts, dict) else None
         self._declared = isinstance(declared, dict)
-        self._basic = self._declared and declared.get("basic") is True
+        schemes = vs.getprop(ctx.config, "schemes")
+        self._basic = (self._declared and declared.get("basic") is True) or any(
+            isinstance(s, dict) and "basic" == s.get("kind")
+            for s in (schemes if isinstance(schemes, list) else []))
 
         name = fopts.get("name")
         self._secretname = name if isinstance(name, str) and "" != name \

@@ -591,11 +591,12 @@ public class HmacFeatureTest {
     assertEquals(counts(0, 0), c.signed());
   }
 
+  // Switched off by name: an empty map keeps a model default that turns it on.
   @Test
   void aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
     skipUnless(NO_SCHEME);
     RuntimeException err = assertThrows(RuntimeException.class,
-        () -> new Client(map(), null, null, false, null, null));
+        () -> new Client(map("hmac", map("active", false)), null, null, false, null, null));
     assertTrue(Pattern.compile("hmac_inactive|signs every request").matcher(
         err.toString() + " " + err.getMessage()).find(), err.toString());
   }

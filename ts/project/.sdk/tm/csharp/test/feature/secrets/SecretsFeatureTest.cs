@@ -209,7 +209,7 @@ public class SecretsFeatureTest
 
     private static string DefaultCredHeader()
     {
-        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, null).OptionsMap(), "auth");
+        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
         return StructUtils.GetProp(auth, "name") is string name && "" != name
             ? name.ToLowerInvariant() : "authorization";
     }
@@ -220,6 +220,11 @@ public class SecretsFeatureTest
     private static bool SkippedWithoutAuth(
         [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
+        if (DeclaresAuth() && null == TestRunner.Keyed(null))
+        {
+            Console.WriteLine("SKIP " + test + ": " + TestRunner.Unkeyed);
+            return true;
+        }
         if (DeclaresAuth())
         {
             return false;
@@ -232,12 +237,16 @@ public class SecretsFeatureTest
         SdkConfig.SharedConfig()["options"] is Dictionary<string, object?> options &&
         options.ContainsKey("auth");
 
+    // Where the API's scheme signs, each client is pinned to one placing a key.
+    private static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts) =>
+        TestRunner.Keyed(opts) ?? opts;
+
     // The header value PrepareAuth writes for a token, in the form the
     // DEFAULT client's auth gives: under Basic the token is the key half of
     // the encoded pair, and a prefix is space-joined.
     private static string Credential(string token, string secret)
     {
-        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, null).OptionsMap(), "auth");
+        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
         var prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
         var value = true.Equals(StructUtils.GetProp(auth, "basic"))
             ? Convert.ToBase64String(Encoding.UTF8.GetBytes(token + ":" + secret)) : token;
@@ -308,7 +317,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return new ProjectNameSDK(opts);
+            return new ProjectNameSDK(Keyed(opts));
         });
     }
 
@@ -452,7 +461,7 @@ public class SecretsFeatureTest
         if (SkippedWithoutAuth()) return;
 
         var client = ProjectNameSDK.TestSDK(null,
-            new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" });
+            Keyed(new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" }));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var headers = fetchdef["headers"] as Dictionary<string, object?>;
@@ -468,7 +477,7 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, null);
+        var client = ProjectNameSDK.TestSDK(null, Keyed(null));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var headers = fetchdef["headers"] as Dictionary<string, object?>;
@@ -1490,6 +1499,48 @@ public class SecretsFeatureTest
         }
     }
 
+    // Whichever scheme the client chose, and whatever it says of Basic, the
+    // re-placed token is what PrepareAuth places with it as the credential.
+    [Fact]
+    public void ATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            foreach (var basic in new[] { false, true })
+            {
+                Dictionary<string, object?> Auth() => basic
+                    ? new Dictionary<string, object?> { ["basic"] = true } : new Dictionary<string, object?>();
+                var w = new Wire { ApiStatus = new List<int> { 401, 200 } };
+                SecretsClient(w, new Dictionary<string, object?>
+                {
+                    ["secret"] = "PASS01",
+                    ["auth"] = Auth(),
+                    ["feature"] = ExchangeOpts(null),
+                }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+                var fetchdef = ProjectNameSDK.TestSDK(null, Keyed(new Dictionary<string, object?>
+                {
+                    ["secret"] = "PASS01",
+                    ["auth"] = Auth(),
+                    ["apikey"] = "ACCESS02",
+                })).Prepare(new Dictionary<string, object?> { ["path"] = "/" });
+                var placed = (fetchdef["headers"] as Dictionary<string, object?>)?.GetValueOrDefault(CredHeader);
+
+                Assert.True(2 == w.Api().Count,
+                    "expected the request to be retried exactly once, got " + w.Api().Count);
+                Assert.True(Equals(placed, w.Api()[1].Auth), "auth basic=" + basic +
+                    ": the re-placed token " + w.Api()[1].Auth + " differs from PrepareAuth's " + placed);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     // The refresh grant renews a token past its expires_in before it is sent,
     // as the client grant does, and keeps one still in its life.
     [Fact]
@@ -1858,7 +1909,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return ProjectNameSDK.TestSDK(null, opts);
+                return ProjectNameSDK.TestSDK(null, Keyed(opts));
             });
 
             DriveEntityOpUntil(client, "resolved the fake token",
@@ -1973,7 +2024,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return new ProjectNameSDK(opts);
+                return new ProjectNameSDK(Keyed(opts));
             });
 
             var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
@@ -2155,7 +2206,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return new ProjectNameSDK(opts);
+            return new ProjectNameSDK(Keyed(opts));
         });
     }
 
@@ -2509,7 +2560,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return new ProjectNameSDK(opts);
+                return new ProjectNameSDK(Keyed(opts));
             });
             res = guarded.Direct(probe);
         }

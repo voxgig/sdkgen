@@ -114,10 +114,16 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_liveopts", S.getprop(client, "options"))
 
       # What prepare_auth was generated from: the config declares auth only
-      # where it places a credential, and Basic only where it composes one.
+      # where it places a credential, and composes Basic where the primary or
+      # a scheme the caller may choose is Basic.
       declared = S.getpath(S.getprop(ctx, "config"), "options.auth")
+      schemes = S.getprop(S.getprop(ctx, "config"), "schemes")
       S.setprop(f, "_declared", S.ismap(declared))
-      S.setprop(f, "_basic", S.ismap(declared) and S.getprop(declared, "basic") == true)
+
+      S.setprop(f, "_basic",
+        (S.ismap(declared) and S.getprop(declared, "basic") == true) or
+          (S.islist(schemes) and
+             Enum.any?(0..(S.size(schemes) - 1)//1, &("basic" == S.getprop(S.getelem(schemes, &1), "kind")))))
 
       name = H.str_or(S.getprop(options, "name"), "apikey")
       S.setprop(f, "_secretname", name)

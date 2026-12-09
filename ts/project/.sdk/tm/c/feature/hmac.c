@@ -198,8 +198,12 @@ static void random_bytes(unsigned char* bytes, size_t len) {
 #endif
 }
 
+// Room for each field of a stamp at the full width of its type, which is what
+// the compiler measures a format against.
+#define STAMP_SIZE 128
+
 // The instant as JavaScript's toISOString writes it, in UTC.
-static void iso(int64_t ms, char out[32]) {
+static void iso(int64_t ms, char out[STAMP_SIZE]) {
   int64_t days = ms >= 0 ? ms / 86400000 : -((-ms + 86399999) / 86400000);
   int64_t rem = ms - days * 86400000;
   int64_t z = days + 719468;
@@ -211,18 +215,18 @@ static void iso(int64_t ms, char out[32]) {
   int64_t day = doy - (153 * mp + 2) / 5 + 1;
   int64_t month = mp < 10 ? mp + 3 : mp - 9;
   int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-  snprintf(out, 32, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ", (long long)year,
+  snprintf(out, STAMP_SIZE, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ", (long long)year,
     (long long)month, (long long)day, (long long)(rem / 3600000), (long long)(rem / 60000 % 60),
     (long long)(rem / 1000 % 60), (long long)(rem % 1000));
 }
 
-static void stamp(int64_t ms, const char* time, char out[32]) {
+static void stamp(int64_t ms, const char* time, char out[STAMP_SIZE]) {
   if (0 == strcmp("unixms", time)) {
-    snprintf(out, 32, "%lld", (long long)ms);
+    snprintf(out, STAMP_SIZE, "%lld", (long long)ms);
   } else if (0 == strcmp("iso", time)) {
     iso(ms, out);
   } else {
-    snprintf(out, 32, "%lld", (long long)(ms >= 0 ? ms / 1000 : -((-ms + 999) / 1000)));
+    snprintf(out, STAMP_SIZE, "%lld", (long long)(ms >= 0 ? ms / 1000 : -((-ms + 999) / 1000)));
   }
 }
 
@@ -411,7 +415,7 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
   }
   int64_t ms = NULL != seam && voxgig_is_number(getp(seam, "now"))
     ? (int64_t)(voxgig_as_double(getp(seam, "now")) * 1000) : now_ms();
-  char when[32];
+  char when[STAMP_SIZE];
   stamp(ms, text(format, "time"), when);
 
   char* method = strdup(text(fetchdef, "method"));

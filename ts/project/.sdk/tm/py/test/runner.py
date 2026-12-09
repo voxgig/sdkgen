@@ -316,3 +316,34 @@ def file_content(content, size, seed):
         else:
             out[i] = 10 if 95 == k else 32 + k
     return bytes(out)
+
+
+def keyed(opts=None):
+    """A test of where the credential goes needs a scheme that places one.
+    Where a client of these options would sign, they are pinned to the first
+    declared scheme placing a key where the primary does; None where there is
+    none."""
+    from projectname_sdk import ProjectNameSDK
+    from projectname_sdk.config import shared_config
+
+    opts = {} if opts is None else opts
+    scope = {k: opts[k] for k in ("auth", "server", "base") if k in opts}
+    options = ProjectNameSDK.test(None, scope).options_map()
+    if "hmac" != ((options.get("__derived__") or {}).get("scheme") or {}).get("kind"):
+        return opts
+
+    def where(auth):
+        return (auth if isinstance(auth, dict) else {}).get("in") or "header"
+
+    config = shared_config()
+    primary = where((config.get("options") or {}).get("auth"))
+    for scheme in config.get("schemes") or []:
+        if "hmac" != scheme.get("kind") and primary == where(scheme.get("auth")):
+            auth = dict(opts.get("auth") or {})
+            auth["scheme"] = scheme.get("name")
+            return {**opts, "auth": auth}
+    return None
+
+
+UNKEYED = ("a client of these options signs, and this SDK declares no scheme "
+           "placing a credential where its primary does")

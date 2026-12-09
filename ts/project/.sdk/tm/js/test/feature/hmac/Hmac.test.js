@@ -329,8 +329,10 @@ describe('feature:hmac', () => {
   })
 
 
+  // Switched off by name: an empty map keeps a model default that turns it on.
   test('a live client of the scheme without the feature is refused', { skip: NO_SCHEME }, () => {
-    assert.throws(() => client({ test: false, feature: {} }), /hmac_inactive|signs every request/)
+    assert.throws(() => client({ test: false, feature: { hmac: { active: false } } }),
+      /hmac_inactive|signs every request/)
   })
 
 

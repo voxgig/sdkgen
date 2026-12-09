@@ -368,6 +368,51 @@ inline std::shared_ptr<FhHarness> fhMake(FetcherFn server, std::vector<FhFeature
 
 inline std::string fhErrCode(const SdkErrorPtr& err) { return err ? err->code : ""; }
 
+// A test of where the credential goes needs a scheme that places one. Where a
+// client of these options would sign, they are pinned to the first declared
+// scheme placing a key where the primary does; undef where there is none.
+inline const std::string fhUnkeyed =
+    "a client of these options signs, and this SDK declares no scheme placing a "
+    "credential where its primary does";
+
+inline std::string fhPlacement(const Value& auth) {
+  Value in = getp(auth, "in");
+  return in.is_string() && !in.as_string().empty() ? in.as_string() : "header";
+}
+
+inline Value fhKeyed(const Value& opts) {
+  Value given = opts.is_map() ? vs::clone(opts) : vmap();
+  Value scope = vmap();
+  for (const char* key : {"auth", "server", "base"}) {
+    Value val = mapget(given, key);
+    if (!val.is_undef()) map_put(scope, key, val);
+  }
+  Value config = makeConfig();
+  Value schemes = getp(config, "schemes");
+  if (!schemes.is_list()) return given;
+  auto signs = [](const Value& s) { return "hmac" == as_str(getp(s, "kind")); };
+  std::string name = as_str(Struct::getpath(
+      ProjectNameSDK::testSDK(Value::undef(), scope)->options, {"auth", "scheme"}));
+  bool sign = false;
+  for (const auto& s : *schemes.as_list()) {
+    if (!name.empty() && name == as_str(getp(s, "name"))) sign = signs(s);
+  }
+  if (!sign) return given;
+  std::string primary = fhPlacement(Struct::getpath(config, {"options", "auth"}));
+  for (const auto& s : *schemes.as_list()) {
+    if (!signs(s) && primary == fhPlacement(getp(s, "auth"))) {
+      Value auth = getp(given, "auth");
+      if (!auth.is_map()) {
+        auth = vmap();
+        map_put(given, "auth", auth);
+      }
+      map_put(auth, "scheme", getp(s, "name"));
+      return given;
+    }
+  }
+  return Value::undef();
+}
+
 } // namespace fh
 } // namespace sdk
 

@@ -138,7 +138,8 @@ pub const State = struct {
     liveopts: Value = .{ .null = {} },
 
     /// What prepare_auth was generated from: the config declares auth only
-    /// where it places a credential, and Basic only where it composes one.
+    /// where it places a credential, and composes Basic where the primary or
+    /// a scheme the caller may choose is Basic.
     declared: bool = false,
     basic: bool = false,
 
@@ -279,6 +280,12 @@ pub const SecretsFeature = struct {
             .bool => |b| b,
             else => false,
         };
+        const schemes = h.getp(ctx.config, "schemes");
+        if (schemes == .array) {
+            for (schemes.array.data.items) |scheme| {
+                if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) st.basic = true;
+            }
+        }
 
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
