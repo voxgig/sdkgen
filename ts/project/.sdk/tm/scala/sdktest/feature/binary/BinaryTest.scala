@@ -1889,7 +1889,8 @@ object SdkBinaryTestMain {
       // side by side.
       add("H30: the idle limit times the network, not a reader that waits") { s =>
         val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
-        server.setExecutor(Executors.newCachedThreadPool())
+        val workers = Executors.newCachedThreadPool()
+        server.setExecutor(workers)
         server.createContext("/", (ex: HttpExchange) => {
           try {
             ex.getRequestBody.readAllBytes()
@@ -1925,7 +1926,7 @@ object SdkBinaryTestMain {
           }
           else same("bytes", I(200000), I(bytes(fresh()).length))
         }
-        finally server.stop(0)
+        finally { server.stop(0); workers.shutdownNow() }
       }
 
       add("A11: a redirect's body is released, followed or refused") { s =>
