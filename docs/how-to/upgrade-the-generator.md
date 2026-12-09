@@ -1132,8 +1132,9 @@ key in sorted order where several are seeded. Where none is seeded, a read
 or a write answers `404`. A slot whose route has a path parameter is as it
 was.
 
-The generated file-flow tests seed the record the mock chooses, and so do
-the README file examples that the generated suites run.
+The generated file-flow tests seed the record the mock chooses. The README
+examples tests of `ts`, `go`, `py`, `rb`, `lua`, `perl` and `php` seed it
+for the file examples they run.
 
 ### Generated tests and examples quote model text for their language
 
@@ -1230,7 +1231,9 @@ An API with one of the shapes above changes these as well:
 | Shape | Target | File | What changes |
 | --- | --- | --- | --- |
 | A `create` whose route has a path parameter | `c`, `cpp`, `java`, `kotlin`, `perl`, `php`, `py`, `rb`, `rust` | the entity's test | The create-route test reads the request's URL and requires each path parameter's value in it, as the `ts`, `js` and `go` tests did. |
-| A file slot | each SDK target but `swift` and `zig` | the entity's test | The file-flow tests seed the record the mock chooses. |
+| A file slot | each SDK target but `c`, `cpp`, `swift` and `zig` | the entity's test, which in `clojure` is `test/sdk/gentest.clj` | The file-flow tests seed the record the mock chooses. |
+| A file slot whose route has no path parameter | `c`, `cpp` | the entity's test | The file-flow tests seed the entity's one record. |
+| A file slot whose route has no path parameter | `ts`, `go`, `py`, `rb`, `lua`, `perl`, `php` | its README examples test | It seeds the entity's one record. |
 | A form, multipart or raw body, or a file slot | `py`, `go`, `csharp`, `swift`, `scala`, `clojure`, `elixir`, `lua`, `perl` | its codec test | In `py`, `go`, `csharp`, `swift`, `scala`, `clojure` and `elixir`, the kept-record case, as above. In `go`, `lua`, `perl` and `py`, the test asks for a record the mock does not hold, at a route with no path parameter, through a client that holds none. |
 | An endpoint that answers bytes | `ts`, `js` | `test/definition.test.ts`, `test/definition.test.js` | The plan names the point's slot. |
 | A path, a parameter name or an example that needs an escape | each SDK target | `README.md` and the root `README.md`; the entity's direct test, in each target but `clojure`, `elixir`, `ocaml`, `swift` and `zig`; the entity's test in `php` and `kotlin`; `test/generated_test.zig` in `zig` | The text is written as a literal of the language. |
