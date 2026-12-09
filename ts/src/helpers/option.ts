@@ -111,9 +111,38 @@ function sameKeys(a: string[], b: string[]): boolean {
 }
 
 
+const DECLARED = Symbol('declared optspec')
+
+// What the project wrote under `main.kit.optspec`, kept aside before the fact
+// pass puts the assembled client spec there (`placeClientOptspec`).
+function declaredOptspec(kit: any): Record<string, any> {
+  if (!isMap(kit)) {
+    return {}
+  }
+  if (!Object.prototype.hasOwnProperty.call(kit, DECLARED)) {
+    // Configurable, or a proxy over the model may not wrap the value it returns.
+    Object.defineProperty(kit, DECLARED, { value: isMap(kit.optspec) ? kit.optspec : {}, configurable: true })
+  }
+  return kit[DECLARED]
+}
+
+
+// Packaged targets read the client options' spec at `main.kit.optspec`.
+function placeClientOptspec(kit: any, spec: Record<string, any>): void {
+  // Only where the base model's records are, as its spec was before them.
+  if (!isMap(kit?.option)) {
+    return
+  }
+  declaredOptspec(kit)
+  const client = clone(spec)
+  delete client.feature
+  kit.optspec = client
+}
+
+
 // The struct directives on `main.kit.optspec` as a whole.
 function legacyRoot(kit: any): Record<string, any> {
-  const spec = isMap(kit?.optspec) ? kit.optspec : {}
+  const spec = declaredOptspec(kit)
   return Object.fromEntries(Object.keys(spec).filter(isSentinel).map((key) => [key, clone(spec[key])]))
 }
 
@@ -364,16 +393,15 @@ function adoptLegacy(records: OptionRecord[], kit: any, lenient: Leniency): Adop
     found.push({ from, rec })
   }
 
-  if (isMap(kit.optspec)) {
-    if (hasOwn(kit.optspec, 'feature')) {
-      found.push({ from: 'main.kit.optspec.feature' })
-    }
-    for (const [keys, val] of legacyLeaves(kit.optspec)) {
-      const from = 'main.kit.optspec.' + keys.join('.')
-      const rec = records.find((r) => r.active && sameKeys(pathKeys(r), keys))
-      adopt(from, rec ?? add(keys, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
-        { type: clone(val) } : { default: clone(val) })
-    }
+  const optspec = declaredOptspec(kit)
+  if (hasOwn(optspec, 'feature')) {
+    found.push({ from: 'main.kit.optspec.feature' })
+  }
+  for (const [keys, val] of legacyLeaves(optspec)) {
+    const from = 'main.kit.optspec.' + keys.join('.')
+    const rec = records.find((r) => r.active && sameKeys(pathKeys(r), keys))
+    adopt(from, rec ?? add(keys, from), isSentinel(val) || isMap(val) || (Array.isArray(val) && isSentinel(val[0])) ?
+      { type: clone(val) } : { default: clone(val) })
   }
 
   if (isMap(kit.optdoc)) {
@@ -752,6 +780,7 @@ export {
   legacyRoot,
   optionRecords,
   pathKeys,
+  placeClientOptspec,
   recordSpec,
   resolveOptions,
   warnAdoptedOptions,
