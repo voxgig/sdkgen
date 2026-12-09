@@ -267,12 +267,13 @@ func followRedirects(
   var method = raw.isEmpty ? "GET" : raw.uppercased()
   var hops = 0
   var resign = false
+  var left = false
   while true {
     if own, let refused = getOnlyRefusal(url, method) {
       throw refused
     }
-    // A signature covers one request, so a same-origin hop is signed afresh;
-    // a cross-origin hop has already lost the signature with the credentials.
+    // A signature covers one request, so a hop is signed afresh while the
+    // chain is on its first origin; once it has left, no hop is signed.
     if resign, let ctx = ctx, let signer = ctx.client?.signer {
       def = try signer(ctx, url, def)
     }
@@ -312,7 +313,8 @@ func followRedirects(
       return res
     }
     let cross = redirectOrigin(next) != redirectOrigin(url)
-    resign = !cross
+    left = left || cross
+    resign = !left
 
     // As a platform would: a 303, or a 301 or 302 to a POST, becomes a GET
     // without the body.

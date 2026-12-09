@@ -347,6 +347,97 @@ final class HmacFeatureTest: XCTestCase {
     XCTAssertEqual(feature(sdk)?.refused, 0, "redirect: refused none")
   }
 
+  func testRedirectChainLeftOriginNeverSignedAgain() throws {
+    try skipped(noScheme())
+    func listener() -> (Int32, String) {
+      #if os(Linux)
+      let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+      #else
+      let fd = socket(AF_INET, SOCK_STREAM, 0)
+      #endif
+      var addr = sockaddr_in()
+      addr.sin_family = sa_family_t(AF_INET)
+      addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+      var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+      _ = withUnsafeMutablePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa -> Int32 in
+          #if os(Linux)
+          return bind(fd, sa, len)
+          #else
+          // A bare bind here names an instance method XCTestCase inherits.
+          return Darwin.bind(fd, sa, len)
+          #endif
+        }
+      }
+      listen(fd, 8)
+      _ = withUnsafeMutablePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+      }
+      return (fd, "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))")
+    }
+    let (homefd, home) = listener()
+    let (awayfd, away) = listener()
+    defer {
+      close(homefd)
+      close(awayfd)
+    }
+
+    let onward = ["/first": away + "/second", "/second": "/third", "/third": home + "/fourth"]
+    let lock = NSLock()
+    var seen: [(at: String, authorization: String?)] = []
+    for (fd, name) in [(homefd, "home"), (awayfd, "away")] {
+      Thread.detachNewThread {
+        for _ in 0..<2 {
+          let conn = accept(fd, nil, nil)
+          if conn < 0 { return }
+          var head = ""
+          var buf = [UInt8](repeating: 0, count: 4096)
+          while !head.contains("\r\n\r\n") {
+            let got = buf.withUnsafeMutableBytes { read(conn, $0.baseAddress, $0.count) }
+            if got <= 0 { break }
+            head += String(decoding: buf[0..<got], as: UTF8.self)
+          }
+          let lines = head.components(separatedBy: "\r\n")
+          let first = lines[0].split(separator: " ")
+          let path = 1 < first.count ? String(first[1]) : ""
+          let authorization = lines.first { $0.lowercased().hasPrefix("authorization:") }
+            .map { String($0.dropFirst(14)).trimmingCharacters(in: .whitespaces) }
+          lock.lock(); seen.append((at: name + " " + path, authorization: authorization)); lock.unlock()
+          let location = onward[path]
+          let body = nil == location ? "{\"id\":\"i1\"}" : ""
+          let status = location.map { "307 X\r\nLocation: " + $0 } ?? "200 X"
+          let reply = Array(("HTTP/1.1 \(status)\r\nContent-Type: application/json\r\n" +
+            "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
+          _ = reply.withUnsafeBytes { write(conn, $0.baseAddress, $0.count) }
+          close(conn)
+        }
+      }
+    }
+
+    let sdk = ProjectNameSDK(vm(
+      ("test", .map(vm(("active", .bool(false))))),
+      ("apikey", .string(APIKEY)),
+      ("secret", .string(SECRET)),
+      ("base", .string(home)),
+      ("prefix", .string("")),
+      ("suffix", .string("")),
+      ("allow", .map(vm(("op", .string("direct,graphql"))))),
+      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))))
+    signingAs(sdk, vendorFormat())
+    let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
+    XCTAssertTrue(ok(res), "chain: the request completes: " + message(res))
+    lock.lock(); let arrived = seen; lock.unlock()
+    XCTAssertEqual(arrived.map { $0.at }, ["home /first", "away /second", "away /third", "home /fourth"],
+      "chain: each request in order")
+    _ = verify("GET", "/first", arrived.first?.authorization ?? "", SECRET)
+    for request in arrived.dropFirst() {
+      XCTAssertNil(request.authorization, "chain: " + request.at + " carries a signature")
+    }
+    XCTAssertEqual(feature(sdk)?.signed, 1, "chain: signed once")
+    XCTAssertEqual(feature(sdk)?.refused, 0, "chain: refused none")
+  }
+
   // SHA-512 is not carried: the client refuses a scheme that needs it instead.
   func testRfc4231Case2() {
     let mac = HmacFeature.hmac(Array("Jefe".utf8), Array("what do ya want for nothing?".utf8))
