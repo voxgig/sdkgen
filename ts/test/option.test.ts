@@ -4,8 +4,11 @@ import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
+import { Aontu } from 'aontu'
+import { getModelPath } from '@voxgig/apidef'
+
 import { optionSpec, featureOptionSpec } from '../dist/helpers/optspec'
-import { fact } from '../dist/helpers/facts'
+import { applyFacts, fact } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
@@ -321,6 +324,68 @@ main: kit: optspec: feature: { retry: { foo: 1 } }
     const warned: any[] = []
     warnAdoptedOptions(makeModel(['ts']), { warn: (w: any) => warned.push(w) })
     strictEqual(warned.length, 0)
+  })
+})
+
+
+describe('option records: a packaged target reads the client spec at main.kit.optspec', () => {
+
+  const BEFORE_RECORDS = ['allow', 'apikey', 'auth', 'base', 'clean', 'entity', 'extend', 'headers',
+    'maxBuffer', 'params', 'prefix', 'secret', 'server', 'suffix', 'system', 'test', 'tls', 'utility']
+
+  const read = (model: any) => JSON.parse(JSON.stringify(
+    getModelPath(model, `main.${KIT}.optspec`, { required: false, only_active: false }) || {}))
+
+  const client = (model: any) => {
+    const { feature, ...rest } = fact(model.main[KIT], 'optspec')
+    ok(undefined !== feature)
+    return rest
+  }
+
+  test('the fact pass places the assembled spec there, without its feature map', () => {
+    const model = makeModel(['ts'], undefined, '', FEATURES)
+    deepStrictEqual(read(model), client(model))
+    for (const key of BEFORE_RECORDS) {
+      ok(undefined !== read(model)[key], key)
+    }
+  })
+
+  test('the project\'s own declarations there are read as before', () => {
+    const model = makeModel(['ts'], undefined, `main: kit: optspec: { region: 'eu', tls: { pin: ${S('STRING')} } }`)
+    deepStrictEqual([read(model).region, read(model).tls.pin], ['eu', sentinel('STRING')])
+    deepStrictEqual(read(model), client(model))
+
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned[0].adopted.map((a: any) => a.from),
+      ['main.kit.optspec.region', 'main.kit.optspec.tls.pin'])
+  })
+
+  test('a second fact pass reads what the project declared, not what the first placed', () => {
+    for (const extra of ['', `main: kit: optspec: { region: 'eu' }`]) {
+      const model = makeModel(['ts'], undefined, extra)
+      const spec = JSON.parse(JSON.stringify(fact(model.main[KIT], 'optspec')))
+      const ids = Object.keys(records(model))
+      applyFacts(model)
+      deepStrictEqual(fact(model.main[KIT], 'optspec'), spec)
+      deepStrictEqual(Object.keys(records(model)), ids)
+      deepStrictEqual(read(model), client(model))
+
+      const warned: any[] = []
+      warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+      strictEqual(warned.length, '' === extra ? 0 : 1, extra)
+    }
+  })
+
+  test('a model without the base model\'s records keeps the path as it was', () => {
+    const aontu = new Aontu()
+    const bare = aontu.generate('main: kit: js: {}')
+    applyFacts(bare)
+    deepStrictEqual(Object.keys(bare.main[KIT]).sort(), ['fact', 'js'])
+
+    const declared = aontu.generate(`main: kit: optspec: { region: 'eu' }`)
+    applyFacts(declared)
+    deepStrictEqual(declared.main[KIT].optspec, { region: 'eu' })
   })
 })
 

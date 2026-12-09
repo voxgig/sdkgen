@@ -30,6 +30,7 @@ type DeferredOption = {
 };
 declare function isOptionKey(key: string): boolean;
 declare function pathKeys(rec: OptionRecord): string[];
+declare function placeClientOptspec(kit: any, spec: Record<string, any>): void;
 declare function legacyRoot(kit: any): Record<string, any>;
 declare function checkedSpec<T>(label: string | undefined, spec: T, at?: string): T;
 declare function recordSpec(rec: OptionRecord): any;
@@ -45,4 +46,4 @@ declare function featureSpec(feat: any, records: OptionRecord[], target?: string
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string, root?: Record<string, any>): Record<string, any>;
 declare function warnAdoptedOptions(model: any, log: any): AdoptedOption[];
 export type { AdoptedOption, DeferredOption, OptionRecord, };
-export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, recordSpec, resolveOptions, warnAdoptedOptions, };
+export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, placeClientOptspec, recordSpec, resolveOptions, warnAdoptedOptions, };
