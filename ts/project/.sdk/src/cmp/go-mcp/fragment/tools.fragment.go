@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -35,7 +37,7 @@ func entitySchema[In any](names ...string) *jsonschema.Schema {
 func runOp(_ context.Context, client *sdk.ProjectNameSDK, op string, entity string, input map[string]any) (*mcp.CallToolResult, any, error) {
 	ent, err := entityFor(client, entity)
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 
 	var result any
@@ -56,7 +58,7 @@ func runOp(_ context.Context, client *sdk.ProjectNameSDK, op string, entity stri
 		return toolError(fmt.Sprintf("unknown op %q", op))
 	}
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 
 	// SDK returns *Entity wrappers; unwrap each via .Data() to get a
@@ -110,6 +112,37 @@ func extractData(x any) any {
 		return out
 	}
 	return x
+}
+
+// The variables the credential is read from.
+// #CredentialVars
+
+// opError is an operation's error as the SDK made it, and, after a 401 or 403,
+// a sentence naming the credential variables that are unset.
+func opError(err error) (*mcp.CallToolResult, any, error) {
+	return toolError(err.Error() + unsetNote(err))
+}
+
+// unsetNote is a sentence naming the credential variables that are unset,
+// after a 401 or 403; empty otherwise.
+func unsetNote(err error) string {
+	var sdkErr *sdk.ProjectNameError
+	if !errors.As(err, &sdkErr) || (401 != sdkErr.Status && 403 != sdkErr.Status) {
+		return ""
+	}
+	unset := []string{}
+	for _, name := range credentialVars {
+		if os.Getenv(name) == "" {
+			unset = append(unset, name)
+		}
+	}
+	switch len(unset) {
+	case 0:
+		return ""
+	case 1:
+		return "\n" + unset[0] + " is not set."
+	}
+	return "\n" + strings.Join(unset, " and ") + " are not set."
 }
 
 func toolError(msg string) (*mcp.CallToolResult, any, error) {

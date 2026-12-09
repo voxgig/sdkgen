@@ -104,6 +104,34 @@ function environment(model: any): Need[] {
 }
 
 
+// The variables that set the options the scheme takes.
+function credentialNames(model: any): string[] {
+  const kit = model.main[KIT]
+  const env = fact(kit, 'env')
+  return (fact(kit, 'auth').needs as string[]).map((need) => env[need]).filter((name) => null != name)
+}
+
+
+// The README's sentence on the line a refusal adds, where a credential is read
+// from the environment.
+function unsetText(names: string[], what: string, says: string, where: string, stop: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) => '`' + name + '`'))
+    .replace(' and ', ' or ')} is unset, ${says} \`${line}${stop}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
+// The variables the credential is read from, as a Go slice; empty for an API
+// with no scheme that takes an option.
+function credentialVars(model: any): string {
+  const names = credentialNames(model)
+  return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
+}
+
+
 // Go that reads the credential and the server variables into the SDK options.
 function readOptions(model: any): string {
   const kit = model.main[KIT]
@@ -503,7 +531,7 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'Optional override of the API base URL.'} |
 
 Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-
+${unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags
 
 - \`--help\` / \`-h\` — print usage (words, entities, env vars) and exit.
@@ -643,6 +671,7 @@ clean:
           TARGETNAME: target.name,
           BASEENVVAR: env.base,
           '/[ \\t]*\\/\\/ #Options\\n/': () => Content(readOptions(model)),
+          '/[ \\t]*\\/\\/ #CredentialVars\\n/': () => Content(credentialVars(model)),
           '/[ \\t]*\\/\\/ #UsageWords\\n/': () => Content(0 === words.length ? '' :
             `\tfmt.Fprintln(out, "Words:    ${words.join(' / ')} <query?> <entity>")\n`),
           '/[ \\t]*\\/\\/ #UsageFiles\\n/': () => Content(0 === files.words.length ? '' :

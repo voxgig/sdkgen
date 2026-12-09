@@ -18376,6 +18376,126 @@ print(df.to_json(orient="records"))
 })
 
 
+
+
+// A 401 or 403 while a credential variable is unset gets a line of the
+// command's own naming it, after the SDK's error, which reads as the SDK
+// made it. Nothing is added with the variable set, on another status, or for
+// an API whose scheme takes no option.
+describe('the consumer targets name a credential variable that is unset', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-unset-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  test('go-cli and go-mcp: a refusal names the credential variable that is unset',
+    async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+
+      let status = 401
+      const api = Http.createServer((_req, res) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end('{}')
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      const base = 'http://127.0.0.1:' + (api.address() as any).port
+      const exe = 'win32' === process.platform ? '.exe' : ''
+      const env = (set: Record<string, string>) => {
+        const out: Record<string, string> = { ...process.env as any, DEMO_BASE: base }
+        delete out.DEMO_APIKEY
+        delete out.DEMO_SECRET
+        return { ...out, ...set }
+      }
+      const cliRun = (bin: string, set: Record<string, string>): Promise<string> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['list', 'planet'], { env: env(set) })
+          let out = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stdout.on('data', (c) => { out += String(c) })
+          proc.stderr.on('data', (c) => { out += String(c) })
+          proc.on('close', () => { clearTimeout(timer); resolve(out) })
+          proc.on('error', (err) => { clearTimeout(timer); resolve(String(err)) })
+        })
+      const named = (out: string) => (/^DEMO_\w+( and DEMO_\w+)* (is|are) not set\r?$/m.exec(out) ?? ['nothing'])[0]
+      const call = { name: 'demo_list', arguments: { entity: 'planet' } }
+      const said = async (bin: string, set: Record<string, string>) => {
+        const answer = (await mcpSession(bin, [call], env(set))).answers[0]
+        ok(404 === status || true === answer.result?.isError,
+          'go-mcp: the refusal is not a tool error: ' + JSON.stringify(answer))
+        return String(answer.result?.content?.[0]?.text)
+      }
+
+      try {
+        for (const [label, auth, names] of [
+          ['a key', "{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }", ['DEMO_APIKEY']],
+          ['HTTP Basic', "{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }",
+            ['DEMO_APIKEY', 'DEMO_SECRET']],
+          ['a cookie the API sets', "{ active: true, prefix: '', in: 'cookie', name: 'session' }", []],
+          ['no scheme', '{ active: false }', []],
+        ] as [string, string, string[]][]) {
+          const root = Path.join(tmp, label.replace(/\W+/g, '-'))
+          await generateBeside(['go', 'go-cli', 'go-mcp'], root, 'main: kit: config: auth: ' + auth + '\n')
+          const cliBin = Path.join(root, 'go-cli', 'demo-cli' + exe)
+          const mcpBin = Path.join(root, 'go-mcp', 'demo-mcp' + exe)
+          for (const [dir, bin] of [[Path.join(root, 'go-cli'), cliBin], [Path.join(root, 'go-mcp'), mcpBin]]) {
+            goWork(dir)
+            const built = run(go, ['build', '-o', bin, '.'], dir)
+            ok(built.ok, dir + ' does not build:\n' + tail(built.out))
+          }
+          const line = 0 === names.length ? 'nothing' :
+            names.join(' and ') + (1 < names.length ? ' are' : ' is') + ' not set'
+          const keys = Object.fromEntries(names.map((name) => [name, 'k1']))
+          const readme = (dir: string) => Fs.readFileSync(Path.join(root, dir, 'README.md'), 'utf8')
+          if (0 < names.length) {
+            ok(readme('go-cli').includes('`' + line + '`'), 'go-cli, ' + label + ': the README does not show ' + line)
+            ok(readme('go-mcp').includes('`' + line + '.`'), 'go-mcp, ' + label + ': the README does not show ' + line)
+          }
+          else {
+            ok(!/is not set/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+          }
+
+          for (const code of [401, 403]) {
+            status = code
+            const out = await cliRun(cliBin, {})
+            ok(new RegExp('request: ' + code + ': ').test(out), 'go-cli: the SDK error is missing: ' + out)
+            strictEqual(named(out), line, 'go-cli, ' + label + ', ' + code + ': ' + out)
+            const text = await said(mcpBin, {})
+            strictEqual((/\n(DEMO_\w+( and DEMO_\w+)* (is|are) not set)\.$/.exec(text) ?? [])[1] ?? 'nothing', line,
+              'go-mcp, ' + label + ', ' + code + ': ' + text)
+            if (0 < names.length) {
+              strictEqual(named(await cliRun(cliBin, keys)), 'nothing', 'go-cli, ' + label + ', ' + code + ', set')
+              ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', ' + code + ', set')
+            }
+          }
+          if (1 < names.length) {
+            status = 401
+            strictEqual(named(await cliRun(cliBin, { [names[0]]: 'k1' })), names[1] + ' is not set',
+              'go-cli, ' + label + ': only the unset variable is named')
+            ok((await said(mcpBin, { [names[0]]: 'k1' })).endsWith('\n' + names[1] + ' is not set.'),
+              'go-mcp, ' + label + ': only the unset variable is named')
+          }
+          status = 404
+          strictEqual(named(await cliRun(cliBin, {})), 'nothing', 'go-cli, ' + label + ': a 404 names a variable')
+          ok(!/not set/.test(await said(mcpBin, {})), 'go-mcp, ' + label + ': a 404 names a variable')
+          const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name ' + line +
+            ', nothing when set or after 404'
+          t.diagnostic(report)
+          console.log(report)
+        }
+      }
+      finally {
+        api.closeAllConnections()
+        await new Promise<void>((resolve) => api.close(() => resolve()))
+      }
+    })
+
+})
+
+
 // The features that keep state per call must let it go with the call. Each
 // target's own feature suite pins it: many calls, half of them failing, no
 // table left holding a context, and one audit record per call.

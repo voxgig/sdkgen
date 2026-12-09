@@ -895,10 +895,19 @@ the leading `request: <status>: <statusText>` do not change, and no request
 is added, retried, refused or altered: the server still decides. Code that
 reads the code or the status needs no change. Code that compares the whole
 message with `request: 401: Unauthorized` compares its start instead. The
-`go-cli` and `go-mcp` commands print the SDK's error as it is, and the
-`py-data` package's `data()` passes an operation's error on as the SDK made
-it, so both show the ending with no change of their own. The language
-pack's Dart, Haskell and Lean targets do not add the ending yet.
+`go-cli` and `go-mcp` commands print the SDK's error as it is. After a
+`401` or `403` they add a line of their own, which the status and their
+environment decide, never the SDK's text. For an API whose scheme takes a
+credential option, while the variable that sets it is unset, the CLI
+prints `<NAME>_APIKEY is not set` after the error, and the MCP server ends
+the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
+own. Where a scheme takes two, the line names each that is unset. With the
+variables set, on any other status, and for an API whose scheme takes no
+option from the caller, neither adds anything. A script that reads the
+error output of the CLI gets the line after the error. The `py-data`
+package's `data()` passes an operation's error on as the SDK made it, so it
+shows the ending with no change of its own. The language pack's Dart,
+Haskell and Lean targets do not add the ending yet.
 
 ### Know which generated files change in 4.65.0
 
@@ -914,6 +923,10 @@ A regeneration with 4.65.0 changes these files, and no other:
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
 | Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
 | Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |
+| `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. |
+| `go-cli` | `README.md` | Under "Environment variables", a paragraph on that line. |
+| `go-mcp` | `tools.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the tool's error text ends with a sentence naming each credential variable that is unset. |
+| `go-mcp` | `README.md` | Under "Environment variables", a paragraph on that sentence. |
 
 For an API that declares no scheme, the auth step and the README's "Error
 handling" section do not change. The files of each SDK target, where
