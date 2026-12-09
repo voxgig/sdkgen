@@ -552,12 +552,14 @@ fn a_test_client_without_its_credentials_is_sent_unsigned() {
     assert_eq!(record(&sdk), (0, 0));
 }
 
+// Switched off by name: an empty map keeps a model default that turns it on.
 #[test]
 fn a_live_client_of_the_scheme_without_the_feature_is_refused() {
     if skipped(no_scheme()) {
         return;
     }
-    let (sdk, _) = client(Over { test: false, feature: Value::empty_map(), ..Over::default() });
+    let off = jo(vec![("hmac", jo(vec![("active", Value::Bool(false))]))]);
+    let (sdk, _) = client(Over { test: false, feature: off, ..Over::default() });
     let err = sdk.err().expect("refused");
     assert!(err.contains("signs every request"), "{}", err);
 }

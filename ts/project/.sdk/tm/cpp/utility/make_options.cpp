@@ -262,6 +262,10 @@ std::string digestRefusal(const std::string& sdkname, const std::string& scheme,
     ", which this SDK's language does not carry yet: choose another scheme with auth.scheme";
 }
 
+bool secretsActive(const Value& options) {
+  return is_true(Struct::getpath(options, {"feature", "secrets", "active"}));
+}
+
 Value makeOptions(CtxPtr ctx) {
   Value options = ctx->options;
   if (!options.is_map()) options = vmap();
@@ -512,8 +516,7 @@ Value makeOptions(CtxPtr ctx) {
       }
     }
   }
-  if (0 < count && !authSuppressed && !testmode
-      && !is_true(Struct::getpath(opts, {"feature", "secrets", "active"}))) {
+  if (0 < count && !authSuppressed && !testmode && !secretsActive(opts)) {
     throw std::make_shared<SdkError>("auth_required", cleanString(derivedClean,
         sdkname + ": the API requires a credential: set the " + missing + " option" +
         (1 < count ? "s" : "") + ", or, for a client that calls only endpoints needing no "

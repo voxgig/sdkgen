@@ -686,9 +686,10 @@ func TestHmacTestClientWithoutCredentialsUnsigned(t *testing.T) {
 	}
 }
 
+// Switched off by name: an empty map keeps a model default that turns it on.
 func TestHmacLiveClientRefusedWithoutFeature(t *testing.T) {
 	noScheme(t)
-	_, _, err := client(over{live: true, feature: map[string]any{}})
+	_, _, err := client(over{live: true, feature: map[string]any{"hmac": map[string]any{"active": false}}})
 	if err == nil || !regexp.MustCompile(`hmac_inactive|signs every request`).MatchString(err.Error()) {
 		t.Errorf("not refused: %v", err)
 	}

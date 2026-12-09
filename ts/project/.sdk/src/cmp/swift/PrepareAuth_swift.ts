@@ -104,7 +104,7 @@ private let optionSecret = "secret"` : ''
 private let headerAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"${basicConst}
 private let notFound = "__NOTFOUND__"
-${authName('headerAuth', true)}
+${authName('headerAuth', true)}${markHelper(true)}
 func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   guard let spec = ctx.spec else {
     throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
@@ -123,6 +123,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   if !own.isEmpty {
     // A redirect to another origin drops what the registry knows.
     for arg in own { ctx.utility!.cleanAdd(ctx, .string(stringify(arg.val))) }
+    credentialMark(ctx, options, true)
     return spec
   }
 
@@ -130,6 +131,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let auth = getprop(.map(options), .string("auth"))
   if isNil(auth) {
     headers.entries.removeValue(forKey: headerAuth)
+    credentialMark(ctx, options, false)
     return spec
   }
 ${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
@@ -157,6 +159,7 @@ ${basicBlock(spec)}
     headers.entries[name] = .string(authPrefix == "" ? apikeyVal : authPrefix + " " + apikeyVal)
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
 }
 `
@@ -211,6 +214,7 @@ function basicBlock(spec: AuthSpec): string {
       headers.entries[name] = .string(authPrefix == "" ? b64 : authPrefix + " " + b64)
     }
 
+    credentialMark(ctx, options, !skip)
     return spec
   }
 `
@@ -222,7 +226,7 @@ function renderQuery(spec: AuthSpec): string {
 private let queryAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"
 private let notFound = "__NOTFOUND__"
-${authName('queryAuth', false)}
+${authName('queryAuth', false)}${markHelper(false)}
 func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   guard let spec = ctx.spec else {
     throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
@@ -235,6 +239,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let auth = getprop(.map(options), .string("auth"))
   if isNil(auth) {
     query.entries.removeValue(forKey: queryAuth)
+    credentialMark(ctx, options, false)
     return spec
   }
 ${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
@@ -262,6 +267,7 @@ ${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
     query.entries[name] = .string(apikeyVal)
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
 }
 `
@@ -274,7 +280,7 @@ private let cookieHeader = "cookie"
 private let cookieAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"
 private let notFound = "__NOTFOUND__"
-${authName('cookieAuth', false)}
+${authName('cookieAuth', false)}${markHelper(false)}
 // The cookie header minus the named pair, every other cookie untouched.
 private func cookiesWithoutCred(_ headers: VMap, _ name: String) -> String {
   guard let existing = headers.entries[cookieHeader]?.asString, existing != "" else {
@@ -315,6 +321,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let auth = getprop(.map(options), .string("auth"))
   if isNil(auth) {
     applyCookie(headers, cookieAuth, nil)
+    credentialMark(ctx, options, false)
     return spec
   }
 ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
@@ -340,7 +347,50 @@ ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
     applyCookie(headers, name, apikey.asString ?? "")
   }
 
+  credentialMark(ctx, options, !skip)
   return spec
+}
+`
+}
+
+
+function markHelper(header: boolean): string {
+  return (!header ? '' : `
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+private func ownSpelled(_ headers: VMap?, _ options: VMap) -> Bool {
+  let named = [headerAuth.lowercased(), prepareAuthName(options)]
+  return headers?.entries.keys.contains { named.contains($0.lowercased()) } ?? false
+}
+`) + `
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+private func credentialMark(_ ctx: Context, _ options: VMap, _ sent: Bool) {
+  if secretsActive(options) {
+    return
+  }
+` + (!header ? '' : `  if !sent && ownSpelled(ctx.spec?.headers, options) {
+    return
+  }
+`) + `  if sent {
+    ctx.out["credential"] = VMap([("sent", .bool(true))])
+    return
+  }
+  var needs = gpath(options, "__derived__", "scheme", "needs")
+  if case .list = needs {} else { needs = gp(ctx.config, "needs") }
+  var copied: [Value] = []
+  if case .list(let listed) = needs { copied = listed.items }
+  let unset = copied.filter { need in
+    guard let value = gp(options, need.asString ?? "").asString else { return true }
+    return value.isEmpty
+  }
+  ctx.out["credential"] = VMap([
+    ("sent", .bool(false)),
+    ("off", .bool(isNil(gp(options, "auth")))),
+    ("needs", .list(VList(copied))),
+    ("unset", .list(VList(unset))),
+  ])
 }
 `
 }

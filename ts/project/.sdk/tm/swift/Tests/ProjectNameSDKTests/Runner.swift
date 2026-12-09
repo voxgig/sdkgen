@@ -17,6 +17,35 @@ import XCTest
 @testable import ProjectNameSdk
 
 enum SdkRunner {
+  static let UNKEYED = "a client of these options signs, and this SDK declares" +
+    " no scheme placing a credential where its primary does"
+
+  // A test of where the credential goes needs a scheme that places one. Where
+  // a client of these options would sign, they are pinned to the first
+  // declared scheme placing a key where the primary does; nil where there is
+  // none.
+  static func keyed(_ opts: VMap?) -> VMap? {
+    let out = VMap(opts?.entries ?? [:])
+    let scope = VMap()
+    for key in ["auth", "server", "base"] {
+      if let v = out.entries[key] { scope.entries[key] = v }
+    }
+    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
+    let name = gpath(ProjectNameSDK.testSDK(nil, scope).optionsMap(), "auth", "scheme")
+    guard schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString }) else {
+      return out
+    }
+    let placement = { (auth: Value) -> String in gp(auth, "in").asString ?? "header" }
+    let primary = placement(gpath(SdkConfig.sharedConfig(), "options", "auth"))
+    guard let scheme = schemes.first(where: {
+      "hmac" != gp($0, "kind").asString && primary == placement(gp($0, "auth"))
+    }) else { return nil }
+    let auth = VMap(out.entries["auth"]?.asMap?.entries ?? [:])
+    auth.entries["scheme"] = gp(scheme, "name")
+    out.entries["auth"] = .map(auth)
+    return out
+  }
+
   // The shared SDK test spec lives at <project>/.sdk/test/test.json, reached
   // from this package's directory (swift/Tests/ProjectNameSDKTests -> swift).
   static func testJsonPath(_ file: String = #filePath) -> String {
@@ -121,6 +150,14 @@ enum SdkRunner {
         let lower = VMap()
         for (k, v) in headers.entries { lower.entries[k.lowercased()] = v }
         ctx.response!.headers = .map(lower)
+      }
+    }
+
+    // A context starts with no step output; a case may set some, such as the
+    // auth step's mark. A map goes in as the VMap the pipeline stores there.
+    if let outMap = ctxmap.entries["out"]?.asMap {
+      for (k, v) in outMap.entries {
+        if let m = v.asMap { ctx.out[k] = m } else { ctx.out[k] = v }
       }
     }
 

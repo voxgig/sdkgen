@@ -380,10 +380,11 @@ def test_a_test_client_without_its_credentials_is_sent_unsigned():
     assert sdk._hmac == {"signed": 0, "refused": 0}
 
 
+# Switched off by name: an empty map keeps a model default that turns it on.
 @skip_unless(NO_SCHEME)
 def test_a_live_client_of_the_scheme_without_the_feature_is_refused():
     with pytest.raises(Exception, match="hmac_inactive|signs every request"):
-        client(test=False, feature={})
+        client(test=False, feature={"hmac": {"active": False}})
 
 
 @skip_unless(NO_SCHEME)

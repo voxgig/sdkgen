@@ -570,6 +570,46 @@ Three things follow. Each is checked BEFORE a change is proposed.
   wider version before it is built. The narrow form is nearly always
   available: a key in the project's model, off by default.
 
+A caller who forgets the credential learns it from the server's answer,
+made plain, not from a refusal. The auth step marks the call's own context
+with whether it put a credential on the request: `ctx.out.credential`
+(cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
+`{ sent: false, off, needs, unset }`. A `401` or `403` to a call marked as
+sent without one ends its `request_status` message with
+`: the apikey option is not set` (`: the apikey and secret options are not
+set`), naming only the options in `unset`, those of `needs` the client has
+not set as a non-empty string, or, where the client has auth switched off,
+`: auth is switched off for this client`. With auth on and `unset` empty
+there is no ending. The ending states a fact about the client's options,
+not about what reached the server. The names are
+`main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
+in the generated config. No mark reads as before. The auth step leaves none
+for a signing scheme, since `hmac` writes the signature on each attempt,
+after the auth step, so that step places nothing and decides nothing; the
+README leaves its paragraph on the message out where the primary scheme
+signs, and where the project requires its credential it promises only the
+auth-off ending, since construction refuses a client with an option unset
+unless it is in test mode or its `secrets` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
+`secrets` feature is active, by the predicate the constructor's
+`auth_required` exemption uses, one function per target, so "active" has one
+meaning. That feature places the credential after the auth step, at the
+transport in seventeen targets, and no feature or transport wrapper writes
+the mark: an attempt the `timeout` feature abandons keeps running with the
+caller's context, on another thread in nine targets, so a mark written there
+races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
+if one does. The mark records nothing that changes the request after the
+auth step: a credential a project's own hook adds, a caller-supplied transport,
+the paging follow under a query scheme, and a cross-origin redirect. A
+credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still gets the ending; under the scheme's own
+header name in any spelling the message is bare, since the auth step leaves no
+mark where the request already carries that header (each target's mark
+helper; a query scheme has no header to look for).
+Each bundled target's keyless construction test pins the words, each
+secrets suite prints `secrets: 401 bare with a resolved credential: N, after
+a purchase: N, with none: N`, and the lanes read both; the shared corpus
+cases follow in voxgig/create-sdkgen#85.
+
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section
 in [docs/how-to/upgrade-the-generator.md](./docs/how-to/upgrade-the-generator.md)

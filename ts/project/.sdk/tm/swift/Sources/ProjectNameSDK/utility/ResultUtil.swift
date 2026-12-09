@@ -3,6 +3,27 @@
 
 import Foundation
 
+// A 401 or 403 to a request the auth step marked as sent without a
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
+func credentialHint(_ ctx: Context, _ status: Int) -> String {
+  let mark = ctx.out["credential"] as? VMap
+  var needs: [String] = []
+  if case .list(let listed) = gp(mark, "needs") { needs = listed.items.map { stringify($0) } }
+  var unset: [String] = []
+  if case .list(let listed) = gp(mark, "unset") { unset = listed.items.map { stringify($0) } }
+  guard 401 == status || 403 == status, case .bool(false) = gp(mark, "sent"), !needs.isEmpty else {
+    return ""
+  }
+  if case .bool(true) = gp(mark, "off") {
+    return ": auth is switched off for this client"
+  }
+  if unset.isEmpty {
+    return ""
+  }
+  return ": the " + unset.joined(separator: " and ") + (1 < unset.count ? " options are" : " option is") + " not set"
+}
+
 func resultBasicUtil(_ ctx: Context) -> Result {
   let response = ctx.response
   let result = ctx.result
@@ -12,7 +33,7 @@ func resultBasicUtil(_ ctx: Context) -> Result {
     result.statusText = response.statusText
 
     if result.status >= 400 {
-      let msg = "request: \(result.status): \(result.statusText)"
+      let msg = "request: \(result.status): \(result.statusText)" + credentialHint(ctx, result.status)
       if let e = result.err {
         result.err = ctx.makeError("request_status", errMessage(e) + ": " + msg)
       } else {

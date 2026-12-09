@@ -235,3 +235,140 @@ fn construction_keyless() {
     }
     println!("keyless: sent 1 request, no credential");
 }
+
+// The keyless client's request answered 401, through the steps an operation
+// takes from its point to its response: the error names the options the
+// scheme takes that the client has not set, and only those. With auth
+// switched off it says that, and with a credential it reads as it always has.
+#[test]
+fn construction_keyless_401() {
+    let config = make_config();
+    let options = getp(&config, "options");
+    let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
+    let named = |key: &str| match getp(&scheme, key) {
+        Value::List(_) => strings(&getp(&scheme, key)),
+        _ => strings(&getp(&config, key)),
+    };
+    let credential = named("credential");
+    let needs = named("needs");
+    if get_str(&scheme, "kind").as_deref() == Some("hmac") {
+        println!("keyless: skipped, the first scheme signs, which the hmac feature does");
+        return;
+    }
+    if ["apikey", "secret"].iter().any(|name| get_str(&options, name).is_some_and(|v| !v.is_empty())) {
+        println!("keyless: skipped, this SDK's config sets a credential");
+        return;
+    }
+
+    // What the transport was given last, by lower-cased name.
+    let given: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = given.clone();
+    let fetch = vfn(move |args| {
+        let mut headers = Vec::new();
+        if let Value::Map(sent) = getp(&get_elem(args, &Value::Num(1.0), Value::Noval), "headers") {
+            for (name, value) in sent.borrow().iter() {
+                headers.push((name.to_lowercase(), value.as_str().unwrap_or_default().to_string()));
+            }
+        }
+        *seen.borrow_mut() = headers;
+        jo(vec![
+            ("status", Value::Num(401.0)),
+            ("statusText", Value::str("Unauthorized")),
+            ("headers", jo(vec![("content-type", Value::str("application/json"))])),
+            ("body", Value::str("{}")),
+            ("json", vfn(|_| Value::empty_map())),
+        ])
+    });
+    let point = || jo(vec![
+        ("parts", ja(vec![])),
+        ("args", jo(vec![("params", ja(vec![]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
+
+    let answer = |extra: Vec<(&str, Value)>| -> String {
+        let mut all = vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch.clone())]))];
+        all.extend(extra);
+        let client = ProjectNameSDK::new(jo(all)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+        let utility = client.get_utility();
+        let ctx = utility.make_context(
+            CtxSpec { opname: Some("list".to_string()), point: Some(point()), ..Default::default() },
+            Some(&client.get_root_ctx()),
+        );
+        utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+        utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+        utility.make_response(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+        let result = ctx.result.borrow().clone().expect("a result");
+        let result = result.borrow();
+        let err = result.err.clone().expect("an error");
+        assert_eq!(err.code, "request_status", "{}", err.msg);
+        assert_eq!(result.status, 401);
+        err.msg
+    };
+
+    let bare = "request: 401: Unauthorized";
+    let joined = needs.join(" and ");
+    let unset = |names: &[String]| {
+        format!(": the {} {} not set", names.join(" and "), if 1 < names.len() { "options are" } else { "option is" })
+    };
+    if credential.is_empty() {
+        let expected = if needs.is_empty() { bare.to_string() } else { format!("{}{}", bare, unset(&needs)) };
+        assert_eq!(answer(vec![]), expected);
+        println!("keyless: 401 names {}", if needs.is_empty() { "no option" } else { joined.as_str() });
+        if 1 < needs.len() {
+            let others = &needs[1..];
+            assert_eq!(answer(others.iter().map(|name| (name.as_str(), Value::str("k1"))).collect()),
+                format!("{}{}", bare, unset(&needs[..1])));
+            println!("keyless: 401 with {} set names {}", others.join(" and "), needs[0]);
+        }
+    }
+    if !needs.is_empty() {
+        assert_eq!(answer(vec![("auth", Value::Null)]),
+            format!("{}: auth is switched off for this client", bare));
+        println!("keyless: 401 with auth off says so");
+    }
+    let names = if needs.is_empty() { vec!["apikey".to_string()] } else { needs.clone() };
+    let keyed = answer(names.iter().map(|name| (name.as_str(), Value::str("k1"))).collect());
+    assert_eq!(keyed, bare);
+    println!("keyless: 401 with a credential reads {}", keyed);
+    if !credential.is_empty() {
+        return;
+    }
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal names no option.
+    let auth = match getp(&scheme, "auth") {
+        Value::Map(_) => getp(&scheme, "auth"),
+        _ => getp(&options, "auth"),
+    };
+    // The config omits the name where it is the default.
+    let lower = get_str(&auth, "name")
+        .unwrap_or_else(|| if needs.is_empty() { String::new() } else { "authorization".to_string() })
+        .to_lowercase();
+    let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
+    if "header" != place || lower.is_empty() {
+        println!("keyless: 401 with the caller's own header: none, the scheme places no header");
+        return;
+    }
+    let own = lower[..1].to_uppercase() + &lower[1..];
+    let (mut sent, mut read, mut removed) = (0, 0, 0);
+    for off in [false, true] {
+        let mut extra = vec![("headers", jo(vec![(own.as_str(), Value::str("OWN01"))]))];
+        if off {
+            extra.push(("auth", Value::Null));
+        }
+        let said = answer(extra);
+        let went = given.borrow().iter().any(|(name, value)| *name == lower && "OWN01" == value);
+        if went {
+            sent += 1;
+            assert_eq!(said, bare, "{} went out, yet the refusal reads: {}", own, said);
+            read += 1;
+        } else {
+            removed += 1;
+            assert!(needs.is_empty() || said.starts_with(&format!("{}: ", bare)), "{}", said);
+        }
+    }
+    println!("keyless: 401 with the caller's own header: sent {}, bare {}{}", sent, read,
+        if 0 < removed { format!(", removed {}", removed) } else { String::new() });
+}

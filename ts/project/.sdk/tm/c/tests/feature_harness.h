@@ -68,6 +68,52 @@ FH bool fh_present(const char* csv) {
   return true;
 }
 
+// ---- a scheme that places a key ---------------------------------------------
+
+// A test of where the credential goes needs a scheme that places one. Where a
+// client of these options would sign, they are pinned to the first declared
+// scheme placing a key where the primary does; NULL where there is none.
+#define FH_UNKEYED "a client of these options signs, and this SDK declares no scheme " \
+  "placing a credential where its primary does"
+
+FH const char* fh_placement(voxgig_value* auth) {
+  const char* in = get_str(auth, "in");
+  return NULL == in || '\0' == in[0] ? "header" : in;
+}
+
+FH voxgig_value* fh_keyed(voxgig_value* opts) {
+  voxgig_value* given = voxgig_is_map(opts) ? voxgig_clone(opts) : v_map();
+  voxgig_value* scope = v_map();
+  const char* keys[] = {"auth", "server", "base"};
+  for (size_t i = 0; i < 3; i++) {
+    voxgig_value* v = voxgig_map_get(voxgig_as_map(given), keys[i]);
+    if (NULL != v) setp(scope, keys[i], v);
+  }
+  voxgig_value* config = make_config();
+  voxgig_value* schemes = getp(config, "schemes");
+  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
+  const char* name = get_str(getp(sdk_options_map(test_sdk(NULL, scope)), "auth"), "scheme");
+  voxgig_value* chosen = NULL;
+  for (size_t i = 0; NULL != sl && NULL != name && i < sl->len; i++) {
+    if (v_str_eq(getp(sl->items[i], "name"), name)) chosen = sl->items[i];
+  }
+  if (NULL == chosen || !v_str_eq(getp(chosen, "kind"), "hmac")) return given;
+  const char* primary = fh_placement(getpath2(config, "options", "auth"));
+  for (size_t i = 0; i < sl->len; i++) {
+    voxgig_value* s = sl->items[i];
+    if (!v_str_eq(getp(s, "kind"), "hmac") && 0 == strcmp(primary, fh_placement(getp(s, "auth")))) {
+      voxgig_value* auth = getp(given, "auth");
+      if (!voxgig_is_map(auth)) {
+        auth = v_map();
+        setp(given, "auth", auth);
+      }
+      setp(auth, "scheme", getp(s, "name"));
+      return given;
+    }
+  }
+  return NULL;
+}
+
 // ---- deterministic virtual clock -------------------------------------------
 // now() advances only when sleep(ms) is called, so timing-based features can
 // be asserted without real delays. Exposed as voxgig FUNC injectables.

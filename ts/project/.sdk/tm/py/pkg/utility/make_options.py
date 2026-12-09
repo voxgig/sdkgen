@@ -263,8 +263,7 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
         credential = scheme["credential"]
     missing = [name for name in (credential if isinstance(credential, list) else [])
                if not isinstance(opts.get(name), str) or opts.get(name) == ""]
-    if missing and not authsuppressed and not testmode \
-            and vs.getpath(opts, "feature.secrets.active") is not True:
+    if missing and not authsuppressed and not testmode and not secrets_active(opts):
         err = ctx.make_error(
             "auth_required", sdkname + ": the API requires a credential: set the " +
             " and ".join(missing) + " option" + ("s" if 1 < len(missing) else "") +
@@ -334,6 +333,12 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
 
 # The caller's scheme, else the named server's, else the default server's
 # where the caller gave no base, else the primary.
+# The secrets feature supplies the credential at the transport, after the
+# construction check and the auth step.
+def secrets_active(options: Any) -> bool:
+    return vs.getpath(options, "feature.secrets.active") is True
+
+
 def _auth_scheme(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: dict[str, Any],
                  sdkname: str) -> dict[str, Any] | None:
     declared = config.get("schemes") if isinstance(config, dict) else None

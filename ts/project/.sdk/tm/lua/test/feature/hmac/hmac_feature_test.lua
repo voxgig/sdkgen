@@ -250,6 +250,9 @@ local function serving(requests, run)
   return seen
 end
 
+-- Without luasocket there is no server, so the tests that serve are pending.
+local has_socket = pcall(require, "socket.http")
+
 local function live_client(base)
   return sdk.new({
     test = { active = false },
@@ -295,7 +298,7 @@ describe("hmac", function()
 
   -- luasocket adds no Content-Type of its own, so an untyped body is signed,
   -- and sent, with none.
-  it("signs an untyped body with the type it is sent with", function()
+  ;(has_socket and it or pending)("signs an untyped body with the type it is sent with", function()
     if skipped(no_scheme()) then return end
     local seen = serving(1, function(base)
       local c = signing_as(live_client(base), with(VENDOR_FORMAT, {
@@ -372,7 +375,7 @@ describe("hmac", function()
     end
   end)
 
-  it("signs a redirect on the same origin afresh for its own path", function()
+  ;(has_socket and it or pending)("signs a redirect on the same origin afresh for its own path", function()
     if skipped(no_scheme()) then return end
     local c
     local seen = serving(2, function(base)
@@ -457,9 +460,10 @@ describe("hmac", function()
     assert.are.equal(0, refused)
   end)
 
+  -- Switched off by name: an empty table keeps a model default that turns it on.
   it("refuses a live client without the feature at construction", function()
     if skipped(no_scheme()) then return end
-    local ok, err = pcall(client, { live = true, feature = {} }, make_wire())
+    local ok, err = pcall(client, { live = true, feature = { hmac = { active = false } } }, make_wire())
     assert.is_false(ok)
     local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
     assert.is_truthy(string.find(msg, "signs every request", 1, true), msg)

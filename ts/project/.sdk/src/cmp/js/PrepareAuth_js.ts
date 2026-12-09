@@ -77,6 +77,8 @@ module.exports = {
 /** @typedef {InstanceType<typeof import('../types').Spec>} Spec */
 
 const CRED_name = '${jsstr(spec.name)}'
+
+const { secretsActive } = require('./MakeOptionsUtility')
 ${'header' === spec.where ? `
 const { callArgs } = require('./ParamUtility')
 ` : ''}${'cookie' === spec.where ? `
@@ -97,6 +99,28 @@ const NOTFOUND = '__NOTFOUND__'
  */
 function credName(name) {
   return 'string' === typeof name && '' !== name ? ${caseFold(spec.where, 'name')} : CRED_name
+}
+
+
+${ownSpelled(spec.where)}
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+/**
+ * @param {Context} ctx
+ * @param {Record<string, any>} options
+ * @param {boolean} sent
+ */
+function credentialMark(ctx, options, sent) {
+  if (null == ctx.out || secretsActive(options)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx.spec?.headers, options))' : ''}) {
+    return
+  }
+  const listed = options.__derived__?.scheme?.needs ?? ctx.config?.needs
+  const needs = Array.isArray(listed) ? [...listed] : []
+  ctx.out.credential = sent ? { sent } : {
+    sent, off: null == options.auth, needs,
+    unset: needs.filter((need) => 'string' !== typeof options[need] || '' === options[need]),
+  }
 }
 
 
@@ -126,6 +150,7 @@ ${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
+    credentialMark(ctx, options, false)
     return spec
   }
 ${signedBlock(spec.signed, spec.where)}
@@ -164,18 +189,21 @@ ${credential(spec.secrets)}`
         options.auth.prefix ? options.auth.prefix + ' ' + b64 : b64)
     }
 
+    credentialMark(ctx, options, !noApikey)
     return spec
   }
 ` : ''
 
   return preamble + basicBlock + `
-  if (NOTFOUND === apikey || null == apikey || '' === apikey) {
-    ${clear(spec.where, 'name')}
-  }
-  else {
+  const sent = !(NOTFOUND === apikey || null == apikey || '' === apikey)
+  if (sent) {
 ${place(spec.where, 'name')}
   }
+  else {
+    ${clear(spec.where, 'name')}
+  }
 
+  credentialMark(ctx, options, sent)
   return spec
 }
 
@@ -221,6 +249,7 @@ function ownHeader(where: string): string {
   if (0 < own.length) {
     // A redirect to another origin drops what the registry knows.
     for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    credentialMark(ctx, options, true)
     return spec
   }
 `
@@ -229,6 +258,23 @@ function ownHeader(where: string): string {
 
 // The bag the credential lands in, per placement. Cookies ride the header
 // bag because a cookie IS a header.
+function ownSpelled(where: string): string {
+  return 'header' !== where ? '' : `
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+/**
+ * @param {Record<string, any> | undefined} headers
+ * @param {Record<string, any>} options
+ * @returns {boolean}
+ */
+function ownSpelled(headers, options) {
+  const named = [CRED_name, credName(options.auth?.name)]
+  return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
+}
+`
+}
+
+
 function bag(where: string): string {
   return 'query' === where ? 'query' : 'headers'
 }

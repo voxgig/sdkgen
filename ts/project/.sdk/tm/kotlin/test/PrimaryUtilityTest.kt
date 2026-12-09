@@ -111,7 +111,7 @@ class PrimaryUtilityTest {
   // a shared oracle lost without a single red test. (The guard lives here
   // rather than in the runner, which is vendored verbatim; the shared
   // corpus is a v0 spec, and v0 tolerates an empty set.)
-  private fun runsection(name: String, subject: OmniResolver.Subject) {
+  private fun runsection(name: String, scheme: Any? = null, subject: OmniResolver.Subject) {
     val run = run()
     val section = Helpers.toMapAny(run.spec[name])
     assertNotNull(
@@ -132,7 +132,7 @@ class PrimaryUtilityTest {
       return
     }
     if ("prepareAuth" == name) {
-      val cred = AuthCredential.discover()
+      val cred = AuthCredential.discover(scheme)
       assertNotNull(cred, "prepareAuth placed no credential in headers or query")
       run.runset(AuthCredential.retarget(basic, cred!!), subject)
       return
@@ -976,11 +976,15 @@ class PrimaryUtilityTest {
       "this SDK's config declares no auth, so it places no credential",
     )
 
-    val setupOpts = RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a")
+    val setupOpts = RunnerSupport.keyed(
+      RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"))
+    Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED)
     val authClient = ProjectNameSDK.testSDK(null, setupOpts)
     val authUtility = authClient.getUtility()
 
-    runsection("prepareAuth") { args ->
+    // The probe asks prepareAuth under the scheme this client was pinned to.
+    val scheme = Helpers.toMapAny(setupOpts!!["auth"])?.get("scheme")
+    runsection("prepareAuth", scheme) { args ->
       val ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
 
       authUtility.prepareAuth(ctx)

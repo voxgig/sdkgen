@@ -190,6 +190,15 @@ pub fn getpath(path: []const []const u8, store: Value) Value {
     return vs.getpath(A(), pl, store) catch vnull();
 }
 
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+pub fn secrets_active(options: Value) bool {
+    return switch (getpath(&.{ "feature", "secrets", "active" }, options)) {
+        .bool => |b| b,
+        else => false,
+    };
+}
+
 // Path write on a Value store. The store's *MapRef nodes are mutated in
 // place, so the caller keeps using the ROOT and never rebinds to the
 // return. We discard the return here for exactly that reason.

@@ -7,8 +7,9 @@
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 
-import SCALAPACKAGE.core.{Entity, Helpers}
+import SCALAPACKAGE.core.{Config, Entity, Helpers, ProjectNameSDK}
 import SCALAPACKAGE.utility.Json
+import SCALAPACKAGE.utility.struct.Struct
 
 // Pass/fail accumulator shared by all generated entity/direct test objects.
 class SdkTestReport {
@@ -112,5 +113,46 @@ object SdkTestSupport {
       case _ =>
     }
     out
+  }
+
+  val UNKEYED: String = "a client of these options signs, and this SDK declares" +
+    " no scheme placing a credential where its primary does"
+
+  // A test of where the credential goes needs a scheme that places one. Where
+  // a client of these options would sign, they are pinned to the first
+  // declared scheme placing a key where the primary does; null where there is
+  // none.
+  def keyed(opts: JMap[String, Object]): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    if (opts != null) out.putAll(opts)
+    val scope = new LinkedHashMap[String, Object]()
+    for (key <- List("auth", "server", "base")) if (out.containsKey(key)) scope.put(key, out.get(key))
+    val config = Config.sharedConfig()
+    val schemes: List[JMap[String, Object]] = config.get("schemes") match {
+      case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+      case _ => Nil
+    }
+    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), java.util.List.of("auth", "scheme"))
+    if (!schemes.exists(s => name != null && name == s.get("name") && "hmac" == s.get("kind"))) out
+    else {
+      val primary = placement(Struct.getpath(config, java.util.List.of("options", "auth")))
+      schemes.find(s => "hmac" != s.get("kind") && primary == placement(s.get("auth"))) match {
+        case Some(scheme) =>
+          val auth = new LinkedHashMap[String, Object]()
+          out.get("auth") match {
+            case m: JMap[_, _] => auth.putAll(m.asInstanceOf[JMap[String, Object]])
+            case _ =>
+          }
+          auth.put("scheme", scheme.get("name"))
+          out.put("auth", auth)
+          out
+        case None => null
+      }
+    }
+  }
+
+  private def placement(auth: Object): Object = auth match {
+    case m: JMap[_, _] if m.get("in") != null => m.get("in").asInstanceOf[Object]
+    case _ => "header"
   }
 }

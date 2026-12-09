@@ -201,8 +201,7 @@ function makeOptions(ctx) {
     Array.isArray(config.credential) ? config.credential : []
   const missing = credential.filter((name) =>
     'string' !== typeof opts[name] || '' === opts[name])
-  if (0 < missing.length && !authsuppressed && !testmode &&
-    true !== (opts.feature && opts.feature.secrets && opts.feature.secrets.active)) {
+  if (0 < missing.length && !authsuppressed && !testmode && !secretsActive(opts)) {
     throw clean(cleanctx, ctx.error('auth_required', sdkname +
       ': the API requires a credential: set the ' + missing.join(' and ') + ' option' +
       (1 < missing.length ? 's' : '') + ', or, for a client that calls only endpoints ' +
@@ -415,6 +414,15 @@ function settings(opts) {
 }
 
 
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+/** @param {Record<string, any>} options */
+function secretsActive(options) {
+  return true === (options?.feature && options.feature.secrets && options.feature.secrets.active)
+}
+
+
 module.exports = {
+  secretsActive,
   makeOptions
 }

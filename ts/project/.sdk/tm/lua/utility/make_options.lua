@@ -4,6 +4,7 @@ local vs = require("utility.struct.struct")
 local schema = require("schema")
 local cleanmod = require("utility.clean")
 local sign_digest = require("utility.sign_digest")
+local helpers = require("core.helpers")
 
 -- See the call site in make_options for why this exists.
 local function densify_lists(v, seen)
@@ -591,8 +592,7 @@ local function make_options_util(ctx)
       end
     end
   end
-  if #missing > 0 and not auth_suppressed and not testmode
-      and vs.getpath(opts, "feature.secrets.active") ~= true then
+  if #missing > 0 and not auth_suppressed and not testmode and not helpers.secrets_active(opts) then
     error(cleanmod.clean(cleanctx, ctx:make_error("auth_required",
       sdkname .. ": the API requires a credential: set the " .. table.concat(missing, " and ") ..
       " option" .. (#missing > 1 and "s" or "") .. ", or, for a client that calls only " ..

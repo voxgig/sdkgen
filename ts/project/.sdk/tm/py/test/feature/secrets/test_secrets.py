@@ -39,6 +39,8 @@ from projectname_sdk.config import shared_config
 from projectname_sdk.features import _has_feature
 from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
 
+from test.runner import keyed, UNKEYED
+
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
 
@@ -49,11 +51,15 @@ NOAUTH = "auth" not in shared_config().get("options", {})
 placing = pytest.mark.skipif(
     NOAUTH, reason="this SDK's config declares no auth, so it places no credential")
 
+# Where the API's scheme signs, each client is pinned to one placing a key.
+keying = pytest.mark.skipif(keyed() is None, reason=UNKEYED)
+
 def cred_header():
     """The header the credential travels in: the DEFAULT client's
     auth.name, lower-cased as prepare_auth sends it. Read from a default
     client because a test's `auth: None` leaves no name to read."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
+    default = {"base": "http://localhost:8080", "test": {"active": True}}
+    sdk = ProjectNameSDK(keyed(default) or default)
     name = (sdk.options_map().get("auth") or {}).get("name")
     if isinstance(name, str) and "" != name:
         return name.lower()
@@ -67,7 +73,8 @@ def cred_form():
     """The form prepare_auth writes, from the DEFAULT client's auth: under
     Basic the token is the key half of the encoded pair, and a prefix is
     space-joined."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
+    default = {"base": "http://localhost:8080", "test": {"active": True}}
+    sdk = ProjectNameSDK(keyed(default) or default)
     auth = sdk.options_map().get("auth") or {}
     prefix = auth.get("prefix")
     return (prefix if isinstance(prefix, str) else "", auth.get("basic") is True)
@@ -92,6 +99,7 @@ def secrets_sdk(sdkopts):
     the constructor's documented adopt path - init and the PreSpec hook
     then run exactly as generated code would run them.
     """
+    sdkopts = keyed(sdkopts) or sdkopts
     if not _has_feature("secrets"):
         sdkopts = dict(sdkopts)
         sdkopts["extend"] = [ProjectNameSecretsFeature()]
@@ -231,6 +239,7 @@ class StubFetch:
         return [c for c in self.calls if c["url"].endswith("/auth/token")]
 
 
+@keying
 @placing
 class TestSecrets(unittest.TestCase):
 
@@ -485,6 +494,7 @@ class _TokenEndpoint(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@keying
 @placing
 class TestSecretsReviewPins(unittest.TestCase):
 
@@ -672,6 +682,37 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(2, len(api), "expected the request to be retried")
             self.assertEqual(credential("ACCESS01", "PASS01"), api[0]["headers"].get(CREDHEADER))
             self.assertEqual(credential("ACCESS02", "PASS01"), api[1]["headers"].get(CREDHEADER))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    # Whichever scheme the client chose, and whatever it says of Basic, the
+    # re-placed token is what prepare_auth places with it as the credential.
+    def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            for auth in [{}, {"basic": True}]:
+                sdkopts = {"secret": "PASS01", "auth": auth}
+                stub = StubFetch([401, 200])
+                secrets_sdk({
+                    **sdkopts,
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": {"active": True},
+                    }},
+                }).direct({"path": "/thing"})
+
+                keyopts = {**sdkopts, "apikey": "ACCESS02"}
+                fetchdef = ProjectNameSDK.test(None, keyed(keyopts) or keyopts).prepare({"path": "/"})
+
+                api = stub.api()
+                self.assertEqual(2, len(api), "expected the request to be retried")
+                self.assertEqual(fetchdef["headers"].get(CREDHEADER),
+                                 api[1]["headers"].get(CREDHEADER),
+                                 "auth " + str(auth) + ": the re-placed token differs from prepare_auth's")
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
@@ -885,6 +926,7 @@ _PAIR = base64.b64encode(b"CLIENT01:S3CR%3AET%2F01+x").decode("ascii")
 _GRANT = "grant_type=client_credentials"
 
 
+@keying
 @placing
 class TestSecretsClientCredentials(unittest.TestCase):
 
@@ -1107,3 +1149,74 @@ class TestSecretsAuthOff(unittest.TestCase):
         self.assertEqual(0, len(stub.token()), "a token was bought with auth off")
         self.assertEqual(1, len(stub.api()), "a refusal was retried with auth off")
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
+
+
+@keying
+@placing
+class TestSecretsRefusalReadsBare(unittest.TestCase):
+    """With the feature active the auth step leaves no mark, since the
+    credential is placed later, at the transport: a refusal reads as the
+    server sent it."""
+
+    seen = {"resolved": 0, "purchased": 0, "none": 0}
+    BARE = r"request: 401: [^:]*$"
+
+    def setUp(self):
+        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def tearDown(self):
+        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    @classmethod
+    def tearDownClass(cls):
+        print("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, "
+              "with none: %d" % (cls.seen["resolved"], cls.seen["purchased"], cls.seen["none"]))
+
+    def _refused(self, stub, fopts):
+        """The message of the first entity operation that reaches the API and fails."""
+        secrets = {"active": True, "providers": [{"kind": "env", "prefix": ENVPREFIX}]}
+        secrets.update(fopts)
+        sdk = secrets_sdk({"base": "http://bare.test/api", "system": {"fetch": stub},
+                           "feature": {"secrets": secrets}})
+        for attr in sorted(dir(sdk)):
+            accessor = getattr(sdk, attr, None)
+            if not attr[:1].isupper() or not callable(accessor):
+                continue
+            ent = accessor()
+            for opname in ("list", "load"):
+                op = getattr(ent, opname, None)
+                if not callable(op):
+                    continue
+                before = len(stub.api())
+                try:
+                    op({})
+                except Exception as err:
+                    if before < len(stub.api()):
+                        self.assertRegex(str(err), self.BARE)
+                        return str(err)
+        self.fail("no entity operation reached the API and failed")
+
+    def test_a_credential_the_chain_resolved(self):
+        os.environ[ENVPREFIX + "APIKEY"] = "BAREKEY01"
+        stub = StubFetch([401])
+        self._refused(stub, {})
+        self.assertEqual(credential("BAREKEY01"), stub.api()[0]["headers"].get(CREDHEADER))
+        TestSecretsRefusalReadsBare.seen["resolved"] += 1
+
+    def test_a_token_the_exchange_bought(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "BAREREFRESH01"
+        stub = StubFetch([401, 401])
+        self._refused(stub, {"name": "refresh_token", "exchange": {"active": True}})
+        self.assertEqual(2, len(stub.token()), "expected the first purchase and one on the refusal")
+        self.assertEqual(2, len(stub.api()), "expected the request to be retried once")
+        self.assertEqual(credential("ACCESS02"), stub.api()[1]["headers"].get(CREDHEADER))
+        TestSecretsRefusalReadsBare.seen["purchased"] += 1
+
+    def test_a_chain_that_resolves_nothing(self):
+        stub = StubFetch([401])
+        self._refused(stub, {})
+        self.assertNotIn(CREDHEADER, stub.api()[0]["headers"],
+                         "nothing resolved, yet a credential went out")
+        TestSecretsRefusalReadsBare.seen["none"] += 1

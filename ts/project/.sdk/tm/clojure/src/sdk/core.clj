@@ -210,6 +210,11 @@
 (defn client-root-ctx [client] (deref (:root-ctx client)))
 (defn client-utility [client] (:utility client))
 
+;; The secrets feature supplies the credential at the transport, after the
+;; construction check and the auth step.
+(defn secrets-active? [options]
+  (true? (vs/getpath options "feature.secrets.active")))
+
 ;; ---------------------------------------------------------------------------
 ;; Utility object: an atom wrapping a map of pipeline functions plus :struct,
 ;; :custom and the swappable :fetcher. Sibling functions are always looked up
@@ -2118,6 +2123,23 @@
                     (oset! ctx :response resp)
                     [resp nil]))))))))
 
+;; A 401 or 403 to a request the auth step marked as sent without a
+;; credential names the options the scheme takes that the client has not set,
+;; or says auth is switched off. No mark, no hint.
+(defn- credential-hint [ctx status]
+  (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
+        needs (vs/getprop mark "needs")
+        needs (if (vs/islist needs) (vec needs) [])
+        unset (vs/getprop mark "unset")
+        unset (if (vs/islist unset) (vec unset) [])]
+    (cond
+      (or (not (and (number? status) (or (== 401 status) (== 403 status))))
+          (not= false (vs/getprop mark "sent")) (empty? needs)) ""
+      (= true (vs/getprop mark "off")) ": auth is switched off for this client"
+      (empty? unset) ""
+      :else (str ": the " (str/join " and " unset)
+                 (if (< 1 (count unset)) " options are" " option is") " not set"))))
+
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the
   context atom. Returns the result atom."
@@ -2128,7 +2150,8 @@
       (oset! result :status-text (oget response :status-text))
       (cond
         (>= (oget result :status) 400)
-        (let [msg (str "request: " (oget result :status) ": " (oget result :status-text))
+        (let [msg (str "request: " (oget result :status) ": " (oget result :status-text)
+                       (credential-hint ctx (oget result :status)))
               prev (oget result :err)]
           (if prev
             (oset! result :err (ctx-error ctx "request_status" (str (err-msg prev) ": " msg)))
@@ -2682,7 +2705,7 @@
                                           (not (and (string? v) (seq v))))))
                                  (if (vs/islist cred) (seq cred) []))))
           _ (when (and (seq missing) (not auth-suppressed) (not testmode)
-                       (not (true? (vs/getpath opts "feature.secrets.active"))))
+                       (not (secrets-active? opts)))
               (sdk-throw (ctx-error ctx "auth_required"
                            (u-clean cleanctx
                                     (str sdkname ": the API requires a credential: set the "

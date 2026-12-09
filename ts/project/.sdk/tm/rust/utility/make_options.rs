@@ -253,9 +253,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
             }
         }
     }
-    if !missing.is_empty() && !auth_suppressed && !testmode
-        && !matches!(getpath(&["feature", "secrets", "active"], &opts), Value::Bool(true))
-    {
+    if !missing.is_empty() && !auth_suppressed && !testmode && !secrets_active(&opts) {
         return Err(refuse("auth_required", format!(
             "{}: the API requires a credential: set the {} option{}, or, for a client \
              that calls only endpoints needing no credential, pass \"auth\": Value::Null",
@@ -339,6 +337,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     clean::clean_add_sensitive_cfg(&cleancfg, &without(&opts, &["clean", "__derived__"]));
 
     Ok(opts)
+}
+
+/// The secrets feature supplies the credential at the transport, after the
+/// construction check and the auth step.
+pub fn secrets_active(options: &Value) -> bool {
+    matches!(getpath(&["feature", "secrets", "active"], options), Value::Bool(true))
 }
 
 // The digests the signer carries: the vendored crypto has SHA-256 alone.

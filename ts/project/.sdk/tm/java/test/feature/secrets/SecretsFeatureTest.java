@@ -65,6 +65,7 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.sdktest.RunnerSupport;
 
 @SuppressWarnings({"unchecked"})
 public class SecretsFeatureTest {
@@ -77,7 +78,7 @@ public class SecretsFeatureTest {
   static final String CREDHEADER = credheader();
 
   static String credheader() {
-    Object auth = ProjectNameSDK.testSDK(null, null).optionsMap().get("auth");
+    Object auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
     return name instanceof String && !"".equals(name)
         ? ((String) name).toLowerCase(java.util.Locale.ROOT) : "authorization";
@@ -89,7 +90,7 @@ public class SecretsFeatureTest {
   static final Map<String, Object> CREDFORM = credform();
 
   static Map<String, Object> credform() {
-    Object auth = ProjectNameSDK.testSDK(null, null).optionsMap().get("auth");
+    Object auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth");
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
@@ -289,11 +290,12 @@ public class SecretsFeatureTest {
   // (The go donor's withSecrets, same guard, same reason.)
   static ProjectNameSDK withSecrets(Map<String, Object> opts,
       java.util.function.Function<Map<String, Object>, ProjectNameSDK> build) {
-    ProjectNameSDK client = build.apply(opts);
+    Map<String, Object> pinned = keyed(opts);
+    ProjectNameSDK client = build.apply(pinned);
     if (featureOf(client) != null) {
       return client;
     }
-    Map<String, Object> adopted = new LinkedHashMap<>(opts);
+    Map<String, Object> adopted = new LinkedHashMap<>(pinned);
     adopted.put("extend", List.of(new SecretsFeature()));
     return build.apply(adopted);
   }
@@ -437,6 +439,13 @@ public class SecretsFeatureTest {
     Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
+    Assumptions.assumeTrue(null != RunnerSupport.keyed(null), RunnerSupport.UNKEYED);
+  }
+
+  // Where the API's scheme signs, each client is pinned to one placing a key.
+  static Map<String, Object> keyed(Map<String, Object> opts) {
+    Map<String, Object> pinned = RunnerSupport.keyed(opts);
+    return null == pinned ? opts : pinned;
   }
 
   // ------------------------------------------------------------------
@@ -444,9 +453,9 @@ public class SecretsFeatureTest {
 
   @Test
   public void inactive_apikeyOptionBehavesExactlyAsBefore() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, map(
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, keyed(map(
         "apikey", "OPTKEY01",
-        "feature", map("secrets", map("active", false))));
+        "feature", map("secrets", map("active", false)))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
@@ -458,8 +467,8 @@ public class SecretsFeatureTest {
 
   @Test
   public void inactive_noApikeyMeansNoCredentialHeader() {
-    ProjectNameSDK client = ProjectNameSDK.testSDK(null, map(
-        "feature", map("secrets", map("active", false))));
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, keyed(map(
+        "feature", map("secrets", map("active", false)))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
     Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
@@ -1072,6 +1081,29 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  @Test
+  public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    for (Map<String, Object> auth : List.of(map(), map("basic", true))) {
+      Wire wire = new Wire();
+      wire.apistatus = new ArrayList<>(List.of(401, 200));
+      Map<String, Object> opts = exchangeOpts();
+      opts.put("secret", "PASS01");
+      opts.put("auth", auth);
+      liveClient(wire, opts).direct(map("path", "/thing"));
+
+      Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null,
+          keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02")))
+          .prepare(map("path", "/"));
+      Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
+
+      assertEquals(2, wire.api().size(), "expected the request to be retried");
+      assertEquals(headers.get(CREDHEADER), wire.api().get(1).auth,
+          "auth " + auth + ": the re-placed token differs from prepareAuth's");
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   @Test
@@ -1646,5 +1678,45 @@ public class SecretsFeatureTest {
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
+  }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  @Test
+  public void active_aRefusalReadsBare() {
+    java.util.regex.Pattern bare = java.util.regex.Pattern.compile("request: 401: [^:]*$");
+    java.util.function.BiConsumer<Wire, Map<String, Object>> refused = (w, opts) -> {
+      lasterr.set(null);
+      driveEntityOp(liveClient(w, opts), w);
+      RuntimeException err = lasterr.get();
+      assertNotNull(err, "a 401 did not fail the operation");
+      assertTrue(bare.matcher(String.valueOf(err.getMessage())).find(),
+          "expected a bare message, got: " + err.getMessage());
+    };
+    int[] seen = new int[3];
+
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("envlike", "APIKEY", "BAREKEY01"))));
+    credentialIs(wire.api().get(0).auth, "BAREKEY01");
+    seen[0]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 401));
+    refused.accept(wire, exchangeOpts());
+    assertEquals(2, wire.token().size(), "expected the first purchase and one on the refusal");
+    assertEquals(2, wire.api().size(), "expected the request to be retried once");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+    seen[1]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("empty", "UNUSED", "UNUSED01"))));
+    assertFalse(wire.api().get(0).has, "nothing resolved, yet a credential went out");
+    seen[2]++;
+
+    System.out.println("secrets: 401 bare with a resolved credential: " + seen[0]
+        + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
   }
 }

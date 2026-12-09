@@ -1109,21 +1109,20 @@ fn primary_param_basic() {
 
 // Where this SDK's prepare_auth puts the credential, probed once over empty
 // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-// credential, which rides the header bag under "cookie".
+// credential, which rides the header bag under "cookie". A `scheme` given is
+// the one the section's own client was pinned to.
 struct AuthCred {
     query: bool,
     name: String,
     pair: String,
 }
 
-fn auth_credential() -> Option<AuthCred> {
-    let client = test_sdk(
-        Value::Noval,
-        jo(vec![
-            ("apikey", Value::str("PROBE")),
-            ("auth", jo(vec![("prefix", Value::str("")), ("basic", Value::Bool(false))])),
-        ]),
-    );
+fn auth_credential(scheme: &Value) -> Option<AuthCred> {
+    let auth = jo(vec![("prefix", Value::str("")), ("basic", Value::Bool(false))]);
+    if !matches!(scheme, Value::Noval) {
+        setp(&auth, "scheme", scheme.clone());
+    }
+    let client = test_sdk(Value::Noval, jo(vec![("apikey", Value::str("PROBE")), ("auth", auth)]));
     let utility = client.get_utility();
     let ctx = make_test_ctx(&client, &utility);
     let spec = Rc::new(RefCell::new(Spec::new(&jo(vec![("step", Value::str("s"))]))));
@@ -1196,13 +1195,20 @@ fn primary_prepare_auth_basic() {
         return;
     }
     let mut run = primary_run();
-    let cred = auth_credential().expect("prepare_auth placed no credential in headers or query");
+    let setup_opts = match keyed(tostruct(&jpath(&run.spec, &["prepareAuth", "DEF", "setup", "a"]))) {
+        Some(opts) => opts,
+        None => {
+            println!("SKIP prepareAuth: {}", UNKEYED);
+            return;
+        }
+    };
+    let cred = auth_credential(&getp(&getp(&setup_opts, "auth"), "scheme"))
+        .expect("prepare_auth placed no credential in headers or query");
     if let Json::Map(sections) = &mut run.spec {
         if let Some(section) = sections.get_mut("prepareAuth") {
             *section = auth_retarget(section, &cred);
         }
     }
-    let setup_opts = tostruct(&jpath(&run.spec, &["prepareAuth", "DEF", "setup", "a"]));
     let auth_client = test_sdk(Value::Noval, setup_opts);
     let auth_utility = auth_client.get_utility();
 

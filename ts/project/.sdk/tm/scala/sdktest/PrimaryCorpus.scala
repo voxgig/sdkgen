@@ -159,6 +159,8 @@ object PrimaryCorpus {
     vget(ctxmap, "match") match { case Noval => (); case v => ctx.matchData = jmap(v) }
     vget(ctxmap, "options") match { case m @ VMap(_) => ctx.options = jmap(m); case _ => }
     vget(ctxmap, "config") match { case m @ VMap(_) => ctx.config = jmap(m); case _ => }
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    vget(ctxmap, "out") match { case m @ VMap(_) => ctx.out.putAll(jmap(m)); case _ => }
     ctx
   }
 
@@ -379,7 +381,12 @@ object PrimaryCorpus {
     // credential is the regression this section exists to catch.
     if (SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]]
       .containsKey("auth")) {
-      runset("prepareAuth", clientFor("prepareAuth", sdk)) { (c, _) =>
+      val pinned = SdkTestSupport.keyed(sectionSetup(sectionRun("prepareAuth")) match {
+        case m @ VMap(_) => jmap(m)
+        case _           => null
+      })
+      if (null == pinned) REPORT.skip("prepareAuth", SdkTestSupport.UNKEYED)
+      else runset("prepareAuth", ProjectNameSDK.testSDK(null, pinned)) { (c, _) =>
         u.prepareAuth(c); specValue(c.spec)
       }
     }

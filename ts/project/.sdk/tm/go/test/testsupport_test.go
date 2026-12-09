@@ -238,6 +238,60 @@ func loadTestSpec(t *testing.T) map[string]any {
 	return spec
 }
 
+// keyed pins options whose client would sign to the first declared scheme
+// placing a key where the primary does: a test of where the credential goes
+// needs one. Nil where the API declares none.
+func keyed(opts map[string]any) map[string]any {
+	if nil == opts {
+		opts = map[string]any{}
+	}
+	scope := map[string]any{}
+	for _, key := range []string{"auth", "server", "base"} {
+		if v, has := opts[key]; has {
+			scope[key] = v
+		}
+	}
+	derived, _ := sdk.TestSDK(nil, scope).OptionsMap()["__derived__"].(map[string]any)
+	if scheme, _ := derived["scheme"].(map[string]any); "hmac" != scheme["kind"] {
+		return opts
+	}
+	config := sdk.MakeConfig()
+	prop := func(m any, key string) any {
+		mm, _ := m.(map[string]any)
+		return mm[key]
+	}
+	where := func(auth any) any {
+		if in, _ := prop(auth, "in").(string); "" != in {
+			return in
+		}
+		return "header"
+	}
+	schemes, _ := config["schemes"].([]any)
+	for _, s := range schemes {
+		scheme, _ := s.(map[string]any)
+		if "hmac" != scheme["kind"] &&
+			where(prop(config["options"], "auth")) == where(scheme["auth"]) {
+			auth := map[string]any{}
+			if given, _ := opts["auth"].(map[string]any); nil != given {
+				for k, v := range given {
+					auth[k] = v
+				}
+			}
+			auth["scheme"] = scheme["name"]
+			out := map[string]any{}
+			for k, v := range opts {
+				out[k] = v
+			}
+			out["auth"] = auth
+			return out
+		}
+	}
+	return nil
+}
+
+const unkeyed = "a client of these options signs, and this SDK declares no scheme " +
+	"placing a credential where its primary does"
+
 func getSpec(spec map[string]any, keys ...string) map[string]any {
 	var cur any = spec
 	for _, key := range keys {

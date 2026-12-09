@@ -24,6 +24,7 @@
 
 local sdk = require("project-name-_sdk")
 local omni = require("test.omni")
+local testrunner = require("test.runner")
 local Context = require("core.context")
 local Spec = require("core.spec")
 local Result = require("core.result")
@@ -184,6 +185,13 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
   end
   if ctx.options == nil and ctxclient ~= nil then
     ctx.options = ctxclient:options_map()
+  end
+
+  -- A context starts with no step output; a case may set some, such as the auth step's mark.
+  if type(ctxmap["out"]) == "table" then
+    for key, val in pairs(ctxmap["out"]) do
+      ctx.out[key] = val
+    end
   end
 
   -- Handle spec from JSON map
@@ -1062,7 +1070,11 @@ describe("PrimaryUtility", function()
       return
     end
 
-    local setup_opts = omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a"))
+    local setup_opts = testrunner.keyed(omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a")))
+    if nil == setup_opts then
+      pending(testrunner.UNKEYED)
+      return
+    end
     local auth_client = sdk.test(nil, setup_opts)
     local auth_utility = auth_client:get_utility()
 

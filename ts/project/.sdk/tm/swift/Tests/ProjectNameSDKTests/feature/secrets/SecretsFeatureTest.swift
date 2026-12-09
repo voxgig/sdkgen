@@ -48,16 +48,19 @@ import struct VoxgigPlugin.Definition
 // lower-cased as prepareAuth sends it. Read from a default client because a
 // test's `auth: nil` leaves no name to read.
 let secretsCredHeader: String = {
-  let name = gp(gp(ProjectNameSDK.testSDK(nil, nil).optionsMap(), "auth"), "name").asString ?? ""
+  let name = gp(gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth"), "name").asString ?? ""
   return "" == name ? "authorization" : name.lowercased()
 }()
 
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
 let secretsCredForm: (prefix: String, basic: Bool) = {
-  let auth = gp(ProjectNameSDK.testSDK(nil, nil).optionsMap(), "auth")
+  let auth = gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth")
   return (gp(auth, "prefix").asString ?? "", true == gp(auth, "basic").asBool)
 }()
+
+// Where the API's scheme signs, each client is pinned to one placing a key.
+private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
 
 // -------------------------------------------------------------------
 // The recording transport: system.fetch for a LIVE client, scripting one
@@ -270,7 +273,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(opts)
+      return ProjectNameSDK(keyed(opts))
     }
   }
 
@@ -370,13 +373,16 @@ final class SecretsFeatureTest: XCTestCase {
       || name.contains("testAuthOff") else {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
+    guard nil != SdkRunner.keyed(nil) || name.contains("testAuthOff") else {
+      throw XCTSkip(SdkRunner.UNKEYED)
+    }
   }
 
   // ===================================================================
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = ProjectNameSDK.testSDK(nil, vm(("apikey", .string("OPTKEY01"))))
+    let client = ProjectNameSDK.testSDK(nil, keyed(vm(("apikey", .string("OPTKEY01")))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let headers = gp(fetchdef, "headers").asMap ?? VMap()
     credentialIs(gp(headers, secretsCredHeader).asString ?? "", "OPTKEY01")
@@ -388,7 +394,7 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = ProjectNameSDK.testSDK(nil, keyed())
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let headers = gp(fetchdef, "headers").asMap ?? VMap()
     XCTAssertNil(headers.entries[secretsCredHeader],
@@ -984,6 +990,32 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  func testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() throws {
+    for basic in [false, true] {
+      let auth = { basic ? Value.map(vm(("basic", .bool(true)))) : Value.map(VMap()) }
+      let w = SecretsWire()
+      w.apistatus = [401, 200]
+      _ = secretsClient(w, [
+        ("secret", .string("PASS01")),
+        ("auth", auth()),
+        ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+      ]).direct(vm(("path", .string("/thing"))))
+
+      let fetchdef = try ProjectNameSDK.testSDK(nil, keyed(vm(
+        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02")))))
+        .prepare(vm(("path", .string("/"))))
+      let headers = gp(fetchdef, "headers").asMap ?? VMap()
+
+      XCTAssertEqual(2, w.api().count, "expected the refused request to be retried once: " + w.wire())
+      if 2 == w.api().count {
+        XCTAssertEqual(gp(headers, secretsCredHeader).asString ?? "", w.api()[1].auth,
+          "auth \(stringify(auth())): the re-placed token differs from prepareAuth's")
+      }
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   func testATokenPastItsExpiresInIsRenewedBeforeItIsSent() {
@@ -1150,7 +1182,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         use.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK.testSDK(nil, use)
+      return ProjectNameSDK.testSDK(nil, keyed(use))
     }
     XCTAssertEqual("test", client.mode)
 
@@ -1313,7 +1345,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(opts)
+      return ProjectNameSDK(keyed(opts))
     }
   }
 
@@ -1461,7 +1493,7 @@ final class SecretsFeatureTest: XCTestCase {
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
           }
-          return ProjectNameSDK(opts)
+          return ProjectNameSDK(keyed(opts))
         }
       }
       return secretsClient(w, [("feature", feature)])
@@ -1613,5 +1645,48 @@ final class SecretsFeatureTest: XCTestCase {
 
     print("secrets: auth off by \(declared ? "option" : "config"): \(sent.count) request(s), " +
       "\(sent.filter(carries).count) credential(s), \(bought) token(s)")
+  }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  func testARefusalReadsBareWithTheFeatureActive() {
+    func refused(_ w: SecretsWire, _ feature: Value) -> Bool {
+      let err = driveEntityOp(secretsClient(w, [("feature", feature)]), w)
+      let msg = messageOf(err)
+      XCTAssertNotNil(err, "a 401 did not fail the operation")
+      let bare = nil != msg.range(of: "request: 401: [^:]*$", options: .regularExpression)
+      XCTAssertTrue(bare, "expected a bare message, got: " + msg)
+      return nil != err && bare
+    }
+    var seen = [0, 0, 0]
+
+    var w = SecretsWire()
+    w.apistatus = [401]
+    if refused(w, chainOpts(working("BAREKEY01"))) {
+      credentialIs(w.api()[0].auth, "BAREKEY01")
+      seen[0] += 1
+    }
+
+    w = SecretsWire()
+    w.apistatus = [401, 401]
+    if refused(w, chainOpts(working("BAREREFRESH01"), [exchangeOn()])) {
+      XCTAssertEqual(2, w.token().count, "expected the first purchase and one on the refusal")
+      XCTAssertEqual(2, w.api().count, "expected the request to be retried once")
+      if 2 <= w.api().count {
+        credentialIs(w.api()[1].auth, "ACCESS02")
+      }
+      seen[1] += 1
+    }
+
+    w = SecretsWire()
+    w.apistatus = [401]
+    if refused(w, chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))) {
+      XCTAssertFalse(w.api()[0].hasAuth, "nothing resolved, yet a credential went out")
+      seen[2] += 1
+    }
+
+    print("secrets: 401 bare with a resolved credential: \(seen[0]), after a purchase: " +
+      "\(seen[1]), with none: \(seen[2])")
   }
 }

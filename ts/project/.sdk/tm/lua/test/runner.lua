@@ -354,6 +354,43 @@ end
 
 
 -- The content a file flow moves, by the rule apidef writes its steps with.
+runner.UNKEYED = "a client of these options signs, and this SDK declares" ..
+  " no scheme placing a credential where its primary does"
+
+-- A test of where the credential goes needs a scheme that places one. Where
+-- a client of these options would sign, they are pinned to the first
+-- declared scheme placing a key where the primary does; nil where there is
+-- none.
+function runner.keyed(opts)
+  local out = {}
+  for k, v in pairs(opts or {}) do out[k] = v end
+  local scope = {}
+  for _, key in ipairs({ "auth", "server", "base" }) do scope[key] = out[key] end
+  local config = require("config_shared")()
+  local schemes = type(config.schemes) == "table" and config.schemes or {}
+  local client = require("project-name-_sdk").test(nil, scope)
+  local name = vs.getpath(client._rootctx.options, "auth.scheme")
+  local signs = false
+  for _, s in ipairs(schemes) do
+    if s.name == name and s.kind == "hmac" then signs = true end
+  end
+  if not signs then return out end
+  local function placement(auth) return type(auth) == "table" and auth["in"] or "header" end
+  local primary = placement((config.options or {}).auth)
+  for _, s in ipairs(schemes) do
+    if s.kind ~= "hmac" and placement(s.auth) == primary then
+      local auth = {}
+      if type(out.auth) == "table" then
+        for k, v in pairs(out.auth) do auth[k] = v end
+      end
+      auth.scheme = s.name
+      out.auth = auth
+      return out
+    end
+  end
+  return nil
+end
+
 function runner.file_content(content, size, seed)
   local n = content == "text" and 96 or 256
   local out = {}

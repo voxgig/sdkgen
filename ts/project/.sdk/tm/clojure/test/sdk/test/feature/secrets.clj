@@ -41,11 +41,14 @@
 
 (def ^:private BASE "http://secrets.test/api")
 
+;; Where the API's scheme signs, each client is pinned to one placing a key.
+(defn- keyed-or [opts] (or (t/keyed opts) opts))
+
 ;; The header the credential travels in: the DEFAULT client's auth.name,
 ;; lower-cased as u-prepare-auth sends it, else the name the API declares.
 ;; Read from a default client because a test's `auth: nil` leaves no name.
 (def ^:private CREDHEADER
-  (let [name (vs/getpath (core/client-options-map (client/test-sdk nil nil)) "auth.name")]
+  (let [name (vs/getpath (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth.name")]
     (if (and (string? name) (not= "" name))
       (.toLowerCase ^String name java.util.Locale/ROOT)
       core/HEADER-AUTH)))
@@ -158,15 +161,16 @@
 ;; so core/u-fetcher really does call system.fetch.
 ;; ---------------------------------------------------------------------------
 
-(defn- live-sdk [stub & {:keys [apikey auth-nil secret secrets]}]
+(defn- live-sdk [stub & {:keys [apikey auth auth-nil secret secrets]}]
   (let [opts (vs/jm "base" BASE
                     "allow" (vs/jm "op" ALLOWOP)
                     "system" (vs/jm "fetch" (:fetch stub)))]
     (when apikey (.put ^java.util.Map opts "apikey" apikey))
     (when secret (.put ^java.util.Map opts "secret" secret))
+    (when auth (.put ^java.util.Map opts "auth" auth))
     (when auth-nil (.put ^java.util.Map opts "auth" nil))
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
-    (client/make-sdk opts)))
+    (client/make-sdk (keyed-or opts))))
 
 
 (defn- sekopts [& kvs]
@@ -206,7 +210,7 @@
 ;; DEFAULT client's auth gives: under Basic the token is the key half of the
 ;; encoded pair, and a prefix is space-joined.
 (defn- credential [token secret]
-  (let [auth (vs/getprop (core/client-options-map (client/test-sdk nil nil)) "auth")
+  (let [auth (vs/getprop (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth")
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
         value (if (= true (vs/getprop auth "basic"))
                 (.encodeToString (java.util.Base64/getEncoder)
@@ -247,10 +251,10 @@
   (let [exchange (vs/jm "active" true "refresh" "REFRESH01")]
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (client/direct (client/make-sdk
-                    (vs/jm "base" (:base o)
-                           "allow" (vs/jm "op" ALLOWOP)
-                           "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
-                                                               "exchange" exchange))))
+                    (keyed-or (vs/jm "base" (:base o)
+                                     "allow" (vs/jm "op" ALLOWOP)
+                                     "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
+                                                                         "exchange" exchange)))))
                    (vs/jm "path" "/thing"))))
 
 
@@ -361,9 +365,9 @@
 ;; A grant client with no system.fetch, asked once: the refusal it gets.
 (defn grant-getonly-probe []
   (let [res (client/direct (client/make-sdk
-                            (vs/jm "base" "http://127.0.0.1:9/api"
-                                   "allow" (vs/jm "op" ALLOWOP)
-                                   "feature" (vs/jm "secrets" (grant-secrets {} (client-store)))))
+                            (keyed-or (vs/jm "base" "http://127.0.0.1:9/api"
+                                             "allow" (vs/jm "op" ALLOWOP)
+                                             "feature" (vs/jm "secrets" (grant-secrets {} (client-store))))))
                            (vs/jm "path" "/thing"))]
     (str (core/err-msg (vs/getprop res "err")))))
 
@@ -474,9 +478,49 @@
                                " under GET-only, " leaks " leak(s)")))))))))))
 
 
+;; With the feature active the auth step leaves no mark, since the credential
+;; is placed later, at the transport: a refusal reads as the server sent it.
+(defn- refusal-reads-bare [rec]
+  (t/run-check
+   rec "secrets-a-refusal-reads-bare-with-the-feature-active"
+   (fn []
+     (let [seen (atom [0 0 0])
+           refused (fn [secrets]
+                     (let [issued (atom 0)
+                           stub (counting-fetch
+                                 (fn [_n url _fd]
+                                   (if (str/ends-with? url "auth/token")
+                                     [(response 200 (vs/jm "access_token"
+                                                           (str "ACCESS0" (swap! issued inc)))) nil]
+                                     [(response 401 (vs/jm "err" "refused")) nil])))
+                           res (entity-op (live-sdk stub :secrets secrets) "list")
+                           msg (str (:msg res))]
+                       (t/is-true (not (:ok res)) "a 401 did not fail the operation")
+                       (t/is-true (re-find #"request: 401: [^:]*$" msg)
+                                  (str "expected a bare message, got: " msg))
+                       stub))
+           counted (fn [i] (swap! seen update i inc))]
+       (let [stub (refused (sekopts "providers" (vs/jt (fixed-provider "apikey" "BAREKEY01"))))]
+         (credential-is (:auth (first (api-calls stub))) "BAREKEY01" "resolved")
+         (counted 0))
+       (let [stub (refused (sekopts "name" "refresh_token"
+                                    "providers" (vs/jt (fixed-provider "refresh_token" "BAREREFRESH01"))
+                                    "exchange" (vs/jm "active" true)))]
+         (t/is-eq (count (token-calls stub)) 2 "the first purchase and one on the refusal")
+         (t/is-eq (count (api-calls stub)) 2 "retried once")
+         (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
+         (counted 1))
+       (let [stub (refused (sekopts "providers" (vs/jt (miss-provider))))]
+         (t/is-true (nil? (:auth (first (api-calls stub)))) "nothing resolved, yet a credential went out")
+         (counted 2))
+       (let [[a b c] @seen]
+         (println (str "secrets: 401 bare with a resolved credential: " a
+                       ", after a purchase: " b ", with none: " c)))))))
+
+
 ;; ---------------------------------------------------------------------------
 
-(defn- run-checks [rec]
+(defn- placement-checks [rec]
   (letfn [(chk [name thunk] (t/run-check rec name thunk))]
 
     ;; ---- INACTIVE COSTS NOTHING ----
@@ -840,6 +884,30 @@
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1, the secret kept" "PASS01")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry, the secret kept" "PASS01"))))
 
+      ;; Whichever scheme the client chose, and whatever it says of Basic, the
+      ;; re-placed token is what u-prepare-auth places with it as the credential.
+      (chk "secrets-exchange-a-token-bought-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
+           (fn []
+             (doseq [auth [(vs/jm) (vs/jm "basic" true)]]
+               (let [issued (atom 0)
+                     apicalls (atom 0)
+                     stub (counting-fetch
+                           (fn [_n url _fd]
+                             (if (str/ends-with? url tokenpath)
+                               [(response 200 (vs/jm "access_token"
+                                                     (str "ACCESS0" (swap! issued inc)))) nil]
+                               (if (= 1 (swap! apicalls inc))
+                                 [(response 401 (vs/jm "err" "expired")) nil]
+                                 [(response 200 (vs/jm "ok" true)) nil]))))
+                     _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
+                                      (vs/jm "path" "/thing"))
+                     fetchdef (client/prepare (client/test-sdk nil (keyed-or (vs/jm "apikey" "ACCESS02"
+                                                                                    "secret" "PASS01"
+                                                                                    "auth" (vs/clone auth))))
+                                              (vs/jm "path" "/"))]
+                 (t/is-eq (:auth (call-at stub 3)) (vs/getprop (vs/getprop fetchdef "headers") CREDHEADER)
+                          (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))))
+
       ;; The refresh grant renews a token past its expires_in before it is
       ;; sent, as the client grant does, and keeps one still in its life.
       (chk "secrets-exchange-a-token-past-its-expires-in-is-renewed-before-it-is-sent"
@@ -1006,7 +1074,15 @@
                (t/is-true (str/includes? (core/err-msg (vs/getprop res "err")) "no refresh token")
                           "the missing-refresh-token message")))))
 
-    (client-grant rec)))
+    (client-grant rec)
+    (refusal-reads-bare rec)))
+
+
+;; An SDK whose clients sign, and that declares no scheme to pin, places no key.
+(defn- run-checks [rec]
+  (if (nil? (t/keyed))
+    (println (str "SKIP secrets: " t/UNKEYED))
+    (placement-checks rec)))
 
 
 ;; Off by the config where it declares no auth, else by `auth: nil`: either

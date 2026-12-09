@@ -95,6 +95,9 @@
     (doseq [[k kw] [["point" :point] ["reqdata" :reqdata]
                     ["reqmatch" :reqmatch] ["data" :data]]]
       (when-let [v (vs/getprop ctxmap k)] (core/oset! ctx kw v)))
+    ;; A context starts with no step output; a case may set some, such as the auth step's mark.
+    (when-let [o (vs/getprop ctxmap "out")]
+      (when (vs/ismap o) (.putAll ^java.util.Map (deref (core/ctx-out ctx)) ^java.util.Map o)))
     ctx))
 
 (defn run [rec]
@@ -165,7 +168,9 @@
         ;; reference does via client.options(), so a section's DEF.setup cannot
         ;; reach them through ctx options.
         spec-sdk (client-for "makeSpec")
-        auth-sdk (client-for "prepareAuth")
+        ;; Where the API's scheme signs, the section's client is pinned to one
+        ;; placing a key; nil where the SDK declares none.
+        auth-sdk (when-let [opts (t/keyed (setup-of "prepareAuth"))] (client/test-sdk nil opts))
         ran (atom 0)
         npass (atom 0)
         fails (atom [])
@@ -229,7 +234,9 @@
         ;; Read from the config, never from a probe: a probe that finds no
         ;; credential is the regression this section exists to catch.
         (if (vs/ismap (vs/getprop (vs/getprop (config/make-config) "options") "auth"))
-          (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
+          (if (some? auth-sdk)
+            (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
+            (println (str "PRIMARY-SKIP prepareAuth - " t/UNKEYED)))
           (println "PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential"))
         (runset "prepareBody" sdk       (fn [c _ _2] ((u :prepare-body) c)))
         (runset "prepareHeaders" sdk    (fn [c _ _2] ((u :prepare-headers) c)))

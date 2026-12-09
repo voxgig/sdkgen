@@ -94,7 +94,8 @@ public class SecretsFeature : BaseFeature
     private Dictionary<string, object?>? _liveopts;
 
     // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and Basic only where it composes one.
+    // where it places a credential, and composes Basic where the primary or a
+    // scheme the caller may choose is Basic.
     private bool _declared;
     private bool _basic;
 
@@ -154,6 +155,16 @@ public class SecretsFeature : BaseFeature
         _declared = declared is Dictionary<string, object?>;
         _basic = declared is Dictionary<string, object?> authdecl &&
             authdecl.TryGetValue("basic", out var basic) && true.Equals(basic);
+        if (StructUtils.GetProp(ctx.Config, "schemes") is System.Collections.IList schemes)
+        {
+            foreach (var scheme in schemes)
+            {
+                if ("basic".Equals(StructUtils.GetProp(scheme, "kind")))
+                {
+                    _basic = true;
+                }
+            }
+        }
 
         if (!Active)
         {

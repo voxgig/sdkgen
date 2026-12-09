@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,41 @@ const prompt = "// <[SLOT:promptName]>"
 
 // entitiesHelp is the space-separated entity list shown by /help.
 const entitiesHelp = "// <[SLOT:entityNamesSpaced]>"
+
+// The variables the credential is read from.
+// #CredentialVars
+
+// refused is whether the last operation failed with a 401 or 403, or the
+// client was refused for want of its credential.
+var refused bool
+
+// boru's errors do not unwrap, so a word keeps the SDK's status as it fails.
+func noteRefusal(err error) {
+	var sdkErr *sdk.ProjectNameError
+	if errors.As(err, &sdkErr) && (401 == sdkErr.Status || 403 == sdkErr.Status || "auth_required" == sdkErr.Code) {
+		refused = true
+	}
+}
+
+// unsetLine names the credential variables that are unset, after a refusal.
+func unsetLine(out io.Writer, indent string) {
+	if !refused {
+		return
+	}
+	unset := []string{}
+	for _, name := range credentialVars {
+		if os.Getenv(name) == "" {
+			unset = append(unset, name)
+		}
+	}
+	switch len(unset) {
+	case 0:
+	case 1:
+		fmt.Fprintf(out, "%s%s is not set\n", indent, unset[0])
+	default:
+		fmt.Fprintf(out, "%s%s are not set\n", indent, strings.Join(unset, " and "))
+	}
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -63,6 +99,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	client, err := sdk.NewProjectNameSDK(opts)
 	if err != nil {
 		fmt.Fprintf(errOut, "%v\n", err)
+		noteRefusal(err)
+		unsetLine(errOut, "")
 		return 1
 	}
 
@@ -94,9 +132,11 @@ func evalOnce(r *eng.Registry, src string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "parse: %v\n", err)
 		return 1
 	}
+	refused = false
 	result, err := eng.NewTop(r).Run(values)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)
+		unsetLine(errOut, "")
 		return 1
 	}
 	for _, v := range result {
@@ -133,9 +173,11 @@ func repl(r *eng.Registry, in io.Reader, out io.Writer) {
 			fmt.Fprintf(out, "  parse error: %v\n", err)
 			continue
 		}
+		refused = false
 		result, err := eng.NewTop(r).Run(values)
 		if err != nil {
 			fmt.Fprintf(out, "  error: %v\n", err)
+			unsetLine(out, "  ")
 			continue
 		}
 		for _, v := range result {

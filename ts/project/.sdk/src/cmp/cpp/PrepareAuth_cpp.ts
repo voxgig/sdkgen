@@ -92,7 +92,8 @@ ${own ? `#include <algorithm>
 ${cookie ? `#include <vector>
 ` : ''}
 ${own ? `#include "clean.hpp"
-#include "param.hpp"
+` : ''}#include "make_options.hpp"
+${own ? `#include "param.hpp"
 ` : ''}${cookie ? `#include "prepare_headers.hpp"
 ` : ''}#include "../core/sdk.hpp"
 
@@ -124,7 +125,8 @@ SpecPtr prepareAuth(CtxPtr ctx) {
 ` + tail
   }
 
-  const helpers = (own ? ownHelper() : '') + (cookie ? cookieHelper() : '')
+  const helpers = markHelper(own ? credLiteral(spec.where, spec.name) : null) + (own ? ownHelper() : '') +
+    (cookie ? cookieHelper() : '')
 
 
   const preamble = `SpecPtr prepareAuth(CtxPtr ctx) {
@@ -142,12 +144,16 @@ ${'header' !== spec.where ? '' : `
   std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));
   std::transform(declared.begin(), declared.end(), declared.begin(),
     [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) return spec;
+  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) {
+    credentialMark(ctx, options, true);
+    return spec;
+  }
 `}
   // Public APIs that need no auth omit the options.auth block entirely, and
   // \`auth: null\` is the documented way to suppress a credential outright.
   if (is_nullish(getp(options, "auth"))) {
 ${clear(spec.where, 'CRED_NAME', 4)}
+    credentialMark(ctx, options, false);
     return spec;
   }
 ${!spec.signed ? '' : `
@@ -215,6 +221,7 @@ ${clear(spec.where, 'name', 6)}
       }
     }
 
+    credentialMark(ctx, options, !skip);
     return spec;
   }
 `
@@ -229,9 +236,62 @@ ${clear(spec.where, 'name', 4)}
 ${place(spec.where)}
   }
 
+  credentialMark(ctx, options, !skip);
   return spec;
 }
 ` + tail
+}
+
+
+// A query or cookie scheme names no header of its own, so passes no name.
+function markHelper(header: string | null): string {
+  return (null == header ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+bool ownSpelled(const Value& headers, const Value& options) {
+  auto fold = [](std::string s) {
+    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return s;
+  };
+  std::string declared = fold(as_str(Struct::getpath(options, {"auth", "name"})));
+  if (!headers.is_map()) return false;
+  for (const auto& kv : *headers.as_map()) {
+    std::string key = fold(kv.first);
+    if (key == ${cppstr(header)} || (!declared.empty() && key == declared)) return true;
+  }
+  return false;
+}
+
+`) + `// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+void credentialMark(CtxPtr ctx, const Value& options, bool sent) {
+  if (secretsActive(options)) {
+    return;
+  }
+` + (null == header ? '' : `  if (!sent && ctx->spec && ownSpelled(ctx->spec->headers, options)) {
+    return;
+  }
+`) + `  if (sent) {
+    ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
+    return;
+  }
+  Value needs = Struct::getpath(options, {"__derived__", "scheme", "needs"});
+  if (!needs.is_list()) needs = getp(ctx->config, "needs");
+  Value listed = needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist();
+  auto unset = std::make_shared<List>();
+  for (const auto& need : *listed.as_list()) {
+    Value value = getp(options, need);
+    if (!value.is_string() || value.as_string().empty()) unset->push_back(need);
+  }
+  ctx->out.extra["credential"] = vmap({
+    {"sent", Value(false)},
+    {"off", Value(is_nullish(getp(options, "auth")))},
+    {"needs", listed},
+    {"unset", Value(unset)},
+  });
+}
+
+`
 }
 
 

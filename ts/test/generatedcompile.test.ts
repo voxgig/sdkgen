@@ -2274,6 +2274,7 @@ describe('auth null', () => {
     clientGrant('js', probe.out)
     refreshExpiry('js', probe.out)
     exchangeUrl('js', probe.out)
+    refusalBare('js', probe.out)
 
     // A suite that skips exits zero too, so with auth on none may.
     ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
@@ -2364,6 +2365,7 @@ describe('auth null', () => {
     clientGrant('lua', out)
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
+    refusalBare('lua', out)
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -2423,6 +2425,7 @@ describe('auth null', () => {
     clientGrant('rb', probe.out)
     refreshExpiry('rb', probe.out)
     exchangeUrl('rb', probe.out)
+    refusalBare('rb', probe.out)
 
     // A minitest file that defines no test method EXITS ZERO. Without this
     // the lane would go green on a suite `target add` had trimmed to
@@ -2532,6 +2535,7 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
     clientGrant('c', out)
     refreshExpiry('c', out)
     exchangeUrl('c', out)
+    refusalBare('c', out)
 
     const ran = /^secrets: ran (\d+) case\(s\)$/m.exec(out)
     ok(null != ran, 'c: the suite printed no case count:\n' + tail(out))
@@ -2938,6 +2942,7 @@ int main(void) {
     clientGrant('perl', probe.out)
     refreshExpiry('perl', probe.out)
     exchangeUrl('perl', probe.out)
+    refusalBare('perl', probe.out)
 
     const plan = lines
       .map((l: string) => /^1\.\.(\d+)$/.exec(l))
@@ -3006,6 +3011,7 @@ int main(void) {
     clientGrant('zig', out)
     refreshExpiry('zig', out)
     exchangeUrl('zig', out)
+    refusalBare('zig', out)
 
     const tally = /(\d+)\/(\d+) tests passed( \(([^)]*)\))?/.exec(out)
     ok(null != tally,
@@ -3075,6 +3081,7 @@ int main(void) {
     clientGrant('swift', probe.out)
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
+    refusalBare('swift', probe.out)
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -3229,6 +3236,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('csharp', probe.out)
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
+    refusalBare('csharp', probe.out)
   })
 
 
@@ -3280,6 +3288,7 @@ func TestTypesProbe(t *testing.T) {
     clientGrant('cpp', out)
     refreshExpiry('cpp', out)
     exchangeUrl('cpp', out)
+    refusalBare('cpp', out)
 
     // POSITIVE evidence the tests RAN: the case count the suite prints from
     // its own RUN macro, and testlib's summary. A suite that `target add`
@@ -3629,6 +3638,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('clojure', probe.out)
     refreshExpiry('clojure', probe.out)
     exchangeUrl('clojure', probe.out)
+    refusalBare('clojure', probe.out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(probe.out)
     ok(null != ran,
@@ -3698,6 +3708,7 @@ echo get_class($client->ContactsField(null)), ' ',
     clientGrant('ocaml', out)
     refreshExpiry('ocaml', out)
     exchangeUrl('ocaml', out)
+    refusalBare('ocaml', out)
 
     const ran = /^feature\.secrets: ran (\d+) check\(s\)$/m.exec(out)
     ok(null != ran,
@@ -3915,6 +3926,22 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
   strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
+}
+
+
+// Each secrets suite answers 401 to the credential its chain resolved, to a
+// token the exchange bought and to none, and says how each message read: with
+// the feature active the auth step leaves no mark, so each reads bare.
+const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
+  'after a purchase: (\\d+), with none: (\\d+)')
+
+function refusalBare(target: string, out: string) {
+  const line = BARE_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': no 401 to a resolved credential read bare')
+  ok(0 < Number(line![2]), target + ': no 401 after a purchase read bare')
+  ok(0 < Number(line![3]), target + ': no 401 with no credential read bare')
 }
 
 
@@ -5186,6 +5213,7 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
     clientGrant('elixir', out)
     refreshExpiry('elixir', out)
     exchangeUrl('elixir', out)
+    refusalBare('elixir', out)
     ok(!/\b[1-9]\d* skipped\b/.test(out),
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
@@ -5492,6 +5520,194 @@ describe('a secrets suite asserts auth off for an SDK that places no credential'
   }
 })
 
+
+
+// Every port's secrets suite, run as its other lanes run it.
+type SecretsSuiteLane = Pick<SecretsSkipLane, 'target' | 'suite' | 'needs' | 'prepare' | 'command' | 'basic'> & {
+  // Why the exchange cases did not run, where the suite itself skipped them.
+  unrun?: (out: string) => string | null,
+  // A failed build that says this machine lacks what it needs, not a defect.
+  unbuildable?: RegExp,
+}
+
+const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
+  ...SECRETS_SKIP_LANES,
+  {
+    target: 'ts',
+    suite: 'test/feature/secrets/Secrets.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      return src.ok ? tsc(sdkroot, 'test') : src
+    },
+    command: () => Fs.existsSync(TSC)
+      ? {
+        bin: process.execPath,
+        args: ['--test', '--test-reporter=tap',
+          Path.join('dist-test', 'feature', 'secrets', 'Secrets.test.js')],
+        env: nestedTestEnv(),
+      }
+      : null,
+  },
+  {
+    target: 'py',
+    suite: 'test/feature/secrets/test_secrets.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/feature/secrets/test_secrets.py', '-q', '-s', '-rs']),
+    unrun: (out) => /SKIPPED.*the default transport needs the requests module/.test(out)
+      ? 'the exchange tests skipped: no requests module here' : null,
+  },
+  {
+    target: 'php',
+    suite: 'test/feature/secrets/SecretsTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/feature/secrets/SecretsTest.php']),
+  },
+  {
+    target: 'java',
+    suite: 'test/feature/secrets/SecretsFeatureTest.java',
+    needs: 'java and maven',
+    command: () => {
+      const mvn = toolchain('mvn')
+      return null == mvn || null == toolchain('java') ? null : {
+        bin: mvn,
+        args: ['-q', '-B', 'test', '-Dtest=SecretsFeatureTest', '-DfailIfNoSpecifiedTests=false'],
+      }
+    },
+  },
+  {
+    target: 'kotlin',
+    suite: 'test/feature/secrets/SecretsTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*SecretsTest*'),
+  },
+  {
+    target: 'scala',
+    suite: 'sdktest/feature/secrets/SecretsTestMain.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SecretsTestMain'] }
+    },
+  },
+  {
+    target: 'lua',
+    suite: 'test/feature/secrets/secrets_feature_test.lua',
+    needs: 'lua 5.4 with busted, the dkjson rock, make and the OpenSSL headers',
+    prepare: (sdkroot) => run(toolchain('make')!, ['build'], sdkroot),
+    unbuildable: /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/,
+    command: () => {
+      const lua = toolchain('lua5.4')
+      return null == lua || null == toolchain('make') || !probeOk(lua, ['-e', 'require "dkjson"'])
+        ? null : busted(['-p', '_test', Path.join('test', 'feature', 'secrets')])
+    },
+  },
+  {
+    target: 'elixir',
+    suite: 'test/feature/secrets/secrets_test.exs',
+    needs: 'elixir + mix',
+    command: () => mixTest(['--trace', Path.join('test', 'feature', 'secrets', 'secrets_test.exs')]),
+  },
+  {
+    target: 'clojure',
+    suite: 'test/sdk/test/feature/secrets.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+  },
+  {
+    // The test directory carries the model's name.
+    target: 'swift',
+    suite: 'Tests/DemoSdkTests/feature/secrets/SecretsFeatureTest.swift',
+    needs: 'swift',
+    prepare: (sdkroot) => run(toolchain('swift')!, ['build', '--build-tests', '-j', '2'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => swiftTest('SecretsFeatureTest'),
+  },
+  {
+    target: 'csharp',
+    suite: 'test/feature/secrets/SecretsFeatureTest.cs',
+    needs: 'dotnet',
+    prepare: (sdkroot) => run(toolchain('dotnet')!, ['build', '--nologo', '-v', 'quiet', 'test'],
+      sdkroot, undefined, 30 * 60 * 1000),
+    command: () => dotnetTest('SecretsFeatureTest', 'detailed'),
+  },
+]
+
+
+// PayConex as its project declares it, the secrets feature on beside the
+// signer. A client of the primary signs, so each suite pins the HTTP Basic
+// alternative, and a token bought on a refusal must be placed as prepareAuth
+// places it for the same options: a Basic pair, not the raw token.
+describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-secrets-signing-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of SECRETS_SUITE_LANES) {
+    test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+          ['test', 'log', 'secrets', 'hmac'])
+        ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
+          lane.target + ': the gated secrets suite was not generated')
+
+        const cmd = lane.command(sdkroot)
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        if (null != lane.prepare) {
+          const built = lane.prepare(sdkroot)
+          if (built.timedOut) return t.skip(lane.target + ': ' + built.out)
+          if (!built.ok && null != lane.unbuildable && lane.unbuildable.test(built.out)) {
+            return t.skip(lane.target + ': not buildable here:\n' + tail(built.out, 10))
+          }
+          ok(built.ok, lane.target + ': the secrets suite did not build:\n' + tail(built.out))
+        }
+
+        const probe = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (probe.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' +
+            tail(probe.out, 3))
+        }
+        if (probe.timedOut) return t.skip(lane.target + ': ' + probe.out)
+        const gap = UNUSABLE.find((re) => re.test(probe.out))
+        if (null != gap && !probe.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(probe.out))
+        }
+
+        const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
+        ok(probe.ok, lane.target + ' secrets suite failed where the primary signs:\n' +
+          failureExcerpt(out))
+        const unrun = lane.unrun?.(out)
+        if (null != unrun) return t.skip(lane.target + ': ' + unrun)
+        ok(!out.includes(UNKEYED_REASON),
+          lane.target + ': the secrets suite found no scheme to pin:\n' + tail(out))
+        authOff(lane.target, out, 'option')
+        clientGrant(lane.target, out)
+        refreshExpiry(lane.target, out)
+        exchangeUrl(lane.target, out)
+        refusalBare(lane.target, out)
+        ok(null == lane.basic || lane.basic.test(out),
+          lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
+        removeTree(sdkroot)
+      })
+  }
+})
 
 
 const AUTHNULL_STANDALONE = ['go', 'js', 'elixir']
@@ -6038,6 +6254,24 @@ const HMAC_SUITE_FEATURES = [
   'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
 ]
 
+// PayConex as its project declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer on for every client.
+const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
+  'main: kit: feature: hmac: config: options: active: true\n'
+
+// What a suite prints, skipping, where a client of its options would sign
+// and no declared scheme places a key where the primary does.
+const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
+  'placing a credential where its primary does'
+
+// The suite where the API declares the scheme, and again where the project
+// also switches the signer on, which a test that wants a client without the
+// feature must then switch off itself.
+const HMAC_SUITE_MODELS = [
+  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
+]
+
 const HMAC_SUITE_TESTS = 11
 
 type HmacSuiteLane = {
@@ -6204,24 +6438,26 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
   })
 
   for (const lane of HMAC_SUITE_LANES) {
-    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target)
-      const command = lane.command(sdkroot)
-      if (null == command) return t.skip('needs ' + lane.needs)
-      await generateTo(lane.target, sdkroot,
-        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
-      const failed = lane.prepare?.(sdkroot)
-      ok(null == failed, lane.target + ': ' + failed)
-      const ran = run(command.bin, command.args, sdkroot, command.env)
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
-      const counted = lane.tally(ran.out)
-      const tests = lane.tests ?? HMAC_SUITE_TESTS
-      t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
-      ok(null != counted && tests === counted.passed && 0 === counted.skipped,
-        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
-        tail(ran.out))
-    })
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const command = lane.command(sdkroot)
+        if (null == command) return t.skip('needs ' + lane.needs)
+        await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        if (['ts', 'js'].includes(lane.target)) linkDeps(sdkroot)
+        const failed = lane.prepare?.(sdkroot)
+        ok(null == failed, lane.target + ': ' + failed)
+        const ran = run(command.bin, command.args, sdkroot, command.env)
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const counted = lane.tally(ran.out)
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        t.diagnostic(lane.target + ': ' + JSON.stringify(counted))
+        ok(null != counted && tests === counted.passed && 0 === counted.skipped,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
+          tail(ran.out))
+      })
+    }
   }
 })
 
@@ -6416,41 +6652,43 @@ describe('the shipped hmac suite runs in each port', () => {
   })
 
   for (const lane of HMAC_PORT_LANES) {
-    test(lane.target + ': every test of the hmac suite runs and passes', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot,
-        PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n', HMAC_SUITE_FEATURES)
-      ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
-        'expected ' + lane.runner)
+    for (const model of HMAC_SUITE_MODELS) {
+      test(lane.target + ': every test of the hmac suite runs and passes' + model.name, async (t) => {
+        const sdkroot = Path.join(tmp, lane.target + model.dir)
+        const files = await generateTo(lane.target, sdkroot, model.extra, HMAC_SUITE_FEATURES)
+        ok(null != files[lane.runner], lane.target + ': the hmac suite was not generated: ' +
+          'expected ' + lane.runner)
 
-      const cmd = lane.command(files[lane.runner])
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
+        const cmd = lane.command(files[lane.runner])
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
 
-      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-      ok(null == notready, lane.target + ': ' + notready)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
-      if (ran.unlaunchable) {
-        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
-      }
-      const gap = UNUSABLE.find((re) => re.test(ran.out))
-      if (null != gap && !ran.ok) {
-        return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
-          tail(ran.out))
-      }
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, 30 * 60 * 1000)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        if (null != gap && !ran.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' + gap.source + '):\n' +
+            tail(ran.out))
+        }
 
-      ok(ran.ok, lane.target + ': the hmac suite failed:\n' + failureExcerpt(ran.out))
-      const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
-        (null == lane.report ? '' : '\n' + lane.report(sdkroot))
-      const tests = lane.tests ?? HMAC_SUITE_TESTS
-      strictEqual(lane.passed(seen), tests,
-        lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
-      const skipped = platformSkips(seen)
-      t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
-        (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
-    })
+        ok(ran.ok, lane.target + ': the hmac suite failed' + model.name + ':\n' +
+          failureExcerpt(ran.out))
+        const seen = ran.out.replace(/\x1b(?:\[[0-9;]*m|\([0B])/g, '') +
+          (null == lane.report ? '' : '\n' + lane.report(sdkroot))
+        const tests = lane.tests ?? HMAC_SUITE_TESTS
+        strictEqual(lane.passed(seen), tests,
+          lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+        const skipped = platformSkips(seen)
+        t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
+          (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))
+      })
+    }
   }
 })
 
@@ -7535,38 +7773,50 @@ const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig',
 // without it is refused; in every other one it is created without it.
 const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
 
+// A client of the primary signs rather than placing a key, so only the corpus
+// step runs, on the alternative its runner pins.
+const CREDNAME_SIGNING = 'a signing primary with an HTTP Basic alternative, the signer on'
+
+// `names` is what the keyless client's error names after a 401: the options
+// that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
-  name: string, extra: string, lanes?: string[], public?: boolean, required?: boolean,
+  name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
+  features?: string[], signs?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
 `,
+    names: 'apikey',
   },
   {
     name: 'an HTTP Basic API, whose config takes the Basic branch',
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
 `,
+    names: 'apikey and secret',
   },
   {
     name: 'a credential carried as a cookie',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }
 `,
+    names: 'no option',
   },
   {
     name: 'a credential carried in the query',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }
 `,
+    names: 'apikey',
   },
   {
     name: 'a query credential whose name keeps its case',
     extra: `
 main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
 `,
+    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -7574,6 +7824,7 @@ main: kit: config: auth: { active: true, in: 'query', name: 'ApiToken' }
     extra: `
 main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
 `,
+    names: 'apikey',
     lanes: CREDNAME_STRICT,
   },
   {
@@ -7581,6 +7832,7 @@ main: kit: config: auth: { active: true, in: 'header', name: 'cookie' }
     extra: `
 main: kit: config: auth: { active: false }
 `,
+    names: 'no option',
     public: true,
   },
   {
@@ -7588,7 +7840,15 @@ main: kit: config: auth: { active: false }
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
 `,
+    names: 'apikey and secret',
     required: true,
+  },
+  {
+    name: CREDNAME_SIGNING,
+    extra: SIGNING_ON,
+    names: 'apikey and secret',
+    features: ['test', 'log', 'hmac'],
+    signs: true,
   },
 ]
 
@@ -7598,6 +7858,25 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 // without. A test that skipped prints neither.
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
+
+// What the same test prints once a 401 has answered it: the options the keyless
+// client's error names, and with all but the first set, that only the first is;
+// that auth switched off says so; the keyed client's error, unchanged; and how
+// often its own header under the scheme's name went out, read bare, or was
+// removed. A header scheme must count two.
+function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
+  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const [first, ...rest] = model.names.split(' and ')
+  return [
+    ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
+    ...(model.required || 0 === rest.length ? [] :
+      [new RegExp('keyless: 401 with ' + rest.join(' and ') + ' set names ' + first + '\\r?$', 'm')]),
+    ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
+    /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
+    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
+      (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
+  ]
+}
 
 // The models a lane with no prepareAuth step runs its keyless test under.
 const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
@@ -8446,7 +8725,9 @@ describe('generated auth tests discover the credential name', () => {
     for (const model of CREDNAME_MODELS) {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
-      const steps = lane.steps.filter((step) => !(model.public && null === step.public))
+      const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
+        !(model.signs && !step.corpus && !step.builds))
+      if (model.signs && !steps.some((step) => step.corpus)) continue
 
     test(lane.target + ': ' + model.name,
       async (t) => {
@@ -8454,7 +8735,7 @@ describe('generated auth tests discover the credential name', () => {
           JSON.stringify(strict ? credNameCorpusKeeping() : CREDNAME_CORPUS, null, 2))
         const sdkroot = Path.join(tmp, lane.target)
         removeTree(sdkroot)
-        await generateTo(lane.target, sdkroot, model.extra)
+        await generateTo(lane.target, sdkroot, model.extra, model.features)
 
         const cmds = steps.map((step) => step.cmd(sdkroot))
         if (cmds.some((cmd) => null == cmd)) {
@@ -8487,8 +8768,11 @@ describe('generated auth tests discover the credential name', () => {
             lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
               ? ' - a client built without its credential was refused, or sent one,' +
                 ' or a construction case failed:\n'
-              : ' - the generated test names the credential instead of reading ' +
-                'where prepareAuth put it:\n') + tail(ran.out))
+              : model.signs
+                ? ' - the case ran on the signing scheme, which places no key, instead of' +
+                  ' one that does:\n'
+                : ' - the generated test names the credential instead of reading ' +
+                  'where prepareAuth put it:\n') + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.keyless) {
@@ -8496,6 +8780,10 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+            for (const said of keyless401({ ...model, header: /\bin: 'header'/.test(model.extra) })) {
+              ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
+                '401 to it says (' + said.source + '):\n' + tail(ran.out))
+            }
             continue
           }
           if (model.public && null != step.public) {
@@ -8509,6 +8797,8 @@ describe('generated auth tests discover the credential name', () => {
             'prepareAuth case (' + step.ran.source + ') - it matched nothing ' +
             'and skipped, which every one of these frameworks exits zero ' +
             'for:\n' + tail(ran.out))
+          ok(!seen.includes(UNKEYED_REASON), lane.target + ': ' + step.name +
+            ' found no scheme to pin for ' + model.name + ':\n' + tail(ran.out))
         }
       })
     }
@@ -8598,6 +8888,14 @@ describe('SDKs generated from real definitions, built without their credential',
           const want = step.keyless ? line : step.ran
           ok(want.test(seen), lane.target + ': ' + step.name + ' did not print ' + want.source +
             ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
+          const said = step.keyless ? keyless401({
+            names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
+            header: null != shape.absent.header && 0 < shape.needs.length,
+          }) : []
+          for (const hint of said) {
+            ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +
+              hint.source + ') for the ' + shape.file + ' definition:\n' + tail(ran.out))
+          }
         }
       })
     }
@@ -11320,6 +11618,7 @@ describe('the secrets suite runs from a generated SDK', () => {
       clientGrant(lane.target, ran.out)
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
+      refusalBare(lane.target, ran.out)
     })
   }
 
@@ -18297,6 +18596,214 @@ print(df.to_json(orient="records"))
       api.close()
     }
   })
+})
+
+
+
+
+// A 401 or 403, or a refusal for a required credential, while a variable is
+// unset gets a line of the command's own naming it after the SDK's error.
+// Nothing is added with the variable set, on another status, for an API whose
+// scheme takes no option, or for one whose primary scheme signs.
+describe('the consumer targets name a credential variable that is unset', () => {
+
+  const SIGNS = `main: kit: info: security: {
+  scheme: 'hmac', type: 'hmac'
+  hmac: {
+    header: 'authorization'
+    value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+    sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+    digest: 'sha256', key: 'utf8', output: 'hex'
+    body: { digest: 'sha256', output: 'hex' }
+    nonce: { bytes: 32, output: 'hex' }
+    time: 'unix', path: 'path'
+  }
+}
+main: kit: config: auth: active: true
+main: kit: feature: hmac: config: options: active: true
+`
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-consumer-unset-')) })
+  after(() => { if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true }) })
+
+  test('go-cli and go-mcp: a refusal names the credential variable that is unset',
+    async (t) => {
+      const go = toolchain('go')
+      if (null == go) {
+        return t.skip('no go toolchain here')
+      }
+
+      let status = 401
+      let requests = 0
+      const api = Http.createServer((_req, res) => {
+        requests++
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end('{}')
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      const base = 'http://127.0.0.1:' + (api.address() as any).port
+      const exe = 'win32' === process.platform ? '.exe' : ''
+      const env = (set: Record<string, string>) => {
+        const out: Record<string, string> = { ...process.env as any, DEMO_BASE: base }
+        delete out.DEMO_APIKEY
+        delete out.DEMO_SECRET
+        return { ...out, ...set }
+      }
+      const cliRun = (bin: string, set: Record<string, string>): Promise<string> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['list', 'planet'], { env: env(set) })
+          let out = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stdout.on('data', (c) => { out += String(c) })
+          proc.stderr.on('data', (c) => { out += String(c) })
+          proc.on('close', () => { clearTimeout(timer); resolve(out) })
+          proc.on('error', (err) => { clearTimeout(timer); resolve(String(err)) })
+        })
+      const mcpExit = (bin: string, set: Record<string, string>): Promise<{ code: number | null, err: string }> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['-transport', 'stdio'], { env: env(set) })
+          let err = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stderr.on('data', (c) => { err += String(c) })
+          proc.on('close', (code) => { clearTimeout(timer); resolve({ code, err }) })
+          proc.on('error', (e) => { clearTimeout(timer); resolve({ code: null, err: String(e) }) })
+          proc.stdin.end()
+        })
+      const named = (out: string) => (/^DEMO_\w+( and DEMO_\w+)* (is|are) not set\r?$/m.exec(out) ?? ['nothing'])[0]
+      const call = { name: 'demo_list', arguments: { entity: 'planet' } }
+      const said = async (bin: string, set: Record<string, string>) => {
+        const answer = (await mcpSession(bin, [call], env(set))).answers[0]
+        ok(404 === status || true === answer.result?.isError,
+          'go-mcp: the refusal is not a tool error: ' + JSON.stringify(answer))
+        return String(answer.result?.content?.[0]?.text)
+      }
+
+      try {
+        const auth = (config: string) => 'main: kit: config: auth: ' + config + '\n'
+        for (const [label, model, names, features, required] of [
+          ['a key', auth("{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }"), ['DEMO_APIKEY']],
+          ['HTTP Basic', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }"),
+            ['DEMO_APIKEY', 'DEMO_SECRET']],
+          ['a cookie the API sets', auth("{ active: true, prefix: '', in: 'cookie', name: 'session' }"), []],
+          ['no scheme', auth('{ active: false }'), []],
+          ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
+          ['HTTP Basic, required', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', " +
+            "name: 'X-Api-Key', required: true }"), ['DEMO_APIKEY', 'DEMO_SECRET'], undefined, true],
+        ] as [string, string, string[], string[]?, boolean?][]) {
+          const root = Path.join(tmp, label.replace(/\W+/g, '-'))
+          await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)
+          const cliBin = Path.join(root, 'go-cli', 'demo-cli' + exe)
+          const mcpBin = Path.join(root, 'go-mcp', 'demo-mcp' + exe)
+          for (const [dir, bin] of [[Path.join(root, 'go-cli'), cliBin], [Path.join(root, 'go-mcp'), mcpBin]]) {
+            goWork(dir)
+            const built = run(go, ['build', '-o', bin, '.'], dir)
+            ok(built.ok, dir + ' does not build:\n' + tail(built.out))
+          }
+          const line = 0 === names.length ? 'nothing' :
+            names.join(' and ') + (1 < names.length ? ' are' : ' is') + ' not set'
+          const keys = Object.fromEntries(names.map((name) => [name, 'k1']))
+          const readme = (dir: string) => Fs.readFileSync(Path.join(root, dir, 'README.md'), 'utf8')
+          if (required) {
+            for (const dir of ['go-cli', 'go-mcp']) {
+              ok(readme(dir).includes('`' + line + '`') && readme(dir).includes('refused before any request is sent'),
+                dir + ', ' + label + ': the README does not show the line after the refusal')
+              ok(!readme(dir).includes('refused with `401`'), dir + ', ' + label + ': the README promises it after a 401')
+            }
+          }
+          else if (0 < names.length) {
+            ok(readme('go-cli').includes('`' + line + '`'), 'go-cli, ' + label + ': the README does not show ' + line)
+            ok(readme('go-mcp').includes('`' + line + '.`'), 'go-mcp, ' + label + ': the README does not show ' + line)
+          }
+          else {
+            ok(!/not set|is unset/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+          }
+
+          // The client is refused before any request while a variable is unset.
+          if (required) {
+            status = 401
+            for (const set of [{}, { [names[0]]: 'k1' }, { [names[1]]: 'k1' }] as Record<string, string>[]) {
+              const unset = names.filter((name) => null == set[name])
+              const want = unset.join(' and ') + (1 < unset.length ? ' are' : ' is') + ' not set'
+              const before = requests
+              const out = await cliRun(cliBin, set)
+              const lines = out.trim().split(/\r?\n/)
+              ok(1 < lines.length && want === lines[lines.length - 1] && !lines[0].includes(want),
+                'go-cli, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + out)
+              const exit = await mcpExit(mcpBin, set)
+              const logged = exit.err.trim().split(/\r?\n/)
+              ok(0 !== exit.code && 1 < logged.length && logged[logged.length - 1].endsWith(' ' + want),
+                'go-mcp, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + exit.err)
+              strictEqual(requests, before, label + ', ' + JSON.stringify(set) + ': a refused client sent a request')
+            }
+            const out = await cliRun(cliBin, keys)
+            ok(/request: 401: /.test(out) && 'nothing' === named(out), 'go-cli, ' + label + ', set: ' + out)
+            ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', set')
+            const report = 'unset: ' + label + ': refused before any request, then go-cli and go-mcp name ' +
+              'each variable unset; with both set, a 401 and nothing'
+            t.diagnostic(report)
+            console.log(report)
+            continue
+          }
+
+          // The hmac feature refuses before sending while an option is unset,
+          // so a refusal follows only a request that carried both.
+          if (null != features) {
+            const both: Record<string, string> = { DEMO_APIKEY: 'k1', DEMO_SECRET: 's1' }
+            for (const code of [401, 403]) {
+              status = code
+              for (const set of [{}, { DEMO_APIKEY: 'k1' }, { DEMO_SECRET: 's1' }, both] as Record<string, string>[]) {
+                const out = await cliRun(cliBin, set)
+                strictEqual(named(out), 'nothing', 'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                strictEqual(set === both, new RegExp('request: ' + code + ': ').test(out),
+                  'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                ok(!/\nDEMO_\w+( and DEMO_\w+)* (is|are) not set\.$/.test(await said(mcpBin, set)),
+                  'go-mcp, ' + label + ', ' + code + ', ' + JSON.stringify(set))
+              }
+            }
+            const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name nothing, ' +
+              'with neither, one or both variables set'
+            t.diagnostic(report)
+            console.log(report)
+            continue
+          }
+
+          for (const code of [401, 403]) {
+            status = code
+            const out = await cliRun(cliBin, {})
+            ok(new RegExp('request: ' + code + ': ').test(out), 'go-cli: the SDK error is missing: ' + out)
+            strictEqual(named(out), line, 'go-cli, ' + label + ', ' + code + ': ' + out)
+            const text = await said(mcpBin, {})
+            strictEqual((/\n(DEMO_\w+( and DEMO_\w+)* (is|are) not set)\.$/.exec(text) ?? [])[1] ?? 'nothing', line,
+              'go-mcp, ' + label + ', ' + code + ': ' + text)
+            if (0 < names.length) {
+              strictEqual(named(await cliRun(cliBin, keys)), 'nothing', 'go-cli, ' + label + ', ' + code + ', set')
+              ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', ' + code + ', set')
+            }
+          }
+          if (1 < names.length) {
+            status = 401
+            strictEqual(named(await cliRun(cliBin, { [names[0]]: 'k1' })), names[1] + ' is not set',
+              'go-cli, ' + label + ': only the unset variable is named')
+            ok((await said(mcpBin, { [names[0]]: 'k1' })).endsWith('\n' + names[1] + ' is not set.'),
+              'go-mcp, ' + label + ': only the unset variable is named')
+          }
+          status = 404
+          strictEqual(named(await cliRun(cliBin, {})), 'nothing', 'go-cli, ' + label + ': a 404 names a variable')
+          ok(!/not set/.test(await said(mcpBin, {})), 'go-mcp, ' + label + ': a 404 names a variable')
+          const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name ' + line +
+            ', nothing when set or after 404'
+          t.diagnostic(report)
+          console.log(report)
+        }
+      }
+      finally {
+        api.closeAllConnections()
+        await new Promise<void>((resolve) => api.close(() => resolve()))
+      }
+    })
+
 })
 
 

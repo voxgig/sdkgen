@@ -156,3 +156,96 @@ def test_construction_keyless():
         assert name not in parse_qs(urlparse(sent[0]["url"]).query, keep_blank_values=True), \
             "the credential parameter was sent: " + seen
     print("keyless: sent 1 request, no credential")
+
+
+# The keyless client's request answered 401, through the steps an operation
+# takes from its point to its response: the error names the options the
+# scheme takes that the client has not set, and only those. With auth
+# switched off it says that, and with a credential it reads as it always has.
+def test_construction_keyless_401():
+    config = shared_config()
+    options = config.get("options") or {}
+    schemes = config.get("schemes") or []
+    scheme = schemes[0] if schemes else {}
+    credential = scheme.get("credential")
+    if not isinstance(credential, list):
+        credential = config.get("credential") or []
+    needs = scheme.get("needs")
+    if not isinstance(needs, list):
+        needs = config.get("needs") or []
+    if "hmac" == scheme.get("kind"):
+        pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if any(isinstance(options.get(name), str) and "" != options.get(name)
+           for name in ("apikey", "secret")):
+        pytest.skip("keyless: skipped, this SDK's config sets a credential")
+
+    # What the transport was given last, by lower-cased name.
+    given = {}
+
+    def fetcher(ctx, fullurl, fetchdef):
+        given.clear()
+        given.update({str(k).lower(): str(v) for k, v in ((fetchdef or {}).get("headers") or {}).items()})
+        return {"status": 401, "statusText": "Unauthorized",
+                "headers": {"content-type": "application/json"},
+                "json": lambda: {}, "body": "{}"}, None
+
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
+
+    def answer(opts):
+        client = ProjectNameSDK(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **opts))
+        utility = client.get_utility()
+        ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
+        for step in (utility.make_spec, utility.make_request, utility.make_response):
+            _, err = step(ctx)
+            if err is not None:
+                raise err
+        err = ctx.result.err if ctx.result is not None else None
+        assert "request_status" == getattr(err, "code", None), str(err)
+        assert 401 == ctx.result.status
+        return str(err)
+
+    bare = "request: 401: Unauthorized"
+    named = " and ".join(needs)
+
+    def unset(names):
+        return ": the " + " and ".join(names) + (" options are" if 1 < len(names) else " option is") + " not set"
+
+    if 0 == len(credential):
+        assert answer({}) == (bare if 0 == len(needs) else bare + unset(needs))
+        print("keyless: 401 names " + ("no option" if 0 == len(needs) else named))
+        if 1 < len(needs):
+            assert answer({name: "k1" for name in needs[1:]}) == bare + unset(needs[:1])
+            print("keyless: 401 with " + " and ".join(needs[1:]) + " set names " + needs[0])
+    if 0 < len(needs):
+        assert answer({"auth": None}) == bare + ": auth is switched off for this client"
+        print("keyless: 401 with auth off says so")
+    keyed = answer({name: "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
+    assert keyed == bare
+    print("keyless: 401 with a credential reads " + keyed)
+    if credential:
+        return
+
+    # The caller's own header under the scheme's name, its first letter upper
+    # case: where it went out, the refusal names no option.
+    auth = scheme.get("auth")
+    if not isinstance(auth, dict):
+        auth = options.get("auth") or {}
+    # The config omits the name where it is the default.
+    lower = (auth.get("name") if isinstance(auth.get("name"), str)
+             else "authorization" if needs else "").lower()
+    if "header" != (auth.get("in") or "header") or "" == lower:
+        print("keyless: 401 with the caller's own header: none, the scheme places no header")
+        return
+    own = lower[:1].upper() + lower[1:]
+    sent = read = removed = 0
+    for off in ({}, {"auth": None}):
+        said = answer(dict({"headers": {own: "OWN01"}}, **off))
+        if "OWN01" == given.get(lower):
+            sent += 1
+            assert said == bare, own + " went out, yet the refusal reads: " + said
+            read += 1
+        else:
+            removed += 1
+            assert 0 == len(needs) or said.startswith(bare + ": "), said
+    print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
+          (sent, read, ", removed %d" % removed if removed else ""))

@@ -632,9 +632,11 @@ test "a test client without its credentials is sent unsigned" {
     try expect_counts(c, 0, 0);
 }
 
+// Switched off by name: an empty map keeps a model default that turns it on.
 test "a live client of the scheme without the feature is refused" {
     if (!has_scheme()) return error.SkipZigTest;
-    switch (build(.{ .testmode = false, .feature = h.omap() })) {
+    const off = h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(false) }}) }});
+    switch (build(.{ .testmode = false, .feature = off })) {
         .ok => return error.TestUnexpectedResult,
         .err => |e| {
             const text = std.fmt.allocPrint(h.A(), "{s} {s}", .{ e.code, e.msg }) catch "";

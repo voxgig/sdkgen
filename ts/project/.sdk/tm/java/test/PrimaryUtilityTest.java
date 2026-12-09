@@ -1042,16 +1042,18 @@ public class PrimaryUtilityTest {
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
 
-    Map<String, Object> setupOpts =
-        RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a");
+    Map<String, Object> setupOpts = RunnerSupport.keyed(
+        RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"));
+    Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED);
     ProjectNameSDK authClient = ProjectNameSDK.testSDK(null, setupOpts);
     Utility authUtility = authClient.getUtility();
 
     // The corpus writes the credential as `headers.authorization`: a
     // PLACEHOLDER each runner points at the container and name this API
-    // actually uses. PipelineTest.authCredential (same package) discovers
-    // both by running prepareAuth once.
-    PipelineTest.AuthCred cred = PipelineTest.authCredential();
+    // actually uses. PipelineTest.authProbe (same package) discovers both by
+    // running prepareAuth once.
+    PipelineTest.AuthCred cred = PipelineTest.authProbe(RunnerSupport.keyed(
+        fhMap("apikey", "K", "auth", PipelineTest.authBlock("Bearer"))));
     assertNotNull(cred, "prepareAuth placed no credential in headers or query");
 
     // An absent section is runsection's report to make.

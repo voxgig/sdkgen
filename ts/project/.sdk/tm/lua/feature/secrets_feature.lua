@@ -197,7 +197,8 @@ function SecretsFeature.new()
   self._liveopts = nil
 
   -- What prepare_auth was generated from: the config declares auth only
-  -- where it places a credential, and Basic only where it composes one.
+  -- where it places a credential, and composes Basic where the primary or a
+  -- scheme the caller may choose is Basic.
   self._declared = false
   self._basic = false
 
@@ -249,6 +250,12 @@ function SecretsFeature:init(ctx, options)
   local declared = vs.getpath(ctx.config, "options.auth")
   self._declared = type(declared) == "table"
   self._basic = self._declared and declared["basic"] == true
+  local schemes = vs.getpath(ctx.config, "schemes")
+  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
+    if type(scheme) == "table" and scheme["kind"] == "basic" then
+      self._basic = true
+    end
+  end
 
   if not self.active then
     return
