@@ -990,6 +990,32 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  func testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() throws {
+    for basic in [false, true] {
+      let auth = { basic ? Value.map(vm(("basic", .bool(true)))) : Value.map(VMap()) }
+      let w = SecretsWire()
+      w.apistatus = [401, 200]
+      _ = secretsClient(w, [
+        ("secret", .string("PASS01")),
+        ("auth", auth()),
+        ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+      ]).direct(vm(("path", .string("/thing"))))
+
+      let fetchdef = try ProjectNameSDK.testSDK(nil, keyed(vm(
+        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02")))))
+        .prepare(vm(("path", .string("/"))))
+      let headers = gp(fetchdef, "headers").asMap ?? VMap()
+
+      XCTAssertEqual(2, w.api().count, "expected the refused request to be retried once: " + w.wire())
+      if 2 == w.api().count {
+        XCTAssertEqual(gp(headers, secretsCredHeader).asString ?? "", w.api()[1].auth,
+          "auth \(stringify(auth())): the re-placed token differs from prepareAuth's")
+      }
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   func testATokenPastItsExpiresInIsRenewedBeforeItIsSent() {

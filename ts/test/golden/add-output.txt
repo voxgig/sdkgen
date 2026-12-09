@@ -191,7 +191,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 9abc1f239f
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
-tm/clojure/feature/secrets/sdk/feature/secrets.clj 284ad8e55d99
+tm/clojure/feature/secrets/sdk/feature/secrets.clj ffebdc86707d
 tm/clojure/feature/secrets/voxgig/plugin.clj 3a4d3eb3afcf
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 7a2222ab777e
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6b1e312660b1
@@ -268,7 +268,7 @@ tm/clojure/test/sdk/test/construction.clj 0649453e13bb
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj ba4756a06b7c
 tm/clojure/test/sdk/test/feature/hmac.clj 3e844dc6a1b4
-tm/clojure/test/sdk/test/feature/secrets.clj 95e180ac39ac
+tm/clojure/test/sdk/test/feature/secrets.clj 160ec4e2f2fb
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -2174,7 +2174,7 @@ tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 73501385955e
 tm/scala/feature/RetryFeature.scala 3bd86df85749
-tm/scala/feature/SecretsFeature.scala c2c0767461c0
+tm/scala/feature/SecretsFeature.scala 3a5316f93f27
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
 tm/scala/feature/TestFeature.scala 0d2b89f57b85
@@ -2234,7 +2234,7 @@ tm/scala/sdktest/ServerVariableTest.scala 12f048756362
 tm/scala/sdktest/StructCorpus.scala c6453791202c
 tm/scala/sdktest/feature/binary/BinaryTest.scala 431de57bab9b
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 49a7de94fe99
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 48a4cb6fd73f
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 1cc2266a7623
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala c853b2e9cb52
 tm/scala/sdktest/vendor/omni/Runner.scala 051f815bb682
@@ -2626,7 +2626,7 @@ tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig 7dd81b2597d2
-tm/zig/feature/secrets.zig 7787cda840f5
+tm/zig/feature/secrets.zig b1dd40c51419
 tm/zig/feature/secrets/plugin/capability.zig 81ad1e0b1b35
 tm/zig/feature/secrets/plugin/catalog.zig 035f4a4ae47d
 tm/zig/feature/secrets/plugin/config.zig f0c58e0c1f03
@@ -2694,7 +2694,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 10b4f17cb5c3
 tm/zig/test/feature/binary/test_binary.zig ba70c4a8714f
 tm/zig/test/feature/hmac/hmac_test.zig 39bd2e4ffa43
-tm/zig/test/feature/secrets/secrets_test.zig f06baf13daaf
+tm/zig/test/feature/secrets/secrets_test.zig 23512c5e01d3
 tm/zig/test/feature_test.zig 8270c09948fa
 tm/zig/test/fh.zig 5208fba3ef62
 tm/zig/test/gotcha_test.zig f08b7d410121

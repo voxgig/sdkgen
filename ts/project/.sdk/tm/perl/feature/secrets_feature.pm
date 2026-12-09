@@ -153,10 +153,14 @@ sub init {
   $self->{liveopts} = Voxgig::Struct::ismap($ctx->{options}) ? $ctx->{options} : {};
 
   # What prepare_auth was generated from: the config declares auth only
-  # where it places a credential, and Basic only where it composes one.
+  # where it places a credential, and composes Basic where the primary or a
+  # scheme the caller may choose is Basic.
   my $declared = ProjectNameHelpers::gpath($ctx->{config}, 'options.auth');
   $self->{declared} = Voxgig::Struct::ismap($declared) ? 1 : 0;
-  $self->{basic} = $self->{declared} && ProjectNameHelpers::is_true($declared->{basic}) ? 1 : 0;
+  my $schemes = ProjectNameHelpers::gpath($ctx->{config}, 'schemes');
+  $self->{basic} = ($self->{declared} && ProjectNameHelpers::is_true($declared->{basic}))
+    || (Voxgig::Struct::islist($schemes)
+      && grep { Voxgig::Struct::ismap($_) && 'basic' eq ($_->{kind} // '') } @$schemes) ? 1 : 0;
 
   return unless $self->{active};
 

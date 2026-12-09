@@ -1014,6 +1014,25 @@ sub exchange_sdk {
     'exchange: a token bought on a refusal is placed as prepare_auth places it', 'PASS01');
 }
 
+# Whichever scheme the client chose, and whatever it says of Basic, the
+# re-placed token is what prepare_auth places with it as the credential.
+for my $auth ({}, { 'basic' => 1 }) {
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+
+  my %sdkopts = ('secret' => 'PASS01', 'auth' => $auth);
+  my $stub = counting_fetch('apistatus' => [401, 200]);
+  exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
+
+  my $fetchdef = ProjectNameSDK->test(undef, keyed({ %sdkopts, 'apikey' => 'ACCESS02' }))
+    ->prepare({ 'path' => '/' });
+
+  my $what = 'exchange: auth ' . join(',', %$auth);
+  is(scalar @{ api_calls($stub) }, 2, "$what: the request was retried");
+  is(api_calls($stub)->[1]{auth}, $fetchdef->{headers}{'authorization'},
+    "$what: the re-placed token is what prepare_auth places for the same options");
+}
+
 {
   clear_env();
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';

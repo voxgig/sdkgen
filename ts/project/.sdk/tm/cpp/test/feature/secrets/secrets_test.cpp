@@ -696,6 +696,27 @@ static void t_exchange_retry_paired() {
             "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
+// Whichever scheme the client chose, and whatever it says of Basic, the
+// re-placed token is what prepareAuth places with it as the credential.
+static void t_exchange_retry_as_prepare_auth() {
+  for (bool basic : {false, true}) {
+    std::string what = basic ? "auth {basic: true}" : "auth {}";
+    auto auth = [basic] { return basic ? vmap({{"basic", Value(true)}}) : vmap(); };
+    auto rec = std::make_shared<Rec>();
+    rec->script = {401, 200};
+    direct(liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+                                       vmap({{"exchange", exchangeOn()}})),
+                      vmap({{"secret", Value(std::string("PASS01"))}, {"auth", auth()}})));
+    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), keyedOr(vmap({
+      {"secret", Value(std::string("PASS01"))}, {"auth", auth()},
+      {"apikey", Value(std::string("ACCESS02"))}})))->prepare(vmap({{"path", Value(std::string("/"))}}));
+    ASSERT_EQ(rec->api, 2, what + ": retried once");
+    // calls: token, api(401), token, api(200)
+    ASSERT_EQ(rec->auth(3), as_str(getp(getp(fetchdef, "headers"), credHeader())),
+              what + ": the re-placed token differs from prepareAuth's");
+  }
+}
+
 // The refresh grant renews a token past its expires_in before it is sent, as
 // the client grant does, and keeps one still in its life.
 static void t_exchange_renews_on_expiry() {
@@ -1469,6 +1490,7 @@ int main() {
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_exchange_retry_paired);
+    RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);

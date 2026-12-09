@@ -154,10 +154,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @active = @options["active"] == true
 
     # What prepare_auth was generated from: the config declares auth only
-    # where it places a credential, and Basic only where it composes one.
+    # where it places a credential, and composes Basic where the primary or
+    # a scheme the caller may choose is Basic.
     declared = ProjectNameStruct.getpath(ctx.config, "options.auth")
     @declared = declared.is_a?(Hash)
-    @basic = @declared && declared["basic"] == true
+    schemes = ProjectNameStruct.getpath(ctx.config, "schemes")
+    @basic = (@declared && declared["basic"] == true) ||
+      (schemes.is_a?(Array) && schemes.any? { |s| s.is_a?(Hash) && "basic" == s["kind"] })
 
     return unless @active
 

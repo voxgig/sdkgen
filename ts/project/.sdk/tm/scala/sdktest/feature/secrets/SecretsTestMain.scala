@@ -950,6 +950,27 @@ object SecretsTestMain {
     }
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  private def testExchangeRePlacedAsPrepareAuth(): Unit =
+    for (basic <- List(false, true)) {
+      def auth(): JMap[String, Object] = if (basic) jmap("basic" -> java.lang.Boolean.TRUE) else jmap()
+      val w = new Wire()
+      w.apistatus = List(401, 200)
+      secretsClient(w, "secret" -> "PASS01", "auth" -> auth(),
+        "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts()).direct(jmap("path" -> "/thing"))
+
+      val headers = ProjectNameSDK.testSDK(null,
+        keyed(jmap("secret" -> "PASS01", "auth" -> auth(), "apikey" -> "ACCESS02")))
+        .prepare(jmap("path" -> "/")).get("headers").asInstanceOf[JMap[String, Object]]
+
+      eqi("exchange.replaced.retried", 2, w.api().length)
+      if (2 <= w.api().length) {
+        eqs("exchange.replaced", String.valueOf(headers.get(CREDHEADER)), w.authof(w.api()(1)),
+          "auth " + auth() + ": the re-placed token differs from prepareAuth's")
+      }
+    }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   private def testExchangeRenewsOnExpiry(): Unit = {
@@ -1561,6 +1582,7 @@ object SecretsTestMain {
       "exchangeTestMode" -> testExchangeTestMode,
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,
+      "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
     )
     val cases: List[(String, () => Unit)] =

@@ -1499,6 +1499,48 @@ public class SecretsFeatureTest
         }
     }
 
+    // Whichever scheme the client chose, and whatever it says of Basic, the
+    // re-placed token is what PrepareAuth places with it as the credential.
+    [Fact]
+    public void ATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            foreach (var basic in new[] { false, true })
+            {
+                Dictionary<string, object?> Auth() => basic
+                    ? new Dictionary<string, object?> { ["basic"] = true } : new Dictionary<string, object?>();
+                var w = new Wire { ApiStatus = new List<int> { 401, 200 } };
+                SecretsClient(w, new Dictionary<string, object?>
+                {
+                    ["secret"] = "PASS01",
+                    ["auth"] = Auth(),
+                    ["feature"] = ExchangeOpts(null),
+                }).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+                var fetchdef = ProjectNameSDK.TestSDK(null, Keyed(new Dictionary<string, object?>
+                {
+                    ["secret"] = "PASS01",
+                    ["auth"] = Auth(),
+                    ["apikey"] = "ACCESS02",
+                })).Prepare(new Dictionary<string, object?> { ["path"] = "/" });
+                var placed = (fetchdef["headers"] as Dictionary<string, object?>)?.GetValueOrDefault(CredHeader);
+
+                Assert.True(2 == w.Api().Count,
+                    "expected the request to be retried exactly once, got " + w.Api().Count);
+                Assert.True(Equals(placed, w.Api()[1].Auth), "auth basic=" + basic +
+                    ": the re-placed token " + w.Api()[1].Auth + " differs from PrepareAuth's " + placed);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
     // The refresh grant renews a token past its expires_in before it is sent,
     // as the client grant does, and keeps one still in its life.
     [Fact]

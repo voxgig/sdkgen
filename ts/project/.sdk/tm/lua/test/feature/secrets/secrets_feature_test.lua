@@ -884,6 +884,25 @@ describe("secrets", function()
       assert_credential(w.api()[2].auth, "ACCESS02", "PASS01")
     end)
 
+    -- Whichever scheme the client chose, and whatever it says of Basic, the
+    -- re-placed token is what prepare_auth places with it as the credential.
+    it("a token bought on a refusal is re-placed as prepare_auth places it for the same options",
+      function()
+      for _, basic in ipairs({ false, true }) do
+        local function auth() return basic and { basic = true } or {} end
+        local w = make_wire({ apistatus = { 401, 200 } })
+        local res = exchange_client(w, nil, { secret = "PASS01", auth = auth() }):direct({ path = "/probe" })
+        assert.is_true(res.ok, tostring(res.err))
+
+        local probe = sdk.test(nil, keyed({ secret = "PASS01", auth = auth(), apikey = "ACCESS02" }))
+        local fetchdef, err = probe:prepare({ path = "/" })
+        assert.is_nil(err)
+        assert.are.equal(2, #w.api(), "expected the refused request and one retry")
+        assert.are.equal(fetchdef.headers[CREDHEADER], w.api()[2].auth,
+          "auth basic=" .. tostring(basic) .. ": the re-placed token differs from prepare_auth's")
+      end
+    end)
+
     it("a token past its expires_in is renewed before it is sent, and one in its life is not",
       function()
       local w = make_wire({ expires = 3600 })

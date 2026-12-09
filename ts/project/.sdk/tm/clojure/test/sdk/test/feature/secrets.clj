@@ -161,12 +161,13 @@
 ;; so core/u-fetcher really does call system.fetch.
 ;; ---------------------------------------------------------------------------
 
-(defn- live-sdk [stub & {:keys [apikey auth-nil secret secrets]}]
+(defn- live-sdk [stub & {:keys [apikey auth auth-nil secret secrets]}]
   (let [opts (vs/jm "base" BASE
                     "allow" (vs/jm "op" ALLOWOP)
                     "system" (vs/jm "fetch" (:fetch stub)))]
     (when apikey (.put ^java.util.Map opts "apikey" apikey))
     (when secret (.put ^java.util.Map opts "secret" secret))
+    (when auth (.put ^java.util.Map opts "auth" auth))
     (when auth-nil (.put ^java.util.Map opts "auth" nil))
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
     (client/make-sdk (keyed-or opts))))
@@ -842,6 +843,30 @@
                (t/is-eq (sent stub) 4 (str "token, 401, token, retry: " (wire stub)))
                (credential-is (:auth (call-at stub 1)) "ACCESS01" "attempt 1, the secret kept" "PASS01")
                (credential-is (:auth (call-at stub 3)) "ACCESS02" "the retry, the secret kept" "PASS01"))))
+
+      ;; Whichever scheme the client chose, and whatever it says of Basic, the
+      ;; re-placed token is what u-prepare-auth places with it as the credential.
+      (chk "secrets-exchange-a-token-bought-on-a-refusal-is-re-placed-as-prepare-auth-places-it-for-the-same-options"
+           (fn []
+             (doseq [auth [(vs/jm) (vs/jm "basic" true)]]
+               (let [issued (atom 0)
+                     apicalls (atom 0)
+                     stub (counting-fetch
+                           (fn [_n url _fd]
+                             (if (str/ends-with? url tokenpath)
+                               [(response 200 (vs/jm "access_token"
+                                                     (str "ACCESS0" (swap! issued inc)))) nil]
+                               (if (= 1 (swap! apicalls inc))
+                                 [(response 401 (vs/jm "err" "expired")) nil]
+                                 [(response 200 (vs/jm "ok" true)) nil]))))
+                     _ (client/direct (live-sdk stub :secret "PASS01" :auth (vs/clone auth) :secrets (xsecrets))
+                                      (vs/jm "path" "/thing"))
+                     fetchdef (client/prepare (client/test-sdk nil (keyed-or (vs/jm "apikey" "ACCESS02"
+                                                                                    "secret" "PASS01"
+                                                                                    "auth" (vs/clone auth))))
+                                              (vs/jm "path" "/"))]
+                 (t/is-eq (:auth (call-at stub 3)) (vs/getprop (vs/getprop fetchdef "headers") CREDHEADER)
+                          (str "auth " (vs/jsonify auth) ": the re-placed token differs from prepare-auth's"))))))
 
       ;; The refresh grant renews a token past its expires_in before it is
       ;; sent, as the client grant does, and keeps one still in its life.

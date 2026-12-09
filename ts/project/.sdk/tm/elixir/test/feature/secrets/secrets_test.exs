@@ -996,6 +996,25 @@ defmodule ProjectName.SecretsTest do
       auth_is(Enum.at(api(r), 1), "ACCESS02", "PASS01")
     end
 
+    # Whichever scheme the client chose, and whatever it says of Basic, the
+    # re-placed token is what prepare_auth places with it as the credential.
+    test "a token bought on a refusal is re-placed as prepare_auth places it for the same options" do
+      System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
+
+      Enum.each([S.jm([]), S.jm(["basic", true])], fn auth ->
+        r = recorder(%{api: [401, 200]})
+        sdkopts = [{"secret", "PASS01"}, {"auth", S.clone(auth)}]
+        ProjectName.direct(exchange_sdk(r, [], sdkopts), S.jm(["path", "/thing"]))
+
+        prepared = S.jm([{"apikey", "ACCESS02"} | sdkopts] |> Enum.flat_map(fn {k, v} -> [k, S.clone(v)] end))
+        fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(prepared)), S.jm(["path", "/"]))
+        placed = ProjectName.Feature.header_get(S.getprop(fetchdef, "headers"), credheader())
+
+        assert Enum.at(api(r), 1).auth == placed,
+               "auth " <> S.jsonify(auth) <> ": the re-placed token differs from prepare_auth's"
+      end)
+    end
+
     # The refresh grant renews a token past its expires_in before it is sent,
     # as the client grant does, and keeps one still in its life.
     test "a token past its expires_in is renewed before it is sent, and one in its life is not" do

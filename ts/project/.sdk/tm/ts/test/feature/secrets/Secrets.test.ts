@@ -610,6 +610,23 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     })
 
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  test('a token bought on a refusal is re-placed as prepareAuth places it for the same options', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    for (const auth of [{}, { basic: true }]) {
+      const sdkopts = { secret: 'PASS01', auth }
+      const stub = stubfetch({ apiStatus: [401, 200] })
+      await exchangeSdk(stub, {}, sdkopts).direct({ path: '/thing' })
+
+      const { fetchdef } = await prepared({ ...sdkopts, apikey: 'ACCESS02' })
+      assert.equal(stub.api()[1]?.auth, fetchdef.headers[CREDHEADER],
+        'auth ' + JSON.stringify(auth) + ': the re-placed token differs from prepareAuth\'s')
+    }
+  })
+
+
   test('the retry happens once, not in a loop', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 

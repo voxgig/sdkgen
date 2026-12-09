@@ -848,6 +848,30 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
+  # Whichever scheme the client chose, and whatever it says of Basic, the
+  # re-placed token is what prepare_auth places with it as the credential.
+  def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    [{}, { "basic" => true }].each do |auth|
+      sdkopts = { "secret" => "PASS01", "auth" => auth }
+      wire = Wire.new
+      wire.apistatus = [401, 200]
+      secrets_client(wire, sdkopts.merge("feature" => secrets_opts({
+        "name" => "refresh_token",
+        "exchange" => { "active" => true },
+      }))).direct({ "path" => "/thing" })
+
+      fetchdef = ProjectNameSDK.test(nil, keyed(sdkopts.merge("apikey" => "ACCESS02")))
+        .prepare({ "path" => "/" })
+
+      assert_equal 2, wire.api.length, "expected the request to be retried"
+      assert_equal fetchdef["headers"][CREDHEADER], wire.api[1]["auth"],
+        "auth #{auth}: the re-placed token differs from prepare_auth's"
+    end
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
   # The refresh grant renews a token past its expires_in before it is sent,
   # as the client grant does, and keeps one still in its life.
   def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent

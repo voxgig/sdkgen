@@ -156,10 +156,12 @@ class SecretsFeature extends BaseFeature {
     this._client = client
 
     // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and Basic only where it composes one.
+    // where it places a credential, and composes Basic where the primary or
+    // a scheme the caller may choose is Basic.
     const declared = ctx.config?.options?.auth
     this._declared = null != declared
-    this._basic = true === declared?.basic
+    this._basic = true === declared?.basic ||
+      (ctx.config?.schemes || []).some((s) => 'basic' === s?.kind)
 
     this._secretname = 'string' === typeof fopts.name &&
       '' !== fopts.name ? fopts.name : 'apikey'

@@ -685,6 +685,37 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
+    # Whichever scheme the client chose, and whatever it says of Basic, the
+    # re-placed token is what prepare_auth places with it as the credential.
+    def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            for auth in [{}, {"basic": True}]:
+                sdkopts = {"secret": "PASS01", "auth": auth}
+                stub = StubFetch([401, 200])
+                secrets_sdk({
+                    **sdkopts,
+                    "base": "http://exchange.test/api",
+                    "system": {"fetch": stub},
+                    "feature": {"secrets": {
+                        "active": True,
+                        "name": "refresh_token",
+                        "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                        "exchange": {"active": True},
+                    }},
+                }).direct({"path": "/thing"})
+
+                keyopts = {**sdkopts, "apikey": "ACCESS02"}
+                fetchdef = ProjectNameSDK.test(None, keyed(keyopts) or keyopts).prepare({"path": "/"})
+
+                api = stub.api()
+                self.assertEqual(2, len(api), "expected the request to be retried")
+                self.assertEqual(fetchdef["headers"].get(CREDHEADER),
+                                 api[1]["headers"].get(CREDHEADER),
+                                 "auth " + str(auth) + ": the re-placed token differs from prepare_auth's")
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
     def test_a_token_past_its_expires_in_is_renewed_before_it_is_sent(self):
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:

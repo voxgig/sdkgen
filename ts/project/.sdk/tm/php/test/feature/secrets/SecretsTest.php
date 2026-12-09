@@ -891,6 +891,30 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($api[1]['auth'], 'ACCESS02', 'PASS01');
     }
 
+    // Whichever scheme the client chose, and whatever it says of Basic, the
+    // re-placed token is what prepare_auth places with it as the credential.
+    public function testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions(): void
+    {
+        $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        foreach ([[], ['basic' => true]] as $auth) {
+            $sdkopts = ['secret' => 'PASS01', 'auth' => $auth];
+            $wire = new ProjectNameSecretsWire();
+            $wire->apistatus = [401, 200];
+            $this->secretsClient($wire, $sdkopts + ['feature' => $this->secretsOpts([
+                'name' => 'refresh_token',
+                'exchange' => ['active' => true],
+            ])])->direct(['path' => '/thing']);
+
+            $fetchdef = ProjectNameSDK::test(null, self::keyed($sdkopts + ['apikey' => 'ACCESS02']))
+                ->prepare(['path' => '/']);
+
+            $api = $wire->api();
+            $this->assertCount(2, $api, 'expected the request to be retried');
+            $this->assertSame($fetchdef['headers'][ProjectNameSecretsWire::credheader()] ?? null,
+                $api[1]['auth'], 'auth ' . json_encode($auth) . ': the re-placed token differs from prepare_auth\'s');
+        }
+    }
+
     // The refresh grant renews a token past its expires_in before it is sent,
     // as the client grant does, and keeps one still in its life.
     public function testATokenPastItsExpiresInIsRenewedBeforeItIsSent(): void

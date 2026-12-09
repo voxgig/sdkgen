@@ -845,6 +845,45 @@ func TestSecretsExchange(t *testing.T) {
 		pairedIs(t, api[1].auth, "ACCESS02", "PASS01")
 	})
 
+	// Whichever scheme the client chose, and whatever it says of Basic, the
+	// re-placed token is what prepare_auth places with it as the credential.
+	t.Run("a token bought on a refusal is re-placed as prepare_auth places it for the same options", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+
+		for _, auth := range []map[string]any{{}, {"basic": true}} {
+			w := makewire()
+			w.apistatus = []int{401, 200}
+			client := secretsClient(w, map[string]any{
+				"secret": "PASS01",
+				"auth":   auth,
+				"feature": secretsOpts(map[string]any{
+					"name":     "refresh_token",
+					"exchange": map[string]any{"active": true},
+				}),
+			})
+			driveEntityOp(t, client, w)
+
+			fetchdef, err := keyedTest(map[string]any{
+				"secret": "PASS01", "auth": auth, "apikey": "ACCESS02",
+			}).Prepare(map[string]any{"path": "/"})
+			if err != nil {
+				t.Fatalf("prepare failed: %v", err)
+			}
+			headers, _ := fetchdef["headers"].(map[string]any)
+			placed, _ := headers[credheader].(string)
+
+			api := w.api()
+			if 2 != len(api) {
+				t.Fatalf("auth %v: expected the request to be retried, got %d calls", auth, len(api))
+			}
+			if placed != api[1].auth {
+				t.Fatalf("auth %v: the re-placed token %q differs from prepare_auth's %q",
+					auth, api[1].auth, placed)
+			}
+		}
+	})
+
 	t.Run("a token past its expires_in is renewed before it is sent, and one in its life is not", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")

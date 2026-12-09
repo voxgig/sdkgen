@@ -1459,6 +1459,48 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
 }
 
+// Whichever scheme the client chose, and whatever it says of Basic, the
+// re-placed token is what prepare_auth places with it as the credential.
+#[test]
+fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options() {
+    if skipped_without_auth() {
+        return;
+    }
+    for auth in [jo(vec![]), jo(vec![("basic", Value::Bool(true))])] {
+        let shown = RUSTCRATE::utility::voxgigstruct::stringify(&auth, None, false);
+        let wire = Wire::new().apistatus(&[401, 200]);
+        let client = sdk_with(
+            &wire,
+            vec![
+                ("name", Value::str("refresh_token")),
+                providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
+                exchange(vec![]),
+            ],
+            vec![("secret", Value::str("PASS01")), ("auth", RUSTCRATE::utility::voxgigstruct::clone(&auth))],
+        );
+        client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
+
+        let fetchdef = RUSTCRATE::test_sdk(
+            Value::Noval,
+            keyed_or(jo(vec![
+                ("secret", Value::str("PASS01")),
+                ("auth", auth),
+                ("apikey", Value::str("ACCESS02")),
+            ])),
+        )
+        .prepare(jo(vec![("path", Value::str("/"))]))
+        .expect("prepare");
+
+        assert_eq!(wire.api().len(), 2, "auth {}: expected the request to be retried", shown);
+        assert_eq!(
+            call_auth(&wire.api(), 1),
+            authof(&fetchdef),
+            "auth {}: the re-placed token differs from prepare_auth's",
+            shown
+        );
+    }
+}
+
 // The refresh grant renews a token past its expires_in before it is sent, as
 // the client grant does, and keeps one still in its life.
 #[test]

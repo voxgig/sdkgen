@@ -758,6 +758,29 @@ let () =
       check "the retry carries ACCESS2, the secret kept"
         (credential_is ~secret:"PASS01" (nth 1) "ACCESS2"));
 
+  (* Whichever scheme the client chose, and whatever it says of Basic, the
+   * re-placed token is what prepare_auth places with it as the credential. *)
+  test "exchange.a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
+      List.iter (fun (what, auth) ->
+          let (r, fetch) = recorder () in
+          let sent = ref [] in
+          token_server r (fun token ->
+              sent := !sent @ [Str token];
+              if 1 = List.length !sent then 401 else 200);
+          let sdkopts () = [("secret", Str "PASS01"); ("auth", auth ())] in
+          let client = live ~sdkopts:(sdkopts ()) fetch
+              [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
+          ignore (direct client);
+          let fd = Sdk_client.prepare
+              (Sdk_client.test_with Noval (keyed_or (jo (("apikey", Str "ACCESS2") :: sdkopts ()))))
+              (jo [("path", Str "/")]) in
+          let placed = match getp fd "headers" with
+            | Map _ as h -> Sdk_features.header_ci h credheader
+            | _ -> Noval in
+          check ("auth " ^ what ^ ": the re-placed token differs from prepare_auth's")
+            (veq (match List.nth_opt !sent 1 with Some v -> v | None -> Noval) placed))
+        [("{}", (fun () -> empty_map ())); ("{basic: true}", (fun () -> jo [("basic", Bool true)]))]);
+
   (* The refresh grant renews a token past its expires_in before it is sent,
    * as the client grant does, and keeps one still in its life. *)
   test "exchange.a_token_past_its_expires_in_is_renewed_before_it_is_sent" (fun () ->

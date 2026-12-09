@@ -924,6 +924,34 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
     try paired_is(w.api()[1].auth, "ACCESS02", "PASS01");
 }
 
+// Whichever scheme the client chose, and whatever it says of Basic, the
+// re-placed token is what prepare_auth places with it as the credential.
+test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth places it for the same options" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |basic| {
+        const auth = if (basic) h.jo(&.{.{ "basic", h.vbool(true) }}) else h.omap();
+        const w = Wire.new();
+        w.apistatus = &.{ 401, 200 };
+        const client = secrets_client(w, h.jo(&.{ .{ "secret", h.vstr("PASS01") }, .{ "auth", h.clone(auth) } }), exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()));
+        _ = direct_probe(client);
+        try testing.expect(w.api().len == 2);
+
+        const prepared = sdk.test_sdk(vnull(), keyed_or(h.jo(&.{
+            .{ "apikey", h.vstr("ACCESS02") },
+            .{ "secret", h.vstr("PASS01") },
+            .{ "auth", h.clone(auth) },
+        })));
+        const fetchdef = try prepared.prepare(h.jo(&.{.{ "path", h.vstr("/") }}));
+        const placed = h.get_str(h.getp(fetchdef, "headers"), cred_header()) orelse "";
+        if (!std.mem.eql(u8, w.api()[1].auth orelse "", placed)) {
+            std.debug.print("auth {s}: the re-placed token differs from prepare_auth's: {s} against {s}\n", .{
+                h.jsonify_compact(auth), w.api()[1].auth orelse "", placed,
+            });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 // The refresh grant renews a token past its expires_in before it is sent, as
 // the client grant does, and keeps one still in its life.
 test "secrets exchange: a token past its expires_in is renewed before it is sent" {

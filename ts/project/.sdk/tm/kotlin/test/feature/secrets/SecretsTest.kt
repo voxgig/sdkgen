@@ -1194,6 +1194,28 @@ class SecretsTest {
     credentialIs(w.api()[1].auth, "ACCESS02", "PASS01")
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  @Test
+  fun aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    for (basic in listOf(false, true)) {
+      val auth = { if (basic) map("basic" to true) else map() }
+      val w = Wire()
+      w.apistatus = listOf(401, 200)
+      exchangeClient(w, "REFRESH01", null, map("secret" to "PASS01", "auth" to auth()))
+        .direct(map("path" to "/thing"))
+
+      val fetchdef = ProjectNameSDK.testSDK(null,
+        keyed(map("secret" to "PASS01", "auth" to auth(), "apikey" to "ACCESS02")))
+        .prepare(map("path" to "/"))
+      val headers = fetchdef["headers"] as MutableMap<String, Any?>
+
+      assertEquals(2, w.api().size, "expected the request to be retried")
+      assertEquals(headers[CREDHEADER], w.api()[1].auth,
+        "auth ${auth()}: the re-placed token differs from prepareAuth's")
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   @Test

@@ -1081,6 +1081,29 @@ public class SecretsFeatureTest {
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
   }
 
+  // Whichever scheme the client chose, and whatever it says of Basic, the
+  // re-placed token is what prepareAuth places with it as the credential.
+  @Test
+  public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    for (Map<String, Object> auth : List.of(map(), map("basic", true))) {
+      Wire wire = new Wire();
+      wire.apistatus = new ArrayList<>(List.of(401, 200));
+      Map<String, Object> opts = exchangeOpts();
+      opts.put("secret", "PASS01");
+      opts.put("auth", auth);
+      liveClient(wire, opts).direct(map("path", "/thing"));
+
+      Map<String, Object> fetchdef = ProjectNameSDK.testSDK(null,
+          keyed(map("secret", "PASS01", "auth", auth, "apikey", "ACCESS02")))
+          .prepare(map("path", "/"));
+      Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
+
+      assertEquals(2, wire.api().size(), "expected the request to be retried");
+      assertEquals(headers.get(CREDHEADER), wire.api().get(1).auth,
+          "auth " + auth + ": the re-placed token differs from prepareAuth's");
+    }
+  }
+
   // The refresh grant renews a token past its expires_in before it is sent,
   // as the client grant does, and keeps one still in its life.
   @Test

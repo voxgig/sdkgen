@@ -708,6 +708,30 @@ static void t_exchange_401_rebuys_and_retries(void) {
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "401: the retry carried the fresh token, rebuilt from auth.prefix");
 }
 
+// Whichever scheme the client chose, and whatever it says of Basic, the
+// re-placed token is what prepare_auth places with it as the credential.
+static void t_exchange_retry_as_prepare_auth(void) {
+  for (int basic = 0; basic < 2; basic++) {
+    const char* what = basic ? "auth {basic: true}" : "auth {}";
+    Rec* r = rec_new();
+    r->script[0] = 401;
+    ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()),
+                               cmap(2, "secret", v_str("PASS01"),
+                                    "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map()));
+    direct(sdk);
+    PNError* pe = NULL;
+    voxgig_value* fetchdef = sdk_prepare(
+      test_sdk(NULL, keyed_or(cmap(3, "secret", v_str("PASS01"), "apikey", v_str("ACCESS02"),
+                                   "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map()))),
+      cmap(1, "path", v_str("/")), &pe);
+    char why[128];
+    snprintf(why, sizeof(why), "%s: the re-placed token differs from prepare_auth's", what);
+    CHECK_INT_EQ(r->api, 2, "re-placed: the request was tried again once");
+    CHECK_STR_EQ(call_auth(r, 3, NULL),
+                 NULL == pe ? get_str(getp(fetchdef, "headers"), cred_header()) : NULL, why);
+  }
+}
+
 static void t_exchange_retry_paired(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
@@ -1531,6 +1555,7 @@ int main(void) {
     RUN(t_exchange_one_purchase_many_requests);
     RUN(t_exchange_401_rebuys_and_retries);
     RUN(t_exchange_retry_paired);
+    RUN(t_exchange_retry_as_prepare_auth);
     RUN(t_exchange_renews_on_expiry);
     RUN(t_exchange_url);
     RUN(t_exchange_retry_once_not_loop);
