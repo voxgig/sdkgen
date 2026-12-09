@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../core/sdk.hpp"
+#include "harness.hpp"
 
 using namespace sdk;
 
@@ -776,12 +777,12 @@ std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
-  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(API) },
+  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(fh::fhSigned(vmap({ { "base", Value(API) },
     { "apikey", Value(ORIGIN_SECRET) }, { "secret", Value(ORIGIN_SECRET) },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", Value(ORIGIN_SECRET) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
-                        { "x-want", Value(want) } }) } })));
+                        { "x-want", Value(want) } }) } }))));
   SdkEntityPtr e = ORIGIN_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));

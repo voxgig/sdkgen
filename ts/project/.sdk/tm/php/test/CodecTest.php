@@ -12,6 +12,7 @@ namespace ProjectNameCodecSuite;
 // listener is a child process: PHP serves nothing while it waits.
 
 require_once __DIR__ . '/../projectname_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -20,6 +21,7 @@ use ProjectNameConfig;
 use ProjectNameContext;
 use ProjectNameError;
 use ProjectNameSDK;
+use ProjectNameTestRunner;
 
 class CodecTest extends TestCase
 {
@@ -615,10 +617,10 @@ class CodecTest extends TestCase
         }
         $this->originArrivals();
         $want = 'read' === $way ? $point['response']['media'] : 'application/json';
-        $client = new ProjectNameSDK(['base' => self::$obase,
+        $client = new ProjectNameSDK(ProjectNameTestRunner::signed(['base' => self::$obase,
             'apikey' => self::ORIGIN_SECRET, 'secret' => self::ORIGIN_SECRET,
             'clean' => ['values' => self::ORIGIN_SECRET],
-            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]]);
+            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]]));
         $ent = $client->$accessor();
         $ent->data_set(self::params($point));
         $ent->match_set(self::params($point));

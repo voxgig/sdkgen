@@ -325,6 +325,17 @@ class ProjectNameTestRunner
         . 'placing a credential where its primary does';
 
     /**
+     * Whether a client of these options would sign: its scheme is one the
+     * hmac feature signs with.
+     */
+    public static function signs(?array $opts = null): bool
+    {
+        $scope = array_intersect_key($opts ?? [], array_flip(['auth', 'server', 'base']));
+        return 'hmac' === \Voxgig\Struct\Struct::getpath(
+            ProjectNameSDK::test(null, $scope)->options_map(), '__derived__.scheme.kind');
+    }
+
+    /**
      * A test of where the credential goes needs a scheme that places one.
      * Where a client of these options would sign, they are pinned to the
      * first declared scheme placing a key where the primary does; null where
@@ -333,10 +344,7 @@ class ProjectNameTestRunner
     public static function keyed(?array $opts = null): ?array
     {
         $opts = $opts ?? [];
-        $scope = array_intersect_key($opts, array_flip(['auth', 'server', 'base']));
-        $kind = \Voxgig\Struct\Struct::getpath(
-            ProjectNameSDK::test(null, $scope)->options_map(), '__derived__.scheme.kind');
-        if ('hmac' !== $kind) {
+        if (!self::signs($opts)) {
             return $opts;
         }
         $config = ProjectNameConfig::shared_config();
@@ -350,6 +358,23 @@ class ProjectNameTestRunner
             }
         }
         return null;
+    }
+
+    /**
+     * A client that would sign is refused while the signer is off, so where
+     * this SDK carries the signer these options switch it on, as a caller
+     * would.
+     */
+    public static function signed(?array $opts = null): array
+    {
+        $opts = $opts ?? [];
+        if (!array_key_exists('hmac', ProjectNameConfig::shared_config()['feature'] ?? [])
+            || !self::signs($opts)) {
+            return $opts;
+        }
+        $hmac = $opts['feature']['hmac'] ?? [];
+        $opts['feature']['hmac'] = array_merge(is_array($hmac) ? $hmac : [], ['active' => true]);
+        return $opts;
     }
 }
 

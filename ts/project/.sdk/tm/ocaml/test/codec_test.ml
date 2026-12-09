@@ -544,9 +544,9 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) * string 
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
   let client ?(self = false) want =
-    Sdk_client.make (jo [("base", Str api); ("apikey", Str secret); ("secret", Str secret); ("system", jo [("fetch", fetch ~self)]);
+    Sdk_client.make (Testutil.signed (jo [("base", Str api); ("apikey", Str secret); ("secret", Str secret); ("system", jo [("fetch", fetch ~self)]);
                          ("clean", jo [("values", Str secret)]);
-                         ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]) in
+                         ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])])) in
   (* The credential where a listener may see it: where this API's own auth
    * puts it (a header, a Basic pair, a cookie, the query), or in the header
    * these cases set, which is all an API declaring no auth carries. *)

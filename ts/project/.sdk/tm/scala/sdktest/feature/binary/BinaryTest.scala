@@ -550,9 +550,9 @@ object SdkBinaryTestMain {
     add("origins through the handle: a download follows, an upload does not") { net =>
       net.fault = "far"
       net.farMedia = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
-      val sdk = new ProjectNameSDK(om("base" -> net.base, "apikey" -> "CRED-z7x1", "secret" -> "CRED-z7x1",
-        "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
-        "feature" -> om("binary" -> om("active" -> B(true)))))
+      val sdk = new ProjectNameSDK(SdkTestSupport.signed(om("base" -> net.base, "apikey" -> "CRED-z7x1",
+        "secret" -> "CRED-z7x1", "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
+        "feature" -> om("binary" -> om("active" -> B(true))))))
       val (ent, h) = handle(sdk, slot)
       same("bytes", "FAR-BYTES", new String(bytes(h), StandardCharsets.UTF_8))
       check(net.at(0).headers.contains("authorization"), "the API did not get the credential")

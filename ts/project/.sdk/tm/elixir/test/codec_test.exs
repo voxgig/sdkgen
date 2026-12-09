@@ -749,9 +749,9 @@ defmodule ProjectName.CodecOriginsTest do
   defp client_opts(api, extra, hosts) do
     feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
 
-    S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"secret", @secret}, {"clean", S.jm(["values", @secret])},
+    ProjectName.Omni.signed(S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"secret", @secret}, {"clean", S.jm(["values", @secret])},
       {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
-      | feature], fn {k, v} -> [k, v] end))
+      | feature], fn {k, v} -> [k, v] end)))
   end
 
   # The client's own fetcher, and a context under it.

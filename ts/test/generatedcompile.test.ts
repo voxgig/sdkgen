@@ -6254,6 +6254,10 @@ const HMAC_SUITE_FEATURES = [
   'test', 'log', 'retry', 'cache', 'idempotency', 'debug', 'audit', 'telemetry', 'hmac',
 ]
 
+// PayConex as the API declares it: the signing scheme first, HTTP Basic
+// beside it, and the signer off until a client switches it on.
+const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
+
 // PayConex as its project declares it: the signing scheme first, HTTP Basic
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
@@ -6273,7 +6277,7 @@ const UNKEYED_REASON = 'a client of these options signs, and this SDK declares n
 // also switches the signer on, which a test that wants a client without the
 // feature must then switch off itself.
 const HMAC_SUITE_MODELS = [
-  { name: '', dir: '', extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' },
+  { name: '', dir: '', extra: SIGNING_OFF },
   { name: ', with the signer on by default', dir: '-on', extra: SIGNING_ON },
 ]
 
@@ -9081,11 +9085,16 @@ main: kit: flow: BasicScanFlow: {
 }
 `
 
+// The sweeps whose content canary sends a stream, which the signer refuses:
+// where the primary signs it goes out on the scheme keyed pins, and where the
+// API declares none it is left out, saying why.
+const CLEAN_STREAMED = ['js', 'ts']
+
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
-  mixed?: boolean, only?: (target: string) => boolean,
+  mixed?: boolean, only?: (target: string) => boolean, dir?: string, unkeyed?: boolean,
 }[] = [
   {
     name: 'header',
@@ -9130,6 +9139,26 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
     features: [...CLEAN_FEATURES, 'hmac'],
     only: signs,
+  },
+  // The same API with the signer on for every client, the sweep's offline
+  // ones included: the signer refuses a stream, which it would have to buffer.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme, the signer on by default',
+    extra: SIGNING_ON,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
+    dir: '-on',
+    unkeyed: false,
+  },
+  {
+    name: 'hmac',
+    server: 'the signer alone, on by default',
+    extra: SIGNING_ONLY,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: (target) => CLEAN_STREAMED.includes(target),
+    dir: '-only',
+    unkeyed: true,
   },
 ]
 
@@ -9591,12 +9620,18 @@ describe('the canary sweep runs from a generated SDK', () => {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {
-          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
+          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name + (auth.dir ?? '') +
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
-          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+          const out = await cleanSweep(t, lane, sdkroot,
+            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
+          if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {
+            strictEqual(out.includes(UNKEYED_REASON), auth.unkeyed, lane.target + ': the sweep ' +
+              (auth.unkeyed ? 'did not say why it left the stream out' : 'left the stream out') +
+              ':\n' + tail(out))
+          }
         })
     }
   }
@@ -18104,6 +18139,13 @@ describe('an upload session runs against the example app', () => {
 // The codec suites whose stream cases pin a keyed scheme, and skip without one.
 const CODEC_UNKEYED = ['clojure', 'elixir', 'lua', 'perl']
 
+// The binary suites with a client on the API's own scheme, which can sign.
+const BINARY_SIGNING = ['scala']
+
+// A client refused for signing while the signer is off, by code or by words:
+// some suites print a failure's message alone.
+const HMAC_INACTIVE = /hmac_inactive|the hmac feature that signs is not active/
+
 
 // What a binary suite's passing run reports, block by block.
 function binaryVerdict(lane: BinaryLane, ran: Run): void {
@@ -18232,6 +18274,54 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
         'primary signs:\n' + failedTail(coded.out))
       codecVerdict(codec, coded)
+      ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
+        'to pin beside a signing primary:\n' + tail(coded.out))
+    })
+
+    // A client on the signing scheme is refused while the signer is off, so a
+    // suite whose client would sign switches the signer on, as a caller would.
+    test(lane.target + ': binary lane on a signing primary, the signer off: each client that ' +
+      'would sign switches it on', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-signer-off')
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target) + '\n' + SIGNING_OFF, ['test', 'log', 'binary', 'hmac'])
+      const codec = CODEC_LANES.find((c) => c.target === lane.target)!
+      const binary = BINARY_SIGNING.includes(lane.target)
+      ok(null != files[codec.runner] && (!binary || null != files[lane.runner]),
+        lane.target + ': the binary or the codec suite was not generated')
+
+      const cmd = lane.command()
+      const codecCmd = codec.command()
+      if ((binary && null == cmd) || null == codecCmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = (binary ? lane.prepare(sdkroot) : null) ??
+        (null == codec.prepare ? null : codec.prepare(sdkroot))
+      ok(null == notready, lane.target + ': ' + notready)
+
+      if (binary) {
+        const ran = run(cmd!.bin, cmd!.args, sdkroot, cmd!.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+          'primary signs with the signer off:\n' + failedTail(ran.out))
+        binaryVerdict(lane, ran)
+        ok(!HMAC_INACTIVE.test(ran.out), lane.target + ': the binary suite made a client the ' +
+          'signer refuses:\n' + tail(ran.out))
+      }
+
+      const coded = run(codecCmd.bin, codecCmd.args, sdkroot, codecCmd.env)
+      if (coded.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(coded.out, 3))
+      }
+      ok(coded.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK whose ' +
+        'primary signs with the signer off:\n' + failedTail(coded.out))
+      codecVerdict(codec, coded)
+      ok(!HMAC_INACTIVE.test(coded.out), lane.target + ': the codec suite made a client the ' +
+        'signer refuses:\n' + tail(coded.out))
       ok(!coded.out.includes(UNKEYED_REASON), lane.target + ': the codec suite found no scheme ' +
         'to pin beside a signing primary:\n' + tail(coded.out))
     })
