@@ -929,7 +929,11 @@ regeneration of a `swift` SDK therefore changes many more files than the
 message does, among them `REFERENCE.md`, its transport, its transfer and
 result utilities, each entity's file, and, where the project has the
 `binary` feature, that feature's files and suites. Its error type gains
-`resume`, a failed download's resume token.
+`resume`, a failed download's resume token. Its `stream()` now records its
+transfer as handed over, as
+[the features reference](../reference/features.md#the-handle) describes for every
+target: an `audit` entry for it has `streamed: true` in place of `bytes`,
+and `metrics` adds nothing to its byte totals for it.
 
 4.65.0 also changes generated test files in seventeen targets: their
 codec, `binary`, transfer and clean suites take the reference's cases and
