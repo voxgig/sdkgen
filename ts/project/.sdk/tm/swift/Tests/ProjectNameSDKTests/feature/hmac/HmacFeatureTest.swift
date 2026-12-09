@@ -417,6 +417,21 @@ final class HmacFeatureTest: XCTestCase {
     XCTAssertEqual(w.sent.count, 0, "multipart: nothing sent")
     XCTAssertEqual(feature(sdk)?.signed, 0, "multipart: signed none")
     XCTAssertEqual(feature(sdk)?.refused, 1, "multipart: refused once")
+
+    // A body the transport reads while sending is refused the same way, unread.
+    final class Reads { var count = 0 }
+    let reads = Reads()
+    let reader: () throws -> Data? = { reads.count += 1; return nil }
+    let streamed = sdk.direct(vm(("method", .string("POST")), ("path", .string(PATH)),
+      ("body", .nat(reader))))
+    XCTAssertFalse(ok(streamed), "stream: refused")
+    XCTAssertEqual((streamed.entries["err"]?.asNative as? ProjectNameError)?.code, "hmac_body")
+    XCTAssertTrue(message(streamed).contains("a stream body cannot be hashed without buffering it"),
+      message(streamed))
+    XCTAssertEqual(reads.count, 0, "stream: never read")
+    XCTAssertEqual(w.sent.count, 0, "stream: nothing sent")
+    XCTAssertEqual(feature(sdk)?.signed, 0, "stream: signed none")
+    XCTAssertEqual(feature(sdk)?.refused, 2, "stream: refused once more")
   }
 
   func testSeamInTestModeOnly() throws {

@@ -42,6 +42,19 @@ func resultBodyUtil(_ ctx: Context) -> Result {
       }
       return result
     }
+    // An answer still unread, a file point's error among them, is read to a
+    // bound for its preview, and the rest let go.
+    if let resp = response, let reader = resp.stream,
+      400 <= result.status || gpath(ctx.point, "response", "kind").asString == "raw"
+    {
+      let preview = boundedText(reader, errorBodyMax)
+      resp.cancel?()
+      resp.stream = nil
+      resp.body = .string(preview)
+      if let parsed = try? JSON.parse(preview) {
+        result.body = parsed
+      }
+    }
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
     }
@@ -54,6 +67,20 @@ func resultBodyUtil(_ ctx: Context) -> Result {
   }
 
   return result!
+}
+
+// The most of an error answer's body read for its preview.
+let errorBodyMax = 65536
+
+func boundedText(_ reader: () throws -> Data?, _ max: Int) -> String {
+  var all = Data()
+  while all.count < max {
+    guard let chunk = try? reader() else {
+      break
+    }
+    all.append(chunk.prefix(max - all.count))
+  }
+  return String(decoding: all, as: UTF8.self)
 }
 
 func resultHeadersUtil(_ ctx: Context) -> Result {

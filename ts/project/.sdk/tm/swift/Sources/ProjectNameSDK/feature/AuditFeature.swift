@@ -90,7 +90,12 @@ public final class AuditFeature: BaseFeature {
     }
     if let moved = transferMoved(ctx) {
       raw.entries["slot"] = .string(moved.slot)
-      raw.entries["bytes"] = .int(moved.bytes)
+      if let count = moved.bytes {
+        raw.entries["bytes"] = .int(count)
+      }
+      if moved.streamed {
+        raw.entries["streamed"] = .bool(true)
+      }
     }
     let record = fclean(ctx, raw)
 

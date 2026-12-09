@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -42,10 +42,20 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
       '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
       '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
       '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        info: { handle.info() })',
+      '        info: { try handle.info() },',
+      '        token: { try handle.token() })',
       '    }',
     ].join('\n')
   })
+
+  const sessions = entities.filter((e: any) => null != entitySession(e)).map((e: any) => [
+    `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
+    '      return AnySession(',
+    '        send: { try ent.send($0, $1, $2) as ' + Name + 'EntityBase },',
+    '        token: { try ent.token() },',
+    '        resume: { try ent.resume($0) as ' + Name + 'EntityBase })',
+    '    }',
+  ].join('\n'))
 
   File({ name: 'CodecEntities.' + target.ext }, () => {
     Content(`// The entities the codec and binary suites drive, and their binary handles; generated per model.
@@ -63,7 +73,15 @@ enum CodecEntities {
     let pipe: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
     let save: (String, VMap?, VMap?) throws -> ${Name}EntityBase
     let saveInto: (String, VMap?, VMap?) throws -> ${Name}EntityBase
-    let info: () -> VMap?
+    let info: () throws -> VMap?
+    let token: () throws -> VMap?
+  }
+
+  // An upload session entity's send(), token() and resume().
+  struct AnySession {
+    let send: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
+    let token: () throws -> VMap
+    let resume: (VMap) throws -> ${Name}EntityBase
   }
 
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :
@@ -71,6 +89,10 @@ enum CodecEntities {
 
   static func handle(_ entity: ${Name}EntityBase, _ slot: String?) -> AnyHandle? {
 ${handles.join('\n')}${0 < handles.length ? '\n' : ''}    return nil
+  }
+
+  static func session(_ entity: ${Name}EntityBase) -> AnySession? {
+${sessions.join('\n')}${0 < sessions.length ? '\n' : ''}    return nil
   }
 }
 `)
