@@ -1782,6 +1782,13 @@ no authentication, unless the project switches auth on. Where auth is off,
 the feature asks the chain for nothing, buys no access token, and retries no
 refusal; `sdk.secrets()` still answers arbitrary lookups.
 
+**The message of a refusal.** Where the feature is active, a `401` or `403`
+reads as the server sent it, with no ending added to the message. The
+feature places the credential after the auth step, at the transport in most
+targets, so the auth step leaves no mark of whether one went out, and a
+mark written later could be wrong, since an attempt the `timeout` feature
+abandons can keep running with the caller's context on another thread.
+
 **HTTP Basic.** The value the chain resolves, or the access token the
 exchange buys, is the key half of the pair, as `apikey` is. The feature
 writes the header `prepareAuth` writes for it: `Basic` and the base64 of
@@ -2459,6 +2466,10 @@ nor a `base`, and else the API's primary scheme. A name the API does not
 declare is refused at construction, listing the names it does, and so is a
 kind that several schemes share, naming them. A client whose scheme signs is
 refused at construction unless the feature is active, outside test mode.
+
+**The message of a refusal.** A `401` or `403` to a signed request reads as
+the server sent it: the feature writes the signature on each attempt, after
+the auth step, so that step places nothing and decides nothing.
 
 **Seam:** transport, in the `sign` role (see
 [The signer](#the-signer-transport-sign)). Each attempt that reaches the

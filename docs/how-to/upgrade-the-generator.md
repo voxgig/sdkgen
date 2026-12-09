@@ -806,6 +806,195 @@ show test mode writes `<Name>SDK.test(...)`, which the test leaves alone.
 In Go the check covers the complete programs and the file examples, the
 blocks the test runs, and not the fragments it only compiles.
 
+## Upgrade to 4.65.0
+
+4.65.0 changes the message of the `request_status` error that a `401` or
+`403` fails with, where the auth step put no credential on the request: the
+message can end by naming the options the scheme takes that are not set on
+the client, or by saying that auth is switched off. The request, the
+error's code and its status stay as they were. A client whose `secrets`
+feature is active keeps the message it had. It also brings `swift` to the
+`resumable` tier of the file transfer feature.
+
+### Read the message of a 401 or 403 sent without a credential
+
+When the auth step put no credential on an operation's request and the
+server answers `401` or `403`, the message of the `request_status` error it
+fails with gains an ending. It names the options the scheme takes that are
+not set on the client as a non-empty string:
+
+```text
+request: 401: Unauthorized: the apikey option is not set
+```
+
+For HTTP Basic with neither option set, the ending reads
+`the apikey and secret options are not set`, and with only `secret` set,
+`the apikey option is not set`. Where every option the scheme takes is set,
+there is no ending. A client with auth switched off, `auth: null` or
+`auth = false` in Lua, gets `auth is switched off for this client` instead.
+
+The ending states a fact about the client's options. It does not say what
+reached the server: a credential the caller puts on the request another
+way, as another header, a cookie or through a transport of its own, does
+not change it, and neither does a credential a hook adds after the auth
+step.
+
+The auth step decides the ending: at its exit it marks the call's own
+context with whether it put a credential on the request. The message text
+differs only for that error: a `401` or `403` to an operation of an SDK
+whose scheme takes the credential from the client's options, when the auth
+step put none on the request. These keep the message they had:
+
+- a request the auth step put a credential on, from the `apikey` option or
+  a header the call passed;
+- a request that carries a header the caller set in the client's `headers`
+  option under the scheme's own header name, in any spelling;
+- every request of a client whose `secrets` feature is active, whatever
+  its provider chain resolves and whether or not it buys a token;
+- any other status;
+- a scheme that signs with the `hmac` feature, a cookie the API sets, an
+  `oauth2` scheme, and an API that declares no scheme;
+- `direct()`, which returns a `401` as a status and no error, and a binary
+  handle's transfer.
+
+A scheme that signs gets no ending: the `hmac` feature writes the signature
+on each attempt, after the auth step, so that step places nothing and
+decides nothing. The README leaves its paragraph on the message out where
+the API's primary scheme signs, and, where a scheme the caller may choose
+signs, says that a request under it gets neither ending.
+
+The `secrets` feature places its credential after the auth step, at the
+transport in most targets, so where the feature is active the auth step
+leaves no mark. A mark written where the feature places the credential
+could be wrong: in the nine targets whose `timeout` feature runs each
+attempt on another thread, an attempt it abandons can keep running with the
+caller's context.
+
+The mark records what the auth step did, and nothing that happens to the
+request after that step:
+
+- a credential that a hook of the project's own adds after the auth step:
+  a `401` still names the options that are not set;
+- a credential that a transport the caller supplies adds, which reads the
+  same way;
+- the request the `paging` feature sends to follow a `next` link, under a
+  scheme that places the credential in the query: it carries the mark of
+  the call's first request, whatever query the link brings;
+- a redirect the transport follows to another origin, which may not carry
+  the credential header: a `401` from there reads as before.
+
+A credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still gets the ending. Under the scheme's own
+header name, in any spelling, the message is bare, since the auth step
+leaves no mark where the request already carries that header. A scheme that
+places the credential in the query has no header to look for, so a
+credential the caller puts in the query some other way still gets the
+ending.
+
+The error code `request_status`, the status on the error, `notFound` and
+the leading `request: <status>: <statusText>` do not change, and no request
+is added, retried, refused or altered: the server still decides. Code that
+reads the code or the status needs no change. Code that compares the whole
+message with `request: 401: Unauthorized` compares its start instead. The
+`go-cli` and `go-mcp` commands print the SDK's error as it is. After a
+`401` or `403` they add a line of their own, which the status and their
+environment decide, never the SDK's text. For an API whose scheme takes a
+credential option, while the variable that sets it is unset, the CLI
+prints `<NAME>_APIKEY is not set` after the error, and the MCP server ends
+the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
+own. Where a scheme takes two, the line names each that is unset. With the
+variables set, on any other status, and for an API whose scheme takes no
+option from the caller, neither adds anything. For an API whose primary
+scheme signs each request, neither adds anything. Where the project
+requires its credential, a client with a variable unset is refused before
+any request, and the line follows that refusal: the CLI prints it after
+the SDK's error, and the MCP server logs it after the error and exits. A
+script that reads the error output of the CLI gets the line after the
+error. The `py-data` package's `data()` passes an operation's error on as
+the SDK made it, so it shows the ending with no change of its own. The
+language pack's Dart, Haskell and Lean targets do not add the ending yet.
+A language pack target that writes the config sdkgen builds, as Haskell's
+`src/SdkConfig.hs` does, gains `needs` in that file, and nothing there
+reads it.
+
+### `swift` reaches the `resumable` tier
+
+4.65.0 also brings the `swift` target to the `resumable` tier of the file
+transfer feature, where every other bundled SDK target already was: with
+the `binary` feature's `resume` plugin a download that broke continues,
+and with a session dialect plugin an upload session continues from the
+offset the server holds, as
+[How to move files with a generated SDK](move-files.md) describes. A
+regeneration of a `swift` SDK therefore changes many more files than the
+message does, among them `REFERENCE.md`, its transport, its transfer and
+result utilities, each entity's file, and, where the project has the
+`binary` feature, that feature's files and suites. Its error type gains
+`resume`, a failed download's resume token. Its `stream()` now records its
+transfer as handed over, as
+[the features reference](../reference/features.md#the-handle) describes for every
+target: an `audit` entry for it has `streamed: true` in place of `bytes`,
+and `metrics` adds nothing to its byte totals for it.
+
+A call of a `swift` handle's `info()` now needs `try`. The method is
+declared `throws`, since it refuses a slot the entity does not have, as
+the handle's other calls do, so a call written without `try` no longer
+compiles against the regenerated SDK. Only an SDK whose API has a binary
+slot has a handle.
+
+4.65.0 also changes generated test files in seventeen targets: their
+codec, `binary`, transfer and clean suites take the reference's cases and
+words, with its timing margins. No SDK source changes with them.
+
+### Know which generated files change in 4.65.0
+
+For the bundled targets, the message, and the line the commands add,
+change these files, and no other:
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark, beside those of them the client has not set. |
+| Each SDK target | its options step | The check that lets a client whose `secrets` feature is active go without its credential becomes a function of its own, which the auth step calls too. |
+| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request already carries a header under the scheme's own name in any spelling. It places, removes and signs nothing it did not before. |
+| Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
+| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
+| Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
+| Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
+| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. Where the project requires its credential, the paragraph promises only the ending for auth switched off, since a client with an option unset is refused. |
+| `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. Where the project requires its credential, the line follows the client's refusal instead. |
+| `go-cli` | `README.md` | Under "Environment variables", a paragraph on that line. |
+| `go-mcp` | `main.go`, `tools.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the tool's error text ends with a sentence naming each credential variable that is unset. Where the project requires its credential, the server logs that line after the client's refusal and exits. |
+| `go-mcp` | `README.md` | Under "Environment variables", a paragraph on that sentence. |
+
+For an API that declares no scheme, the auth step and the README's "Error
+handling" section do not change. The files of each SDK target, where
+`<name>` and `<Name>` are the project's:
+
+| Target | Config | Options step | Auth step | Result step | Construction test | Corpus runner | Secrets feature test |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `c` | `core/config.c` | `utility/make_options.c`, `core/sdk.h` | `utility/prepare_auth.c` | `utility/result_basic.c` | `tests/construction_test.c` | `tests/primary_corpus_test.c` | `tests/feature/secrets/secrets_test.c` |
+| `clojure` | `src/sdk/config.clj` | `src/sdk/core.clj` | `src/sdk/prepare_auth.clj` | `src/sdk/core.clj` | `test/sdk/test/construction.clj` | `test/sdk/test/primary.clj` | `test/sdk/test/feature/secrets.clj` |
+| `cpp` | `core/config.hpp` | `utility/make_options.cpp`, `utility/make_options.hpp` | `utility/prepare_auth.cpp` | `utility/result_basic.cpp` | `test/construction_test.cpp` | `test/runner_support.hpp` | `test/feature/secrets/secrets_test.cpp` |
+| `csharp` | `core/Config.cs` | `utility/MakeOptions.cs` | `utility/PrepareAuth.cs` | `utility/ResultBasic.cs` | `test/ConstructionTest.cs` | `test/OmniResolver.cs` | `test/feature/secrets/SecretsFeatureTest.cs` |
+| `elixir` | `lib/config.ex` | `lib/<name>/make_options.ex` | `lib/<name>/prepare_auth.ex` | `lib/<name>/result_basic.ex` | `test/construction_test.exs` | `test/primary_utility_test.exs` | `test/feature/secrets/secrets_test.exs` |
+| `go` | `core/config.go` | `utility/make_options.go` | `utility/prepare_auth.go` | `utility/result_basic.go` | `test/construction_test.go` | `test/omniresolver_test.go` | `test/feature/secrets/secrets_feature_test.go` |
+| `java` | `core/Config.java` | `utility/MakeOptions.java` | `utility/PrepareAuth.java` | `utility/ResultBasic.java` | `test/ConstructionTest.java` | `test/OmniResolver.java` | `test/feature/secrets/SecretsFeatureTest.java` |
+| `js` | `src/Config.js` | `src/utility/MakeOptionsUtility.js` | `src/utility/PrepareAuthUtility.js` | `src/utility/ResultBasicUtility.js` | `test/construction.test.js` | `test/omni.js` | `test/feature/secrets/Secrets.test.js` |
+| `kotlin` | `core/Config.kt` | `utility/MakeOptions.kt` | `utility/PrepareAuth.kt` | `utility/ResultBasic.kt` | `test/ConstructionTest.kt` | `test/OmniResolver.kt` | `test/feature/secrets/SecretsTest.kt` |
+| `lua` | `config.lua` | `core/helpers.lua`, `utility/make_options.lua` | `utility/prepare_auth.lua` | `utility/result_basic.lua` | `test/construction_test.lua` | `test/primary_utility_test.lua` | `test/feature/secrets/secrets_feature_test.lua` |
+| `ocaml` | `sdk_config.ml` | `sdk_helpers.ml`, `sdk_make_options.ml` | `sdk_prepare_auth.ml` | `sdk_result_basic.ml` | `test/t_construction.ml` | `test/primary_utility_test.ml` | `test/feature/secrets/t_secrets.ml` |
+| `perl` | `config.pm` | `utility/make_options.pm` | `utility/prepare_auth.pm` | `utility/result_basic.pm` | `t/construction.t` | `t/omni.pm` | `t/feature/secrets/secrets.t` |
+| `php` | `config.php` | `utility/MakeOptions.php` | `utility/PrepareAuth.php` | `utility/ResultBasic.php` | `test/ConstructionTest.php` | `test/Omni.php` | `test/feature/secrets/SecretsTest.php` |
+| `py` | `<name>_sdk/config.py` | `<name>_sdk/utility/make_options.py` | `<name>_sdk/utility/prepare_auth.py` | `<name>_sdk/utility/result_basic.py` | `test/test_construction.py` | `test/omni.py` | `test/feature/secrets/test_secrets.py` |
+| `rb` | `config.rb` | `utility/make_options.rb` | `utility/prepare_auth.rb` | `utility/result_basic.rb` | `test/construction_test.rb` | `test/omni.rb` | `test/feature/secrets/secrets_feature_test.rb` |
+| `rust` | `core/config.rs` | `utility/make_options.rs` | `utility/prepare_auth.rs` | `utility/result_basic.rs` | `tests/construction_test.rs` | `tests/common/mod.rs` | `tests/feature/secrets/main.rs` |
+| `scala` | `core/Config.scala` | `utility/Make.scala` | `utility/PrepareAuth.scala` | `utility/Results.scala` | `sdktest/ConstructionTest.scala` | `sdktest/PrimaryCorpus.scala` | `sdktest/feature/secrets/SecretsTestMain.scala` |
+| `swift` | `Sources/<Name>Sdk/core/Config.swift` | `Sources/<Name>Sdk/utility/MakeOptions.swift` | `Sources/<Name>Sdk/utility/PrepareAuth.swift` | `Sources/<Name>Sdk/utility/ResultUtil.swift` | `Tests/<Name>SdkTests/ConstructionTest.swift` | `Tests/<Name>SdkTests/Runner.swift` | `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` |
+| `ts` | `src/Config.ts` | `src/utility/MakeOptionsUtility.ts` | `src/utility/PrepareAuthUtility.ts` | `src/utility/ResultBasicUtility.ts` | `test/construction.test.ts` | `test/omni.ts` | `test/feature/secrets/Secrets.test.ts` |
+| `zig` | `core/config.zig` | `core/helpers.zig`, `core/utility.zig` | `core/prepare_auth.zig` | `core/utility.zig` | `test/pipeline_test.zig` | `test/primary_utility_test.zig` | `test/feature/secrets/secrets_test.zig` |
+
+A project that changed its copy of one of these templates takes the change
+by the three-way merge `package update` makes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

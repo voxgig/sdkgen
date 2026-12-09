@@ -265,4 +265,11 @@ function helpers.allowed(names, item)
 end
 
 
+-- The secrets feature supplies the credential at the transport, after the
+-- construction check and the auth step.
+function helpers.secrets_active(options)
+  return vs.getpath(options, "feature.secrets.active") == true
+end
+
+
 return helpers

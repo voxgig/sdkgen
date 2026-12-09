@@ -1514,6 +1514,52 @@ object SecretsTestMain {
 
   // =========================================================================
 
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  private def testRefusalReadsBare(): Unit = {
+    val bare = "request: 401: [^:]*$".r
+    def refused(name: String, w: Wire, feature: JMap[String, Object]): Unit = {
+      val client = secretsClient(w, "feature" -> feature)
+      val before = w.api().length
+      val (reached, lasterr) = driveUntil(client, () => before < w.api().length)
+      check(name + ".drive", reached, "no entity op reached the transport")
+      val msg = lasterr.split(" \\| ").headOption.getOrElse("")
+      check(name, bare.findFirstIn(msg).isDefined, "expected a bare message, got: " + lasterr)
+    }
+    val seen = Array(0, 0, 0)
+    var failed = failures.size()
+    def count(i: Int): Unit = {
+      if (failed == failures.size()) seen(i) += 1
+      failed = failures.size()
+    }
+
+    var w = new Wire()
+    w.apistatus = List(401)
+    refused("bare.resolved", w, secretsOpts(memchain("APIKEY" -> "BAREKEY01")))
+    if (w.api().nonEmpty) credentialIs("bare.resolved.sent", w.authof(w.api().head), "BAREKEY01")
+    count(0)
+
+    w = new Wire()
+    w.apistatus = List(401, 401)
+    refused("bare.purchased", w, secretsOpts(memchain("REFRESH_TOKEN" -> "BAREREFRESH01"),
+      "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
+    eqi("bare.purchased.tokens", 2, w.token().length)
+    eqi("bare.purchased.retried", 2, w.api().length)
+    if (2 <= w.api().length) credentialIs("bare.purchased.retry", w.authof(w.api()(1)), "ACCESS02")
+    count(1)
+
+    w = new Wire()
+    w.apistatus = List(401)
+    refused("bare.none", w, secretsOpts(memchain("OTHER" -> "x")))
+    if (w.api().nonEmpty) check("bare.none.sent", !w.hasauth(w.api().head),
+      "nothing resolved, yet a credential went out")
+    count(2)
+
+    println("secrets: 401 bare with a resolved credential: " + seen(0) +
+      ", after a purchase: " + seen(1) + ", with none: " + seen(2))
+  }
+
   def main(args: Array[String]): Unit = {
     // Read from the config, never from a probe: an SDK whose config declares
     // no auth places no credential, and these tests assert on the one it places.
@@ -1556,6 +1602,7 @@ object SecretsTestMain {
       "resolvedKeyPaired" -> testResolvedKeyPaired,
       "exchangeRetryPaired" -> testExchangeRetryPaired,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
+      "refusalReadsBare" -> testRefusalReadsBare,
     )
     val cases: List[(String, () => Unit)] =
       (if (declared) placing else Nil) :+ ("authOff" -> (() => testAuthOff(declared)))

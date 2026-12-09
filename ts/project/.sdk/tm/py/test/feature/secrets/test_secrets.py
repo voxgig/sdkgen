@@ -1107,3 +1107,73 @@ class TestSecretsAuthOff(unittest.TestCase):
         self.assertEqual(0, len(stub.token()), "a token was bought with auth off")
         self.assertEqual(1, len(stub.api()), "a refusal was retried with auth off")
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
+
+
+@placing
+class TestSecretsRefusalReadsBare(unittest.TestCase):
+    """With the feature active the auth step leaves no mark, since the
+    credential is placed later, at the transport: a refusal reads as the
+    server sent it."""
+
+    seen = {"resolved": 0, "purchased": 0, "none": 0}
+    BARE = r"request: 401: [^:]*$"
+
+    def setUp(self):
+        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def tearDown(self):
+        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    @classmethod
+    def tearDownClass(cls):
+        print("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, "
+              "with none: %d" % (cls.seen["resolved"], cls.seen["purchased"], cls.seen["none"]))
+
+    def _refused(self, stub, fopts):
+        """The message of the first entity operation that reaches the API and fails."""
+        secrets = {"active": True, "providers": [{"kind": "env", "prefix": ENVPREFIX}]}
+        secrets.update(fopts)
+        sdk = secrets_sdk({"base": "http://bare.test/api", "system": {"fetch": stub},
+                           "feature": {"secrets": secrets}})
+        for attr in sorted(dir(sdk)):
+            accessor = getattr(sdk, attr, None)
+            if not attr[:1].isupper() or not callable(accessor):
+                continue
+            ent = accessor()
+            for opname in ("list", "load"):
+                op = getattr(ent, opname, None)
+                if not callable(op):
+                    continue
+                before = len(stub.api())
+                try:
+                    op({})
+                except Exception as err:
+                    if before < len(stub.api()):
+                        self.assertRegex(str(err), self.BARE)
+                        return str(err)
+        self.fail("no entity operation reached the API and failed")
+
+    def test_a_credential_the_chain_resolved(self):
+        os.environ[ENVPREFIX + "APIKEY"] = "BAREKEY01"
+        stub = StubFetch([401])
+        self._refused(stub, {})
+        self.assertEqual(credential("BAREKEY01"), stub.api()[0]["headers"].get(CREDHEADER))
+        TestSecretsRefusalReadsBare.seen["resolved"] += 1
+
+    def test_a_token_the_exchange_bought(self):
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "BAREREFRESH01"
+        stub = StubFetch([401, 401])
+        self._refused(stub, {"name": "refresh_token", "exchange": {"active": True}})
+        self.assertEqual(2, len(stub.token()), "expected the first purchase and one on the refusal")
+        self.assertEqual(2, len(stub.api()), "expected the request to be retried once")
+        self.assertEqual(credential("ACCESS02"), stub.api()[1]["headers"].get(CREDHEADER))
+        TestSecretsRefusalReadsBare.seen["purchased"] += 1
+
+    def test_a_chain_that_resolves_nothing(self):
+        stub = StubFetch([401])
+        self._refused(stub, {})
+        self.assertNotIn(CREDHEADER, stub.api()[0]["headers"],
+                         "nothing resolved, yet a credential went out")
+        TestSecretsRefusalReadsBare.seen["none"] += 1

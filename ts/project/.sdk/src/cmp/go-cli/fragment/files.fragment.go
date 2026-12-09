@@ -78,7 +78,9 @@ func registerFileWords(r *eng.Registry, opts map[string]any) {
 				Args:      []*eng.Type{eng.TAny, eng.TAtom},
 				QuoteArgs: map[int]bool{1: true},
 				Impl: eng.Go(func(args []eng.Value, _ map[string]eng.Value, _ []eng.Value, _ *eng.Registry) ([]eng.Value, error) {
-					return runFile(files, word, args[0], args[1])
+					out, err := runFile(files, word, args[0], args[1])
+					noteRefusal(err)
+					return out, err
 				}),
 				Returns:    []*eng.Type{eng.TAny},
 				BarrierPos: eng.BarrierAllForward,

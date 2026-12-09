@@ -1606,6 +1606,51 @@ ROUTER;
         print("\nsecrets: auth off by " . $by . ': ' . count($sent) . ' request(s), ' .
             count(array_filter($sent, $carries)) . ' credential(s), ' . $bought . " token(s)\n");
     }
+
+    // With the feature active the auth step leaves no mark, since the
+    // credential is placed later, at the transport: a refusal reads as the
+    // server sent it.
+    public function testWithTheFeatureActiveARefusalReadsBare(): void
+    {
+        $refused = function (ProjectNameSecretsWire $wire, array $fopts): void {
+            $client = $this->secretsClient($wire, ['feature' => $this->secretsOpts($fopts)]);
+            $before = count($wire->api());
+            $caught = null;
+            $this->driveUntil($client, 'reached the transport',
+                fn() => $before < count($wire->api()),
+                function (\Throwable $e) use (&$caught) { $caught = $e; });
+            $this->assertNotNull($caught, 'a 401 did not fail the operation');
+            $this->assertSame(1, preg_match('/request: 401: [^:]*$/', $caught->getMessage()),
+                $caught->getMessage());
+        };
+        $seen = ['resolved' => 0, 'purchased' => 0, 'none' => 0];
+
+        $this->setenv('APIKEY', 'BAREKEY01');
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401];
+        $refused($wire, []);
+        $this->assertCredential($wire->api()[0]['auth'], 'BAREKEY01');
+        $seen['resolved']++;
+        $this->clearenv('APIKEY');
+
+        $this->setenv('REFRESH_TOKEN', 'BAREREFRESH01');
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401, 401];
+        $refused($wire, ['name' => 'refresh_token', 'exchange' => ['active' => true]]);
+        $this->assertCount(2, $wire->api(), 'the refusal was not retried with a bought token');
+        $this->assertCredential($wire->api()[1]['auth'], 'ACCESS02');
+        $seen['purchased']++;
+        $this->clearenv('REFRESH_TOKEN');
+
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401];
+        $refused($wire, []);
+        $this->assertFalse($wire->api()[0]['has'], 'nothing resolved, yet a credential went out');
+        $seen['none']++;
+
+        print("\nsecrets: 401 bare with a resolved credential: " . $seen['resolved'] .
+            ', after a purchase: ' . $seen['purchased'] . ', with none: ' . $seen['none'] . "\n");
+    }
 }
 
 // A one-request-at-a-time HTTP stand-in, run as a child `php -S` process:

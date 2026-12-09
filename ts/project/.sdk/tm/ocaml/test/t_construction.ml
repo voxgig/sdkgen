@@ -83,3 +83,105 @@ let () =
           print_endline "keyless: sent 1 request, no credential"
         end
       end)
+
+(* The keyless client's request answered 401, through the steps an operation
+ * takes from its point to its response: the error names the options the
+ * scheme takes that the client has not set, and only those. With auth
+ * switched off it says that, and with a credential it reads as it always has. *)
+let () =
+  test "construction.keyless 401" (fun () ->
+      let config = Sdk_config.make_config () in
+      let options = getp config "options" in
+      let scheme = match getp config "schemes" with
+        | List r when !r <> [] -> List.hd !r | _ -> Noval in
+      let listed key = match getp scheme key with
+        | List r -> List.map text !r
+        | _ -> (match getp config key with List r -> List.map text !r | _ -> []) in
+      let credential = listed "credential" in
+      let needs = listed "needs" in
+      if text (getp scheme "kind") = "hmac" then
+        print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if text (getp options "apikey") <> "" || text (getp options "secret") <> "" then
+        print_endline "keyless: skipped, this SDK's config sets a credential"
+      else begin
+        (* What the transport was given last, by lower-cased name. *)
+        let given = ref [] in
+        let fetch = Func (fun _ args _ _ ->
+            let headers = getp (getelem args (Num 1.)) "headers" in
+            given := List.map (fun k -> (String.lowercase_ascii k, text (getp headers k))) (keysof headers);
+            jo [("status", Num 401.); ("statusText", Str "Unauthorized");
+                ("headers", jo [("content-type", Str "application/json")]);
+                ("json", json_thunk (empty_map ()))]) in
+        let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
+                        ("alias", jo []); ("transform", jo [])] in
+        let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+        let answer extra =
+          let client = Sdk_client.make
+              (jo ([("base", Str keyless_base); ("system", jo [("fetch", fetch)])] @ extra)) in
+          let u = client.cl_utility in
+          let cs = { (Sdk_make_context.default_ctxspec ()) with
+                     cs_opname = Some "list"; cs_point = Some point } in
+          let ctx = u.u_make_context cs client.cl_rootctx in
+          step (u.u_make_spec ctx);
+          step (u.u_make_request ctx);
+          step (u.u_make_response ctx);
+          match ctx.c_result with
+          | Some { rt_err = Some e; rt_status; _ } ->
+            check_str "keyless: the error's code" e.err_code "request_status";
+            check_int "keyless: the status" rt_status 401;
+            e.err_msg
+          | _ -> failwith "keyless: a 401 gave no error" in
+        let bare = "request: 401: Unauthorized" in
+        let named = String.concat " and " needs in
+        let unset names = ": the " ^ String.concat " and " names
+                          ^ (if 1 < List.length names then " options are" else " option is") ^ " not set" in
+        if credential = [] then begin
+          check_str "keyless: the keyless client's error" (answer [])
+            (if needs = [] then bare else bare ^ unset needs);
+          print_endline ("keyless: 401 names " ^ (if needs = [] then "no option" else named));
+          (match needs with
+           | first :: (_ :: _ as others) ->
+             check_str "keyless: the error names only the options not set"
+               (answer (List.map (fun name -> (name, Str "k1")) others)) (bare ^ unset [ first ]);
+             print_endline ("keyless: 401 with " ^ String.concat " and " others ^ " set names " ^ first)
+           | _ -> ())
+        end;
+        if needs <> [] then begin
+          check_str "keyless: the error with auth off" (answer [("auth", Null)])
+            (bare ^ ": auth is switched off for this client");
+          print_endline "keyless: 401 with auth off says so"
+        end;
+        let keyed = answer (List.map (fun name -> (name, Str "k1"))
+                              (if needs = [] then ["apikey"] else needs)) in
+        check_str "keyless: the error with a credential" keyed bare;
+        print_endline ("keyless: 401 with a credential reads " ^ keyed);
+        (* The caller's own header under the scheme's name, its first letter
+         * upper case: where it went out, the refusal names no option. *)
+        let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
+        (* The config omits the name where it is the default. *)
+        let lower = match String.lowercase_ascii (text (getp auth "name")) with
+          | "" when needs <> [] -> "authorization" | n -> n in
+        let where = match text (getp auth "in") with "" -> "header" | w -> w in
+        if credential <> [] then ()
+        else if where <> "header" || lower = "" then
+          print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
+        else begin
+          let own = String.capitalize_ascii lower in
+          let prefix = bare ^ ": " in
+          let sent = ref 0 and read = ref 0 and removed = ref 0 in
+          List.iter (fun off ->
+              let said = answer ([("headers", jo [(own, Str "OWN01")])] @ off) in
+              if List.assoc_opt lower !given = Some "OWN01" then begin
+                incr sent;
+                check_str (own ^ " went out, yet the refusal reads: " ^ said) said bare;
+                if said = bare then incr read
+              end else begin
+                incr removed;
+                check said (needs = [] || (String.length said >= String.length prefix
+                                           && String.sub said 0 (String.length prefix) = prefix))
+              end)
+            [[]; [("auth", Null)]];
+          print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, bare %d%s"
+                           !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
+        end
+      end)

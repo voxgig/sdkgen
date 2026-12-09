@@ -2613,4 +2613,54 @@ public class SecretsFeatureTest
             sent.Count + " request(s), " + sent.Count(Carries) + " credential(s), " +
             bought + " token(s)");
     }
+
+    // With the feature active the auth step leaves no mark, since the
+    // credential is placed later, at the transport: a refusal reads as the
+    // server sent it.
+    [Fact]
+    public void ARefusalReadsBareWithTheFeatureActive()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        var bare = new System.Text.RegularExpressions.Regex("request: 401: [^:]*$");
+        Dictionary<string, object?> Memory(string key, string value) => ProviderOpts(
+            new Dictionary<string, object?>
+            {
+                ["kind"] = "memory",
+                ["values"] = new Dictionary<string, object?> { [key] = value },
+            },
+            null);
+        void Refused(Wire wire, Dictionary<string, object?> feature)
+        {
+            _lasterr = null;
+            DriveEntityOp(SecretsClient(wire, new Dictionary<string, object?> { ["feature"] = feature }), wire);
+            Assert.True(null != _lasterr, "a 401 did not fail the operation");
+            Assert.True(bare.IsMatch(_lasterr!.Message), "expected a bare message, got: " + _lasterr.Message);
+        }
+        var seen = new int[3];
+
+        var w = new Wire { ApiStatus = new List<int> { 401 } };
+        Refused(w, Memory("APIKEY", "BAREKEY01"));
+        CredentialIs(w.Api()[0].Auth, "BAREKEY01");
+        seen[0]++;
+
+        w = new Wire { ApiStatus = new List<int> { 401, 401 } };
+        var exchange = Memory("REFRESH_TOKEN", "BAREREFRESH01");
+        var fopts = (Dictionary<string, object?>)exchange["secrets"]!;
+        fopts["name"] = "refresh_token";
+        fopts["exchange"] = new Dictionary<string, object?> { ["active"] = true };
+        Refused(w, exchange);
+        Assert.True(2 == w.Token().Count, "expected the first purchase and one on the refusal");
+        Assert.True(2 == w.Api().Count, "expected the request to be retried once");
+        CredentialIs(w.Api()[1].Auth, "ACCESS02");
+        seen[1]++;
+
+        w = new Wire { ApiStatus = new List<int> { 401 } };
+        Refused(w, Memory("OTHER", "x"));
+        Assert.False(w.Api()[0].HasAuth, "nothing resolved, yet a credential went out");
+        seen[2]++;
+
+        Console.WriteLine("secrets: 401 bare with a resolved credential: " + seen[0] +
+            ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
+    }
 }

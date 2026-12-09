@@ -412,10 +412,13 @@ function configOptions(model: any): any {
 }
 
 
-// A scheme the client can choose: the credentials it needs, and the auth
-// options it sets beneath the caller's. The primary's are the config's own.
+// A scheme the client can choose: the credentials it is refused without, the
+// options that set one, and the auth options it sets beneath the caller's. The
+// primary's are the config's own.
 function configScheme(scheme: any, primary: any): any {
-  const out: any = { name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential] }
+  const out: any = {
+    name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+  }
   if ('hmac' === scheme.kind) {
     out.hmac = scheme.hmac
   }
@@ -502,6 +505,9 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
     const auth = fact(kit, 'auth')
     if (0 < auth.credential.length) {
       def.credential = [...auth.credential]
+    }
+    if (0 < auth.needs.length) {
+      def.needs = [...auth.needs]
     }
     const schemes = fact(kit, 'schemes')
     if (!auth.suppressed && schemes.some((s: any) => '' !== s.scheme)) {

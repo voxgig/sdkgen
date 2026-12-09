@@ -539,7 +539,7 @@ defmodule ProjectName.SecretsTest do
       case list_op(client) do
         nil ->
           # An SDK with no listable entity has no entity path to exercise.
-          :ok
+          IO.puts("SKIP entity path: this SDK has no list op callable without a match")
 
         op ->
           # The op FAILS - that is the point - and by default an entity op
@@ -617,7 +617,7 @@ defmodule ProjectName.SecretsTest do
         nil ->
           # An SDK with no listable entity has no entity path to exercise;
           # the two raw paths above still hold the rule.
-          :ok
+          IO.puts("SKIP entity path: this SDK has no list op callable without a match")
 
         op ->
           assert opfail(op) =~ "not a provider or a provider spec",
@@ -1519,6 +1519,59 @@ defmodule ProjectName.SecretsTest do
     end
   end
 
+  # With the feature active the auth step leaves no mark, since the
+  # credential is placed later, at the transport: a refusal reads as the
+  # server sent it.
+  describe "secrets refusal" do
+    if @noauth, do: @describetag(skip: @noauth)
+
+    test "reads bare with the feature active" do
+      refused = fn env, fextra, statuses ->
+        Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
+        r = recorder(%{api: statuses})
+        client = sdk(r, [{"feature", envchain(fextra)}])
+        op = list_op(client) || entity_op(client, "load")
+
+        if op == nil,
+          do: IO.puts("SKIP secrets refusal: this SDK has no list or load op callable without a match")
+
+        msg = if op == nil, do: nil, else: opfail(op)
+        Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
+
+        if msg != nil do
+          assert msg =~ ~r/request: 401: [^:]*$/, "expected a bare message, got: " <> msg
+        end
+
+        {r, msg != nil}
+      end
+
+      {r, ran} = refused.([{"APIKEY", "BAREKEY01"}], [], [401])
+      if ran, do: auth_is(hd(api(r)), "BAREKEY01")
+      resolved = if ran, do: 1, else: 0
+
+      {r, ran} =
+        refused.([{"REFRESH_TOKEN", "BAREREFRESH01"}],
+          [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401, 401])
+
+      if ran do
+        assert length(token(r)) == 2, "expected the first purchase and one on the refusal"
+        assert length(api(r)) == 2, "expected the request to be retried once"
+        auth_is(Enum.at(api(r), 1), "ACCESS02")
+      end
+
+      purchased = if ran, do: 1, else: 0
+
+      {r, ran} = refused.([], [], [401])
+      if ran, do: assert(hd(api(r)).auth == nil, "nothing resolved, yet a credential went out")
+      none = if ran, do: 1, else: 0
+
+      IO.puts(
+        "\nsecrets: 401 bare with a resolved credential: #{resolved}, " <>
+          "after a purchase: #{purchased}, with none: #{none}"
+      )
+    end
+  end
+
   # ---- listeners -----------------------------------------------------------
 
   # A listener on 127.0.0.1 that answers by `route` and sends the test
@@ -1636,37 +1689,55 @@ defmodule ProjectName.SecretsTest do
   # SEARCH for a usable op rather than taking the first entity and hoping: an
   # API's first entity by name need not have a `list`, and a template cannot
   # know which does.
-  defp list_op(client) do
+  defp list_op(client), do: entity_op(client, "list")
+
+  # nil only where the config gives no entity that op without a match: one it
+  # declares that no entity module answers fails, so a broken search cannot
+  # read as an SDK without the op.
+  defp entity_op(client, opname) do
     ents = S.getprop(ProjectName.Config.make_config(), "entity")
+    op = String.to_atom(opname)
 
-    if not S.ismap(ents) do
-      nil
-    else
-      Enum.find_value(S.keysof(ents), fn name ->
-        if S.ismap(S.getpath(ents, name <> ".op.list")) and
-             unrouted?(S.getpath(ents, name <> ".op.list.points")) do
-          factory = existing_atom(name)
+    names =
+      if S.ismap(ents) do
+        Enum.filter(S.keysof(ents), fn name ->
+          S.ismap(S.getpath(ents, name <> ".op." <> opname)) and
+            unrouted?(S.getpath(ents, name <> ".op." <> opname <> ".points"))
+        end)
+      else
+        []
+      end
 
-          if factory != nil and
-               Enum.member?(ProjectName.__info__(:functions), {factory, 2}) do
-            ent = apply(ProjectName, factory, [client, nil])
-            mod = S.getprop(ent, "_module")
+    found =
+      Enum.find_value(names, fn name ->
+        factory = existing_atom(name)
 
-            if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, :list, 3) do
-              fn -> apply(mod, :list, [ent, nil, nil]) end
-            end
+        if factory != nil and
+             Enum.member?(ProjectName.__info__(:functions), {factory, 2}) do
+          ent = apply(ProjectName, factory, [client, nil])
+          mod = S.getprop(ent, "_module")
+
+          if mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, op, 3) do
+            fn -> apply(mod, op, [ent, nil, nil]) end
           end
         end
       end)
+
+    if names != [] and found == nil do
+      flunk("the config gives " <> Enum.join(names, ", ") <> " a " <> opname <>
+              " op, but no entity module answers it")
     end
+
+    found
   end
 
-  # A list called with no match can take only a route naming no path parameter.
+  # An op called with no match can take only a route naming no path parameter.
+  # The config holds struct lists, which `is_list` never matches.
   defp unrouted?(points) do
-    is_list(points) and
-      Enum.any?(points, fn pt ->
+    S.islist(points) and
+      Enum.any?(ProjectName.Helpers.entries(points), fn {_i, pt} ->
         params = S.getpath(pt, "args.params")
-        not is_list(params) or params == []
+        not S.islist(params) or S.size(params) == 0
       end)
   end
 

@@ -474,6 +474,46 @@
                                " under GET-only, " leaks " leak(s)")))))))))))
 
 
+;; With the feature active the auth step leaves no mark, since the credential
+;; is placed later, at the transport: a refusal reads as the server sent it.
+(defn- refusal-reads-bare [rec]
+  (t/run-check
+   rec "secrets-a-refusal-reads-bare-with-the-feature-active"
+   (fn []
+     (let [seen (atom [0 0 0])
+           refused (fn [secrets]
+                     (let [issued (atom 0)
+                           stub (counting-fetch
+                                 (fn [_n url _fd]
+                                   (if (str/ends-with? url "auth/token")
+                                     [(response 200 (vs/jm "access_token"
+                                                           (str "ACCESS0" (swap! issued inc)))) nil]
+                                     [(response 401 (vs/jm "err" "refused")) nil])))
+                           res (entity-op (live-sdk stub :secrets secrets) "list")
+                           msg (str (:msg res))]
+                       (t/is-true (not (:ok res)) "a 401 did not fail the operation")
+                       (t/is-true (re-find #"request: 401: [^:]*$" msg)
+                                  (str "expected a bare message, got: " msg))
+                       stub))
+           counted (fn [i] (swap! seen update i inc))]
+       (let [stub (refused (sekopts "providers" (vs/jt (fixed-provider "apikey" "BAREKEY01"))))]
+         (credential-is (:auth (first (api-calls stub))) "BAREKEY01" "resolved")
+         (counted 0))
+       (let [stub (refused (sekopts "name" "refresh_token"
+                                    "providers" (vs/jt (fixed-provider "refresh_token" "BAREREFRESH01"))
+                                    "exchange" (vs/jm "active" true)))]
+         (t/is-eq (count (token-calls stub)) 2 "the first purchase and one on the refusal")
+         (t/is-eq (count (api-calls stub)) 2 "retried once")
+         (credential-is (:auth (second (api-calls stub))) "ACCESS02" "the retry")
+         (counted 1))
+       (let [stub (refused (sekopts "providers" (vs/jt (miss-provider))))]
+         (t/is-true (nil? (:auth (first (api-calls stub)))) "nothing resolved, yet a credential went out")
+         (counted 2))
+       (let [[a b c] @seen]
+         (println (str "secrets: 401 bare with a resolved credential: " a
+                       ", after a purchase: " b ", with none: " c)))))))
+
+
 ;; ---------------------------------------------------------------------------
 
 (defn- run-checks [rec]
@@ -1006,7 +1046,8 @@
                (t/is-true (str/includes? (core/err-msg (vs/getprop res "err")) "no refresh token")
                           "the missing-refresh-token message")))))
 
-    (client-grant rec)))
+    (client-grant rec)
+    (refusal-reads-bare rec)))
 
 
 ;; Off by the config where it declares no auth, else by `auth: nil`: either

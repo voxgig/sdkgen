@@ -11,6 +11,11 @@ import KOTLINPACKAGE.utility.struct.Struct
 // A {name} placeholder in a templated server URL (an OpenAPI server variable).
 private val SERVER_VAR = Regex("\\{([A-Za-z0-9_]+)\\}")
 
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+internal fun secretsActive(options: Map<String, Any?>): Boolean =
+  true == Struct.getpath(options, listOf("feature", "secrets", "active"))
+
 @Suppress("UNCHECKED_CAST")
 fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   var options = ctx.options
@@ -231,8 +236,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     ?: listOf<Any?>())
     .filterIsInstance<String>()
     .filter { val v = opts[it]; v !is String || "" == v }
-  if (missing.isNotEmpty() && !authSuppressed && !testmode &&
-    true != Struct.getpath(opts, listOf("feature", "secrets", "active"))) {
+  if (missing.isNotEmpty() && !authSuppressed && !testmode && !secretsActive(opts)) {
     throw cleanWith(cleancfg, SdkError("auth_required",
       "$sdkname: the API requires a credential: set the ${missing.joinToString(" and ")} option" +
         (if (1 < missing.size) "s" else "") + ", or, for a client that calls only endpoints " +

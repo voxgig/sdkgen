@@ -124,7 +124,7 @@ static const char* auth_name(voxgig_value* options) {
   const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
   return (NULL == name || '\\0' == name[0]) ? CRED_NAME : name;
 }`}
-${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}`
+${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}${markHelper(header)}`
 
   const head = `
 // Places or clears the credential under name, the one in effect.
@@ -198,6 +198,7 @@ ${clear(spec.where, 'name', 6)}
 ${setHeader('b64', 6)}
     }
 
+    credential_mark(ctx, options, !skip);
     return spec;
   }
 `
@@ -209,6 +210,7 @@ ${clear(spec.where, 'name', 4)}
 ${place(spec.where)}
   }
 
+  credential_mark(ctx, options, !skip);
   return spec;
 }
 
@@ -222,11 +224,15 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 
   voxgig_value* ${bag} = spec->${bag};
   voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;
-${header ? `  if (own_header(ctx, options)) return spec;
+${header ? `  if (own_header(ctx, options)) {
+    credential_mark(ctx, options, true);
+    return spec;
+  }
 ` : ''}
   voxgig_value* auth = getp(options, "auth");
   if (v_is_noval(auth) || v_is_null(auth)) {
 ${clear(spec.where, 'CRED_NAME', 4)}
+    credential_mark(ctx, options, false);
     return spec;
   }
 ${signedBlock(spec)}${header ? `
@@ -258,6 +264,38 @@ function signedBlock(spec: AuthSpec): string {
 ${clear(spec.where, 'CRED_NAME', 4)}
     return spec;
   }
+`
+}
+
+
+function markHelper(header: boolean): string {
+  return `
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error a 401 or 403 becomes. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+static void credential_mark(Context* ctx, voxgig_value* options, bool sent) {
+  if (make_options_secrets_active(options)) return;
+` + (!header ? '' : `  if (!sent && NULL != ctx->spec && own_spelled(ctx->spec->headers, options)) return;
+`) + `  if (sent) {
+    ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
+    return;
+  }
+  voxgig_value* needs = getpath3(options, "__derived__", "scheme", "needs");
+  if (!v_is_list(needs)) needs = getp(ctx->config, "needs");
+  voxgig_value* auth = getp(options, "auth");
+  voxgig_value* unset = v_list();
+  for (size_t i = 0; v_is_list(needs) && i < voxgig_as_list(needs)->len; i++) {
+    voxgig_value* need = voxgig_as_list(needs)->items[i];
+    const char* name = voxgig_is_string(need) ? voxgig_as_string(need) : "";
+    const char* value = get_str(options, name);
+    if (NULL == value || 0 == value[0]) voxgig_list_push(voxgig_as_list(unset), v_str(name));
+  }
+  ctx_out_extra_set(ctx, "credential", cmap(4,
+    "sent", v_bool(false),
+    "off", v_bool(v_is_noval(auth) || v_is_null(auth)),
+    "needs", v_is_list(needs) ? v_clone(needs) : v_list(),
+    "unset", unset));
+}
 `
 }
 
@@ -295,6 +333,21 @@ static bool own_header(Context* ctx, voxgig_value* options) {
   }
   voxgig_release(hargs);
   return own;
+}
+
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+static bool own_spelled(voxgig_value* headers, voxgig_value* options) {
+  if (!voxgig_is_map(headers)) return false;
+  voxgig_value* rt = getpath2(options, "auth", "name");
+  const char* runtime = voxgig_is_string(rt) && '\\0' != voxgig_as_string(rt)[0]
+    ? voxgig_as_string(rt) : NULL;
+  voxgig_map* m = voxgig_as_map(headers);
+  for (size_t i = 0; i < m->len; i++) {
+    const char* key = m->entries[i].key;
+    if (ascii_same(key, CRED_NAME) || (NULL != runtime && ascii_same(key, runtime))) return true;
+  }
+  return false;
 }
 `
 

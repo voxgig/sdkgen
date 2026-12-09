@@ -1167,9 +1167,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
 
     // Refused without the credential the scheme needs, unless auth is off,
     // the client is in test mode, or the secrets feature supplies it later.
-    if (!auth_suppressed and !testmode and
-        !is_true(h.getpath(&.{ "feature", "secrets", "active" }, opts)))
-    {
+    if (!auth_suppressed and !testmode and !h.secrets_active(opts)) {
         var missing: std.ArrayList(u8) = .empty;
         var count: usize = 0;
         const credential = if (scheme) |sc| h.getp(sc, "credential") else h.getp(config, "credential");
@@ -2923,6 +2921,27 @@ pub fn graphql_errors_util(ctx: *Context) bool {
 // the generated function is the whole of the binding change.
 pub const prepare_auth_util = @import("prepare_auth.zig").prepare_auth_util;
 
+// A 401 or 403 to a request the auth step marked as sent without a
+// credential names the options the scheme takes that the client has not set,
+// or says auth is switched off. No mark, no hint.
+fn credential_hint(ctx: *Context, status: i64) []const u8 {
+    const mark = ctx.out_val("credential");
+    const needs = h.getp(mark, "needs");
+    const count: usize = if (needs == .array) needs.array.data.items.len else 0;
+    const sent = h.getp(mark, "sent");
+    if ((status != 401 and status != 403) or !(sent == .bool and !sent.bool) or count == 0) return "";
+    const off = h.getp(mark, "off");
+    if (off == .bool and off.bool) return ": auth is switched off for this client";
+    const unset = h.getp(mark, "unset");
+    const left: usize = if (unset == .array) unset.array.data.items.len else 0;
+    if (left == 0) return "";
+    var named: []const u8 = "";
+    for (unset.array.data.items, 0..) |name, i| {
+        named = if (i == 0) h.stringify(name) else fmt("{s} and {s}", .{ named, h.stringify(name) });
+    }
+    return fmt(": the {s} {s} not set", .{ named, if (left > 1) "options are" else "option is" });
+}
+
 pub fn result_basic_util(ctx: *Context) ?*SdkResult {
     const response = ctx.response;
     const result = ctx.result;
@@ -2934,7 +2953,7 @@ pub fn result_basic_util(ctx: *Context) ?*SdkResult {
         res.status_text = resp.status_text;
 
         if (res.status >= 400) {
-            const msg = fmt("request: {d}: {s}", .{ res.status, res.status_text });
+            const msg = fmt("request: {d}: {s}{s}", .{ res.status, res.status_text, credential_hint(ctx, res.status) });
             if (res.err) |prev| {
                 res.err = ctx.make_error("request_status", fmt("{s}: {s}", .{ prev.msg, msg }));
             } else {

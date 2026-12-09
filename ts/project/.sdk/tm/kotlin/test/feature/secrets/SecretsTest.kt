@@ -1764,4 +1764,44 @@ class SecretsTest {
       sent.size + " request(s), " + sent.count(carries) + " credential(s), " +
       bought + " token(s)")
   }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  @Test
+  fun aRefusalReadsBareWithTheFeatureActive() {
+    val bare = Regex("request: 401: [^:]*$")
+    fun refused(w: Wire, feature: MutableMap<String, Any?>) {
+      val err = driveEntityOp(secretsClient(w, map("feature" to feature)), w)
+      assertNotNull(err, "a 401 did not fail the operation")
+      assertTrue(bare.containsMatchIn(err?.message ?: ""),
+        "expected a bare message, got: " + err?.message)
+    }
+    val seen = IntArray(3)
+
+    var w = Wire()
+    w.apistatus = listOf(401)
+    refused(w, chainOpts(working("BAREKEY01")))
+    credentialIs(w.api()[0].auth, "BAREKEY01")
+    seen[0]++
+
+    w = Wire()
+    w.apistatus = listOf(401, 401)
+    refused(w, chainOpts(
+      TestProvider({ name -> if ("refresh_token" == name) "BAREREFRESH01" else null }, "refresh:test"),
+      map("name" to "refresh_token", "exchange" to map("active" to true))))
+    assertEquals(2, w.token().size, "expected the first purchase and one on the refusal")
+    assertEquals(2, w.api().size, "expected the request to be retried once")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+    seen[1]++
+
+    w = Wire()
+    w.apistatus = listOf(401)
+    refused(w, chainOpts(TestProvider({ null }, "empty:test")))
+    assertFalse(w.api()[0].hasAuth, "nothing resolved, yet a credential went out")
+    seen[2]++
+
+    println("secrets: 401 bare with a resolved credential: " + seen[0] +
+      ", after a purchase: " + seen[1] + ", with none: " + seen[2])
+  }
 }

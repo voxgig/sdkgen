@@ -45,6 +45,12 @@ let vint_of (i : int) = Num (float_of_int i)
 let getpath_s (store : value) (dotpath : string) : value =
   getpath store (Str dotpath)
 
+(* The secrets feature supplies the credential at the transport, after the
+ * construction check and the auth step. Here rather than in Sdk_make_options,
+ * which links after Sdk_prepare_auth. *)
+let secrets_active (options : value) : bool =
+  is_true (getpath_s options "feature.secrets.active")
+
 (* ----- callables (struct Func) -----
  * All SDK callables (json thunks, injected clocks / key & id generators,
  * exporters/sinks, custom transports, custom utilities) ignore the injector,
