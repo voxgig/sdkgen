@@ -262,7 +262,7 @@ tm/clojure/src/sdk/core.clj 4de6e1a9b158
 tm/clojure/src/sdk/features.clj 630ea1d8751f
 tm/clojure/src/voxgig/struct.clj 6e0703947202
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
-tm/clojure/test/sdk/test/codec_test.clj 1891f590d1b4
+tm/clojure/test/sdk/test/codec_test.clj 017dd9c3d5c5
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
 tm/clojure/test/sdk/test/construction.clj 2332a93f0140
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
