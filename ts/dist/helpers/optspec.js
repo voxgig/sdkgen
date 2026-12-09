@@ -1,11 +1,13 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.optionSpec = optionSpec;
+exports.optionTable = optionTable;
 exports.assembledOptionSpec = assembledOptionSpec;
 exports.featureOptionSpec = featureOptionSpec;
 exports.entitySpecMap = entitySpecMap;
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
+const utility_1 = require("../utility");
 const facts_1 = require("./facts");
 const applicability_1 = require("./applicability");
 const canonSpec_1 = require("./canonSpec");
@@ -24,6 +26,11 @@ function optionSpec(model, targetname) {
 function assembledOptionSpec(model, targetname) {
     const records = Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'option'));
     return (0, option_1.assembleOptionSpec)(records, (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname), targetname);
+}
+// What a target's make-options builds its table from: one entry per option.
+function optionTable(model, targetname) {
+    const records = Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'option'));
+    return (0, option_1.tableEntries)(records, Object.keys((0, applicability_1.targetFeatures)(model, targetname)), targetname, (0, utility_1.configOff)(model, targetname));
 }
 function entitySpecMap(model, targetname) {
     const feats = (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname);

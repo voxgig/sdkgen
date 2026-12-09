@@ -66,6 +66,7 @@ function applyFacts(model) {
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
     const quick = (0, quickstart_1.quickCalls)(model);
     const options = (0, option_1.optionRecords)(model);
+    refuseUnreadRenames(kit, options);
     input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
         .map((rec) => [rec.name, { path: rec.path }]));
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
@@ -108,6 +109,25 @@ function applyFacts(model) {
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
+}
+// A rename works only in a target that reads its options through the table;
+// any other would read the option where the generator put it.
+function refuseUnreadRenames(kit, records) {
+    const moved = (0, option_1.renamedRecords)(records);
+    if (0 === moved.length) {
+        return;
+    }
+    const unread = activeNames(kit.target)
+        .filter((name) => !(0, applicability_1.providedBy)(kit.target[name]).includes('option'));
+    if (0 < unread.length) {
+        throw new utility_1.SdkGenError('sdkgen options: the model moves ' +
+            moved.map((rec) => 'option `' + rec.name + '` to `' + rec.path + '`').join(', ') +
+            ', and ' + (1 === unread.length ? 'target ' : 'targets ') +
+            unread.map((name) => '`' + name + '`').join(', ') +
+            (1 === unread.length ? ' does' : ' do') + ' not read options through the table ' +
+            '(`provides: { option: true }`): generate ' + (1 === unread.length ? 'it' : 'them') +
+            ' without the move, or move the option only in a model for targets that do.');
+    }
 }
 const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
 const QUICK_NOTES = ['optional', 'unspecified'];

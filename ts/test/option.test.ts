@@ -4,7 +4,8 @@ import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
-import { optionSpec, featureOptionSpec } from '../dist/helpers/optspec'
+import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
+import { configDefinition, configPlaced } from '../dist/utility'
 import { fact } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
@@ -342,5 +343,72 @@ main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }
 main: kit: feature: retry: config: options: { max_wait: 100 }
 main: kit: option: 'feature.retry.max_wait': desc: 'The longest wait.'
 `, ['retry']), /`max_wait` is not a word/)
+  })
+})
+
+
+describe('option records: the table a target reads them through', () => {
+
+  // As the Root prepares the model before a target's config reads it.
+  const model = (extra: string, targets = ['ts'], features = ['test', 'log', 'retry']) => {
+    const out = makeModel(targets, undefined, extra, features)
+    out.const = { name: out.name, Name: 'Demo' }
+    return out
+  }
+  const entry = (table: any[], id: string) => table.find((e: any) => id === e.id)
+
+  test('one entry per record the target carries, active or not, in id order', () => {
+    const table = optionTable(model(''), 'ts')
+    const ids = table.map((e: any) => e.id)
+    deepStrictEqual([ids, table.map((e: any) => e.slot)], [[...ids].sort(), ids.map((_: any, i: number) => i)])
+    deepStrictEqual(entry(table, 'feature.retry.count'),
+      { id: 'feature.retry.count', slot: entry(table, 'feature.retry.count').slot,
+        path: 'feature.retry.retries', was: [], active: true, required: false, secret: false,
+        feature: 'retry', key: 'retries' })
+    deepStrictEqual([entry(table, 'token').active, 'retired' in entry(table, 'token')], [false, false])
+  })
+
+  test('an earlier path is refused only where no active option is set at, under or over it', () => {
+    const table = optionTable(model(`main: kit: option: {
+  apikey: { path: 'credential.key', was: ['apikey', 'base', 'headers.trace', 'credential'], required: true }
+  token: required: true
+}`), 'ts')
+    deepStrictEqual([entry(table, 'apikey').was, entry(table, 'apikey').required], [['apikey'], true])
+    strictEqual(entry(table, 'token').required, false)
+  })
+
+  test('an option that is off holds its default, and is retired only where the generator has it on', () => {
+    const table = optionTable(model(`main: kit: option: {
+  'path.suffix': { active: false, reason: 'not in this SDK' }
+  headers: active: false
+}`), 'ts')
+    deepStrictEqual([entry(table, 'path.suffix').retired, entry(table, 'path.suffix').default],
+      ['not in this SDK', ''])
+    deepStrictEqual([entry(table, 'headers').retired, entry(table, 'headers').default],
+      ['', { 'content-type': 'application/json' }])
+  })
+
+  test('the config holds each default where the project sets its option, and the model keeps its own', () => {
+    const moved = model(`main: kit: option: {
+  base: path: 'endpoint.base'
+  'feature.retry.count': path: 'feature.retry.attempts'
+  'feature.retry.delay.min': path: 'retry.delay.min'
+}`)
+    const def = configDefinition(moved, 'ts').def
+    deepStrictEqual([def.options.endpoint, 'base' in def.options, def.options.retry],
+      [{ base: '' }, false, { delay: { min: 50 } }])
+    const retry = def.feature.retry.options
+    deepStrictEqual([retry.attempts, 'retries' in retry, 'minDelay' in retry], [2, false, false])
+    const own = moved.main[KIT].feature.retry.config.options
+    deepStrictEqual([own.retries, own.minDelay, 'attempts' in own], [2, 50, false])
+    deepStrictEqual([configPlaced(moved, 'ts'), configPlaced(model(''), 'ts')], [true, false])
+  })
+
+  test('a move is refused while an active target does not read options through the table', () => {
+    const move = `main: kit: option: base: path: 'endpoint.base'\n`
+    throws(() => model(move, ['ts', 'go']),
+      /moves option `base` to `endpoint.base`, and target `go` does not read options through the table/)
+    model(move + `main: kit: target: go: active: false\n`, ['ts', 'go'])
+    model(`main: kit: option: 'path.suffix': active: false\n`, ['ts', 'go'])
   })
 })

@@ -19,7 +19,7 @@ import type {
 
 import { SdkGenError, requirePath, isAuthActive, resolveAuthPrefix, resolveAuthIn, resolveAuthName, credentialPlacement, isAuthSuppressed, isHttpBasicAuth,
   CONFIG_DATA_THRESHOLD, CONFIG_REPR_VALUES, isConfigData, configRepr,
-  configReprSetting, configDefinition, configOptions, clean, rawStringLiteral } from './utility'
+  configReprSetting, configDefinition, configOptions, configPlaced, clean, rawStringLiteral } from './utility'
 
 import { Main } from './cmp/Main'
 import { featureApplies, targetFeatures, featureTags, unknownTags, TAGS } from './helpers/applicability'
@@ -86,7 +86,7 @@ import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
-import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
+import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
 import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
@@ -1192,6 +1192,7 @@ export {
   configReprSetting,
   configDefinition,
   configOptions,
+  configPlaced,
   clean,
   rawStringLiteral,
 
@@ -1224,6 +1225,7 @@ export {
   entitySpecs,
   validateSeeds,
   optionSpec,
+  optionTable,
   featureOptionSpec,
   entitySpecMap,
   canonToDtype,

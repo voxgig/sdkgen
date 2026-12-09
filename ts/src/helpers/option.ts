@@ -1,11 +1,13 @@
+import Fs from 'node:fs'
 import Path from 'node:path'
 
+import { Aontu } from 'aontu'
 import { each } from 'jostraca'
 import { KIT } from '@voxgig/apidef'
 
 import { SdkGenError } from '../utility'
 import { anyOf, byExampleSpec, oneUnionPaths, optionalSpec, sentinel } from './canonSpec'
-import { scaffoldFolder } from './shipped'
+import { scaffoldFolder, schemaFile } from './shipped'
 
 
 // An option, resolved: `path` is never empty, and a record derived from a
@@ -21,8 +23,26 @@ type OptionRecord = {
   secret: boolean
   group: string
   desc: string
+  reason: string
   target: string[]
   when?: { required: { desc: string } }
+  feature?: string
+  key?: string
+}
+
+// A record as a target's generated table holds it. `was` lists only the
+// earlier paths a caller is refused at, and `retired` is set where the
+// record's own path is refused.
+type OptionEntry = {
+  id: string
+  slot: number
+  path: string
+  was: string[]
+  active: boolean
+  required: boolean
+  secret: boolean
+  retired?: string
+  default?: any
   feature?: string
   key?: string
 }
@@ -149,6 +169,7 @@ function declaredRecord(id: string, rec: any): OptionRecord {
     secret: true === rec.secret,
     group: 'string' === typeof rec.group ? rec.group : '',
     desc: 'string' === typeof rec.desc ? rec.desc : '',
+    reason: 'string' === typeof rec.reason ? rec.reason : '',
     target: Array.isArray(rec.target) ? [...rec.target] : [],
   }
   if (undefined !== rec.type) {
@@ -180,7 +201,7 @@ function overridden(base: OptionRecord, rec: any): OptionRecord {
       out[field] = own[field]
     }
   }
-  for (const field of ['group', 'desc'] as const) {
+  for (const field of ['group', 'desc', 'reason'] as const) {
     if ('' !== own[field]) {
       out[field] = own[field]
     }
@@ -239,6 +260,7 @@ function featureRecords(feat: any): OptionRecord[] {
       secret: false,
       group: 'feature',
       desc: 'string' === typeof own.desc ? own.desc : '',
+      reason: '',
       target: [],
       feature: fname,
       key,
@@ -287,7 +309,7 @@ function recordText(id: string | null, fields: Record<string, any>): string {
 function newRecord(id: string, path: string): OptionRecord {
   return {
     name: id, active: true, path, was: [], required: false, secret: false,
-    group: '', desc: '', target: [],
+    group: '', desc: '', reason: '', target: [],
   }
 }
 
@@ -632,6 +654,156 @@ function assembleOptionSpec(
 }
 
 
+// One entry per record the target carries, active or not, in id order. An
+// option that is off reads its default, the config's where it held one. A
+// `was` path is refused only where no active option is set at, under or over
+// it, so the refusal replaces one validation makes; and a retired option only
+// where the generator has it on.
+function tableEntries(
+  records: OptionRecord[], features: string[], target: string, off: Map<string, any> = new Map(),
+): OptionEntry[] {
+  const shipped = generatorRecords()
+  const held = records
+    .filter((rec) => (null == rec.feature || features.includes(rec.feature)) &&
+      (0 === rec.target.length || rec.target.includes(target)))
+    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+
+  const live = held.filter((rec) => rec.active).map((rec) => rec.path)
+  const free = (path: string) => !live.some((at) =>
+    at === path || at.startsWith(path + '.') || path.startsWith(at + '.'))
+
+  return held.map((rec, slot) => {
+    const entry: OptionEntry = {
+      id: rec.name, slot, path: rec.path,
+      was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
+      active: rec.active, required: rec.active && rec.required, secret: rec.secret,
+    }
+    if (!rec.active) {
+      if (false !== shipped.get(rec.name)?.active && free(rec.path)) {
+        entry.retired = rec.reason
+      }
+      const dflt = off.has(rec.name) ? off.get(rec.name) : rec.default
+      if (undefined !== dflt) {
+        entry.default = clone(dflt)
+      }
+    }
+    if (null != rec.feature) {
+      entry.feature = rec.feature
+      entry.key = rec.key
+    }
+    return entry
+  })
+}
+
+
+let shipped: Map<string, { path: string, active: boolean }> | null = null
+
+// Each option the base model defines: where it puts it, and whether it is on.
+function generatorRecords(): Map<string, { path: string, active: boolean }> {
+  if (null == shipped) {
+    const path = schemaFile()
+    const errs: any[] = []
+    const model = new Aontu().generate(Fs.readFileSync(path, 'utf8'), { path, errs })
+    const option = isMap(model?.main?.[KIT]?.option) ? model.main[KIT].option : {}
+    shipped = new Map(Object.keys(option).filter((id) => isMap(option[id])).map((id) => [id, {
+      path: 'string' === typeof option[id].path && '' !== option[id].path ? option[id].path : id,
+      active: false !== option[id].active,
+    }]))
+  }
+  return shipped
+}
+
+
+// The active records a project sets somewhere other than where the generator does.
+function renamedRecords(records: OptionRecord[]): OptionRecord[] {
+  const base = generatorRecords()
+  return records.filter((rec) => rec.active && (null != rec.feature ?
+    rec.path !== 'feature.' + rec.feature + '.' + rec.key :
+    base.has(rec.name) && rec.path !== base.get(rec.name)?.path))
+}
+
+
+// The defaults a generated config holds, each moved to where the project sets
+// its option, for a target that reads options through the table. A default
+// whose option is off leaves the config, as the spec does not hold it;
+// what left is returned by id, as the value the target reads in its place.
+function placeDefaults(
+  records: OptionRecord[], options: any, feature: Record<string, any>, target: string,
+): Map<string, any> {
+  const byId = new Map(records.map((rec) => [rec.name, rec]))
+  const at = new Map<string, string>()
+  for (const [id, gen] of generatorRecords()) {
+    if (gen.active) {
+      at.set(gen.path, id)
+    }
+  }
+  const held = (path: string) => records.some((rec) => carried(rec, target) && rec.path === path)
+  const off = new Map<string, any>()
+  const moves: [any, string[], any][] = []
+
+  const take = (rec: OptionRecord, from: string, node: any, key: string, into: any) => {
+    if (carried(rec, target) && rec.path === from) {
+      return
+    }
+    if (!carried(rec, target) && held(from)) {
+      return
+    }
+    const val = node[key]
+    delete node[key]
+    if (carried(rec, target)) {
+      moves.push([into, rec.path.split('.'), val])
+    }
+    else {
+      off.set(rec.name, val)
+    }
+  }
+
+  const visit = (node: any, path: string[]) => {
+    for (const key of Object.keys(node)) {
+      const from = [...path, key].join('.')
+      const rec = byId.get(at.get(from) ?? '')
+      const holder = [...at.keys()].some((p) => p.startsWith(from + '.'))
+      if (holder && isMap(node[key])) {
+        visit(node[key], [...path, key])
+        if (null != rec && !(carried(rec, target) && rec.path === from) &&
+          0 === Object.keys(node[key]).length) {
+          delete node[key]
+        }
+      }
+      else if (null != rec) {
+        take(rec, from, node, key, options)
+      }
+    }
+  }
+  visit(options, [])
+
+  for (const fname of Object.keys(feature)) {
+    const fopts = feature[fname]?.options
+    if (!isMap(fopts)) {
+      continue
+    }
+    for (const key of Object.keys(fopts)) {
+      const rec = records.find((r) => fname === r.feature && key === r.key)
+      if (null != rec) {
+        take(rec, 'feature.' + fname + '.' + key, fopts, key, fopts)
+      }
+    }
+  }
+
+  // A feature's option moved within the feature stays among its defaults.
+  for (const [into, keys, val] of moves) {
+    const prefix = into !== options ? 2 : 0
+    if (0 < prefix && !(feature[keys[1]]?.options === into && 'feature' === keys[0])) {
+      place(options, keys, val)
+    }
+    else {
+      place(into, keys.slice(prefix), val)
+    }
+  }
+  return off
+}
+
+
 function warnAdoptedOptions(model: any, log: any): AdoptedOption[] {
   const { adopted, deferred } = resolveOptions(model)
   if (null == log?.warn) {
@@ -680,6 +852,7 @@ function warnAdoptedOptions(model: any, log: any): AdoptedOption[] {
 export type {
   AdoptedOption,
   DeferredOption,
+  OptionEntry,
   OptionRecord,
 }
 
@@ -691,7 +864,10 @@ export {
   featureSpec,
   isOptionKey,
   optionRecords,
+  placeDefaults,
   recordSpec,
+  renamedRecords,
   resolveOptions,
+  tableEntries,
   warnAdoptedOptions,
 }

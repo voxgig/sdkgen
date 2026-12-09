@@ -9,12 +9,26 @@ type OptionRecord = {
     secret: boolean;
     group: string;
     desc: string;
+    reason: string;
     target: string[];
     when?: {
         required: {
             desc: string;
         };
     };
+    feature?: string;
+    key?: string;
+};
+type OptionEntry = {
+    id: string;
+    slot: number;
+    path: string;
+    was: string[];
+    active: boolean;
+    required: boolean;
+    secret: boolean;
+    retired?: string;
+    default?: any;
     feature?: string;
     key?: string;
 };
@@ -40,6 +54,9 @@ declare function resolveOptions(model: any): {
 declare function optionRecords(model: any): OptionRecord[];
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string): Record<string, any>;
+declare function tableEntries(records: OptionRecord[], features: string[], target: string, off?: Map<string, any>): OptionEntry[];
+declare function renamedRecords(records: OptionRecord[]): OptionRecord[];
+declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target: string): Map<string, any>;
 declare function warnAdoptedOptions(model: any, log: any): AdoptedOption[];
-export type { AdoptedOption, DeferredOption, OptionRecord, };
-export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, optionRecords, recordSpec, resolveOptions, warnAdoptedOptions, };
+export type { AdoptedOption, DeferredOption, OptionEntry, OptionRecord, };
+export { activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, optionRecords, placeDefaults, recordSpec, renamedRecords, resolveOptions, tableEntries, warnAdoptedOptions, };

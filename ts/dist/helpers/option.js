@@ -10,10 +10,15 @@ exports.featureRecords = featureRecords;
 exports.featureSpec = featureSpec;
 exports.isOptionKey = isOptionKey;
 exports.optionRecords = optionRecords;
+exports.placeDefaults = placeDefaults;
 exports.recordSpec = recordSpec;
+exports.renamedRecords = renamedRecords;
 exports.resolveOptions = resolveOptions;
+exports.tableEntries = tableEntries;
 exports.warnAdoptedOptions = warnAdoptedOptions;
+const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const aontu_1 = require("aontu");
 const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const utility_1 = require("../utility");
@@ -88,6 +93,7 @@ function declaredRecord(id, rec) {
         secret: true === rec.secret,
         group: 'string' === typeof rec.group ? rec.group : '',
         desc: 'string' === typeof rec.desc ? rec.desc : '',
+        reason: 'string' === typeof rec.reason ? rec.reason : '',
         target: Array.isArray(rec.target) ? [...rec.target] : [],
     };
     if (undefined !== rec.type) {
@@ -117,7 +123,7 @@ function overridden(base, rec) {
             out[field] = own[field];
         }
     }
-    for (const field of ['group', 'desc']) {
+    for (const field of ['group', 'desc', 'reason']) {
         if ('' !== own[field]) {
             out[field] = own[field];
         }
@@ -171,6 +177,7 @@ function featureRecords(feat) {
             secret: false,
             group: 'feature',
             desc: 'string' === typeof own.desc ? own.desc : '',
+            reason: '',
             target: [],
             feature: fname,
             key,
@@ -213,7 +220,7 @@ function recordText(id, fields) {
 function newRecord(id, path) {
     return {
         name: id, active: true, path, was: [], required: false, secret: false,
-        group: '', desc: '', target: [],
+        group: '', desc: '', reason: '', target: [],
     };
 }
 // `main.kit.optspec` and `main.kit.optdoc`, read as records. A declaration
@@ -500,6 +507,136 @@ function assembleOptionSpec(records, features, target) {
     });
     spec.feature = feature;
     return spec;
+}
+// One entry per record the target carries, active or not, in id order. An
+// option that is off reads its default, the config's where it held one. A
+// `was` path is refused only where no active option is set at, under or over
+// it, so the refusal replaces one validation makes; and a retired option only
+// where the generator has it on.
+function tableEntries(records, features, target, off = new Map()) {
+    const shipped = generatorRecords();
+    const held = records
+        .filter((rec) => (null == rec.feature || features.includes(rec.feature)) &&
+        (0 === rec.target.length || rec.target.includes(target)))
+        .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    const live = held.filter((rec) => rec.active).map((rec) => rec.path);
+    const free = (path) => !live.some((at) => at === path || at.startsWith(path + '.') || path.startsWith(at + '.'));
+    return held.map((rec, slot) => {
+        const entry = {
+            id: rec.name, slot, path: rec.path,
+            was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
+            active: rec.active, required: rec.active && rec.required, secret: rec.secret,
+        };
+        if (!rec.active) {
+            if (false !== shipped.get(rec.name)?.active && free(rec.path)) {
+                entry.retired = rec.reason;
+            }
+            const dflt = off.has(rec.name) ? off.get(rec.name) : rec.default;
+            if (undefined !== dflt) {
+                entry.default = clone(dflt);
+            }
+        }
+        if (null != rec.feature) {
+            entry.feature = rec.feature;
+            entry.key = rec.key;
+        }
+        return entry;
+    });
+}
+let shipped = null;
+// Each option the base model defines: where it puts it, and whether it is on.
+function generatorRecords() {
+    if (null == shipped) {
+        const path = (0, shipped_1.schemaFile)();
+        const errs = [];
+        const model = new aontu_1.Aontu().generate(node_fs_1.default.readFileSync(path, 'utf8'), { path, errs });
+        const option = isMap(model?.main?.[apidef_1.KIT]?.option) ? model.main[apidef_1.KIT].option : {};
+        shipped = new Map(Object.keys(option).filter((id) => isMap(option[id])).map((id) => [id, {
+                path: 'string' === typeof option[id].path && '' !== option[id].path ? option[id].path : id,
+                active: false !== option[id].active,
+            }]));
+    }
+    return shipped;
+}
+// The active records a project sets somewhere other than where the generator does.
+function renamedRecords(records) {
+    const base = generatorRecords();
+    return records.filter((rec) => rec.active && (null != rec.feature ?
+        rec.path !== 'feature.' + rec.feature + '.' + rec.key :
+        base.has(rec.name) && rec.path !== base.get(rec.name)?.path));
+}
+// The defaults a generated config holds, each moved to where the project sets
+// its option, for a target that reads options through the table. A default
+// whose option is off leaves the config, as the spec does not hold it;
+// what left is returned by id, as the value the target reads in its place.
+function placeDefaults(records, options, feature, target) {
+    const byId = new Map(records.map((rec) => [rec.name, rec]));
+    const at = new Map();
+    for (const [id, gen] of generatorRecords()) {
+        if (gen.active) {
+            at.set(gen.path, id);
+        }
+    }
+    const held = (path) => records.some((rec) => carried(rec, target) && rec.path === path);
+    const off = new Map();
+    const moves = [];
+    const take = (rec, from, node, key, into) => {
+        if (carried(rec, target) && rec.path === from) {
+            return;
+        }
+        if (!carried(rec, target) && held(from)) {
+            return;
+        }
+        const val = node[key];
+        delete node[key];
+        if (carried(rec, target)) {
+            moves.push([into, rec.path.split('.'), val]);
+        }
+        else {
+            off.set(rec.name, val);
+        }
+    };
+    const visit = (node, path) => {
+        for (const key of Object.keys(node)) {
+            const from = [...path, key].join('.');
+            const rec = byId.get(at.get(from) ?? '');
+            const holder = [...at.keys()].some((p) => p.startsWith(from + '.'));
+            if (holder && isMap(node[key])) {
+                visit(node[key], [...path, key]);
+                if (null != rec && !(carried(rec, target) && rec.path === from) &&
+                    0 === Object.keys(node[key]).length) {
+                    delete node[key];
+                }
+            }
+            else if (null != rec) {
+                take(rec, from, node, key, options);
+            }
+        }
+    };
+    visit(options, []);
+    for (const fname of Object.keys(feature)) {
+        const fopts = feature[fname]?.options;
+        if (!isMap(fopts)) {
+            continue;
+        }
+        for (const key of Object.keys(fopts)) {
+            const rec = records.find((r) => fname === r.feature && key === r.key);
+            if (null != rec) {
+                take(rec, 'feature.' + fname + '.' + key, fopts, key, fopts);
+            }
+        }
+    }
+    // A feature's option moved within the feature stays among its defaults.
+    for (const [into, keys, val] of moves) {
+        const prefix = into !== options ? 2 : 0;
+        if (0 < prefix && !(feature[keys[1]]?.options === into && 'feature' === keys[0])) {
+            place(options, keys, val);
+        }
+        else {
+            place(into, keys.slice(prefix), val);
+        }
+    }
+    return off;
 }
 function warnAdoptedOptions(model, log) {
     const { adopted, deferred } = resolveOptions(model);

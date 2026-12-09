@@ -14,7 +14,8 @@ import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
-import { assembleOptionSpec, optionRecords } from './option'
+import { assembleOptionSpec, optionRecords, renamedRecords } from './option'
+import type { OptionRecord } from './option'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 
@@ -73,6 +74,7 @@ function applyFacts(model: any): any {
   const quick = quickCalls(model)
 
   const options = optionRecords(model)
+  refuseUnreadRenames(kit, options)
   input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
     .map((rec) => [rec.name, { path: rec.path }]))
 
@@ -121,6 +123,27 @@ function applyFacts(model: any): any {
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))
   return model
+}
+
+
+// A rename works only in a target that reads its options through the table;
+// any other would read the option where the generator put it.
+function refuseUnreadRenames(kit: any, records: OptionRecord[]): void {
+  const moved = renamedRecords(records)
+  if (0 === moved.length) {
+    return
+  }
+  const unread = activeNames(kit.target)
+    .filter((name) => !providedBy(kit.target[name]).includes('option'))
+  if (0 < unread.length) {
+    throw new SdkGenError('sdkgen options: the model moves ' +
+      moved.map((rec) => 'option `' + rec.name + '` to `' + rec.path + '`').join(', ') +
+      ', and ' + (1 === unread.length ? 'target ' : 'targets ') +
+      unread.map((name) => '`' + name + '`').join(', ') +
+      (1 === unread.length ? ' does' : ' do') + ' not read options through the table ' +
+      '(`provides: { option: true }`): generate ' + (1 === unread.length ? 'it' : 'them') +
+      ' without the move, or move the option only in a model for targets that do.')
+  }
 }
 
 

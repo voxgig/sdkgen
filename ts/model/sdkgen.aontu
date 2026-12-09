@@ -297,6 +297,9 @@ main: kit: option: &: {
   desc: **'' | string
   target: **[] | [&: string]
 
+  # Why a record that is off is off, for the error that refuses a caller who sets it.
+  reason: **'' | string
+
   # The description where the project requires the credential, in place of `desc`.
   when: required: desc: **'' | string
 }

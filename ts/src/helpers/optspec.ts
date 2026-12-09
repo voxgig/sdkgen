@@ -1,13 +1,14 @@
 import { each } from 'jostraca'
 import { KIT, getModelPath } from '@voxgig/apidef'
 
+import { configOff } from '../utility'
 import { fact } from './facts'
 import { targetFeatures } from './applicability'
 import { entitySpecs } from './canonSpec'
 import {
-  assembleOptionSpec, checkedSpec, featureRecords, featureSpec,
+  assembleOptionSpec, checkedSpec, featureRecords, featureSpec, tableEntries,
 } from './option'
-import type { OptionRecord } from './option'
+import type { OptionEntry, OptionRecord } from './option'
 
 
 function featureOptionSpec(feat: any): Record<string, any> {
@@ -29,6 +30,14 @@ function assembledOptionSpec(model: any, targetname?: string): Record<string, an
   const records = Object.values(fact(model.main[KIT], 'option')) as OptionRecord[]
   return assembleOptionSpec(records,
     targetFeatures(model, null == targetname ? undefined : targetname), targetname)
+}
+
+
+// What a target's make-options builds its table from: one entry per option.
+function optionTable(model: any, targetname: string): OptionEntry[] {
+  const records = Object.values(fact(model.main[KIT], 'option')) as OptionRecord[]
+  return tableEntries(records, Object.keys(targetFeatures(model, targetname)), targetname,
+    configOff(model, targetname))
 }
 
 
@@ -56,6 +65,7 @@ function entitySpecMap(model: any, targetname?: string): Record<string, any> | n
 
 export {
   optionSpec,
+  optionTable,
   assembledOptionSpec,
   featureOptionSpec,
   entitySpecMap,

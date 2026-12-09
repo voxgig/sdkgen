@@ -21,7 +21,9 @@ exports.isConfigData = isConfigData;
 exports.configRepr = configRepr;
 exports.configReprSetting = configReprSetting;
 exports.configDefinition = configDefinition;
+exports.configOff = configOff;
 exports.configOptions = configOptions;
+exports.configPlaced = configPlaced;
 exports.clean = clean;
 exports.rawStringLiteral = rawStringLiteral;
 const node_path_1 = __importDefault(require("node:path"));
@@ -35,6 +37,7 @@ const graphqlPoint_1 = require("./helpers/graphqlPoint");
 const quickstart_1 = require("./helpers/quickstart");
 const packageMeta_1 = require("./helpers/packageMeta");
 const facts_1 = require("./helpers/facts");
+const option_1 = require("./helpers/option");
 function resolvePath(ctx$, path) {
     const base = null == ctx$.cmpfolder ? ctx$.folder : ctx$.cmpfolder;
     const fullpath = node_path_1.default.join(base, '.sdk', 'dist', path);
@@ -348,7 +351,6 @@ function configScheme(scheme, primary) {
 }
 function configDefinition(model, targetname) {
     const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`);
-    const feature = (0, applicability_1.targetFeatures)(model, targetname);
     const entityDefs = {};
     (0, jostraca_1.each)(entity, (e) => {
         const fields = (0, jostraca_1.each)(e.fields || {}).filter((f) => false !== f.a);
@@ -364,23 +366,7 @@ function configDefinition(model, targetname) {
             relations: e.relations,
         }, true);
     });
-    const featureDefs = {};
-    (0, jostraca_1.each)(feature, (f) => {
-        const fdef = { ...(f.config || {}) };
-        if (null != f.transport && '' !== f.transport) {
-            fdef.transport = String(f.transport);
-        }
-        for (const factname of Object.keys(f.spec || {}).sort()) {
-            const optkey = f.spec[factname];
-            const fact = SPEC_FACTS[factname]?.(model);
-            if (null == fact || null == optkey || '' === optkey) {
-                continue;
-            }
-            fdef.options = { ...(fdef.options || {}) };
-            fdef.options[optkey] = { ...(fdef.options[optkey] || {}), ...fact };
-        }
-        featureDefs[f.name] = fdef;
-    });
+    const featureDefs = configFeatures(model, targetname);
     const options = configOptions(model);
     const main = { name: model.const.Name };
     if (null != targetname) {
@@ -416,7 +402,67 @@ function configDefinition(model, targetname) {
         if (!auth.suppressed && schemes.some((s) => '' !== s.scheme)) {
             def.schemes = schemes.map((s) => configScheme(s, options.auth));
         }
+        placedDefaults(model, targetname, options, featureDefs);
     }
     return { def, json: JSON.stringify(def) };
+}
+// What each feature's config holds: its model's `config`, its transport role,
+// and the facts its `spec` names, among its options.
+function configFeatures(model, targetname) {
+    const feature = (0, applicability_1.targetFeatures)(model, targetname);
+    const featureDefs = {};
+    (0, jostraca_1.each)(feature, (f) => {
+        const fdef = { ...(f.config || {}) };
+        if (null != f.transport && '' !== f.transport) {
+            fdef.transport = String(f.transport);
+        }
+        for (const factname of Object.keys(f.spec || {}).sort()) {
+            const optkey = f.spec[factname];
+            const fact = SPEC_FACTS[factname]?.(model);
+            if (null == fact || null == optkey || '' === optkey) {
+                continue;
+            }
+            fdef.options = { ...(fdef.options || {}) };
+            fdef.options[optkey] = { ...(fdef.options[optkey] || {}), ...fact };
+        }
+        featureDefs[f.name] = fdef;
+    });
+    return featureDefs;
+}
+// In a target that reads its options through the table, each default sits
+// where the project sets its option, and the default of an option the project
+// switched off is returned by id, for the table to hold in its place.
+function placedDefaults(model, targetname, options, feature) {
+    const kit = model.main?.[apidef_1.KIT];
+    const target = null == targetname ? undefined : kit?.target?.[targetname];
+    if (null == target || null == kit?.fact || !(0, applicability_1.providedBy)(target).includes('option')) {
+        return new Map();
+    }
+    // Moved in copies: the maps hold the model's own nodes.
+    for (const key of Object.keys(options)) {
+        options[key] = copyJson(options[key]);
+    }
+    for (const name of Object.keys(feature)) {
+        if (null != feature[name]?.options) {
+            feature[name] = { ...feature[name], options: copyJson(feature[name].options) };
+        }
+    }
+    return (0, option_1.placeDefaults)(Object.values((0, facts_1.fact)(kit, 'option')), options, feature, targetname);
+}
+function copyJson(val) {
+    return undefined === val ? val : JSON.parse(JSON.stringify(val));
+}
+// The defaults a target's config leaves out, by option id.
+function configOff(model, targetname) {
+    return placedDefaults(model, targetname, configOptions(model), configFeatures(model, targetname));
+}
+// Whether the records move a default the config holds, or switch one off: the
+// literal config writes each at its id, so only the data config can hold it.
+function configPlaced(model, targetname) {
+    const options = configOptions(model);
+    const feature = configFeatures(model, targetname);
+    const before = JSON.stringify([options, feature]);
+    return 0 < placedDefaults(model, targetname, options, feature).size ||
+        before !== JSON.stringify([options, feature]);
 }
 //# sourceMappingURL=utility.js.map
