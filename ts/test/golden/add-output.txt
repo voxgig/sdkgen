@@ -1638,7 +1638,7 @@ tm/php/feature/TestFeature.php 46047cd4fc80
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
-tm/php/test/CodecTest.php a834aa82cede
+tm/php/test/CodecTest.php 37b0701857de
 tm/php/test/ConstructionTest.php 5469e22239f7
 tm/php/test/FeatureCorpusTest.php c153013caba9
 tm/php/test/FeatureTest.php 2be58262bc0c
@@ -1650,7 +1650,7 @@ tm/php/test/PipelineTest.php 1169d13ded64
 tm/php/test/PrimaryUtilityTest.php 772adaa6acdd
 tm/php/test/Runner.php 6f7d552784dd
 tm/php/test/StructUtilityTest.php f5c4300b3091
-tm/php/test/TransferTest.php 332106f87ba0
+tm/php/test/TransferTest.php 63d3dd651894
 tm/php/test/sdk-test-control.json 0ef7278caec2
 tm/php/test/vendor/omni/Runner.php 1bf78841fe36
 tm/php/test/vendor/omni/Util.php a3f79706d873
