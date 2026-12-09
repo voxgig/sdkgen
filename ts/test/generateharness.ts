@@ -2810,9 +2810,8 @@ main: kit: flow: BasicAssetFlow: {
 `
 
 
-// A route whose literal segment holds a character every target's string
-// literal must escape or keep from interpolating, as OData routes do, with a
-// required query parameter whose name and example do the same.
+// A route and a required query parameter whose text every target's string
+// literal must escape or keep from interpolating, as OData routes do.
 const QUOTED_SEGMENT = `Items('a"b\\c$d*#$e%s#@f')`
 const QUOTED_LIST_PATH = 'odata/' + QUOTED_SEGMENT
 const QUOTED_QUERY = '$filter'

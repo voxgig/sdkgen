@@ -210,8 +210,7 @@ async function throughSlot(client, entity, point, input) {
 }
 
 
-// A slot's handle takes no argument, so a query argument of its point is the
-// client's default for it.
+// A slot handle takes no argument, so its query is the client's default.
 function slotQuery(point) {
   return Object.fromEntries((point.queryArgs || []).map((q) => [q.name, point.select[q.name]]))
 }
