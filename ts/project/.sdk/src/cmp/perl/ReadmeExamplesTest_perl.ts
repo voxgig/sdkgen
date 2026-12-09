@@ -53,6 +53,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => nom(e, 'Name')).sort()
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     ", { 'feature' => { 'binary' => { 'active' => 1 } } }" : ''
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
 
   // Perl test files use the `.t` extension (run by `prove`), not target.ext
   // (`pl`); this component is invoked inside the `t/` folder by Test_perl.
@@ -76,6 +79,14 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      tolerated. Each block runs in a directory of its own, removed after,
 #      since a file example writes where it runs. A block that drives an
 #      upload session is syntax-checked only: the mock answers no session.
+#      Each ${sdkClass}->new the block runs is also built as written, outside
+#      test mode, and a client the SDK refuses with its own error FAILS the
+#      block: a reader running it would get that error. An environment
+#      variable the block reads, unset here, and a credential option it passes
+#      empty, hold a placeholder for that build. A construction whose one
+#      argument is a name the block never assigns is a signature, and runs
+#      seeded only; one whose arguments cannot be evaluated here, or that
+#      fails with any other error, is not judged.
 #   3. COMPLETENESS - every block is partitioned into exactly one of
 #      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
 #      illustration}; the counts must sum
@@ -94,6 +105,7 @@ use File::Spec ();
 use File::Path ();
 use Cwd ();
 use Data::Dumper ();
+use JSON::PP ();
 
 my $TEST_DIR = File::Basename::dirname(Cwd::abs_path(__FILE__));
 my $PKG_ROOT = Cwd::abs_path(File::Spec->catdir($TEST_DIR, '..'));
@@ -133,6 +145,16 @@ my $SESSION_CALL = ${0 === sessions.length ? 'undef' :
 
 # The client options every seeded constructor adds.
 my $SDK_OPTS = ${perlStringLiteral(sdkopts)};
+
+# The options a scheme of this SDK authenticates with. A block's own
+# construction is built as written; where it passes one of these empty, or
+# reads an environment variable unset here, that build gets $PLACEHOLDER: a
+# reader has the real value.
+my @CREDENTIALS = qw(${credentials.join(' ')});
+my $PLACEHOLDER = 'readme-placeholder';
+my $BUILT = '@@VOXBUILT';
+my $REFUSED = '@@VOXREFUSED ';
+my $UNJUDGED = '@@VOXUNJUDGED';
 
 # Documented SDK method names - used only to recognise the NARROW
 # signature/method-table "illustration" class.
@@ -288,21 +310,132 @@ sub fixtures_literal {
 
 
 # Rewrite a runnable block into an executable offline test-mode program: the
-# SDK lib is put on \@INC by absolute path; any real ->new/->test constructor,
+# SDK lib is put on \\@INC by absolute path; any real ->new/->test constructor,
 # its argument list matched to the parenthesis that balances it, becomes
-# ${sdkClass}->test(<fixtures>); a block that only uses \$client gets such a
-# constructor prepended.
+# ${sdkClass}->test(<fixtures>), each ->new but a signature built as written
+# first; a block that only uses \\$client gets such a constructor prepended.
+# Answers the program and how many signatures it holds.
 sub to_runner {
   my ($block) = @_;
   my $fixtures = fixtures_literal($block);
+  my $seeded = "$SDK_CLASS->test($fixtures$SDK_OPTS)";
+  my $signatures = 0;
   my $body;
   if ($block =~ /\\Q$SDK_CLASS\\E->(?:new|test)\\b/) {
-    ($body = $block) =~ s/\\Q$SDK_CLASS\\E->(?:new|test)(?:\\s*(?<args>\\((?:[^()]++|(?&args))*\\)))?/$SDK_CLASS->test($fixtures$SDK_OPTS)/g;
+    ($body = $block) =~ s{\\Q$SDK_CLASS\\E->(?<how>new|test)(?:\\s*(?<args>\\((?:[^()]++|(?&args))*\\)))?}
+      {constructor($+{how}, $+{args} // '()', $block, $seeded, \\$signatures)}ge;
   }
   else {
-    $body = "my \\\$client = $SDK_CLASS->test($fixtures$SDK_OPTS);\\n" . $block;
+    $body = "my \\$client = $seeded;\\n" . $block;
   }
-  return "use lib '$LIB';\\nuse $SDK_CLASS;\\n" . $body;
+  return ("use lib '$LIB';\\nuse $SDK_CLASS;\\n" . as_written($block, $seeded) . $body, $signatures);
+}
+
+
+# A constructor as the runner calls it: seeded for ->test and a signature,
+# else built as written over a thunk of its own arguments.
+sub constructor {
+  my ($how, $args, $block, $seeded, $signatures) = @_;
+  my $inner = substr($args, 1, -1);
+  return $seeded if 'test' eq $how;
+  if (signature($inner, $block)) {
+    $$signatures++;
+    return $seeded;
+  }
+  return '$::readme_as_written->(sub { (' . $inner . ') })';
+}
+
+
+# A construction whose whole argument list is one name the block never
+# assigns is a signature, the parameter named under its heading.
+sub signature {
+  my ($inner, $block) = @_;
+  return 0 unless $inner =~ /\\A\\s*([\\$%@]?)([A-Za-z_]\\w*)\\s*\\z/ && 'undef' ne $2;
+  my $name = quotemeta($1 . $2);
+  return $block !~ /$name\\s*=(?![=~>])|\\b(?:my|our|local|state)\\s*\\(?[^;=]*$name\\b|\\bforeach?\\s+(?:my\\s+)?$name\\b/;
+}
+
+
+# The build as written, and a placeholder for each environment variable the
+# block reads that is unset here.
+sub as_written {
+  my ($block, $seeded) = @_;
+  my %seen;
+  my $env = join '', map {
+    "\\$ENV{'$_'} = '$PLACEHOLDER' unless defined \\$ENV{'$_'} && length \\$ENV{'$_'};\\n"
+  } grep { !$seen{$_}++ } ($block =~ /\\$ENV\\{\\s*['"]?(\\w+)['"]?\\s*\\}/g);
+  my $helper = <<'HELPER';
+$::readme_as_written = sub {
+  my ($thunk) = @_;
+  my @args;
+  unless (eval { @args = $thunk->(); 1 }) {
+    print "\\n", __UNJUDGED__, "\\n";
+    return __SEEDED__;
+  }
+  if ('HASH' eq ref $args[0]) {
+    my %given = %{ $args[0] };
+    for my $name (@{ __CREDENTIALS__ }) {
+      $given{$name} = __PLACEHOLDER__
+        if exists $given{$name} && (!defined $given{$name} || '' eq $given{$name});
+    }
+    $args[0] = \\%given;
+  }
+  if (eval { __SDKCLASS__->new(@args); 1 }) {
+    print "\\n", __BUILT__, "\\n";
+  }
+  else {
+    my $err = $@;
+    if (Scalar::Util::blessed($err) && 'HASH' eq Scalar::Util::reftype($err) && $err->{is_sdk_error}
+      && defined $err->{code} && '' ne $err->{code}) {
+      my $said = "$err->{code}: $err";
+      $said =~ s/\\s+\\z//;
+      print "\\n", __REFUSED__, JSON::PP->new->ascii->allow_nonref->encode($said), "\\n";
+    }
+    else {
+      print "\\n", __UNJUDGED__, "\\n";
+    }
+  }
+  return __SEEDED__;
+};
+HELPER
+  my %fill = (
+    __CREDENTIALS__ => '[' . join(', ', map { "'$_'" } @CREDENTIALS) . ']',
+    __PLACEHOLDER__ => "'$PLACEHOLDER'",
+    __SDKCLASS__ => $SDK_CLASS,
+    __BUILT__ => "'$BUILT'",
+    __REFUSED__ => "'$REFUSED'",
+    __UNJUDGED__ => "'$UNJUDGED'",
+    __SEEDED__ => $seeded,
+  );
+  $helper =~ s/(__[A-Z]+__)/$fill{$1}/g;
+  return "use Scalar::Util ();\\nuse JSON::PP ();\\n" . $env . $helper;
+}
+
+
+# The builds a block's output reports, counted in the tally, and a failure
+# for each client the SDK refused.
+sub as_written_failures {
+  my ($out, $blk, $tally) = @_;
+  my @failures;
+  for my $line (split /\\n/, $out) {
+    $line =~ s/^\\s+|\\s+$//g;
+    if ($line eq $BUILT) {
+      $tally->{built}++;
+    }
+    elsif ($line eq $UNJUDGED) {
+      $tally->{unjudged}++;
+    }
+    elsif (0 == index($line, $REFUSED)) {
+      $tally->{built}++;
+      my $said = JSON::PP->new->allow_nonref->decode(substr($line, length $REFUSED));
+      my $fix = 0 == index($said, 'auth_required: ')
+        ? 'Pass the credential it names, or auth => undef for a client that calls only operations needing none.'
+        : 'Change the options as the error says.';
+      push @failures, "$blk->{doc} #$blk->{n} builds a client the SDK refuses outside test mode, "
+        . "as a reader running it would see:\\n    $said\\n  $fix\\n\\n$blk->{code}";
+    }
+  }
+  return @failures;
 }
 
 
@@ -345,11 +478,14 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 # of nothing but a not-found.
 {
   my $ran = 0;
+  my %tally = (built => 0, signatures => 0, unjudged => 0);
   my @failures;
   for my $blk (@BLOCKS) {
     next unless runnable($blk->{code});
     $ran++;
-    my $path = write_temp(to_runner($blk->{code}));
+    my ($program, $signatures) = to_runner($blk->{code});
+    $tally{signatures} += $signatures;
+    my $path = write_temp($program);
     # A file example writes where it runs: a directory of its own.
     my $home = Cwd::getcwd();
     my $run = File::Temp::tempdir('readme_run_XXXXXX', DIR => File::Spec->tmpdir);
@@ -363,7 +499,9 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
     if ($out =~ $FATAL || $uncaught) {
       push @failures, "$blk->{doc} #$blk->{n} (exit @{[ $? >> 8 ]}):\\n$out\\n$blk->{code}";
     }
+    push @failures, as_written_failures($out, $blk, \\%tally);
   }
+  diag("readme: built $tally{built} as written, $tally{signatures} signatures, $tally{unjudged} not evaluable");
   ok($ran > 0, 'at least one runnable perl example executed');
   is(scalar(@failures), 0, 'perl doc examples run offline without programming errors')
     or diag(join("\\n\\n", @failures));

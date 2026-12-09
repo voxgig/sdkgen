@@ -48,6 +48,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => nom(e, 'Name')).sort()
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     '{"feature": {"binary": {"active": True}}}' : 'None'
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
 
   File({ name: 'test_readme_examples.' + target.ext }, () => {
     Content(`# ${Name} SDK — documentation python-examples COMPLETENESS gate.
@@ -82,6 +85,14 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      Any other runtime error also FAILS. This surfaces real bugs — a snippet
 #      calling a method that does not exist raises AttributeError; indexing
 #      result["err"] on a direct() envelope with no err key raises KeyError.
+#      Each ${sdkClass}(...) the block runs is also built as written, outside
+#      test mode, and a client the SDK refuses with its own error FAILS the
+#      block: a reader running it would get that error. An environment
+#      variable the block reads, unset here, and a credential option it passes
+#      empty, hold a placeholder for that build. A construction whose one
+#      argument is a name the block never assigns is a signature, and runs
+#      seeded only; one whose arguments cannot be evaluated here, or that
+#      fails with any other error, is not judged.
 #
 #   3. COMPLETENESS: every block is partitioned into exactly one of
 #      {executed, compiled-nonrunnable, compiled-session, illustration} and
@@ -101,7 +112,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      import-resolution noise is inconclusive.
 
 import ast
+import inspect
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -149,6 +163,27 @@ _SESSIONS = (${sessions.map((n: string) => JSON.stringify(n) + ', ').join('')})
 
 # The client options every seeded constructor adds.
 _SDK_OPTS = ${sdkopts}
+
+# The options a scheme of this SDK authenticates with. A block's own
+# construction is built as written; where it passes one of these empty, or
+# reads an environment variable unset here, that build gets _PLACEHOLDER: a
+# reader has the real value.
+_CREDENTIALS = (${credentials.map((c: string) => JSON.stringify(c) + ', ').join('')})
+_PLACEHOLDER = "readme-placeholder"
+_AS_WRITTEN = "_readme_as_written"
+_BUILT = "@@VOXBUILT"
+_REFUSED = "@@VOXREFUSED "
+_UNJUDGED = "@@VOXUNJUDGED"
+
+# What the runs built as written, over every document, for the summary line.
+_TALLY = {"built": 0, "signatures": 0, "unjudged": 0}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _readme_summary():
+    yield
+    print(_NL + "readme: built " + str(_TALLY["built"]) + " as written, "
+          + str(_TALLY["signatures"]) + " signatures, " + str(_TALLY["unjudged"]) + " not evaluable")
 
 # The three documents held to the gate, tagged by human label.
 _DOCS = (
@@ -449,10 +484,12 @@ def _seed_literal(block):
 
 def _rewrite_to_test_mode(block):
     # Force every client construction into offline test mode with seeded
-    # fixtures: both _SDK_CLASS(...) (live) and _SDK_CLASS.test(...) become
-    # _SDK_CLASS.test({"entity": {...}}). Balanced-paren aware, so a
-    # multi-line constructor argument is consumed whole. A bare mention of the
-    # class name (e.g. in an import) is left untouched.
+    # fixtures: _SDK_CLASS.test(...) and a signature become
+    # _SDK_CLASS.test({"entity": {...}}), and any other _SDK_CLASS(...) becomes
+    # _AS_WRITTEN(...) over a thunk of its own arguments, which answers that
+    # client too. Balanced-paren aware, so a multi-line constructor argument
+    # is consumed whole. A bare mention of the class name (e.g. in an import)
+    # is left untouched.
     seed = repr(_seed_literal(block))
     replacement = _SDK_CLASS + ".test(" + seed + ", " + repr(_SDK_OPTS) + ")"
     out = []
@@ -465,7 +502,8 @@ def _rewrite_to_test_mode(block):
             break
         out.append(block[i:j])
         k = j + len(_SDK_CLASS)
-        if block[k:k + 5] == ".test":
+        seeded = block[k:k + 5] == ".test"
+        if seeded:
             k += 5
         while k < n and block[k] in _WS:
             k += 1
@@ -482,7 +520,13 @@ def _rewrite_to_test_mode(block):
                         m += 1
                         break
                 m += 1
-            out.append(replacement)
+            if seeded:
+                out.append(replacement)
+            elif _is_signature(block[k + 1:m - 1], block):
+                _TALLY["signatures"] += 1
+                out.append(replacement)
+            else:
+                out.append(_AS_WRITTEN + "(lambda: _readme_args" + block[k:m] + ")")
             i = m
         else:
             # Not a construction (e.g. "from ..._sdk import _SDK_CLASS") —
@@ -492,16 +536,122 @@ def _rewrite_to_test_mode(block):
     return "".join(out)
 
 
+def _is_signature(args, block):
+    # A construction whose whole argument list is one name the block never
+    # assigns is a signature, the parameter named under its heading.
+    name = args.strip()
+    if not re.match(r"^[A-Za-z_]\\w*$", name) or name in ("None", "True", "False"):
+        return False
+    return not re.search(r"(?<![\\w.])" + name + r"\\s*(?::[^=\\n]*)?=(?!=)|"
+                         + r"\\b(?:def|class|for|as|import|global|nonlocal)\\s+" + name + r"\\b", block)
+
+
+def _readme_args(*args, **kwargs):
+    return args, kwargs
+
+
+def _readme_as_written(thunk):
+    # Copied into a block that constructs the SDK: builds the client as the
+    # block wrote it, outside test mode, prints what became of that build, and
+    # answers the seeded client in its place. Only the SDK's own error is a
+    # refusal; arguments that cannot be evaluated here, or any other error,
+    # leave the construction unjudged.
+    import json
+
+    try:
+        args, kwargs = thunk()
+    except Exception:
+        print(_UNJUDGED, flush=True)
+        return _READMESDK.test(_READMESEED, _READMEOPTS)
+
+    def given(options):
+        if not isinstance(options, dict):
+            return options
+        options = dict(options)
+        for name in _CREDENTIALS:
+            if name in options and options[name] in (None, ""):
+                options[name] = _PLACEHOLDER
+        return options
+
+    args = list(args)
+    if "options" in kwargs:
+        kwargs["options"] = given(kwargs["options"])
+    elif args:
+        args[0] = given(args[0])
+    try:
+        _READMESDK(*args, **kwargs)
+        print(_BUILT, flush=True)
+    except Exception as err:
+        code = getattr(err, "code", "")
+        if getattr(err, "is_sdk_error", False) is True and isinstance(code, str) and code:
+            print(_REFUSED + json.dumps(code + ": " + str(getattr(err, "msg", "") or err)), flush=True)
+        else:
+            print(_UNJUDGED, flush=True)
+    return _READMESDK.test(_READMESEED, _READMEOPTS)
+
+
+_ENV_READ = re.compile(
+    r"os\\.(?:environ\\s*\\[|environ\\.get\\s*\\(|getenv\\s*\\()\\s*[\\x22\\x27]([^\\x22\\x27]+)[\\x22\\x27]")
+
+
+def _env_read(block):
+    # The environment variables a block reads.
+    return sorted(set(_ENV_READ.findall(block)))
+
+
+def _as_written_preamble(block):
+    # The build as written, and a placeholder for each environment variable
+    # the block reads that is unset here.
+    lines = [
+        "_CREDENTIALS = " + repr(_CREDENTIALS),
+        "_PLACEHOLDER = " + repr(_PLACEHOLDER),
+        "_BUILT = " + repr(_BUILT),
+        "_REFUSED = " + repr(_REFUSED),
+        "_UNJUDGED = " + repr(_UNJUDGED),
+        "_READMESDK = " + _SDK_CLASS,
+        "_READMESEED = " + repr(_seed_literal(block)),
+        "_READMEOPTS = " + repr(_SDK_OPTS),
+    ]
+    for name in _env_read(block):
+        lines.append("if not os.environ.get(" + repr(name) + "): os.environ[" + repr(name) + "] = _PLACEHOLDER")
+    return (_NL.join(lines) + _NL + inspect.getsource(_readme_args)
+            + inspect.getsource(_readme_as_written))
+
+
+def _as_written_failures(text, label, index, block):
+    # The builds a block's output reports, counted in _TALLY, and a failure
+    # for each client the SDK refused.
+    failures = []
+    for line in (text or "").split(_NL):
+        line = line.strip()
+        if line == _BUILT:
+            _TALLY["built"] += 1
+        elif line == _UNJUDGED:
+            _TALLY["unjudged"] += 1
+        elif line.startswith(_REFUSED):
+            _TALLY["built"] += 1
+            said = json.loads(line[len(_REFUSED):])
+            failures.append(
+                label + " python block #" + str(index) + " builds a client the SDK refuses outside "
+                + "test mode, as a reader running it would see:" + _NL + "    " + said + _NL + "  "
+                + ("Pass the credential it names, or \\"auth\\": None for a client that calls only "
+                   + "operations needing none." if said.startswith("auth_required: ")
+                   else "Change the options as the error says.")
+                + _NL + _NL + block)
+    return failures
+
+
 def _build_exec_source(block):
     # Return runnable python source for a RUNNABLE block, else None. A block
-    # that constructs the SDK is rewritten into seeded test mode; a block that
-    # only drives a client/sdk gets a seeded test client injected under those
-    # names first, then runs verbatim. The set of blocks for which this returns
-    # a source is exactly the set _is_runnable() flags — the completeness gate
-    # asserts that, so no runnable block is ever silently skipped.
+    # that constructs the SDK is rewritten into seeded test mode, each of its
+    # own constructions built as written first; a block that only drives a
+    # client/sdk gets a seeded test client injected under those names first,
+    # then runs verbatim. The set of blocks for which this returns a source is
+    # exactly the set _is_runnable() flags — the completeness gate asserts
+    # that, so no runnable block is ever silently skipped.
     preamble = "import os" + _NL + "from " + _SDK_MODULE + " import " + _SDK_CLASS + _NL
     if _SDK_CLASS in block:
-        return preamble + _rewrite_to_test_mode(block)
+        return preamble + _as_written_preamble(block) + _rewrite_to_test_mode(block)
     inject = ""
     used = False
     seed = repr(_seed_literal(block))
@@ -545,11 +695,14 @@ def _run_batch(items, label):
         + "    print('@@VOXBEGIN ' + str(_i), flush=True)" + _NL
         + "    _dir = tempfile.mkdtemp(prefix='readme_py_')" + _NL
         + "    os.chdir(_dir)" + _NL
+        + "    _env = dict(os.environ)" + _NL
         + "    try:" + _NL
         + "        _g = {'__name__': '__main__'}" + _NL
         + "        exec(compile(_src, '<snippet>', 'exec'), _g)" + _NL
         + "    except BaseException:" + _NL
         + "        traceback.print_exc(file=sys.stdout)" + _NL
+        + "    os.environ.clear()" + _NL
+        + "    os.environ.update(_env)" + _NL
         + "    os.chdir(_HOME)" + _NL
         + "    shutil.rmtree(_dir, ignore_errors=True)" + _NL
         + "    print('@@VOXEND ' + str(_i), flush=True)" + _NL
@@ -616,10 +769,10 @@ def _classify_batch_error(seg, source, label, index):
 
 
 def _run_source(source, label, index):
-    # Run one rewritten block in a subprocess. Returns None when it exits 0 or
-    # fails with the single tolerated not-found/404 domain error; otherwise
-    # returns a failure message (a programming error, or any other runtime
-    # error — both fail the gate).
+    # Run one rewritten block in a subprocess. Returns its output, and None
+    # when it exits 0 or fails with the single tolerated not-found/404 domain
+    # error; otherwise a failure message (a programming error, or any other
+    # runtime error — both fail the gate).
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONPATH"] = _PY_ROOT + os.pathsep + env.get("PYTHONPATH", "")
@@ -635,7 +788,7 @@ def _run_source(source, label, index):
             encoding="utf-8",
         )
     if proc.returncode == 0:
-        return None
+        return None, proc.stdout
 
     stderr = proc.stderr or ""
     errlines = [ln for ln in stderr.split(_NL) if ln.strip()]
@@ -651,10 +804,10 @@ def _run_source(source, label, index):
     )
 
     if exc_type in _PROGRAMMING_ERROR_NAMES:
-        return "PROGRAMMING ERROR in " + detail
+        return "PROGRAMMING ERROR in " + detail, proc.stdout
     if _is_not_found_error(last):
-        return None   # tolerated domain error
-    return "UNEXPECTED (non not-found/404) ERROR in " + detail
+        return None, proc.stdout   # tolerated domain error
+    return "UNEXPECTED (non not-found/404) ERROR in " + detail, proc.stdout
 
 
 # ----------------------------------------------------------------------------
@@ -692,7 +845,7 @@ def _completeness_gate(label, blocks):
                 continue
             executed += 1
             ran.append(i)
-            _pending.append((i, source))
+            _pending.append((i, source, block))
         elif kind == "session":
             session += 1
             checked.append(i)
@@ -702,14 +855,15 @@ def _completeness_gate(label, blocks):
             compiled += 1
 
     if _pending:
-        _text = _run_batch(_pending, label)
-        for _i, _src in _pending:
+        _text = _run_batch([(_i, _src) for _i, _src, _b in _pending], label)
+        for _i, _src, _block in _pending:
             _seg = _batch_segment(_text, _i)
             if _seg is None:
                 # Batch never finished this one — isolate it.
-                _msg = _run_source(_src, label, _i)
+                _msg, _seg = _run_source(_src, label, _i)
             else:
                 _msg = _classify_batch_error(_seg, _src, label, _i)
+            failures.extend(_as_written_failures(_seg, label, _i, _block))
             if _msg is not None:
                 failures.append(_msg)
 

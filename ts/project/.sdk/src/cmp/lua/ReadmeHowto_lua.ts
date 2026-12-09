@@ -22,6 +22,10 @@ function luaLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -142,7 +146,7 @@ local function mock_fetch(url, init)
   }, nil
 end
 
-local client = sdk.new({
+local client = sdk.new({${credential.map(([name, env]) => `\n  ${name} = os.getenv("${env}"),`).join('')}
   base = "http://localhost:8080",
   system = {
     fetch = mock_fetch,

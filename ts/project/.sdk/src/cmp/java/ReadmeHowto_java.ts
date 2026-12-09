@@ -12,6 +12,10 @@ import { javaVarName, javaLit } from './utility_java'
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
 
   const SDK = model.const.Name + 'SDK'
@@ -141,7 +145,7 @@ java.util.function.BiFunction<String, Map<String, Object>, Object> mockFetch =
         return res;
     };
 
-Map<String, Object> options = new java.util.LinkedHashMap<>();
+Map<String, Object> options = new java.util.LinkedHashMap<>();${credential.map(([name, env]) => `\noptions.put("${name}", System.getenv("${env}"));`).join('')}
 options.put("base", "http://localhost:8080");
 options.put("system", Map.of("fetch", mockFetch));
 ${SDK} client = new ${SDK}(options);

@@ -791,6 +791,86 @@ const ZIG_FMT_UPSTREAM = [
 ]
 
 
+// The definition whose every operation needs its credential, so a project
+// may require it.
+const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
+
+// An SDK of that definition with the test feature alone, every other feature
+// declared off, in a project that requires its credential or does not.
+async function generateAsWritten(
+  target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/,
+): Promise<Record<string, string>> {
+  const off = EVERY_FEATURE.filter((feature) => 'test' !== feature)
+    .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
+  const files = await generateTo(target, sdkroot, (required ? AUTH_REQUIRED : '') + off, ['test'],
+    { top: true, api })
+  deepStrictEqual(findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .map((source: { name: string }) => source.name).filter((name: string) => 'test' !== name), [],
+  target + ': the SDK carries the source of a feature other than test')
+  ok(ctor.test(String(files['README.md'])),
+    target + ': the README builds no HqLiveSportsSDK, so the blocks below test nothing')
+  return files
+}
+
+// Blocks a README might hold, for that SDK: a client built with no credential,
+// one given its key from an environment variable read first or in the options,
+// and one told to send none.
+const AS_WRITTEN_TS = {
+  keyless: 'const client = new HqLiveSportsSDK()\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envRead: 'const apikey = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
+    'if (null == apikey || \'\' === apikey) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
+    'const client = new HqLiveSportsSDK({ apikey })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  authNull: 'const client = new HqLiveSportsSDK({ auth: null })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  assigned: 'const options = { base: \'http://localhost:8080\' }\n' +
+    'const client = new HqLiveSportsSDK(options)\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+}
+
+// The line each README example test prints, in the same words in every
+// language: the clients it built as written, the constructions it read as a
+// signature, and those it could not evaluate.
+const README_SUMMARY = /^[#\s]*readme: built (\d+) as written, (\d+) signatures, (\d+) not evaluable\s*$/m
+
+function readmeSummary(out: string): { built: number, signatures: number, unjudged: number } {
+  const m = README_SUMMARY.exec(out)
+  ok(null != m, 'the README example test printed no summary line:\n' + tail(out, 40))
+  return { built: Number(m![1]), signatures: Number(m![2]), unjudged: Number(m![3]) }
+}
+
+// The signatures the generator writes in a target's documents: calls in the
+// blocks its README test runs whose whole argument list is one name (`call`
+// captures it) the block never assigns.
+function signaturesWritten(sdkroot: string, fence: string, call: RegExp,
+  runs: (code: string) => boolean = () => true): number {
+  return docBlocks(sdkroot, fence).filter((block) => runs(block.code)).flatMap((block) =>
+    [...block.code.matchAll(call)].map((m) => m[1]).filter((name) => {
+      const at = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return !new RegExp('(?<![\\w$.])' + at + '\\s*(?::=|=(?![=>~]))').test(block.code) &&
+        !new RegExp('\\b(?:my|our|local|const|let|var)\\b[^\\n;=]*' + at + '\\b').test(block.code)
+    })).length
+}
+
+// The summary of a generated README run unedited: something built as written,
+// nothing it could not evaluate, and the signatures the generator writes.
+function generatedSummary(t: any, out: string, written: number, what: string): void {
+  const summary = readmeSummary(out)
+  t.diagnostic(what + ': ' + README_SUMMARY.exec(out)![0].replace(/^[#\s]+/, ''))
+  ok(0 < summary.built && 0 === summary.unjudged && written === summary.signatures,
+    what + ': expected at least 1 built, 0 not evaluable and ' + written + ' signatures, got ' +
+    JSON.stringify(summary) + ':\n' + tail(out, 40))
+}
+
+
 describe('generated SDK compiles', () => {
 
   let tmp = ''
@@ -1438,6 +1518,82 @@ pub fn main() void {
     ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
     ok(/^\s*ok \d+ - .*every runnable example executes/m.test(suite.out),
       'the README example tests did not run the examples:\n' + tail(suite.out, 40))
+  })
+
+
+  // Each client a block constructs is built as written too, outside test mode,
+  // where the project's credential refusal applies.
+  let hqSource: Promise<string> | undefined
+  const asWrittenSuite = async (dir: string, required: boolean, blocks: string[]) => {
+    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, 'ts')
+    await generateAsWritten('ts', sdkroot, required, await hqSource)
+    linkDeps(sdkroot)
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n```ts\n' + block + '\n```\n').join(''))
+    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+    return run(process.execPath,
+      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+      sdkroot, nestedTestEnv())
+  }
+
+  test('typescript: the README example tests fail a block whose client the project refuses without its credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
+      ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+        /Pass the credential it names, or auth: null/.test(suite.out) &&
+        suite.out.includes('const client = new HqLiveSportsSDK()'),
+      'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    })
+
+  test('typescript: the README example tests pass that block where the project does not require the credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-open', false, [AS_WRITTEN_TS.keyless])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+        tail(suite.out, 40))
+    })
+
+  test('typescript: the README example tests pass blocks that pass the credential from the environment, or auth: null',
+    async () => {
+      const blocks = [AS_WRITTEN_TS.envRead, AS_WRITTEN_TS.envOption, AS_WRITTEN_TS.authNull]
+      const suite = await asWrittenSuite('ts-readme-credential-required', true, blocks)
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(blocks.length < readmeSummary(suite.out).built,
+        'the README example tests did not build these blocks as written:\n' + tail(suite.out, 40))
+    })
+
+  for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+    test('typescript: the README example tests pass the generated README of a project that ' + project +
+      ' its credential', async (t) => {
+      const dir = 'ts-readme-generated-' + (required ? 'required' : 'open')
+      const suite = await asWrittenSuite(dir, required, [])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      generatedSummary(t, suite.out, signaturesWritten(Path.join(tmp, dir, 'ts'), 'ts',
+        /\bnew HqLiveSportsSDK\(\s*([A-Za-z_$][\w$]*)\s*\)/g), 'typescript')
+    })
+  }
+
+  test('typescript: the README example tests build a client from options the block assigns, and fail ' +
+    'it where those hold no credential the project requires', async () => {
+    const suite = await asWrittenSuite('ts-readme-assigned-required', true, [AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+    ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+      tail(suite.out, 40))
+  })
+
+  test('typescript: the README example tests report every client the project refuses', async () => {
+    const suite = await asWrittenSuite('ts-readme-every-refusal', true, [AS_WRITTEN_TS.keyless, AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed clients the SDK refuses:\n' + tail(suite.out, 60))
+    ok(suite.out.includes('const client = new HqLiveSportsSDK()') &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote each refused block:\n' + tail(suite.out, 80))
   })
 
 
@@ -13035,6 +13191,298 @@ describe('the README examples run for a slug carrying the word client', () => {
         tail(ran.out))
       ok(lane.unloaded.test(ran.out), lane.target + ': the README examples failed, but not on the SDK ' +
         'that does not load:\n' + tail(ran.out, 60))
+    })
+  }
+})
+
+
+// The blocks below, in each target that runs its README examples: a client
+// built with no credential, one given its key from an environment variable
+// read first or in the options, and one told to send none. go runs only a
+// complete program, so its blocks are programs importing the module its
+// README does.
+const GO_PROGRAM = (readme: string, body: string, os = false) => '```go\npackage main\n\nimport (\n\t"fmt"\n' +
+  (os ? '\t"os"\n' : '') + '\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] + '\n)\n\nfunc main() {\n' + body +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n' +
+  '\tfeature, err := client.Feature(nil).Load(map[string]any{"feature": "example_feature", "sport": "example_sport"}, nil)\n' +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(feature.(sdk.Entity).Data())\n}\n```'
+
+const AS_WRITTEN_LANES: {
+  target: string,
+  // How the README builds a client.
+  ctor: RegExp,
+  // The fence of the target's blocks, a construction from one name (captured),
+  // and which blocks its README test builds as written.
+  fence: string,
+  signature: RegExp,
+  runs?: (code: string) => boolean,
+  command?: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  keyless: (readme: string) => string,
+  // The line of the keyless block a failure quotes.
+  quoted: string,
+  envRead: (readme: string) => string,
+  envOption: (readme: string) => string,
+  authNull: (readme: string) => string,
+  // A client built from options the block assigns, holding no credential.
+  assigned: (readme: string) => string,
+  assignedQuoted: string,
+}[] = [
+  {
+    target: 'py',
+    ctor: /HqLiveSportsSDK\(/,
+    fence: 'python',
+    signature: /(?<![\w.])HqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // Its summary goes to stdout, which pytest keeps for a failure alone.
+    command: () => pytest(['test/test_readme_examples.py', '-q', '-s']),
+    keyless: () => '```python\nclient = HqLiveSportsSDK()\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    quoted: 'client = HqLiveSportsSDK()',
+    envRead: () => '```python\nimport os\n\napikey = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if not apikey:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
+      'client = HqLiveSportsSDK({"apikey": apikey})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    envOption: () => '```python\nimport os\n\n' +
+      'client = HqLiveSportsSDK({"apikey": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": None})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assigned: () => '```python\noptions = {"base": "http://localhost:8080"}\nclient = HqLiveSportsSDK(options)\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK(options)',
+  },
+  {
+    target: 'rb',
+    ctor: /HqLiveSportsSDK\.new/,
+    fence: 'ruby',
+    signature: /HqLiveSportsSDK\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```ruby\nclient = HqLiveSportsSDK.new\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    quoted: 'client = HqLiveSportsSDK.new',
+    envRead: () => '```ruby\napikey = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
+      'raise "set HQ_LIVE_SPORTS_README_KEY" if apikey.to_s.empty?\n' +
+      'client = HqLiveSportsSDK.new({ "apikey" => apikey })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "apikey" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => nil })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assigned: () => '```ruby\noptions = { "base" => "http://localhost:8080" }\n' +
+      'client = HqLiveSportsSDK.new(options)\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK.new(options)',
+  },
+  {
+    target: 'php',
+    ctor: /new HqLiveSportsSDK\(/,
+    fence: 'php',
+    signature: /new HqLiveSportsSDK\(\s*(\$?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```php\n<?php\n$client = new HqLiveSportsSDK();\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    quoted: '$client = new HqLiveSportsSDK();',
+    envRead: () => '```php\n<?php\n$apikey = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
+      'if ($apikey === false || $apikey === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
+      '$client = new HqLiveSportsSDK(["apikey" => $apikey]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["apikey" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => null]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assigned: () => '```php\n<?php\n$options = ["base" => "http://localhost:8080"];\n' +
+      '$client = new HqLiveSportsSDK($options);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assignedQuoted: '$client = new HqLiveSportsSDK($options);',
+  },
+  {
+    target: 'lua',
+    ctor: /sdk\.new\(/,
+    fence: 'lua',
+    signature: /\bsdk\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```lua\nlocal client = sdk.new()\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    quoted: 'local client = sdk.new()',
+    envRead: () => '```lua\nlocal apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if apikey == nil or apikey == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
+      'local client = sdk.new({ apikey = apikey })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    // A lua table holds no nil: false asks for no credential.
+    authNull: () => '```lua\nlocal client = sdk.new({ auth = false })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assigned: () => '```lua\nlocal options = { base = "http://localhost:8080" }\nlocal client = sdk.new(options)\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assignedQuoted: 'local client = sdk.new(options)',
+  },
+  {
+    target: 'perl',
+    ctor: /HqLiveSportsSDK->new/,
+    fence: 'perl',
+    signature: /HqLiveSportsSDK->new\(\s*([$%@]?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```perl\nmy $client = HqLiveSportsSDK->new();\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    quoted: 'my $client = HqLiveSportsSDK->new();',
+    envRead: () => '```perl\nmy $apikey = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
+      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $apikey && length $apikey;\n' +
+      'my $client = HqLiveSportsSDK->new({ \'apikey\' => $apikey });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => undef });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assigned: () => '```perl\nmy $options = { \'base\' => \'http://localhost:8080\' };\n' +
+      'my $client = HqLiveSportsSDK->new($options);\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assignedQuoted: 'my $client = HqLiveSportsSDK->new($options);',
+  },
+  {
+    target: 'go',
+    ctor: /sdk\.NewHqLiveSportsSDK\(/,
+    fence: 'go',
+    signature: /sdk\.NewHqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // A complete program, or a file example, runs; any other fragment compiles.
+    runs: (code) => code.includes('func main') || code.includes('.Binary('),
+    keyless: (readme) => GO_PROGRAM(readme, '\tclient, err := sdk.NewHqLiveSportsSDK(nil)\n'),
+    quoted: 'client, err := sdk.NewHqLiveSportsSDK(nil)',
+    envRead: (readme) => GO_PROGRAM(readme, '\tapikey := os.Getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      '\tif apikey == "" {\n\t\tpanic("set HQ_LIVE_SPORTS_README_KEY")\n\t}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": apikey})\n', true),
+    envOption: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
+    authNull: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": nil})\n'),
+    assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(options)\n'),
+    assignedQuoted: 'client, err := sdk.NewHqLiveSportsSDK(options)',
+  },
+]
+
+
+describe('the README examples build each client as written', () => {
+
+  let tmp = ''
+  let hqSource: Promise<string> | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-aswritten-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // The target's README suite, run over its generated README with the blocks
+  // appended, or null where the toolchain is missing.
+  const asWrittenLane = async (t: any, lane: typeof AS_WRITTEN_LANES[number], dir: string,
+    required: boolean, blocks: ((readme: string) => string)[]) => {
+    const readme = README_LANES.find((row) => row.target === lane.target)!
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, lane.target)
+    const files = await generateAsWritten(lane.target, sdkroot, required, await hqSource, lane.ctor)
+    ok(null != files[readme.runner], lane.target + ': ' + readme.runner + ' was not generated')
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n' + block(String(files['README.md'])) + '\n').join(''))
+
+    const cmd = (lane.command ?? readme.command)()
+    if (null == cmd) {
+      t.skip('no usable ' + lane.target + ' toolchain here (' + readme.needs + ')')
+      return null
+    }
+    const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    if (ran.unlaunchable) {
+      t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      return null
+    }
+    return { ...ran, lane: readme }
+  }
+
+  for (const lane of AS_WRITTEN_LANES) {
+    test(lane.target + ': the README example tests fail a block whose client the project refuses ' +
+      'without its credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-required', true, [lane.keyless])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes('Pass the credential it names') && ran.out.includes(lane.quoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+    })
+
+    test(lane.target + ': the README example tests pass that block where the project does not require ' +
+      'the credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-open', false, [lane.keyless])
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests pass blocks that pass the credential from the ' +
+      'environment, or ask for none', async (t) => {
+      const blocks = [lane.envRead, lane.envOption, lane.authNull]
+      const ran = await asWrittenLane(t, lane, lane.target + '-credential-required', true, blocks)
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(blocks.length < readmeSummary(ran.out).built, lane.target + ': the README suite did not build these ' +
+        'blocks as written:\n' + tail(ran.out, 40))
+    })
+
+    for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+      test(lane.target + ': the README example tests pass the generated README of a project that ' +
+        project + ' its credential', async (t) => {
+        const dir = lane.target + '-generated-' + (required ? 'required' : 'open')
+        const ran = await asWrittenLane(t, lane, dir, required, [])
+        if (null == ran) return
+        ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+        ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+        generatedSummary(t, ran.out, signaturesWritten(Path.join(tmp, dir, lane.target), lane.fence,
+          lane.signature, lane.runs), lane.target)
+      })
+    }
+
+    test(lane.target + ': the README example tests build a client from options the block assigns, and ' +
+      'fail it where those hold no credential the project requires', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-assigned-required', true, [lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes(lane.assignedQuoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests report every client the project refuses', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-every-refusal', true, [lane.keyless, lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed clients the SDK refuses:\n' + tail(ran.out, 60))
+      ok(ran.out.includes(lane.quoted) && ran.out.includes(lane.assignedQuoted),
+        lane.target + ': the failure does not quote each refused block:\n' + tail(ran.out, 80))
     })
   }
 })
