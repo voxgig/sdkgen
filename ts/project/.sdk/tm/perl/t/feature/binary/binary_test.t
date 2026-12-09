@@ -24,6 +24,23 @@ use IO::Compress::Gzip ();
 use HTTP::Tiny ();
 use Time::HiRes ();
 
+# The binary plugins' file calls, faulted where a case arms them and the
+# platform's own until then. A call is bound as its plugin is compiled, so
+# they are in place before the SDK is loaded.
+our %FAULT;
+BEGIN {
+  my %real = (
+    syswrite => sub { CORE::syswrite($_[0], $_[1], $_[2] // length($_[1]), $_[3] // 0) },
+    sysread => sub { CORE::sysread($_[0], $_[1], $_[2], $_[3] // 0) },
+    truncate => sub { CORE::truncate($_[0], $_[1]) },
+  );
+  no strict 'refs';
+  for my $call (keys %real) {
+    my $real = $real{$call};
+    *{"ProjectNameFeaturePlugins::$call"} = sub { ($FAULT{$call} // $real)->(@_) };
+  }
+}
+
 use ProjectNameSDK;
 
 my $JTRUE = Voxgig::Struct::JTRUE();
@@ -1934,6 +1951,114 @@ sub hardening_cases {
       ok(!defined $h->token, 'the token is gone');
       is_deeply(listing($dir), ['a.bin', 'b.bin'], 'nothing else');
     });
+
+    my $faulted = sub {
+      my ($hooks, $run) = @_;
+      local @FAULT{ keys %$hooks } = values %$hooks;
+      return $run->();
+    };
+    # A disk that fills: the first write passes, the second writes half of
+    # what it is asked to, and every one after fails.
+    my $filling = sub {
+      my $calls = 0;
+      return sub {
+        my ($fh, $data, $len, $at) = @_;
+        $calls++;
+        if (2 < $calls) {
+          $! = POSIX::ENOSPC();
+          return undef;
+        }
+        return CORE::syswrite($fh, $data, 2 == $calls ? int($len / 2) : $len, $at);
+      };
+    };
+    # A truncation that fails, counting each one tried.
+    my $stuck = sub {
+      my ($tried) = @_;
+      return sub {
+        $$tried++;
+        $! = POSIX::EIO();
+        return undef;
+      };
+    };
+    # The whole file, with a strong validator, a quarter at a time.
+    my $quarters = sub {
+      my ($etag, $seen) = @_;
+      my @pieces = map { substr($FULL, $_ * $RSIZE / 4, $RSIZE / 4) } 0 .. 3;
+      return reply(200, $typed->(etag => $etag // '"k1"', 'content-length' => $RSIZE),
+        sub { shift @pieces }, $seen);
+    };
+
+    $add->('H44: a write that fails partway through a chunk keeps the partial its token resumes', sub {
+      my $dir = tmpdir();
+      my $file = "$dir/w.bin";
+      my (undef, $fetch) = scripted(sub { $quarters->() });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $err = $faulted->({ syswrite => $filling->() },
+        sub { refused(sub { $h->save($file, { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      my $token = $err->{resume};
+      ok(ref $token && 0 < $token->{offset}, 'the error carries a token') or return;
+      my $part = "$dir/$token->{part}";
+      ok(-e $part, "the token's partial is there") or return;
+      my $held = -s $part;
+      is($held, $token->{offset}, "the partial holds $held bytes, its token $token->{offset}");
+      my (undef, $resumed) = scripted(sub { $rest->($token->{offset}) });
+      (handle(via($resumed), $read))[1]->save($file, { resume => $token });
+      ok(slurp($file) eq $FULL, 'resumed whole');
+      is_deeply(partials($dir), [], 'no partial left');
+    });
+
+    $add->('H44: a partial that cannot be rolled back is not kept', sub {
+      my $dir = tmpdir();
+      my $file = "$dir/w.bin";
+      my (undef, $fetch) = scripted(sub { $quarters->() });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $tried = 0;
+      my $err = $faulted->({ syswrite => $filling->(), truncate => $stuck->(\$tried) },
+        sub { refused(sub { $h->save($file, { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      is(ref $err->{resume} ? $err->{resume}{offset} : undef, undef, 'the error carries no token');
+      ok(!defined $h->token, 'the client holds no token for the slot');
+      is_deeply(partials($dir), [], 'no partial is left beside the destination');
+      ok(!-e $file, 'no destination');
+      ok(0 < $tried, 'the partial was cut back');
+    });
+
+    $add->('H44: a restart whose truncation fails lets its answer go', sub {
+      my $dir = tmpdir();
+      my $seen = { cancelled => 0 };
+      my ($calls, $fetch) = scripted(sub { 1 == $_[2] ? $cut->(5000) : $quarters->('"k2"', $seen) });
+      my (undef, $h) = handle(via($fetch), $read);
+      my $tried = 0;
+      my $err = $faulted->({ truncate => $stuck->(\$tried) },
+        sub { refused(sub { $h->save("$dir/g.bin", { keepPartial => $JTRUE }) }) });
+      is(code_of($err), 'binary_path_refused', 'refused');
+      is(scalar @$calls, 2, 'two requests');
+      is($seen->{cancelled}, 1, "the restart's answer was let go $seen->{cancelled} time(s)");
+      is_deeply(partials($dir), [], 'no partial is left beside the destination');
+      ok(!defined $h->token, 'the client holds no token for the slot');
+    });
+
+    if (has('digest')) {
+      $add->('H44: a resume whose partial cannot be re-read lets its answer go', sub {
+        my $k = $kept->();
+        my $seen = { cancelled => 0 };
+        my $armed = 0;
+        my (undef, $fetch) = scripted(sub {
+          $armed = 1;
+          return { %{ $rest->(5000, { 'repr-digest' => sha('sha-256', $FULL) }) },
+            cancel => sub { $seen->{cancelled}++ } };
+        });
+        my $unreadable = sub {
+          return CORE::sysread($_[0], $_[1], $_[2], $_[3] // 0) unless $armed;
+          $! = POSIX::EIO();
+          return undef;
+        };
+        $faulted->({ sysread => $unreadable }, sub {
+          refused(sub { (handle(via($fetch), $read))[1]->save($k->{file}, { resume => $k->{token} }) }) });
+        is($seen->{cancelled}, 1, "the continuation was let go $seen->{cancelled} time(s)");
+      });
+    }
 
     # Every answer the loop leaves behind is let go once: a cut one before
     # the rest is asked for, a refused continuation as it fails, an aborted
