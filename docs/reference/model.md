@@ -870,6 +870,7 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
 | `group` | string | `''` | The part of the client the option configures: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
 | `desc` | string | `''` | One line of meaning, printed in the client options table. |
+| `when.required.desc` | string | `''` | The line the table prints in place of `desc` where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef). Empty keeps `desc`. |
 | `target` | list | `[]` | The targets whose spec carries the option. Empty means every target. |
 
 A record whose canonical name is new keeps the key it replaces as its path,
@@ -882,8 +883,7 @@ The base model also declares records that start inactive. `token`,
 `username`, `key.id`, `key.secret` and `server.variable` share their paths
 with active records; `client.id`, `client.secret`, `client.scope` and
 `refresh` lie inside the `secrets` feature's `exchange` option; and no
-generated client reads `auth.active`, `auth.scheme`, `system.now` or
-`system.nonce`.
+generated client reads `auth.active`.
 
 Every field of a base record is a default, so a project's own value wins. A
 project writes only the fields it changes, in its own model:
@@ -909,11 +909,13 @@ for `active`, and one for each key of the feature's `config.options` and
 `config.optspec`. The id is `feature.<feature>.` followed by the option's
 canonical name, which is the `name` in the feature's `option` block where it
 has one and the key where not. The path is `feature.<feature>.<key>`, the
-key the feature's source reads, so retry's `retries` is the record
-`feature.retry.count`, set at `feature.retry.retries`. The record takes its
-`desc` from the block, its `type` from `config.optspec` and its `default`
-from `config.options`, and two keys of one feature may not share a canonical
-name.
+key the feature's source reads, so the `retry` feature's `retries` is the
+record `feature.retry.count`, set at `feature.retry.retries`, and the
+`binary` feature's `maxBytes` is `feature.binary.size.max`. The record
+takes its `desc` from the block, its `type` from `config.optspec` and its
+`default` from `config.options`, and two keys of one feature may not share
+a canonical name. An option whose value is a map, such as the `binary`
+feature's `session` or the `secrets` feature's `exchange`, is one record.
 
 A project changes such a record by its id, as it would a client option's:
 
@@ -954,7 +956,10 @@ The rows are the options of the spec the SDK validates against, named by
 path, with the `feature` map each target's spec adds, in name order. A key
 that is a struct directive, or one wrapped in double underscores such as
 `__derived__`, is never a row. Each row's description is the `desc` of the
-record set at that path.
+record set at that path, or its `when.required.desc` where the project
+requires its credential and the record has one: the `auth` row says there
+that a client calling only endpoints that need no credential is created
+without one.
 
 A map that declares each of its keys, such as `auth` or `clean`, is a block,
 and each of its members is a row of its own, named by its dotted path:

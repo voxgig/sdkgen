@@ -438,10 +438,11 @@ so that it lists the same ones.
 The rows of the client options table, in name order, each as `{ name, type,
 typeCell, value, desc, credential }`: the type as `struct.validate` names it,
 and again escaped for a table cell, the default as a code span escaped for a
-cell (`''` where there is none), and the description escaped for a cell. It
-reads the `optdoc` fact, which the fact pass builds from the option records,
-and leaves out a row that fact marks unlisted and every row under a name in
-`omit`.
+cell (`''` where there is none), and the description escaped for a cell,
+which is the record's `when.required.desc` where the project requires its
+credential and the record has one. It reads the `optdoc` fact, which the
+fact pass builds from the option records, and leaves out a row that fact
+marks unlisted and every row under a name in `omit`.
 `ReadmeRefOptions` prints it; a package's own reference component calls it to
 list the same rows.
 
