@@ -104,10 +104,14 @@ function environment(model: any): Need[] {
 }
 
 
-// The variables that set the options the scheme takes.
+// The variables that set the options the scheme takes. None where the primary
+// scheme signs: the hmac feature refuses before sending while one is unset.
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
+  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+    return []
+  }
   return (fact(kit, 'auth').needs as string[]).map((need) => env[need]).filter((name) => null != name)
 }
 
@@ -125,7 +129,7 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 
 
 // The variables the credential is read from, as a Go slice; empty for an API
-// with no scheme that takes an option.
+// with no scheme that takes an option, or whose primary scheme signs.
 function credentialVars(model: any): string {
   const names = credentialNames(model)
   return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`

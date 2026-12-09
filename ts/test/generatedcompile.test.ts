@@ -18380,9 +18380,25 @@ print(df.to_json(orient="records"))
 
 // A 401 or 403 while a credential variable is unset gets a line of the
 // command's own naming it, after the SDK's error, which reads as the SDK
-// made it. Nothing is added with the variable set, on another status, or for
-// an API whose scheme takes no option.
+// made it. Nothing is added with the variable set, on another status, for
+// an API whose scheme takes no option, or for one whose primary scheme signs.
 describe('the consumer targets name a credential variable that is unset', () => {
+
+  const SIGNS = `main: kit: info: security: {
+  scheme: 'hmac', type: 'hmac'
+  hmac: {
+    header: 'authorization'
+    value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+    sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+    digest: 'sha256', key: 'utf8', output: 'hex'
+    body: { digest: 'sha256', output: 'hex' }
+    nonce: { bytes: 32, output: 'hex' }
+    time: 'unix', path: 'path'
+  }
+}
+main: kit: config: auth: active: true
+main: kit: feature: hmac: config: options: active: true
+`
 
   let tmp = ''
 
@@ -18430,15 +18446,17 @@ describe('the consumer targets name a credential variable that is unset', () => 
       }
 
       try {
-        for (const [label, auth, names] of [
-          ['a key', "{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }", ['DEMO_APIKEY']],
-          ['HTTP Basic', "{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }",
+        const auth = (config: string) => 'main: kit: config: auth: ' + config + '\n'
+        for (const [label, model, names, features] of [
+          ['a key', auth("{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }"), ['DEMO_APIKEY']],
+          ['HTTP Basic', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }"),
             ['DEMO_APIKEY', 'DEMO_SECRET']],
-          ['a cookie the API sets', "{ active: true, prefix: '', in: 'cookie', name: 'session' }", []],
-          ['no scheme', '{ active: false }', []],
-        ] as [string, string, string[]][]) {
+          ['a cookie the API sets', auth("{ active: true, prefix: '', in: 'cookie', name: 'session' }"), []],
+          ['no scheme', auth('{ active: false }'), []],
+          ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
+        ] as [string, string, string[], string[]?][]) {
           const root = Path.join(tmp, label.replace(/\W+/g, '-'))
-          await generateBeside(['go', 'go-cli', 'go-mcp'], root, 'main: kit: config: auth: ' + auth + '\n')
+          await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)
           const cliBin = Path.join(root, 'go-cli', 'demo-cli' + exe)
           const mcpBin = Path.join(root, 'go-mcp', 'demo-mcp' + exe)
           for (const [dir, bin] of [[Path.join(root, 'go-cli'), cliBin], [Path.join(root, 'go-mcp'), mcpBin]]) {
@@ -18455,7 +18473,29 @@ describe('the consumer targets name a credential variable that is unset', () => 
             ok(readme('go-mcp').includes('`' + line + '.`'), 'go-mcp, ' + label + ': the README does not show ' + line)
           }
           else {
-            ok(!/is not set/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+            ok(!/not set|is unset/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+          }
+
+          // The hmac feature refuses before sending while an option is unset,
+          // so a refusal follows only a request that carried both.
+          if (null != features) {
+            const both: Record<string, string> = { DEMO_APIKEY: 'k1', DEMO_SECRET: 's1' }
+            for (const code of [401, 403]) {
+              status = code
+              for (const set of [{}, { DEMO_APIKEY: 'k1' }, { DEMO_SECRET: 's1' }, both] as Record<string, string>[]) {
+                const out = await cliRun(cliBin, set)
+                strictEqual(named(out), 'nothing', 'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                strictEqual(set === both, new RegExp('request: ' + code + ': ').test(out),
+                  'go-cli, ' + label + ', ' + code + ', ' + JSON.stringify(set) + ': ' + out)
+                ok(!/\nDEMO_\w+( and DEMO_\w+)* (is|are) not set\.$/.test(await said(mcpBin, set)),
+                  'go-mcp, ' + label + ', ' + code + ', ' + JSON.stringify(set))
+              }
+            }
+            const report = 'unset: ' + label + ': after 401 and 403 go-cli and go-mcp name nothing, ' +
+              'with neither, one or both variables set'
+            t.diagnostic(report)
+            console.log(report)
+            continue
           }
 
           for (const code of [401, 403]) {

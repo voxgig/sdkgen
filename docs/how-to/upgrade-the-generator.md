@@ -903,7 +903,8 @@ prints `<NAME>_APIKEY is not set` after the error, and the MCP server ends
 the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
-option from the caller, neither adds anything. A script that reads the
+option from the caller, neither adds anything. For an API whose primary
+scheme signs each request, neither adds anything. A script that reads the
 error output of the CLI gets the line after the error. The `py-data`
 package's `data()` passes an operation's error on as the SDK made it, so it
 shows the ending with no change of its own. The language pack's Dart,
