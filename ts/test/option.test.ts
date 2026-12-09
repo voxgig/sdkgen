@@ -4,6 +4,7 @@ import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
+import { Aontu } from 'aontu'
 import { getModelPath } from '@voxgig/apidef'
 
 import { optionSpec, featureOptionSpec } from '../dist/helpers/optspec'
@@ -374,6 +375,17 @@ describe('option records: a packaged target reads the client spec at main.kit.op
       warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
       strictEqual(warned.length, '' === extra ? 0 : 1, extra)
     }
+  })
+
+  test('a model without the base model\'s records keeps the path as it was', () => {
+    const aontu = new Aontu()
+    const bare = aontu.generate('main: kit: js: {}')
+    applyFacts(bare)
+    deepStrictEqual(Object.keys(bare.main[KIT]).sort(), ['fact', 'js'])
+
+    const declared = aontu.generate(`main: kit: optspec: { region: 'eu' }`)
+    applyFacts(declared)
+    deepStrictEqual(declared.main[KIT].optspec, { region: 'eu' })
   })
 })
 

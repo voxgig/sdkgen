@@ -72,6 +72,10 @@ function declaredOptspec(kit) {
 }
 // Packaged targets read the client options' spec at `main.kit.optspec`.
 function placeClientOptspec(kit, spec) {
+    // Only where the base model's records are, as its spec was before them.
+    if (!isMap(kit?.option)) {
+        return;
+    }
     declaredOptspec(kit);
     const client = clone(spec);
     delete client.feature;
