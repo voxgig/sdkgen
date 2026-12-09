@@ -786,9 +786,7 @@ const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault
 
 // Vendored zig that zig fmt would change, by its path in a generated SDK. Each
 // is fixed upstream and arrives with the next checkpoint.
-const ZIG_FMT_UPSTREAM = [
-  'feature/secrets/plugins/minivault.zig',
-]
+const ZIG_FMT_UPSTREAM: string[] = []
 
 
 // The definition whose every operation needs its credential, so a project

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/plugin sdk-20261205-1346-0 (php/src/Export.php)
-// Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261205-1346-0]
+// VENDORED: @voxgig/plugin sdk-20261209-1102-0 (php/src/Export.php)
+// Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261209-1102-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**

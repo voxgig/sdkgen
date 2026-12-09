@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261205-1346-0 (clojure/plugins/voxgig/sekreto/plugins/sigv4.clj)
-;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261205-1346-0]
+;; VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (clojure/plugins/voxgig/sekreto/plugins/sigv4.clj)
+;; Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; AWS Signature Version 4, hand-rolled - and OUTSIDE THE CORE, because it
 ;; is this library's one cryptographic edge. Only the two aws kinds sign
