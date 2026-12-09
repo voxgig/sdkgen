@@ -574,11 +574,11 @@ class CodecTest {
   fun report() {
     println("codec: ran $ran case(s), $failed failed")
     if (originsRan) {
-      println("binary: origins refused $refusedHops redirect(s), followed $followedHops, " +
-        "leaked $leaked credential(s)")
       val lack = listOfNotNull(if (originRead) null else "no read slot to follow",
         if (originWrite) null else "no write slot to refuse")
       if (lack.isNotEmpty()) println("binary: origins has " + lack.joinToString(" and "))
+      println("binary: origins refused $refusedHops redirect(s), followed $followedHops, " +
+        "leaked $leaked credential(s)")
     } else {
       println("binary: origins skipped, this SDK declares no binary slot")
       println("binary: origins refused 0 redirect(s), followed 0, leaked 0 credential(s)")

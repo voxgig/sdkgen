@@ -1606,19 +1606,25 @@
                     e (refused #(handle-pipe (h (sdk (str (base) "/early"))) (fn [^bytes c] (swap! took + (alength c)) (Thread/sleep 15))))]
                 (t/is-eq (:code e) "binary_truncated" (:msg e))
                 (t/is-true (< @took BIG) (str "took " @took))))]
-           ;; The reader holds off far longer than the limit while the bytes
-           ;; are all there; the limit is only waited on for the network.
+           ;; Each reader waits once, half as long again as the limit; the
+           ;; three run side by side.
            ["H30: the idle limit times the network, not a reader that waits"
             (fn []
-              (let [slow (fn [reader] (reduce + (map-indexed (fn [i ^bytes c] (when (< i 3) (Thread/sleep 300)) (alength c)) reader)))]
-                (t/is-eq (slow (handle-stream (h (sdk (str (base) "/flood") [["idle" 200]])))) CUT "stream")
-                (let [n (atom 0) i (atom 0)]
-                  (handle-pipe (h (sdk (str (base) "/flood") [["idle" 200]]))
-                               (fn [^bytes c] (swap! n + (alength c)) (when (< (swap! i inc) 4) (Thread/sleep 300))))
-                  (t/is-eq @n CUT "pipe"))
-                (let [unread (handle-stream (h (sdk (str (base) "/flood") [["idle" 200]])))]
-                  (Thread/sleep 500)
-                  (t/is-eq (reduce + (map alength unread)) CUT "unread"))))]])
+              (let [opts [["idle" 1000]]
+                    wait 1500
+                    streamed #(reduce + (map-indexed (fn [i ^bytes c] (when (zero? i) (Thread/sleep wait)) (alength c))
+                                                     (handle-stream (h (sdk (str (base) "/flood") opts)))))
+                    piped #(let [n (atom 0)]
+                             (handle-pipe (h (sdk (str (base) "/flood") opts))
+                                          (fn [^bytes c] (when (zero? @n) (Thread/sleep wait)) (swap! n + (alength c))))
+                             @n)
+                    unread #(let [reader (handle-stream (h (sdk (str (base) "/flood") opts)))]
+                              (Thread/sleep wait)
+                              (reduce + (map alength reader)))
+                    [s p u] (mapv deref (mapv future-call [streamed piped unread]))]
+                (t/is-eq s CUT "stream")
+                (t/is-eq p CUT "pipe")
+                (t/is-eq u CUT "unread")))]])
         (when (and r (has "fs"))
           [["H23: a body closed early fails a save and leaves nothing behind"
             (fn []

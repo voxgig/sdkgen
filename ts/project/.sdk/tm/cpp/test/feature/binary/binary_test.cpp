@@ -517,6 +517,10 @@ bool has(const std::string& plugin) {
   return probe->binary && probe->binary->has(plugin);
 }
 
+bool featured(const std::string& name) {
+  return name == makeFeature(name)->getName();
+}
+
 // The fs plugin is built on POSIX files: without them it refuses every
 // call, so its cases are left out rather than counted.
 bool files() {
@@ -2082,9 +2086,6 @@ void a6Prefix() {
 }
 
 void a6Record() {
-  if ("metrics" != makeFeature("metrics")->getName() || "audit" != makeFeature("audit")->getName()) {
-    return;
-  }
   auto counters = std::make_shared<Value>();
   auto entry = std::make_shared<Value>();
   Value metricsSink = Value(vs::Injector([counters](vs::Injection&, const Value& args, const std::string&,
@@ -2443,12 +2444,15 @@ void h23CutSave() {
 
 long long CLOCK = 0;
 
-// The scripted network answers at once; the reader takes its time, on the
-// feature's own clock. A read that waits on the network still lapses.
+// Half as long again as H30's idle limit.
+const long long H30_WAIT = 1500;
+
+// The scripted network answers at once; each reader waits once, on the
+// feature's own clock. A read that waits as long on the network lapses.
 void h30IdleReader() {
   Value now = Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
                                     const Value&) -> Value { return Value(CLOCK); }));
-  Value limits = vmap({ { "idle", Value(200) }, { "now", now } });
+  Value limits = vmap({ { "idle", Value(1000) }, { "now", now } });
   std::string burst(200000, 'b');
   auto burstFile = [burst](int, const std::string&, const Value&) -> Value {
     return answerOf(200, fileHeaders(static_cast<long long>(burst.size())), burst);
@@ -2460,15 +2464,15 @@ void h30IdleReader() {
     SdkErrorPtr err = refused([&]() {
       if (1 == way) {
         h.pipe([&n](const std::string& chunk) {
+          if (0 == n) CLOCK += H30_WAIT;
           n += chunk.size();
-          CLOCK += 300;
         });
       } else {
         auto rs = h.stream();
-        if (2 == way) CLOCK += 500;
+        if (2 == way) CLOCK += H30_WAIT;
         for (std::string chunk; !(chunk = rs->next()).empty();) {
+          if (0 == way && 0 == n) CLOCK += H30_WAIT;
           n += chunk.size();
-          if (0 == way) CLOCK += 300;
         }
       }
     });
@@ -2476,7 +2480,7 @@ void h30IdleReader() {
     expect(burst.size() == n, "the burst did not arrive whole");
   }
   CLOCK = 0;
-  BODY_PULL = []() { CLOCK += 300; };
+  BODY_PULL = []() { CLOCK += H30_WAIT; };
   auto h = readHandle(scripted(burstFile, limits));
   SdkErrorPtr err = refused([&]() { h.pipe([](const std::string&) {}); });
   BODY_PULL = nullptr;
@@ -4123,7 +4127,9 @@ void hardCases() {
       hard("H42: a stream() that was never read is let go by cancel()", h42Unread);
       hard("H19: a slow reader holds the download back", h19SlowReader);
       hard("A6: a stream() that fails while it is read is the SDK's error, with its prefix", a6Prefix);
-      hard("A6: a stream() is recorded as handed over, with no byte count", a6Record);
+      if (featured("metrics") && featured("audit")) {
+        hard("A6: a stream() is recorded as handed over, with no byte count", a6Record);
+      }
     }
     hard("H20: a supplied fetch is asked not to follow, and its own redirect is refused", h20Supplied);
     hard("H22: a progress callback that throws never changes a read; its last report sees info()", h22Read);

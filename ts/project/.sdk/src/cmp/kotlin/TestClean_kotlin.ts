@@ -540,9 +540,6 @@ class CleanTest {
   // Nothing usable is a visible skip; the lane then misses the swept line.
   private fun usableOrSkip(): Target {
     val target = usableOp()
-    if (target == null) {
-      println("clean: skipped: " + noOp)
-    }
     assumeTrue(target != null, noOp)
     return target!!
   }
@@ -594,9 +591,6 @@ class CleanTest {
   // No such operation is a visible skip, which prints no content line.
   private fun binaryOrSkip(): Target {
     val target = binaryOp()
-    if (target == null) {
-      println("clean: skipped: " + noBinaryOp)
-    }
     assumeTrue(target != null, noBinaryOp)
     return target!!
   }

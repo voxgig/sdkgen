@@ -1593,10 +1593,12 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
          answer "bytes 900-999/1000" 100;
          check "the suffix" (String.length (h.bh_bytes ~opts:ask ()) = 100));
 
+     (* Each reader waits once, half as long again as the limit, on the
+        feature's own clock; a network that waits as long lapses. *)
      add "H30: the idle limit times the network, not a reader that waits" (fun () ->
-         let clock = ref 0. in
+         let clock = ref 0. and wait = 1500. in
          let cl = Sdk_client.make (jo [("base", Str "http://api.test"); ("auth", Null); ("system", jo [("fetch", scripted)]);
-                                       ("feature", jo [("binary", jo [("active", Bool true); ("idle", Num 200.);
+                                       ("feature", jo [("binary", jo [("active", Bool true); ("idle", Num 1000.);
                                                                       ("now", Func (fun _ _ _ _ -> Num !clock))])])]) in
          let chunks () = List.init 4 (fun _ -> String.make 50000 'i') in
          script := (fun _ _ _ -> reply media (chunks ()));
@@ -1604,14 +1606,16 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
          if has "stream" then begin
            let rd = h.bh_stream () in
            let n = ref 0 in
-           let rec go () = match rd.br_read () with Some c -> n := !n + String.length c; clock := !clock +. 300.; go () | None -> () in
+           let rec go () = match rd.br_read () with
+             | Some c -> if !n = 0 then clock := !clock +. wait; n := !n + String.length c; go ()
+             | None -> () in
            go ();
            check "stream" (!n = 200000);
            let n = ref 0 in
-           ignore (h.bh_pipe (Sink_fn (fun c -> n := !n + String.length c; clock := !clock +. 300.)));
+           ignore (h.bh_pipe (Sink_fn (fun c -> if !n = 0 then clock := !clock +. wait; n := !n + String.length c)));
            check "pipe" (!n = 200000);
            let rd = h.bh_stream () in
-           clock := !clock +. 500.;
+           clock := !clock +. wait;
            let n = ref 0 in
            let rec go () = match rd.br_read () with Some c -> n := !n + String.length c; go () | None -> () in
            go ();
@@ -1626,7 +1630,7 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
              let q = ref (chunks ()) in
              jo [("status", vint_of 200); ("statusText", Str "OK"); ("headers", jo [("content-type", Str media)]);
                  ("stream", Func (fun _ _ _ _ -> match !q with
-                      | c :: t -> q := t; if List.length t = 2 then clock := !clock +. 300.; Str c
+                      | c :: t -> q := t; if List.length t = 2 then clock := !clock +. wait; Str c
                       | [] -> Noval))]);
          let e = refused (fun () -> h.bh_bytes ()) in
          check_eq "a network that waits" e.err_code "timeout");

@@ -1152,6 +1152,34 @@ final class BinaryHardening {
     return "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
+  // The runs at once, each on a thread of its own; the first failure is the case's.
+  private static void together(BinaryTest.Run... runs) throws Exception {
+    java.util.concurrent.ExecutorService pool = Executors.newFixedThreadPool(runs.length);
+    try {
+      List<java.util.concurrent.Future<Object>> all = new ArrayList<>();
+      for (BinaryTest.Run run : runs) {
+        all.add(pool.submit(() -> {
+          run.run();
+          return null;
+        }));
+      }
+      for (java.util.concurrent.Future<Object> one : all) {
+        try {
+          one.get();
+        }
+        catch (java.util.concurrent.ExecutionException err) {
+          if (err.getCause() instanceof Error) {
+            throw (Error) err.getCause();
+          }
+          throw (Exception) err.getCause();
+        }
+      }
+    }
+    finally {
+      pool.shutdownNow();
+    }
+  }
+
   // An exception that reaches no caller fails the case.
   private static void contained(BinaryTest.Run run) throws Exception {
     List<Throwable> seen = Collections.synchronizedList(new ArrayList<>());
@@ -1258,31 +1286,44 @@ final class BinaryHardening {
       });
 
       if (BinaryTest.has("stream")) {
+        // Each reader waits once, half as long again as the limit; the readers
+        // run side by side.
         add.apply("H30: the idle limit times the network, not a reader that waits", () -> {
           String base = floodBase(media(read));
-          Map<String, Object> opts = map("idle", 200);
-          InputStream reader = new BinaryTest.H(at(base, opts, Map.of()), read).stream(null, null);
-          byte[] buf = new byte[65536];
-          int got = 0;
-          for (int n = reader.read(buf); 0 <= n; n = reader.read(buf)) {
-            got += n;
-            Thread.sleep(300);
-          }
-          assertEquals(CUT, got);
-          long[] piped = {0};
-          new BinaryTest.H(at(base, opts, Map.of()), read).pipe((Consumer<byte[]>) (chunk) -> {
-            piped[0] += chunk.length;
-            try {
-              Thread.sleep(300);
+          Map<String, Object> opts = map("idle", 1000);
+          long wait = 1500;
+          together(() -> {
+            InputStream reader = new BinaryTest.H(at(base, opts, Map.of()), read).stream(null,
+                null);
+            byte[] buf = new byte[65536];
+            int got = 0;
+            for (int n = reader.read(buf); 0 <= n; n = reader.read(buf)) {
+              if (0 == got) {
+                Thread.sleep(wait);
+              }
+              got += n;
             }
-            catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-            }
+            assertEquals(CUT, got);
+          }, () -> {
+            long[] piped = {0};
+            new BinaryTest.H(at(base, opts, Map.of()), read).pipe((Consumer<byte[]>) (chunk) -> {
+              if (0 == piped[0]) {
+                try {
+                  Thread.sleep(wait);
+                }
+                catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                }
+              }
+              piped[0] += chunk.length;
+            });
+            assertEquals(CUT, piped[0]);
+          }, () -> {
+            InputStream unread = new BinaryTest.H(at(base, opts, Map.of()), read).stream(null,
+                null);
+            Thread.sleep(wait);
+            assertEquals(CUT, readAll(unread).length);
           });
-          assertEquals(CUT, piped[0]);
-          InputStream unread = new BinaryTest.H(at(base, opts, Map.of()), read).stream(null, null);
-          Thread.sleep(500);
-          assertEquals(CUT, readAll(unread).length);
         });
       }
 

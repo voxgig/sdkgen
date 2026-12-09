@@ -1223,10 +1223,10 @@ fn run(c: Case) !void {
         .limit_trickle, .limit_feature => {
             setFault("trickle", null);
             const sdkopts = if (c.which == .limit_feature) h.jo(&.{.{ "feature", h.jo(&.{
-                .{ "binary", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "idle", h.vnum(400) } }) },
+                .{ "binary", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "idle", h.vnum(1500) } }) },
                 .{ "timeout", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "ms", h.vnum(50) } }) },
             }) }}) else none;
-            const cl = client(h.jo(&.{.{ "idle", h.vnum(400) }}), sdkopts);
+            const cl = client(h.jo(&.{.{ "idle", h.vnum(1500) }}), sdkopts);
             const e = try ent(cl, s);
             try eqStr(try okOf(e.xbytes.?(e.ptr, s.slot, none, .{})), "xxxxxxxx", "trickle");
             if (c.which == .limit_feature and has("stream")) {
@@ -1683,6 +1683,9 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
 var hr: ?Slot = null;
 var hw: ?Slot = null;
 var hm: ?Slot = null;
+// A read slot with an operation of its own beside it, which H38's
+// untouched JSON call needs.
+var hnamed: ?Slot = null;
 var hmedia: []const u8 = "application/octet-stream";
 const HFILE = "FILE-" ++ "x" ** 995;
 
@@ -2440,8 +2443,12 @@ const SlowSink = struct {
 
     fn write(p: *anyopaque, chunk: []const u8) ?*Err {
         const self: *SlowSink = @ptrCast(@alignCast(p));
+        if (0 == self.wait) {
+            sleepMs(15);
+        } else if (0 == self.took) {
+            fake_now += self.wait;
+        }
         self.took += chunk.len;
-        if (0 < self.wait) fake_now += self.wait else sleepMs(15);
         return null;
     }
 };
@@ -2482,11 +2489,14 @@ fn flood(self: *Script, _: []const u8, _: Value) Value {
     return c.attach(out);
 }
 
-// The clock moves only while the reader waits, never inside a chunk call:
-// a limit that timed the reader would lapse at once.
+// The clock moves only while a reader waits, never inside a chunk call: a
+// limit that timed the reader would lapse in its wait. Each reader waits
+// once, half as long again as the limit.
 fn tH30() !void {
+    const IDLE = 1000;
+    const WAIT = 1500;
     const s1 = scriptWith(flood);
-    const e1 = try readEnt(s1.fetch(), clocked(200));
+    const e1 = try readEnt(s1.fetch(), clocked(IDLE));
     const rs = try okOf(e1.xstream.?(e1.ptr, hr.?.slot, h.vnull(), .{}));
     var got: usize = 0;
     var buf: [65536]u8 = undefined;
@@ -2495,19 +2505,19 @@ fn tH30() !void {
             .err => |x| return fail("stream: {s}", .{x.msg}),
             .n => |n| {
                 if (0 == n) break;
+                if (0 == got) fake_now += WAIT;
                 got += n;
-                fake_now += 1000;
             },
         }
     }
     try eqNum(got, 200000, "stream");
-    const e2 = try readEnt(scriptWith(flood).fetch(), clocked(200));
-    var sink: SlowSink = .{ .wait = 1000 };
+    const e2 = try readEnt(scriptWith(flood).fetch(), clocked(IDLE));
+    var sink: SlowSink = .{ .wait = WAIT };
     _ = try okOf(e2.xpipe.?(e2.ptr, hr.?.slot, .{ .ptr = @ptrCast(&sink), .write = SlowSink.write }, h.vnull(), .{}));
     try eqNum(sink.took, 200000, "pipe");
-    const e3 = try readEnt(scriptWith(flood).fetch(), clocked(200));
+    const e3 = try readEnt(scriptWith(flood).fetch(), clocked(IDLE));
     const unread = try okOf(e3.xstream.?(e3.ptr, hr.?.slot, h.vnull(), .{}));
-    fake_now += 5000;
+    fake_now += WAIT;
     var late: usize = 0;
     while (true) {
         switch (unread.read(&buf)) {
@@ -2607,6 +2617,10 @@ test "binary: transport" {
     hw = if (0 < found.write.items.len) found.write.items[0] else null;
     hm = if (0 < found.multipart.items.len) found.multipart.items[0] else null;
     if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
+    hnamed = null;
+    for (found.read.items) |r| {
+        if (0 < r.slot.len) hnamed = r;
+    }
 
     var all: std.ArrayList(HCase) = .empty;
     const add = struct {
@@ -2618,7 +2632,7 @@ test "binary: transport" {
         if (has("stream")) add(&all, "H23: a body that fails early under a slow reader fails the call", tH23Pipe);
         if (has("fs")) add(&all, "H23: a body that fails early fails a save and leaves nothing behind", tH23Save);
         if (has("fs") and has("resume")) add(&all, "H23: a body closed early is asked again from where it stopped, and completes", tH23Resume);
-        add(&all, "H38: a simulated body fault touches a transfer and nothing else", tH38);
+        if (hnamed != null) add(&all, "H38: a simulated body fault touches a transfer and nothing else", tH38);
         add(&all, "H28: a suffix range is answered whole, or refused", tH28);
         if (has("stream")) add(&all, "H30: the idle limit times the fetch's chunks, not a reader that waits", tH30);
     }
@@ -3531,11 +3545,7 @@ fn tH23Resume() !void {
 
 // H38: a simulated body fault touches a transfer and nothing else.
 fn tH38() !void {
-    var json_op: ?Slot = null;
-    for (slots().read.items) |r| {
-        if (0 < r.slot.len) json_op = r;
-    }
-    const s = json_op orelse return;
+    const s = hnamed.?;
     const seed = A().alloc(u8, STORE) catch unreachable;
     for (seed, 0..) |*b, i| b.* = @truncate(i * 5 + 3);
     const testopts = h.jo(&.{

@@ -23,6 +23,12 @@ local function has(name) return PLUGINS[name] == true end
 local ETAG = '"v1"'
 local SIZE = 70000
 
+-- Busted's progress marks share stdout, so a suite line starts a line of
+-- its own.
+local function say(line)
+  io.write("\n", line, "\n")
+end
+
 
 local function interpreter()
   if os.getenv("LUA") ~= nil then
@@ -416,9 +422,9 @@ for _, accessor in pairs(accessors(PROBE)) do
   NOTHING = NOTHING and not is_session(accessor)
 end
 if NOTHING then
-  print("binary: skipped, this SDK declares no binary slot")
+  say("binary: skipped, this SDK declares no binary slot")
   for _, block in ipairs({ "", "store ", "resume ", "session ", "hardening ", "transport " }) do
-    print("binary: " .. block .. "ran 0 case(s), 0 failed")
+    say("binary: " .. block .. "ran 0 case(s), 0 failed")
   end
 end
 local ANY = NO_SLOT and "this SDK declares no binary slot, only upload sessions" or nil
@@ -428,8 +434,8 @@ local READ = 0 == #FOUND.read and "this SDK declares no binary slot to read" or 
 -- A block left out says why, with its counted line at zero.
 local function lacking(block, why)
   if why ~= nil and not NOTHING then
-    print("binary: " .. block .. "skipped, " .. why)
-    print("binary: " .. block .. "ran 0 case(s), 0 failed")
+    say("binary: " .. block .. "skipped, " .. why)
+    say("binary: " .. block .. "ran 0 case(s), 0 failed")
   end
   return why ~= nil
 end
@@ -2357,30 +2363,34 @@ local function transport_cases(listener)
     if has("stream") then
       add("H30: the idle limit times the network, not a reader that waits", function()
         local socket = require("socket")
-        local opts = { idle = 200 }
+        -- Each reader waits once, half as long again as the limit: the reader
+        -- after its first chunk and the unread stream wait while the sink does.
+        local opts = { idle = 1000 }
+        local wait = 1.5
         local _, h = handle(client(listener, opts), read)
         local reader = assert(h:stream())
-        local got = 0
+        local _, uh = handle(client(listener, opts), read)
+        local unread = assert(uh:stream())
+        local got = #(reader:read() or "")
+        local piped = 0
+        local _, ph = handle(client(listener, opts), read)
+        assert(ph:pipe(function(chunk)
+          if piped == 0 then socket.sleep(wait) end
+          piped = piped + #chunk
+        end))
         while true do
           local chunk = reader:read()
           if chunk == nil then break end
           got = got + #chunk
-          socket.sleep(0.3)
         end
-        assert.are.equal(SIZE, got)
-        local piped = 0
-        local _, ph = handle(client(listener, opts), read)
-        assert(ph:pipe(function(chunk) piped = piped + #chunk socket.sleep(0.3) end))
-        assert.are.equal(SIZE, piped)
-        local _, uh = handle(client(listener, opts), read)
-        local unread = assert(uh:stream())
-        socket.sleep(0.5)
         local late = 0
         while true do
           local chunk = unread:read()
           if chunk == nil then break end
           late = late + #chunk
         end
+        assert.are.equal(SIZE, got)
+        assert.are.equal(SIZE, piped)
         assert.are.equal(SIZE, late)
       end)
     end
@@ -2496,7 +2506,7 @@ describe("binary: store", function()
   local ran, failed = 0, 0
 
   teardown(function()
-    print("binary: store ran " .. ran .. " case(s), " .. failed .. " failed")
+    say("binary: store ran " .. ran .. " case(s), " .. failed .. " failed")
   end)
 
   for _, kase in ipairs(STORE) do
@@ -2550,9 +2560,9 @@ describe("binary", function()
   teardown(function()
     spew(CTL .. "/stop", "")
     proc:close()
-    print("binary: ran " .. ran .. " case(s), " .. failed .. " failed")
+    say("binary: ran " .. ran .. " case(s), " .. failed .. " failed")
     for _, block in ipairs(blocks) do
-      print("binary: " .. block.name .. " ran " .. block.ran .. " case(s), " .. block.failed .. " failed")
+      say("binary: " .. block.name .. " ran " .. block.ran .. " case(s), " .. block.failed .. " failed")
     end
     cleanup()
   end)
@@ -2990,7 +3000,7 @@ describe("binary: resume", function()
   teardown(function()
     spew(ctl .. "/stop", "")
     proc:close()
-    print("binary: resume ran " .. ran .. " case(s), " .. failed .. " failed")
+    say("binary: resume ran " .. ran .. " case(s), " .. failed .. " failed")
     cleanup()
   end)
 
@@ -3885,7 +3895,7 @@ describe("binary: session", function()
       spew(ctl .. "/stop", "")
       proc:close()
     end
-    print("binary: session ran " .. ran .. " case(s), " .. failed .. " failed")
+    say("binary: session ran " .. ran .. " case(s), " .. failed .. " failed")
     cleanup()
   end)
 

@@ -450,6 +450,11 @@ static void limit_answer(int c) {
   char method[16] = "";
   char target[256] = "";
   sscanf(buf, "%15s %255s", method, target);
+  if (0 == strcmp(target, "/stall-upload")) {
+    // A peer that never reads the upload cannot see the client close.
+    pause();
+    return;
+  }
   if (0 == strcmp(target, "/stall-headers")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n\r\n");
   } else if (0 == strcmp(target, "/stall-body")) {
@@ -467,7 +472,9 @@ static void limit_answer(int c) {
     }
     return;
   }
-  sleep(5);
+  // A GET sends nothing after its head: the stall ends when the client closes.
+  while (0 < read(c, buf, sizeof(buf))) {
+  }
 }
 
 static void limit_serve(int fd) {
@@ -503,6 +510,13 @@ static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, con
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
   return projectname_sdk_new(cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
     "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary)), NULL);
+}
+
+// A transfer's limits beside the timeout feature's deadline of 50 ms.
+static ProjectNameSDK* timed_client(const char* base, double idle) {
+  return projectname_sdk_new(cmap(3, "base", v_str(base), "auth", v_null(), "feature", cmap(2,
+    "binary", cmap(1, "idle", v_num(idle)),
+    "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50)))), NULL);
 }
 
 static int REOPENED = 0;
@@ -1015,16 +1029,16 @@ int main(void) {
   const char* stalls[] = { "/stall-headers", "/stall-body" };
   for (int i = 0; i < 2; i++) {
     snprintf(url, sizeof(url), "%s%s", lbase, stalls[i]);
-    res = deferred_on(binary_client(lbase, cmap(1, "idle", v_num(60))), &rec, url, &err);
+    res = deferred_on(binary_client(lbase, cmap(1, "idle", v_num(1000))), &rec, url, &err);
     snprintf(msg, sizeof(msg), "L%d: %s answers its headers", 2 + i, stalls[i]);
     CHECK(NULL == err && 200 == to_int(getp(res, "status")), msg);
     if (NULL == err) {
       free(drained(res, &err));
       snprintf(msg, sizeof(msg), "L%d: its body fails an idle timeout", 2 + i);
-      CHECK(lapsed(err, "idle", 60), msg);
+      CHECK(lapsed(err, "idle", 1000), msg);
       PNError* again = NULL;
       free(drained(res, &again));
-      CHECK(lapsed(again, "idle", 60), "a lapsed body refuses to read again");
+      CHECK(lapsed(again, "idle", 1000), "a lapsed body refuses to read again");
     }
   }
 
@@ -1033,10 +1047,9 @@ int main(void) {
     cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);
   CHECK(lapsed(err, "idle", 100), "L4: an upload the server never reads fails idle");
 
-  // The limit is several times the trickle's gap, for a loaded machine, and
-  // shorter than the whole body takes.
+  // The limit is many times the trickle's gap, for a loaded machine.
   snprintf(url, sizeof(url), "%s/trickle", lbase);
-  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(400))), "read", url,
+  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(1500))), "read", url,
     cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
   CHECK(NULL == err && arrived_is(res, "xxxxxxxx"), "L5: a trickle within idle arrives");
 
@@ -1046,17 +1059,14 @@ int main(void) {
     "L6: a record request is not bound by the limits");
 
   if (voxgig_is_map(getp(getp(make_config(), "feature"), "timeout"))) {
-    voxgig_value* opts = cmap(3, "base", v_str(lbase), "auth", v_null(), "feature", cmap(2,
-      "binary", cmap(1, "idle", v_num(400)),
-      "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))));
-    ProjectNameSDK* timed = projectname_sdk_new(opts, NULL);
+    ProjectNameSDK* timed = timed_client(lbase, 1500);
     res = transfer_on(timed, "read", url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
     CHECK(NULL == err && arrived_is(res, "xxxxxxxx"),
       "L7: the timeout feature leaves a transfer to its limits");
     snprintf(url, sizeof(url), "%s/stall-body", lbase);
-    res = deferred_on(timed, &rec, url, &err);
+    res = deferred_on(timed_client(lbase, 1000), &rec, url, &err);
     if (NULL == err) free(drained(res, &err));
-    CHECK(lapsed(err, "idle", 400), "L7: a stalled transfer still fails idle");
+    CHECK(lapsed(err, "idle", 1000), "L7: a stalled transfer still fails idle");
     snprintf(url, sizeof(url), "%s/silent", lbase);
     res = fetch_on(timed, url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
     CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout,

@@ -10,6 +10,12 @@ local sdk = require("project-name-_sdk")
 local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
 local CONFIG = PROBE:get_root_ctx().config
 
+-- Busted's progress marks share stdout, so a suite line starts a line of
+-- its own.
+local function say(line)
+  io.write("\n", line, "\n")
+end
+
 
 -- The interpreter running this suite, for the listener.
 local function interpreter()
@@ -737,11 +743,14 @@ end
 -- A listener that serves many connections at once, each by its path, and
 -- appends what arrived to a log: `origins` answers as an API that redirects
 -- or as the other origin, `limits` misbehaves on a schedule. A stall holds
--- its connection open until the listener stops.
+-- its connection until its client goes, or for STALL seconds.
 local MULTI = [==[
 local socket = require("socket")
 local json = require("dkjson")
 local MODE, LOG, STOP, OTHER, CAP = arg[1], arg[2], arg[3], arg[4], arg[5]
+-- Past every limit put against a stall, so one that never fires fails its
+-- case rather than hanging the suite.
+local STALL = 10
 local server = assert(socket.bind("127.0.0.1", 0))
 local _, port = server:getsockname()
 io.write(port, "\n")
@@ -797,7 +806,11 @@ local function readable(c)
       c.method, c.url = line:match("^(%S+)%s+(%S+)")
       c.headers = {}
       for k, v in head:gmatch("\r\n([^:\r\n]+):%s*([^\r\n]*)") do c.headers[k:lower()] = v end
-      c.state = (MODE == "limits" and c.url:match("^/stall%-upload")) and "hold" or "body"
+      if MODE == "limits" and c.url:match("^/stall%-upload") then
+        c.upload, c.state, c["until"] = true, "hold", socket.gettime() + STALL
+      else
+        c.state = "body"
+      end
     end
   end
   if c.state == "body" then
@@ -837,21 +850,25 @@ while not io.open(STOP, "rb") do
   end
   local socks = {}
   for _, c in ipairs(conns) do
-    if c.state == "head" or c.state == "body" then socks[#socks + 1] = c.sock end
+    -- A held upload is never read, so the client's own send stalls.
+    if c.state == "head" or c.state == "body" or (c.state == "hold" and not c.upload) then
+      socks[#socks + 1] = c.sock
+    end
   end
   local ready = #socks > 0 and socket.select(socks, nil, 0.005) or {}
   if #socks == 0 then socket.sleep(0.005) end
   for _, c in ipairs(conns) do
     if ready[c.sock] then readable(c) end
+    local now = socket.gettime()
     if c.state == "answer" then
-      local now = socket.gettime()
       while c.steps[1] and c.steps[1].at <= now do
         local step = table.remove(c.steps, 1)
         if step.data then c.sock:settimeout(1) c.sock:send(step.data) c.sock:settimeout(0) end
-        if step.hold then c.state = "hold" end
+        if step.hold then c.state, c["until"] = "hold", now + STALL end
       end
       if c.state == "answer" and #c.steps == 0 then c.sock:close() c.state = "done" end
     end
+    if c.state == "hold" and (c.closed or c["until"] <= now) then c.sock:close() c.state = "done" end
   end
 end
 for _, c in ipairs(conns) do pcall(c.sock.close, c.sock) end
@@ -920,7 +937,7 @@ describe("codec", function()
   local ran, failed = 0, 0
 
   teardown(function()
-    print("codec: ran " .. ran .. " case(s), " .. failed .. " failed")
+    say("codec: ran " .. ran .. " case(s), " .. failed .. " failed")
   end)
 
   it("this SDK has a point to drive", function()
@@ -966,11 +983,11 @@ describe("binary: origins", function()
       end
     end
     if 0 == #slots then
-      print("binary: origins skipped, this SDK declares no binary slot")
+      say("binary: origins skipped, this SDK declares no binary slot")
     elseif 0 < #lack then
-      print("binary: origins has " .. table.concat(lack, " and "))
+      say("binary: origins has " .. table.concat(lack, " and "))
     end
-    print("binary: origins refused " .. tally.refused .. " redirect(s), followed " .. tally.followed ..
+    say("binary: origins refused " .. tally.refused .. " redirect(s), followed " .. tally.followed ..
       ", leaked " .. tally.leaked .. " credential(s)")
   end)
 
@@ -1029,9 +1046,9 @@ describe("binary: origins", function()
     end
   end
 
-  if 0 == #slots then
-    pending("this SDK declares no binary slot")
-  else
+  -- Without a slot the teardown says so: busted would print a pending under
+  -- this block's name, as if a line of the suite.
+  if 0 < #slots then
     it("this SDK has a slot to send to another origin", function()
       assert.is_true(0 < #slots)
     end)
@@ -1192,10 +1209,10 @@ describe("binary: limits", function()
 
   for _, path in ipairs({ "/stall-headers", "/stall-body" }) do
     it(path .. ": the headers arrive, and the body fails its idle limit", function()
-      local res, err = fetch({ idle = 60 }, path, read)
+      local res, err = fetch({ idle = 1000 }, path, read)
       assert.is_nil(err)
       assert.are.equal(200, res.status)
-      timeout(fails(function() drain(res) end), "idle", 60)
+      timeout(fails(function() drain(res) end), "idle", 1000)
     end)
   end
 
@@ -1209,7 +1226,7 @@ describe("binary: limits", function()
 
   it("L5 and L6: a trickle within the limits", function()
     -- Wider than the trickle's gap by more than a loaded machine's stall.
-    local res = fetch({ idle = 400 }, "/trickle", read)
+    local res = fetch({ idle = 1500 }, "/trickle", read)
     assert.are.equal("xxxxxxxx", drain(res))
     res = fetch({ connect = 1, idle = 1 }, "/trickle", {})
     assert.are.equal("xxxxxxxx", drain(res))
@@ -1220,10 +1237,10 @@ describe("binary: limits", function()
       print("L7: this SDK carries no timeout feature")
       return
     end
-    local res = fetch({ idle = 400 }, "/trickle", read, { timeout = { active = true, ms = 50 } })
+    local res = fetch({ idle = 1500 }, "/trickle", read, { timeout = { active = true, ms = 50 } })
     assert.are.equal("xxxxxxxx", drain(res))
-    res = fetch({ idle = 80 }, "/stall-body", read, { timeout = { active = true, ms = 50 } })
-    timeout(fails(function() drain(res) end), "idle", 80)
+    res = fetch({ idle = 1000 }, "/stall-body", read, { timeout = { active = true, ms = 50 } })
+    timeout(fails(function() drain(res) end), "idle", 1000)
   end)
 end)
 

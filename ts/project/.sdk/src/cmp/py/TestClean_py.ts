@@ -80,6 +80,11 @@ NO_BINARY = "no operation of this SDK sends a binary body; nothing to sweep"
 NO_SLOT = "no slot of this SDK moves bytes; nothing to sweep"
 
 
+# pytest's progress dots share stdout, so a suite line starts a line of its own.
+def _say(*lines):
+    print("\\n" + "\\n".join(lines))
+
+
 def _b64(s):
     return base64.b64encode(s.encode("utf-8")).decode("ascii")
 
@@ -902,7 +907,7 @@ class TestClean:
         leaked = [(name, _leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "credential leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -1014,7 +1019,7 @@ class TestClean:
         leaked = [(name, _content_leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: content swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: content swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "a body of bytes leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -1102,7 +1107,7 @@ class TestClean:
         leaked = [(name, _content_leaks(text, RESPONSE)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: response swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: response swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "a response of bytes leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -1130,8 +1135,8 @@ class TestClean:
     def test_no_capability_url_leaves_the_sdk_in_any_form(self):
         slots = _binary_slots()
         if 0 == len(slots):
-            print("clean: capability skipped, this SDK declares no binary slot")
-            print("clean: capability swept 0 surface(s), 0 leak(s)")
+            _say("clean: capability skipped, this SDK declares no binary slot",
+                 "clean: capability swept 0 surface(s), 0 leak(s)")
             pytest.skip(NO_SLOT)
 
         sinks = []
@@ -1153,7 +1158,7 @@ class TestClean:
         leaked = [(name, _capability_leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
-        print("clean: capability swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: capability swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
 
         assert len(leaked) == 0, "a capability URL leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
