@@ -268,7 +268,7 @@ tm/clojure/test/sdk/test/construction.clj cc8f979a126b
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 088e67f741d7
 tm/clojure/test/sdk/test/feature/hmac.clj 885a6b185181
-tm/clojure/test/sdk/test/feature/secrets.clj bdf94b3d6f6c
+tm/clojure/test/sdk/test/feature/secrets.clj fcf4a5f45889
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6

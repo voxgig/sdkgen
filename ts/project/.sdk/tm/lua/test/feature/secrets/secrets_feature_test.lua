@@ -1314,6 +1314,46 @@ describe("secrets", function()
       assert.are.equal(0, #w.token(), "test mode must not reach the token endpoint")
     end)
   end)
+
+  -- With the feature active the auth step leaves no mark, since the
+  -- credential is placed later, at the transport: a refusal reads as the
+  -- server sent it.
+  describe("refusal reads bare", function()
+
+    it("with the feature active a refusal reads bare", function()
+      local seen = { resolved = 0, purchased = 0, none = 0 }
+
+      local function refused(w, feature)
+        local client = secrets_client(w, { feature = feature })
+        local before = #w.api()
+        local _, err = drive_entity_op_until(client, "reached the transport",
+          function() return before < #w.api() end)
+        assert.is_table(err, "a 401 did not fail the operation")
+        local msg = tostring(err.msg)
+        assert.is_truthy(msg:match("request: 401: [^:]*$"), "expected a bare message, got: " .. msg)
+      end
+
+      local w = make_wire({ apistatus = { 401 } })
+      refused(w, chain({ memory("BAREKEY01") }))
+      assert_credential(w.api()[1].auth, "BAREKEY01")
+      seen.resolved = seen.resolved + 1
+
+      w = make_wire({ apistatus = { 401, 401 } })
+      refused(w, chain({ { kind = "memory", values = { REFRESH_TOKEN = "BAREREFRESH01" } } },
+        { name = "refresh_token", exchange = { active = true } }))
+      assert.are.equal(2, #w.api(), "the refusal was not retried with a bought token")
+      assert_credential(w.api()[2].auth, "ACCESS02")
+      seen.purchased = seen.purchased + 1
+
+      w = make_wire({ apistatus = { 401 } })
+      refused(w, chain({ custom_provider(function() return nil end, "empty") }))
+      assert.is_false(w.api()[1].has, "nothing resolved, yet a credential went out")
+      seen.none = seen.none + 1
+
+      print("\nsecrets: 401 bare with a resolved credential: " .. seen.resolved ..
+        ", after a purchase: " .. seen.purchased .. ", with none: " .. seen.none)
+    end)
+  end)
 end)
 
 
@@ -1372,49 +1412,5 @@ describe("secrets with auth off", function()
     end
     print("\nsecrets: auth off by " .. by .. ": " .. #sent .. " request(s), " ..
       carried .. " credential(s), " .. bought .. " token(s)")
-  end)
-end)
-
-
--- With the feature active the auth step leaves no mark, since the credential
--- is placed later, at the transport: a refusal reads as the server sent it.
-describe("secrets refusal reads bare", function()
-
-  it("with the feature active a refusal reads bare", function()
-    if nil == (require("config_shared")().options or {}).auth then
-      pending("this SDK's config declares no auth, so it places no credential")
-      return
-    end
-    local seen = { resolved = 0, purchased = 0, none = 0 }
-
-    local function refused(w, feature)
-      local client = secrets_client(w, { feature = feature })
-      local before = #w.api()
-      local _, err = drive_entity_op_until(client, "reached the transport",
-        function() return before < #w.api() end)
-      assert.is_table(err, "a 401 did not fail the operation")
-      local msg = tostring(err.msg)
-      assert.is_truthy(msg:match("request: 401: [^:]*$"), "expected a bare message, got: " .. msg)
-    end
-
-    local w = make_wire({ apistatus = { 401 } })
-    refused(w, chain({ memory("BAREKEY01") }))
-    assert_credential(w.api()[1].auth, "BAREKEY01")
-    seen.resolved = seen.resolved + 1
-
-    w = make_wire({ apistatus = { 401, 401 } })
-    refused(w, chain({ { kind = "memory", values = { REFRESH_TOKEN = "BAREREFRESH01" } } },
-      { name = "refresh_token", exchange = { active = true } }))
-    assert.are.equal(2, #w.api(), "the refusal was not retried with a bought token")
-    assert_credential(w.api()[2].auth, "ACCESS02")
-    seen.purchased = seen.purchased + 1
-
-    w = make_wire({ apistatus = { 401 } })
-    refused(w, chain({ custom_provider(function() return nil end, "empty") }))
-    assert.is_false(w.api()[1].has, "nothing resolved, yet a credential went out")
-    seen.none = seen.none + 1
-
-    print("\nsecrets: 401 bare with a resolved credential: " .. seen.resolved ..
-      ", after a purchase: " .. seen.purchased .. ", with none: " .. seen.none)
   end)
 end)

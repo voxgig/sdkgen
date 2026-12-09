@@ -1620,7 +1620,8 @@ ROUTER;
                 fn() => $before < count($wire->api()),
                 function (\Throwable $e) use (&$caught) { $caught = $e; });
             $this->assertNotNull($caught, 'a 401 did not fail the operation');
-            $this->assertMatchesRegularExpression('/request: 401: [^:]*$/', $caught->getMessage());
+            $this->assertSame(1, preg_match('/request: 401: [^:]*$/', $caught->getMessage()),
+                $caught->getMessage());
         };
         $seen = ['resolved' => 0, 'purchased' => 0, 'none' => 0];
 
