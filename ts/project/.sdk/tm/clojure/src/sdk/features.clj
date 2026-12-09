@@ -297,16 +297,19 @@
 
 (declare test-build-args)
 
-;; The record a slot point names by its path parameters.
+;; The record a slot point names by its path parameters. A point with none
+;; names the entity's one record: the first by key, where more are held.
 (defn- slot-record [fctx op entmap]
   (let [names (keep #(second (re-matches #"^\{([^{}/]+)\}$" (str %)))
-                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))]
-    (when (seq names)
-      (let [args (vs/jm)]
-        (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
-        (let [ent (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0)]
-          (when ent (vs/delprop ent "$KEY"))
-          ent)))))
+                    (let [p (vs/getprop (core/oget fctx :point) "parts")] (if (vs/islist p) (vec p) [])))
+        ent (if (seq names)
+              (let [args (vs/jm)]
+                (doseq [n names] (.put ^java.util.Map args n (core/param-value fctx (core/oget fctx :point) n)))
+                (vs/getelem (vs/select entmap (test-build-args fctx op args)) 0))
+              (when-let [first-key (first (vs/keysof entmap))]
+                (vs/getprop entmap first-key)))]
+    (when ent (vs/delprop ent "$KEY"))
+    ent))
 
 (defn- read-slot [fctx stored headers]
   (if (nil? stored)

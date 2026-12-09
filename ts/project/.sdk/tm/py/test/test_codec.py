@@ -450,14 +450,18 @@ def _mock_table(ename, accessor, slot, readpoint, writepoint):
         "entity": {ename: {"p1": _params(readpoint), "p2": {}}},
         "binary": {ename: {"p1": {key: {"data": "0123456789", "type": "text/plain"}}}},
     })
-    utility = client.get_utility()
+    # A route with no path parameter names the one record held, so a record
+    # not held is asked of a client that holds none.
+    bare = ProjectNameSDK.test({"entity": {ename: {}}})
 
     def ask(method, headers=None, body=None, rid="p1"):
         opname, point = ("load", readpoint) if "GET" == method else ("update", writepoint)
         match = {param: rid for param in _params(point)}
+        held = bare if "p1" != rid and not match else client
+        utility = held.get_utility()
         ctx = utility.make_context({"opname": opname, "ctrl": {}, "reqmatch": match,
-                                    "reqdata": match, "entity": getattr(client, accessor)()},
-                                   client.get_root_ctx())
+                                    "reqdata": match, "entity": getattr(held, accessor)()},
+                                   held.get_root_ctx())
         ctx.point = point
         fetchdef = {"method": method, "headers": dict(headers or {})}
         if body is not None:

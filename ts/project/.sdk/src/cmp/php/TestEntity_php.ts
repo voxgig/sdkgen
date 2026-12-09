@@ -553,11 +553,16 @@ ${writes ? `        if ($_live && getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) ==
             return $ent;
         };
 
-        // Offline, a read of content the flow did not write reads what the mock is seeded with.
-        $seed = function (array $match, string $slot) use ($client): void {
+        // Offline, a read of content the flow did not write reads what the mock is
+        // seeded with, under the record it names, or with no id the first by key.
+        $seed = function (array $match, string $slot) use ($client, $setup): void {
+            $keys = array_map('strval', array_keys(Helpers::to_map(
+                Vs::getpath($setup["data"], "existing.${entity.name}")) ?? []));
+            sort($keys, SORT_STRING);
+            $sid = isset($match["id"]) ? (string)$match["id"] : ($keys[0] ?? "");
             foreach ($client->features as $mock) {
                 if ("test" === $mock->get_name()) {
-                    $mock->seedSlots([${JSON.stringify(entity.name)} => [(string)$match["id"] =>
+                    $mock->seedSlots([${JSON.stringify(entity.name)} => [$sid =>
                         ["" === $slot ? '$body' : $slot => Runner::file_content("bytes", 64, 0)]]]);
                 }
             }

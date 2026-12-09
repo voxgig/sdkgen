@@ -512,11 +512,15 @@ ${writes ? `  if ($_live && ($ENV{${LIVE_GETONLY_ENV}} // '') eq 'TRUE') {
     return $ent;
   };
 
-  # Offline, a read of content the flow did not write reads what the mock is seeded with.
+  # Offline, a read of content the flow did not write reads what the mock is
+  # seeded with, under the record it names, or with no id the first by key.
   my $seed = sub {
     my ($match, $slot) = @_;
     my ($test) = grep { 'test' eq $_->get_name } @{ $client->{features} || [] };
-    $test->_seed_slots({ ${perlLit(entity.name)} => { $match->{id} => {
+    my $existing = ${N}Helpers::gpath($setup->{data}, 'existing.${entity.name}');
+    my ($first) = sort keys %{ ref $existing eq 'HASH' ? $existing : {} };
+    my $sid = defined $match->{id} ? $match->{id} : ($first // '');
+    $test->_seed_slots({ ${perlLit(entity.name)} => { $sid => {
       ('' eq $slot ? '$body' : $slot) => ${N}TestRunner::file_content('bytes', 64, 0) } } }) if $test;
   };
 ${lines.join('\n')}

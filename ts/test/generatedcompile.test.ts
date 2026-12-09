@@ -16316,7 +16316,8 @@ describe('the body codecs run from a generated SDK', () => {
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
       const files = await generateTo(lane.target, sdkroot,
-        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target))
+        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target) +
+        '\n' + SHAPE_BADGE)
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -20192,6 +20193,27 @@ const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
     }`)
 
 
+// The entity is its bytes, at a route with no path parameter: read, and
+// written beside the read.
+const SHAPE_BADGE = shapeEntity('badge', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/badge", s: [{ lit: "badge" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+    update: {
+      name: "update"
+      points: [ {
+        g: {}, m: "PUT", o: "/badge", s: [{ lit: "badge" }]
+        rb: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+
 // A model apidef built from one of its own definitions (the file says
 // which), as model text. `rename` takes only the entities it names, each
 // under another name, with its flows.
@@ -20255,6 +20277,34 @@ const SHAPES: Shape[] = [
     codec: true, slot: true, nightly: ['binary', 'codec'] },
 ]
 
+// The codec model's episode beside an `artwork` that is its bytes at a route
+// with no path parameter, read only, as apidef builds an entity such as
+// GitHub's octocat: its file flow reads what the mock is seeded with.
+function loneArtworkModel(): string {
+  const cut = (from: string, to: string) =>
+    CODEC_MODEL.slice(CODEC_MODEL.indexOf(from), CODEC_MODEL.indexOf(to))
+  const episode = cut('main: kit: entity: episode:', 'main: kit: entity: artwork:') +
+    cut('main: kit: flow: BasicEpisodeFlow:', 'main: kit: flow: BasicArtworkFlow:') +
+    cut('main: kit: flow: FileEpisodeFlow:', 'main: kit: flow: FileArtworkFlow:')
+  return episode + shapeEntity('artwork', `
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/artwork", s: [{ lit: "artwork" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`) + `
+main: kit: flow: FileArtworkFlow: {
+  entity: "artwork", kind: "file", name: "FileArtworkFlow"
+  step: [
+    { o: "load", i: { ref: "artwork_ref01", suffix: "_tf0" }, m: {}, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+  ]
+}
+`
+}
+
 // The file-flow lanes run the entity tests of `artwork` and `episode` by
 // name, so a flow shape gives those names to entities of another shape.
 const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
@@ -20264,6 +20314,8 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
   { key: 'plain-create', holds: 'a create that takes a plain raw body',
     model: () => apidefShape('shape-request-body.json', { upload: 'artwork', render: 'episode' }),
     nightly: true },
+  { key: 'lone', holds: 'a slot read at a route with no path parameter',
+    model: loneArtworkModel, nightly: true },
 ]
 
 // The targets whose suites take any shape. Another joins as its suites are

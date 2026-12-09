@@ -565,11 +565,11 @@ sub _seed_slots {
   return;
 }
 
-# The record a slot point names by its path parameters.
+# The record a slot point names by its path parameters. A point with none
+# names the entity's one record: the first by key, where more are held.
 sub _slot_record {
   my ($self, $ctx, $op, $entmap) = @_;
   my @names = _path_params($ctx->{point});
-  return undef unless @names;
   my %want = map { ($_ => ProjectNameUtilities::param_value($ctx, $ctx->{point}, $_)) } @names;
   return undef if grep { !defined $want{$_} } @names;
   for my $key (sort keys %$entmap) {

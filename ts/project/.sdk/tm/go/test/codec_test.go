@@ -919,7 +919,9 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 		"binary": map[string]any{ename: map[string]any{"p1": map[string]any{key: map[string]any{
 			"data": "0123456789", "type": "text/plain"}}}},
 	}, nil)
-	utility := client.GetUtility()
+	// A route with no path parameter names the one record held, so a record
+	// not held is asked of a client that holds none.
+	bare := sdk.TestSDK(map[string]any{"entity": map[string]any{ename: map[string]any{}}}, nil)
 	ask := func(row codecMockRow) map[string]any {
 		opname, point := "load", readpoint
 		if "GET" != row.method {
@@ -933,11 +935,16 @@ func codecMockTable(t *testing.T, ename, accessor, slot string, readpoint, write
 		for param := range codecParams(point) {
 			match[param] = id
 		}
+		held := client
+		if "p1" != id && 0 == len(match) {
+			held = bare
+		}
+		utility := held.GetUtility()
 		ctx := utility.MakeContext(map[string]any{"opname": opname, "ctrl": map[string]any{},
-			"reqmatch": match, "reqdata": match}, client.GetRootCtx())
+			"reqmatch": match, "reqdata": match}, held.GetRootCtx())
 		ctx.Op = sdk.NewOperation(map[string]any{"entity": ename, "name": opname, "input": "match"})
 		ctx.Point = point
-		ctx.Entity = codecEntity(client, accessor)
+		ctx.Entity = codecEntity(held, accessor)
 		headers := map[string]any{}
 		for k, v := range row.headers {
 			headers[k] = v

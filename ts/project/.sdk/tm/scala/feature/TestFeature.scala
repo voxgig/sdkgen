@@ -263,14 +263,18 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
   }
 
-  // The record a slot point names by its path parameters.
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   private def slotRecord(ctx: Context, op: Operation, entmap: JMap[String, Object]): Object = {
     val names = TestFeature.pathParams(ctx.point)
-    if (names.isEmpty) return null
-    val args = new LinkedHashMap[String, Object]()
-    names.foreach(name => args.put(name, Param.paramValue(ctx, ctx.point, name)))
-    val found = Struct.select(entmap, buildArgs(ctx, op, args))
-    val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
+    val ent: Object = if (names.isEmpty) {
+      val keys = Struct.keysof(entmap)
+      if (keys.isEmpty) null else entmap.get(keys.get(0))
+    } else {
+      val args = new LinkedHashMap[String, Object]()
+      names.foreach(name => args.put(name, Param.paramValue(ctx, ctx.point, name)))
+      Struct.getelem(Struct.select(entmap, buildArgs(ctx, op, args)), java.lang.Integer.valueOf(0), null)
+    }
     if (ent != null) Struct.delprop(ent, "$KEY")
     ent
   }

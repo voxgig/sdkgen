@@ -938,9 +938,14 @@ ${created ? '    #[allow(unused_assignments)]\n' : ''}    let mut record = Value
     };
     let first = |a: Value, b: Value| if a.is_noval() { b } else { a };
 
-    // Offline, a read of content the flow did not write reads what the mock is seeded with.
+    // Offline, a read of content the flow did not write reads what the mock is
+    // seeded with, under the record it names, or with no id the first by key.
     let seed = |m: &Value, slot: &str| {
-        let id = vs::stringify(&getp(m, "id"), None, false);
+        let id = match getp(m, "id") {
+            Value::Noval | Value::Null => vs::keysof_vec(&getpath(&["existing", "${entity.name}"], &setup.data))
+                .into_iter().next().unwrap_or_default(),
+            mid => vs::stringify(&mid, None, false),
+        };
         let key = if slot.is_empty() { "$body" } else { slot };
         let content = Value::list(file_content_bytes(64, 0).into_iter().map(|b| Value::Num(b as f64)).collect());
         let seeds = jo(vec![("${entity.name}", jo(vec![(id.as_str(), jo(vec![(key, content)]))]))]);

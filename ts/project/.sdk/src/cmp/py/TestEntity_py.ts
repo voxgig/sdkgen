@@ -1060,11 +1060,14 @@ ${writes ? `        if live and os.environ.get(${JSON.stringify(LIVE_GETONLY_ENV
             ent.match_set(match)
             return ent
 ${unsized ? `
-        # Offline, a read of content the flow did not write reads what the mock is seeded with.
+        # Offline, a read of content the flow did not write reads what the mock is
+        # seeded with, under the record it names, or with no id the first by key.
         def seed(match, slot):
+            keys = vs.keysof(vs.getpath(setup["data"], "existing.${entity.name}"))
+            sid = str(match["id"]) if match.get("id") is not None else (keys[0] if keys else "")
             for feature in client.features:
                 if callable(getattr(feature, "seed_slots", None)):
-                    feature.seed_slots({${JSON.stringify(entity.name)}: {str(match["id"]): {
+                    feature.seed_slots({${JSON.stringify(entity.name)}: {sid: {
                         slot or "$body": runner.file_content("bytes", 64, 0)}}})
 ` : ''}${lines.join('\n')}
 

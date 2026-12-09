@@ -730,7 +730,8 @@ func bytesAnswer(status int, statusText string, headers map[string]any, data []b
 	return out
 }
 
-// The record a slot point names by its path parameters.
+// The record a slot point names by its path parameters. A point with none
+// names the entity's one record: the first by key, where more are held.
 func (f *TestFeature) slotRecord(ctx *core.Context, op *core.Operation, entmap map[string]any) any {
 	parts, _ := ctx.Point["parts"].([]any)
 	args := map[string]any{}
@@ -739,10 +740,14 @@ func (f *TestFeature) slotRecord(ctx *core.Context, op *core.Operation, entmap m
 			args[m[1]] = utility.ParamValue(ctx, ctx.Point, m[1])
 		}
 	}
+	var ent any
 	if 0 == len(args) {
-		return nil
+		if keys := vs.KeysOf(entmap); 0 < len(keys) {
+			ent = entmap[keys[0]]
+		}
+	} else {
+		ent = vs.GetElem(vs.Select(entmap, f.buildArgs(ctx, op, args)), 0)
 	}
-	ent := vs.GetElem(vs.Select(entmap, f.buildArgs(ctx, op, args)), 0)
 	if nil != ent {
 		vs.DelProp(ent, "$KEY")
 	}

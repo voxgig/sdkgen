@@ -387,7 +387,8 @@ private:
     return id.is_string() ? id.as_string() : Struct::stringify(id);
   }
 
-  // The record a slot point names by its path parameters.
+  // The record a slot point names by its path parameters. A point with none
+  // names the entity's one record: the first by key, where more are held.
   Value slotRecord(CtxPtr ctx, const Value& entmap) {
     Value parts = getp(ctx->point, "parts");
     Value args = vmap();
@@ -402,7 +403,11 @@ private:
         any = true;
       }
     }
-    if (!any) return Value::undef();
+    if (!any) {
+      std::vector<std::string> keys = Struct::keysof(entmap);
+      Value ent = keys.empty() ? Value::undef() : getp(entmap, Value(keys[0]));
+      return ent.is_map() ? ent : Value::undef();
+    }
     std::vector<Value> found = Struct::select(entmap, buildArgs(ctx, ctx->op, args));
     if (found.empty() || !found[0].is_map()) return Value::undef();
     Struct::delprop(found[0], Value("$KEY"));

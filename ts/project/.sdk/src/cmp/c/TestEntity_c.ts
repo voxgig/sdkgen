@@ -195,11 +195,15 @@ function fileFlowCase(Name: string, ident: string, evar: string, entity: any, fl
   const q = (v: any) => JSON.stringify(String(v))
   const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
 
+  // A step bound to nothing addresses the entity's one record, seeded as `lone`.
+  const lone = entity.name + '01'
+  const unbound = (step: any) => !created && 0 === binding(step).length
   const seeds: Record<string, Record<string, any>> = {}
   if (!created) {
     for (const step of steps) {
       const m = Object.fromEntries(binding(step))
       if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+      if (unbound(step)) seeds[lone] = { ...(seeds[lone] || {}), id: lone }
     }
   }
   const record = (m: Record<string, any>) => {
@@ -291,7 +295,8 @@ ${'' === (file.action ?? '') ? '' : `      setp(data, "$action", v_str(${q(file.
         const sized = null != file.size
         lines.push(`    {
       voxgig_value* m = ${match};
-${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, m, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
+${sized ? '' : `      test_seed_slots(fsdk, ff_seed(${q(entity.name)}, ${unbound(step) ?
+  `ff_match(1, "id", v_str(${q(lone)}))` : 'm'}, ${q(file.action ?? '')}));\n`}      PNError* err = NULL;
       BinaryHandle h = entity_binary(ff_at(fsdk, ${q(entity.name)}, record, m), ${slot(file)});
       size_t len = 0;
       uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);

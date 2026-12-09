@@ -533,7 +533,7 @@ function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor:
       else if ('slot' === file.via) {
         if (null == file.size) {
           lines.push(`    if (!setup.live) {
-      fileSeed(client, ${lit(entity.name)}, ${match}.get("id"), ${lit(file.action ?? '')});
+      fileSeed(client, setup.data, ${lit(entity.name)}, ${match}.get("id"), ${lit(file.action ?? '')});
     }`)
         }
         lines.push(`    byte[] ${got} = at.apply(${match}).${handle(file)}.bytes();`)
@@ -619,9 +619,14 @@ ${lines.join('\n')}
         java.security.MessageDigest.getInstance("SHA-256").digest(data));
   }
 
-  // Offline, a read of content the flow did not write reads what the mock is seeded with.
-  private static void fileSeed(${SDK} client, String entity, Object id, String slot)
+  // Offline, a read of content the flow did not write reads what the mock is
+  // seeded with, under the record it names, or with no id the first by key.
+  private static void fileSeed(${SDK} client, Object data, String entity, Object id, String slot)
       throws Exception {
+    if (null == id) {
+      List<String> keys = Struct.keysof(Struct.getpath(data, "existing." + entity));
+      id = keys.isEmpty() ? "" : keys.get(0);
+    }
     for (Object feature : client.features) {
       if ("test".equals(((${pkg}.core.Feature) feature).getName())) {
         feature.getClass().getMethod("seedSlots", Object.class).invoke(feature,
