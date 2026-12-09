@@ -2553,7 +2553,7 @@ src/cmp/zig/EntityOperation_zig.ts ed20642af553
 src/cmp/zig/Entity_zig.ts 2eb0d4e25517
 src/cmp/zig/Gitignore_zig.ts ec49760abeae
 src/cmp/zig/MainEntity_zig.ts 8e47341d77ac
-src/cmp/zig/Main_zig.ts cf457eee5e3e
+src/cmp/zig/Main_zig.ts be915fbc571a
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
 src/cmp/zig/PrepareAuth_zig.ts a7627a7862e2
 src/cmp/zig/ReadmeEntity_zig.ts 187446105a30
