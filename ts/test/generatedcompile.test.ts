@@ -18104,7 +18104,7 @@ describe('an upload session runs against the example app', () => {
 
 
 // The codec suites whose stream cases pin a keyed scheme, and skip without one.
-const CODEC_UNKEYED = ['elixir', 'lua', 'perl']
+const CODEC_UNKEYED = ['clojure', 'elixir', 'lua', 'perl']
 
 
 // What a binary suite's passing run reports, block by block.
