@@ -44,6 +44,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     '{ feature = { binary = { active = true } } }' : '{}'
+  const kit = model.main[KIT]
+  const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
+    .flatMap((s: any) => s.needs))].sort()
   const sessions = active.filter((e: any) => null != entitySession(e)).map((e: any) => e.Name).sort()
 
   File({ name: 'readme_examples_test.lua' }, () => {
@@ -64,7 +67,14 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --      A block that writes a file names it relative, and runs with that
 --      name moved into a temporary directory of its own, removed after.
 --      A block that drives an upload session is compiled only: the mock
---      answers no upload session.
+--      answers no upload session. Each sdk.new the block runs is also built
+--      as written, outside test mode, and a client the SDK refuses with its
+--      own error FAILS the block: a reader running it would get that error.
+--      An environment variable the block reads, unset here, and a credential
+--      option it names empty, hold a placeholder for that build. A
+--      construction whose one argument is a name the block never assigns is a
+--      signature, and runs seeded only; one whose arguments cannot be
+--      evaluated here, or that fails with any other error, is not judged.
 --   3. Completeness: total == executed + session + illustration per doc. A
 --      block that is none of these FAILS the gate, so no runnable example
 --      can be silently skipped.
@@ -191,11 +201,106 @@ local function is_illustration(block)
   return false
 end
 
+-- The options a scheme of this SDK authenticates with. A block's own
+-- construction is built as written; where it passes one of these empty, or
+-- reads an environment variable unset here, that build gets PLACEHOLDER: a
+-- reader has the real value.
+local CREDENTIALS = { ${credentials.map((c: string) => JSON.stringify(c)).join(', ')} }
+local PLACEHOLDER = "readme-placeholder"
+
+-- What became of each client the running block built as written: true, the
+-- SDK error that refused it, or UNJUDGED.
+local made = {}
+local UNJUDGED = {}
+
+-- What the runs built as written, over every document, for the summary line.
+local tally = { built = 0, signatures = 0, unjudged = 0 }
+
+-- Builds the client as the block wrote it, outside test mode, and answers the
+-- seeded client in its place. A table cannot hold nil, so the block's own
+-- text says which credential options it passes (named). Only the SDK's own
+-- error is a refusal; arguments that cannot be evaluated here, or any other
+-- error, leave the construction unjudged.
+_G.readme_as_written = function(named, seeded, thunk)
+  local evaluated, args = pcall(function() return table.pack(thunk()) end)
+  if not evaluated then
+    made[#made + 1] = UNJUDGED
+    return seeded()
+  end
+  if type(args[1]) == "table" then
+    local given = {}
+    for k, v in pairs(args[1]) do given[k] = v end
+    for _, name in ipairs(CREDENTIALS) do
+      if named[name] and (given[name] == nil or given[name] == "") then
+        given[name] = PLACEHOLDER
+      end
+    end
+    args[1] = given
+  end
+  local ok, err = pcall(require(SDK_MODULE).new, table.unpack(args, 1, args.n))
+  if ok then
+    made[#made + 1] = true
+  elseif type(err) == "table" and err.is_sdk_error == true and type(err.code) == "string" and err.code ~= "" then
+    made[#made + 1] = err
+  else
+    made[#made + 1] = UNJUDGED
+  end
+  return seeded()
+end
+
+-- The environment variables a block reads.
+local function env_read(block)
+  local read = {}
+  for name in block:gmatch("os%.getenv%s*%(?%s*[\\"']([^\\"']+)[\\"']") do
+    read[name] = true
+  end
+  return read
+end
+
+-- A construction whose whole argument list is one name the block never
+-- assigns is a signature, the parameter named under its heading.
+local function is_signature(inner, block)
+  local name = inner:match("^%s*([%a_][%w_]*)%s*$")
+  if name == nil or name == "nil" or name == "true" or name == "false" then
+    return false
+  end
+  local at = "%f[%w_]" .. name .. "%f[^%w_]"
+  return not (block:find(at .. "%s*=[^=]") or block:find("local%s+[^\\n=]*" .. at)
+    or block:find("for%s[^\\n]-" .. at) or block:find("function[^\\n]*%([^)]*" .. at))
+end
+
+-- A constructor's argument text, as a call to readme_as_written: the
+-- credential options it names, the seeded client, and a thunk of its own
+-- arguments.
+local function as_written(args)
+  local named = {}
+  for _, name in ipairs(CREDENTIALS) do
+    if args:find("%f[%w_]" .. name .. "%s*=[^=]") or args:find("%[%s*[\\"']" .. name .. "[\\"']%s*%]%s*=[^=]") then
+      named[#named + 1] = name .. " = true"
+    end
+  end
+  local inner = args:sub(2, -2)
+  return "readme_as_written({ " .. table.concat(named, ", ") .. " }, function() return " .. TEST_CTOR ..
+    " end, function() return " .. inner .. " end)"
+end
+
+-- A refusal, as a reader would see it, and the two fixes.
+local function refusal(err)
+  local said = err.code .. ": " .. tostring(err.msg)
+  return "builds a client the SDK refuses outside test mode, as a reader running it would see:\\n    " ..
+    said .. "\\n  " .. (said:find("^auth_required: ") and
+      "Pass the credential it names, or auth = false for a client that calls only operations needing none." or
+      "Change the options as the error says.")
+end
+
 -- Transform a README block into an executable offline snippet: rewrite any
--- client constructor to the seeded test-mode form, inject a seeded client for
--- bare fragments, and ensure \`sdk\` is in scope.
+-- client constructor to the seeded test-mode form, each sdk.new but a
+-- signature built as written first, inject a seeded client for bare
+-- fragments, and ensure \`sdk\` is in scope. Answers the snippet and how many
+-- signatures it holds.
 local function make_runnable(block)
   local src = block
+  local signatures = 0
 
   local constructs = block:find("sdk%s*%.%s*new") ~= nil
     or block:find("sdk%s*%.%s*test") ~= nil
@@ -203,7 +308,13 @@ local function make_runnable(block)
   if constructs then
     -- %b() matches a balanced ( ... ) argument list, so nested tables/parens
     -- in the original constructor call are replaced wholesale.
-    src = src:gsub("sdk%s*%.%s*new%s*%b()", function() return TEST_CTOR end)
+    src = src:gsub("sdk%s*%.%s*new%s*(%b())", function(args)
+      if is_signature(args:sub(2, -2), block) then
+        signatures = signatures + 1
+        return TEST_CTOR
+      end
+      return as_written(args)
+    end)
     src = src:gsub("sdk%s*%.%s*test%s*%b()", function() return TEST_CTOR end)
   end
 
@@ -218,7 +329,7 @@ local function make_runnable(block)
   if #prelude > 0 then
     src = table.concat(prelude, "\\n") .. "\\n" .. src
   end
-  return src
+  return src, signatures
 end
 
 -- All three docs are checked identically. relpath is resolved against this
@@ -264,22 +375,45 @@ for _, doc in ipairs(DOCS) do
     it(doc.label .. ": every runnable lua block runs offline in test mode",
       function()
       local ran = 0
+      local refused = {}
       local executed, checked = {}, {}
       for i, block in ipairs(blocks) do
         if is_session(block) and not is_illustration(block) then
-          local chunk, err = load(make_runnable(block), "=" .. doc.label .. "-session-" .. i)
+          local chunk, err = load((make_runnable(block)), "=" .. doc.label .. "-session-" .. i)
           assert.is_not_nil(chunk,
             doc.label .. " session block #" .. i .. " failed to compile: " .. tostring(err))
           checked[#checked + 1] = i
         elseif is_runnable(block) and not is_illustration(block) then
-          local src, dir = in_tmpdir(make_runnable(block))
+          local runnable, signatures = make_runnable(block)
+          tally.signatures = tally.signatures + signatures
+          local src, dir = in_tmpdir(runnable)
           local chunk, err = load(src, "=" .. doc.label .. "-run-" .. i)
           assert.is_not_nil(chunk,
             doc.label .. " runnable block #" .. i .. " failed to compile: " ..
             tostring(err) .. "\\n----\\n" .. src .. "\\n----")
+          local read = env_read(block)
+          local getenv = os.getenv
+          os.getenv = function(name)
+            local value = getenv(name)
+            if read[name] and (value == nil or value == "") then return PLACEHOLDER end
+            return value
+          end
+          made = {}
           local ok, e = pcall(chunk)
+          os.getenv = getenv
           if dir ~= nil then
             os.execute("rm -rf '" .. dir .. "'")
+          end
+          for _, result in ipairs(made) do
+            if result == UNJUDGED then
+              tally.unjudged = tally.unjudged + 1
+            else
+              tally.built = tally.built + 1
+              if result ~= true then
+                refused[#refused + 1] = doc.label .. " lua block #" .. i .. " " .. refusal(result) ..
+                  "\\n----\\n" .. block .. "\\n----"
+              end
+            end
           end
           if not ok then
             local msg = tostring(e)
@@ -315,6 +449,7 @@ for _, doc in ipairs(DOCS) do
         0 == #executed and "none" or table.concat(executed, ", "),
         0 == #checked and "" or ("; compiled only, as the mock answers no upload session: " ..
           table.concat(checked, ", "))))
+      assert.is_true(0 == #refused, table.concat(refused, "\\n\\n"))
       assert.is_true(ran > 0,
         "expected at least one runnable lua block in " .. doc.label)
     end)
@@ -348,6 +483,15 @@ for _, doc in ipairs(DOCS) do
     end)
   end)
 end
+
+-- After every document: one line, the same in every language's README test,
+-- on a line of its own after busted's progress marks.
+describe("lua doc examples", function()
+  it("report what the runs built as written", function()
+    print(string.format("\\nreadme: built %d as written, %d signatures, %d not evaluable",
+      tally.built, tally.signatures, tally.unjudged))
+  end)
+end)
 `)
   })
 

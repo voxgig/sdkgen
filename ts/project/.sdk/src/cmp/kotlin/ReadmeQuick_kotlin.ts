@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -31,7 +31,8 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   // A type-correct Kotlin literal for a param — the loose object model means
   // all values live in a MutableMap<String, Any?>.
@@ -50,8 +51,8 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   // start passes each variable the URL uses with no default.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const ctorFields = [
-    ...(authActive ? [`"apikey" to System.getenv("${envName(model)}_APIKEY"),`] : []),
-    ...(fact(model.main[KIT], 'auth').secret ? [`"secret" to System.getenv("${envName(model)}_SECRET"),`] : []),
+    ...(showKey ? [`"apikey" to System.getenv("${envName(model)}_APIKEY"),`] : []),
+    ...(showSecret ? [`"secret" to System.getenv("${envName(model)}_SECRET"),`] : []),
     ...(0 === svars.length ? [] : [`"server" to mutableMapOf<String, Any?>(` +
       svars.map((v: any) => `"${v.name}" to "<${v.name}>"`).join(', ') + `),`]),
   ]

@@ -1,9 +1,9 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityCollection, entitySlots, entitySession, targetFeatures, Folder,
+  codecSuite, entityCollection, entitySlots, entitySession, targetFeatures, Folder,
 } from '@voxgig/sdkgen'
 
-import { zigVarName } from './utility_zig'
+import { zigElems, zigVarName } from './utility_zig'
 
 
 const CODEC_OPS = ['load', 'create', 'update', 'patch']
@@ -18,14 +18,13 @@ function codecPoints(entity: any): boolean {
 
 // The entities the shipped codec suite drives, by name. A template cannot
 // name an entity in zig, which dispatches statically, so this table is
-// generated beside it and only when the model uses a codec.
+// generated beside it and only where the codec suite ships.
 const TestCodec = cmp(function TestCodec(props: any) {
   const { model } = props.ctx$
   const { target } = props
 
-  const used = codecsUsed(model)
   const binary = null != targetFeatures(model, target).binary
-  if (!binary && !Object.values(used).some((u) => u)) {
+  if (!binary && !codecSuite(model)) {
     return
   }
 
@@ -37,7 +36,6 @@ const TestCodec = cmp(function TestCodec(props: any) {
     const rows = slots.map((s: any) =>
       `.{ .name = ${JSON.stringify(s.name)}, .read = ${null != s.read}, .write = ${null != s.write}, ` +
       `.writer = ${JSON.stringify(s.write ?? '')} }`)
-      .join(', ')
     const handle = 0 === slots.length ? '' : `
     fn bytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Value) Bytes {
         return xbytes(p, slot, opts, .{ .ctrl = ctrl });
@@ -122,7 +120,7 @@ const TestCodec = cmp(function TestCodec(props: any) {
     }`
     return `const ent_${m} = struct {
     const T = @typeInfo(@typeInfo(@TypeOf(sdk.SDK.${m})).@"fn".return_type.?).pointer.child;
-    const slots = [_]SlotInfo{ ${rows} };
+    const slots = [_]SlotInfo${zigElems(rows)};
     fn of(p: *anyopaque) *T {
         return @ptrCast(@alignCast(p));
     }

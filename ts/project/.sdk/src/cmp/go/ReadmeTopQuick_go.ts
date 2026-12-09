@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,7 +18,8 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   
   // Server variables (a templated server URL) are REQUIRED at construction
   // - the SDK refuses rather than request a URL with a literal
@@ -30,8 +31,8 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
     svars.map((v: any) => `\n        "${v.name}": "<${v.name}>",`).join('') +
     `\n    },`
 
-  const ctor = authActive
-    ? `sdk.New${model.const.Name}SDK(map[string]any{\n    "apikey": os.Getenv("${envName(model)}_APIKEY"),${fact(model.main[KIT], 'auth').secret ? `\n    "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n})`
+  const ctor = showKey
+    ? `sdk.New${model.const.Name}SDK(map[string]any{\n    "apikey": os.Getenv("${envName(model)}_APIKEY"),${showSecret ? `\n    "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n})`
     : ('' === goServerField
       ? `sdk.New()`
       : `sdk.New${model.const.Name}SDK(map[string]any{${goServerField}\n})`)

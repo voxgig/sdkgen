@@ -14,9 +14,8 @@ voxgig-sdkgen feature add log
 npm run add-feature log
 ```
 
-Twenty-one features ship with the generator. Every one but `hmac` is
-implemented for **every** bundled language target, and `hmac` reaches `ts`
-and `js` so far:
+Twenty-two features ship with the generator, and each is implemented for
+**every** bundled language target:
 
 | | |
 | --- | --- |
@@ -27,6 +26,7 @@ and `js` so far:
 | **Governance** | `rbac`, `proxy`, `cost` |
 | **Testing** | `test`, `netsim`, `validate` |
 | **Credentials** | `secrets`, `hmac` |
+| **Files** | `binary` |
 
 Each one's options, defaults, recorded state and gotchas are in
 **[the feature catalogue](../reference/features.md)** — read that to pick

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -70,6 +70,10 @@ With the \`proxy\` feature, a request goes through its \`http://\` proxy, and an
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
+  // The options a required credential needs, read as the quick start reads them.
+  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
+    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
 
   const ident = cIdent(model)
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -185,7 +189,7 @@ static voxgig_value* mock_fetch(void* ud, voxgig_value* args) {
 }
 
 PNError* err = NULL;
-${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(2,
+${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(${2 + credential.length},${credential.map(([name, env]) => `\n    "${name}", v_str(getenv("${env}")),`).join('')}
     "base", v_str("http://localhost:8080"),
     "system", cmap(1, "fetch", vfn(mock_fetch, NULL))), &err);
 if (NULL == client) fprintf(stderr, "%s\\n", err->msg);
@@ -197,7 +201,7 @@ Override the base URL to reach a local or staging server:
 
 \`\`\`c
 PNError* err = NULL;
-${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(1,
+${model.const.Name}SDK* client = ${ident}_sdk_new(cmap(${1 + credential.length},${credential.map(([name, env]) => `\n    "${name}", v_str(getenv("${env}")),`).join('')}
     "base", v_str("http://localhost:8080")), &err);
 if (NULL == client) fprintf(stderr, "%s\\n", err->msg);
 \`\`\`

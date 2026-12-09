@@ -11,6 +11,7 @@ import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
 import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
+import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
 
@@ -121,6 +122,15 @@ function credentialPlacement(model: any): string {
 }
 
 
+// What a quick start says about the credential: where the client sends it,
+// where the example sets it, and the quick-start sentence the facts chose.
+function quickCredential(model: any, scope: 'top' | 'readme' | 'surface'): string {
+  const quick = fact(model.main[KIT], 'quick')[scope]
+  return [quick.key ? credentialPlacement(model) : '', quick.text.option.text]
+    .filter((said: string) => '' !== said).join(' ')
+}
+
+
 function isHttpBasicAuth(model: any): boolean {
   const auth = getModelPath(model, `main.${KIT}.config.auth`,
     { only_active: false, required: false })
@@ -201,6 +211,7 @@ export {
   resolveAuthName,
   resolveAuthScheme,
   credentialPlacement,
+  quickCredential,
   isAuthSuppressed,
   resolveAuthExchange,
   isHttpBasicAuth,
@@ -352,7 +363,8 @@ function withPointParts(
         return {
           active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,
           segments: pt.s, parts: pointParts(pt), rename: pt.r,
-          transform: pt.t, args, select: pt.q, live: pt.li, graphql: pointGraphql(pt),
+          transform: pt.t, args, select: pt.q, live: pt.li, credential: pointCredential(pt),
+          graphql: pointGraphql(pt),
           body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
         }
       }),

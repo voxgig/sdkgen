@@ -2083,7 +2083,6 @@ void a6Prefix() {
 
 void a6Record() {
   if ("metrics" != makeFeature("metrics")->getName() || "audit" != makeFeature("audit")->getName()) {
-    std::cout << "binary: A6's record case skipped, this SDK has no metrics or audit feature\n";
     return;
   }
   auto counters = std::make_shared<Value>();

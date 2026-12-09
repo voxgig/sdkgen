@@ -19,6 +19,7 @@ const applicability_1 = require("./applicability");
 const title_1 = require("./title");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
+const quickstart_1 = require("./quickstart");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -62,6 +63,7 @@ function applyFacts(model) {
     const servers = declaredServers(kit.info);
     const schemes = declaredSchemes(kit.info);
     const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]));
+    const quick = (0, quickstart_1.quickCalls)(model);
     const optdoc = (0, optiondoc_1.optionDocRows)(model);
     const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
@@ -71,7 +73,8 @@ function applyFacts(model) {
         main: { [apidef_1.KIT]: input }, server: server.rule, entity, escape,
         servers: Object.fromEntries(servers.map((s, i) => [String(i), s.rule])),
         schemes: Object.fromEntries(schemes.map((s, i) => [String(i), s])),
-    }).slice(1, -1) + '\n' + (0, node_fs_1.readFileSync)(path, 'utf8');
+        quick: Object.fromEntries(QUICK_SCOPES.map((scope) => [scope, (0, quickstart_1.quickCounts)(quick[scope])])),
+    }).slice(1, -1) + '\n' + quickTexts(kit) + (0, node_fs_1.readFileSync)(path, 'utf8');
     const errs = [];
     const out = new aontu_1.Aontu().generate(src, { path, errs });
     if (0 < errs.length || null == out?.main?.[apidef_1.KIT]) {
@@ -93,11 +96,38 @@ function applyFacts(model) {
     kit.fact.optdoc = (0, optiondoc_1.optionDocFacts)(optdoc, schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes));
     releaseTags(model);
     texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]));
+    (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
+    kit.fact.quick = quickFacts(quick, out);
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
+}
+const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
+const QUICK_NOTES = ['optional', 'unspecified'];
+const QUICK_FORMS = ['option', 'env'];
+// Each quick-start sentence in each form, escaped by the rules: the credential
+// it names is spelled by the rules too. None where the model has no wording.
+function quickTexts(kit) {
+    const doc = mapOr(kit.quickdoc);
+    const notes = QUICK_NOTES.filter((note) => 'string' === typeof doc[note]);
+    return [`escape: quick_blank: { raw: '', vendor: false }`,
+        ...notes.flatMap((note) => QUICK_FORMS.map((form) => `escape: quick_${note}_${form}: { raw: rep($.main.${apidef_1.KIT}.quickdoc.${note}, ` +
+            `"[{]credential[}]", $.quickname.${form}), vendor: false }`)),
+    ].join('\n') + '\n';
+}
+// What each quick start shows of the credential, the calls it was judged on,
+// and its sentence in each form, blank where it says nothing.
+function quickFacts(quick, out) {
+    return Object.fromEntries(QUICK_SCOPES.map((scope) => {
+        const decided = out.quick[scope].fact;
+        const text = Object.fromEntries(QUICK_FORMS.map((form) => [form, out.escape['quick_' + decided.note + '_' + form] ?? out.escape.quick_blank]));
+        return [scope, {
+                calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
+                credential: decided.credential, key: decided.key, note: decided.note, text,
+            }];
+    }));
 }
 // The active targets placed in another repository, read here because the model
 // the project's Root receives, which its documents read, leaves them out.
@@ -214,7 +244,7 @@ function schemeFacts(schemes, decided) {
         const f = decided[String(i)]?.fact ?? {};
         const out = {
             scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
-            prefix: f.prefix, credential: f.credential,
+            prefix: f.prefix, needs: f.needs, credential: f.credential,
         };
         if ('hmac' === f.kind) {
             out.hmac = signingFormat(s.scheme, f.hmac);
@@ -271,7 +301,7 @@ function schemeListings(decided, auth, schemes) {
     return {
         ...mapOr(decided),
         secret: listed(true === auth.secret ||
-            schemes.some((s) => !s.primary && s.credential.includes('secret'))),
+            schemes.some((s) => !s.primary && s.needs.includes('secret'))),
         'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
         'system.now': listed(signed),
         'system.nonce': listed(signed),

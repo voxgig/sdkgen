@@ -292,6 +292,12 @@ const Main = cmp(function Main(props: any) {
   const needs = environment(model)
   const keyed = needs.some((need) => 'apikey' === need.kind)
   const servered = needs.some((need) => 'server' === need.kind)
+  // What the server is set up with before its first call: the credential only
+  // where the facts show it for the calls its tools can make.
+  const quick = fact(model.main[KIT], 'quick').surface
+  const setup = quick.key ? needs : needs.filter((need) => 'apikey' !== need.kind && 'secret' !== need.kind)
+  const setupKeyed = quick.key && keyed
+  const said = quick.text.env.text
 
   const toggle = `\`main: kit: target: '${target.name}': tool: write: true\``
   const writeOps = tools.map((tool) => tool.op).filter((op) => MCP_WRITE_OPS.includes(op))
@@ -396,18 +402,18 @@ ${exampleCalls}
 `
 
   // The tutorial's steps, numbered by what the API needs set first.
-  const tutorialEnv = 0 === needs.length ? '' : `2. **Set ${phrase([
-    ...(keyed ? ['your API key'] : []),
-    ...(needs.some((need) => 'secret' === need.kind) ? ['secret'] : []),
+  const tutorialEnv = 0 === setup.length ? '' : `2. **Set ${phrase([
+    ...(setupKeyed ? ['your API key'] : []),
+    ...(setup.some((need) => 'secret' === need.kind) ? ['secret'] : []),
     ...(servered ? ['the server variables'] : []),
   ])}:**
 
    \`\`\`sh
-${needs.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
+${setup.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
    \`\`\`
 
 `
-  const installStep = 0 === needs.length ? 2 : 3
+  const installStep = 0 === setup.length ? 2 : 3
 
   const restart = null == first ?
     `${installStep + 1}. **Restart Claude Code.** The server registers no tools for this SDK, so
@@ -535,8 +541,8 @@ ${writeText}
 # 1. Build a native binary (-> dist/<os>-<arch>/${bin})
 make build
 
-${0 === needs.length ? '' : `# 2. ${keyed ? 'Provide credentials' : 'Configure it'} via the environment
-${needs.map((need) => `export ${need.name}=${need.value}`).join('\n')}
+${0 === setup.length ? '' : `# 2. ${setupKeyed ? 'Provide credentials' : 'Configure it'} via the environment
+${setup.map((need) => `export ${need.name}=${need.value}`).join('\n')}
 
 `}# ${installStep}a. Install into Claude Code over stdio (most common)
 claude mcp add --scope user ${slugLower} \\
@@ -546,7 +552,7 @@ claude mcp add --scope user ${slugLower} \\
 ./${bin} -transport http -addr :8080
 \`\`\`
 
-${callText}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
+${'' === said ? '' : said + '\n\n'}${callText}> The rest of this guide follows the [Diátaxis](https://diataxis.fr) framework:
 > a hands-on **Tutorial**, task-focused **How-to guides**, a factual
 > **Reference**, and background **Explanation**.
 

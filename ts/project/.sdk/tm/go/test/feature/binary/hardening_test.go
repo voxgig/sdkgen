@@ -675,7 +675,6 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				}
 			}
 			if "" == named.slot {
-				fmt.Println("binary: hardening: this SDK has no named slot; the unknown-slot case is not run")
 				return
 			}
 			for _, name := range []string{"toString", "__proto__", "nope"} {

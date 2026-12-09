@@ -25,8 +25,22 @@ path), `s` (segments), `r` (renames), `t` (transforms), `g` (arguments), and
 `q` (selectors). Optional `co` identifies the source operation, `li` supplies
 live-test hints, and `gq` describes GraphQL. Optional `bf` lists the
 properties the point's JSON request body declares, or is `false` for a JSON
-body that declares none. Arguments use `a`, `k`, `n`, `r`, and `t`; `or`
-preserves the original name and `ex` supplies an example.
+body that declares none. Optional `cr` records what apidef reads of the
+point's credential: `required`, `optional`, `none` or `unspecified`, from the
+operation's `security`, or a guide's `contract.security` for it. It is
+`none` where no scheme is declared, and `unspecified` where one is and
+neither says. A scheme counts as declared where the definition declares one
+or the guide's `security` does, and the model does not record which, so
+over a definition that declares no security, a scheme the guide declares
+makes every operation the guide does not correct `unspecified`. Arguments
+use `a`, `k`, `n`, `r`, and `t`; `or` preserves the original name and `ex`
+supplies an example.
+
+apidef writes `cr` from 8.39.0. `configDefinition` gives each point
+`credential` from it, and a point without `cr` reads as `unspecified`, which
+is not `none`: the definition did not say. Every target's generated config
+carries it, and no generated runtime reads it. The README quick starts read
+it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 
 An operation itself takes `active: false` to leave it out of the SDK, as in
 `main: kit: entity: planet: op: remove: active: false`. Generation removes such
@@ -262,6 +276,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.target.<t>.publish.version` | The port's own release version. Every manifest emitter used to hardcode `0.0.1`, so a project that had published `0.0.2` got its manifest reset on the next run. |
 | `main.kit.target.<t>.publish.registry.package` | The published package name, when it is not the derived one. |
 | `main.kit.feature.<name>.active` | Which features ship. |
+| `main.kit.config.auth.required` | Whether a client made without its credential is refused at construction, with `auth_required`. Unset, it is created and sends no credential, which suits an API that leaves some operations open (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.info.servers[<i>].name` | The name a client passes as the `server` option to choose that server, in place of the one its description gives. Written as a list, `[{ name: 'live' }, { name: 'cert' }]`, which unifies with the servers apidef records in order. |
 | `main.kit.target.go-mcp.tool.write` | Whether the MCP server also registers create, update, patch and remove tools. It is off by default, as an agent calling one changes the API's data. |
 
@@ -857,7 +872,7 @@ needs editing.
 
 | Key | Meaning |
 | --- | --- |
-| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. Where the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it. |
+| `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it there too. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
 | `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `basic`, `key` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
@@ -965,6 +980,68 @@ function.
 `ts/test/generate.test.ts` checks the table in every SDK target's
 `REFERENCE.md`.
 
+## `main.kit.quickdoc`
+
+What a README's quick start says of the credential where the calls it makes
+do not need one, or where the definition does not say whether they do. Each
+entry is one sentence, and `{credential}` in it names the client's options,
+or the environment variables a consumer reads them from.
+
+| Field | Type | Default | Said where |
+| --- | --- | --- | --- |
+| `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
+| `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
+
+A project writes its own sentence for either in its own model.
+`ts/test/quickstart.test.ts` pins that.
+
+### What a quick start shows of the credential
+
+The fact `main.kit.fact.quick` decides, once, whether a quick start sets the
+key and which sentence follows it, for each of four sets of calls:
+
+| Scope | The calls | Read by |
+| --- | --- | --- |
+| `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
+| `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
+| `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
+| `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
+
+A target demonstrates a subset of its scope's calls, so the key shows where
+any call in the scope needs it. `ts/test/quickstart.test.ts` checks, in
+every SDK target and in `py-data`, that no quick start makes a call outside
+its scope. Where `key` is false, the `py-data` notebook writes no placeholder
+key into the environment, and its README shows no assignment of one. Where
+the package has no table, it leaves out the `optional` sentence, which
+speaks of the calls shown.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `calls` | list | Each call's `entity`, `op` and `credential`: the strongest of its active points', in the order `required`, `unspecified`, `optional`, `none`. |
+| `credential` | string | The strongest over `calls` in the same order, `''` with no call. |
+| `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
+| `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
+| `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+
+`key` is false where the SDK carries no credential code (`fact.auth.apikey`
+is false). It is true, with no sentence, where the client does not take the
+credential as options at construction: a cookie, or a scheme such as
+`oauth2` that is not an API key, a bearer token, HTTP Basic, or HMAC. It is true where
+the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef).
+Otherwise it is false where the scope's `credential` is `optional` or
+`none`, and true where it is `required` or `unspecified`.
+
+`note` is `optional` where the key is hidden and some call takes the
+credential as optional, and `unspecified` where the key shows, no call needs
+it, and a point records `unspecified`. A point with no `cr` reads as
+`unspecified` for `key` and gives no sentence, since its definition may well
+say: a model built before apidef 8.39.0 has quick starts with the key and
+without a sentence, as before. `ts/test/authshape.test.ts` pins each case
+over four public API definitions, in a default project, one that sets
+`required`, and one whose model records no `cr`, and
+`ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
+differ between the scopes.
+
 ## `main.kit.info` (from apidef)
 
 The spec's metadata. The README components read their wording through
@@ -997,6 +1074,23 @@ Build/runtime configuration. The generator reads `config.auth.active`
 (set `false` to disable auth code, `true` to keep it when the spec
 declares no security scheme), among others. See
 [`isAuthActive`](./api.md#isauthactivemodel--boolean).
+
+`config.auth.required` is the project's to set. Unset, a client is created
+with or without the credential its API's scheme takes, and one made without
+it sends none: no header, query parameter, or cookie carries an empty
+credential. Set `true`, a client made outside test mode without the
+`apikey` option, and the `secret` option under HTTP Basic or an HMAC
+scheme, is refused with `auth_required`, naming each missing option. A
+client built with `auth: null`, one in test mode and one with the `secrets`
+feature active are still made. The generated config lists the options a
+client is refused without in `credential`, and each scheme's in its own
+`credential`; both are empty unless the project sets the key. Set it in the
+project's own model:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: auth: required: true
+```
 
 ## Index files
 

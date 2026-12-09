@@ -149,21 +149,29 @@ def _fault_read(res):
         return got, err
 
 
-# The wrappers that carry the faults: netsim's, and the test feature's net.
+# The wrappers that carry the faults: netsim's, where the SDK has it, and the
+# test feature's net.
 def _fault_wrappers(opts, inner):
     from types import SimpleNamespace
-    from projectname_sdk.feature.netsim_feature import ProjectNameNetsimFeature
     from projectname_sdk.feature.test_feature import ProjectNameTestFeature
-    ctx = SimpleNamespace(client=SimpleNamespace(), utility=SimpleNamespace(fetcher=inner))
-    ProjectNameNetsimFeature().init(ctx, dict(opts, active=True))
-    return {"netsim": ctx.utility.fetcher,
-            "test": ProjectNameTestFeature().make_netsim(opts, inner)}
+    out = {}
+    if has_feature("netsim"):
+        from projectname_sdk.feature.netsim_feature import ProjectNameNetsimFeature
+        ctx = SimpleNamespace(client=SimpleNamespace(), utility=SimpleNamespace(fetcher=inner))
+        ProjectNameNetsimFeature().init(ctx, dict(opts, active=True))
+        out["netsim"] = ctx.utility.fetcher
+    out["test"] = ProjectNameTestFeature().make_netsim(opts, inner)
+    return out
 
 
 _MOVING = {"transfer": {"slot": "", "direction": "read"}}
 
 
-@pytest.mark.parametrize("via", ["netsim", "test"])
+@pytest.mark.parametrize("via", [
+    pytest.param("netsim", marks=pytest.mark.skipif(
+        not has_feature("netsim"), reason="netsim not in this SDK")),
+    "test",
+])
 class TestBodyFaults:
 
     def test_a_cut_ends_the_body_after_n_bytes_k_times(self, via):

@@ -6,11 +6,11 @@ tracing, an offline mock transport, and so on. Features are the answer to
 "the SDK needs to do X on every call" that does not involve forking
 generated code.
 
-Twenty-two features ship with `@voxgig/sdkgen`. All but one are
-implemented for **every bundled language target**, so `retry` means the
-same thing in Go as it does in TypeScript; [`hmac`](#hmac) reaches `ts` and
-`js` so far. A consumer target such as `seneca-provider` is the exception:
-it delegates to the SDK it wraps rather than implementing features itself.
+Twenty-two features ship with `@voxgig/sdkgen`. Each is implemented for
+**every bundled language target**, so `retry` means the same thing in Go
+as it does in TypeScript. A consumer target such as `seneca-provider` is
+the exception: it delegates to the SDK it wraps rather than implementing
+features itself.
 
 Everything below is generated into *your* repo, under your license. There
 is no runtime to install and no service to call.
@@ -2444,10 +2444,12 @@ A template's tokens are `{method}`, `{path}`, `{query}`, `{host}`,
 set, on braces that do not pair, and on a value the table does not list.
 
 **Credentials.** The `apikey` option is the key id, which `{id}` sends, and
-the `secret` option is the key. A client built outside test mode without
-both is refused at construction, as any client of a credential scheme is.
-With [`secrets`](#secrets) active, the credential it resolves is the key id;
-the key is still the `secret` option.
+the `secret` option is the key. A live request without both fails with
+`hmac_credential`. Where the project sets `main.kit.config.auth.required`,
+a client built outside test mode without both is refused at construction
+instead, as any client of a credential scheme is there. With
+[`secrets`](#secrets) active, the credential it resolves is the key id; the
+key is still the `secret` option.
 
 **Choosing the scheme.** The `auth.scheme` client option names one of the
 API's schemes, as the API declares it, or a kind that only one of them has:
@@ -2548,9 +2550,9 @@ transport, and the wrapping features in the order you want them to nest.
 
 ## Language parity
 
-Every bundled language target implements every feature but `hmac`, which
-`ts` and `js` carry so far. The behaviour, the option names, and the
-recorded state are the same across languages; only syntax and idiom differ,
+Every bundled language target implements every feature. The behaviour, the
+option names, and the recorded state are the same across languages; only
+syntax and idiom differ,
 including how an error reaches the caller (see
 [Idiomatic error returns](./hooks.md#idiomatic-error-returns)).
 

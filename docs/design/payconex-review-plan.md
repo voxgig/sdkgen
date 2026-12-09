@@ -2,7 +2,9 @@
 
 Status: **plan** (2026-12-02). Nothing here is implemented. Checked against
 sdkgen `main` at ee1a442f (4.56.0) and apidef 8.36.0. Paths are relative to
-the sdkgen repository root unless another repository is named.
+the sdkgen repository root unless another repository is named. Amended
+2026-12-08 at Q8 and D7 to D9: the refusal at construction is opt-in per
+project.
 
 An integrator filed thirteen issues against a generated SDK,
 voxgig-sdk/bluefin-payconex-sdk#1 to #13, from its C++ and JavaScript
@@ -43,7 +45,7 @@ last the two parity items that touch every target's utility layer (R5).
 | Q5 | SDK#6 | A body field is read under its canonical or its original name, and an unknown field passes through. | #562 |
 | Q6 | SDK#11 | `create(reqdata, ctrl)` stays. The path parameter comes from the entity's match or from the data. | #563 |
 | Q7 | SDK#10 | A client option for default parameters, honoured by `direct()`. | #564 |
-| Q8 | SDK#8 | The constructor refuses a client with no credential. | #565 |
+| Q8 | SDK#8 | The constructor refuses a client with no credential. Amended 2026-12-08: for PayConex, by one line of its project model, and no longer the default for other SDKs (WP2). | #565 |
 | Q9 | SDK#9 | A named server, an HMAC scheme, documented defaults. Credentials under `auth` are not taken. | #566, #567, #568 |
 | Q10 | SDK#5 | An opt-in `validate` feature. | #569, closed |
 | Q11 | SDK#13 | The `debug` feature traces context, spec and fetch definition. No compile-time flag. | #570 |
@@ -178,6 +180,23 @@ A corpus case each for original names, both spellings and an unknown field.
   release notes say so, and it is the reason R2 is a minor release with a
   breaking note rather than a patch.
 - A `refused` corpus case, and its counterpart for each exemption.
+
+*Amended 2026-12-08.* The refusal PayConex asked for is kept for PayConex
+by one line in its project model, `main: kit: config: auth: required:
+true`, and from sdkgen 4.63.0 it is no longer the default for other SDKs.
+Built as D7 to D9 say, it refused a keyless client of every API that
+declares a static scheme, and over the 794 public APIs the SDK fleet is
+built from, 122 of the 184 that declare one leave some or all operations
+open in their own definitions, so their SDKs refused a call that the
+definition says needs no credential. PayConex itself leaves 1 of its 44 operations open, so nothing
+in a definition tells it apart from them, and only its project can ask.
+With the line set, D7 and D8 stand as written: the same error,
+`auth_required`, and the same three exemptions. D9's breaking note now
+concerns a project that sets the line; for every other SDK, 4.63.0
+removes the refusal that 4.61.0 shipped, though the upgrade guide filed
+it under 4.58.0. The `refused` corpus cases run only on a model that sets
+it. The ruling is R28 of `docs/design/sdk-options-plan.md`, which amends
+that plan's F26 and D28 to match.
 
 **#564, default parameters.**
 
@@ -381,6 +400,7 @@ Settled since the first draft:
 
 - Deeper validation, of nested objects, array elements and enums, is a
   capability for a later delivery: #572, blocked on voxgig/apidef#265.
-- The refusal at construction covers static credentials only (D7).
+- The refusal at construction covers static credentials only (D7), and
+  since 2026-12-08 only in an SDK whose project asks for it (WP2).
 - The entity names of the regenerated SDK, section 7.
 - No implementation starts until this plan's pull request is reviewed.

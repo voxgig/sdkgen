@@ -62,6 +62,11 @@ read it; none of them computes it.
     no scheme where `config.auth.active` declares one), and `[]` for OAuth,
     OpenID Connect, a cookie, or auth off. `configDefinition` writes it into
     every target's config as `credential`, where each `makeOptions` reads it.
+    Amended 2026-12-08: from 4.63.0 it is `[]`, and so is each scheme's
+    `fact.credential`, unless the project sets `main: kit: config: auth:
+    required: true`, which `main.kit.fact.auth.required` records. A declared
+    scheme is not a required credential (R28 of
+    `docs/design/sdk-options-plan.md`).
   - `servers.<index>.fact.name` (#566): each server's name, from `name` where
     the project gives one in `main.kit.info.servers`, else its description
     lower-cased with each run of characters outside `a-z0-9` as one `_` and

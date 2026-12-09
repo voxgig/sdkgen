@@ -218,7 +218,6 @@ test "feature netsim: a body fault leaves an error answer, an empty one and a re
     try testing.expect(cut.failed);
 }
 
-
 test "feature netsim: fixed latency then delegate" {
     if (!fh.fh_present(&.{"netsim"})) return;
     const clock = fh.FhClock.new();
@@ -2114,8 +2113,7 @@ test "feature retry: a stream is sent again only from its reopen" {
         const server = Reading.make(&.{ 503, 503, 200 });
         const opens = h.A().create(Opens) catch unreachable;
         opens.* = .{};
-        const res = retryHarness(server).op(.{ .op = "update", .method = "PUT", .body = chunkBody(&.{ "stream", "ed" }),
-            .reopen = h.callable(@ptrCast(opens), Opens.call) });
+        const res = retryHarness(server).op(.{ .op = "update", .method = "PUT", .body = chunkBody(&.{ "stream", "ed" }), .reopen = h.callable(@ptrCast(opens), Opens.call) });
         try testing.expect(res.ok);
         try testing.expectEqual(@as(usize, 2), opens.n);
         try testing.expectEqual(@as(usize, 3), server.bodies.items.len);
@@ -2136,8 +2134,7 @@ test "feature retry: a stream is sent again only from its reopen" {
         const server = Reading.make(&.{ 503, 200 });
         const opens = h.A().create(Opens) catch unreachable;
         opens.* = .{};
-        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}),
-            .reopen = h.callable(@ptrCast(opens), Opens.call) });
+        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}), .reopen = h.callable(@ptrCast(opens), Opens.call) });
         try testing.expect(!res.ok);
         try testing.expectEqual(@as(i64, 503), res.result.?.status);
         try testing.expectEqual(@as(usize, 1), server.bodies.items.len);
@@ -2147,8 +2144,7 @@ test "feature retry: a stream is sent again only from its reopen" {
         const server = Reading.make(&.{ 503, 200 });
         const opens = h.A().create(Opens) catch unreachable;
         opens.* = .{};
-        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}),
-            .reopen = h.callable(@ptrCast(opens), Opens.call), .headers = h.jo(&.{.{ "Idempotency-Key", h.vstr("k1") }}) });
+        const res = retryHarness(server).op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}), .reopen = h.callable(@ptrCast(opens), Opens.call), .headers = h.jo(&.{.{ "Idempotency-Key", h.vstr("k1") }}) });
         try testing.expect(res.ok);
         try testing.expectEqual(@as(usize, 2), server.bodies.items.len);
     }

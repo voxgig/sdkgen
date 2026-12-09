@@ -1,0 +1,86 @@
+;; ProjectName SDK construction test
+;;
+;; A client built with no credential, outside test mode, as this SDK's config
+;; describes it: created, with its one request carrying none, unless the
+;; project requires the credential, when construction is refused.
+(ns sdk.test.construction
+  (:require [sdk.core :as core]
+            [sdk.client :as client]
+            [sdk.config :as config]
+            [sdk.testutil :as t]
+            [voxgig.struct :as vs]
+            [clojure.string :as str]))
+
+;; A base of its own, so the client takes the first scheme, not a server's.
+(def ^:private keyless-base "https://keyless.example.test")
+
+(defn- map-or [v alt] (if (vs/ismap v) v alt))
+(defn- listed [v] (when (vs/islist v) (vec v)))
+
+(defn- keyless-opts [sent]
+  (vs/jm "base" keyless-base
+         "utility"
+         (vs/jm "fetcher"
+                (fn [_ctx url fetchdef]
+                  (let [given (vs/getprop fetchdef "headers")
+                        headers (if (vs/ismap given)
+                                  (into {} (map (fn [k] [(str/lower-case (str k)) (str (vs/getprop given k))])
+                                                (vs/keysof given)))
+                                  {})]
+                    (swap! sent conj {:url (str url) :headers headers})
+                    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
+                            "json" (fn [] (vs/jm)))
+                     nil])))))
+
+(defn- refused [credential]
+  (let [sent (atom [])
+        thrown (try (client/make-sdk (keyless-opts sent)) ::made (catch Throwable e e))
+        e (when (instance? Throwable thrown) (core/ex->sdk thrown))
+        msg (str (or (:msg e) thrown))]
+    (t/is-true (instance? Throwable thrown) "a client built without its credential was refused")
+    (t/is-eq (:code e) "auth_required" msg)
+    (doseq [word (conj credential "{\"auth\" nil}")]
+      (t/is-true (str/includes? msg word) (str word ": " msg)))
+    (t/is-eq (count @sent) 0 "a refused client sent a request")
+    (println (str "keyless: refused without " (str/join ", " credential)))))
+
+(defn- sends [auth]
+  (let [sent (atom [])
+        res (client/direct (client/make-sdk (keyless-opts sent)) (vs/jm "path" "/keyless" "method" "GET"))]
+    (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
+    (t/is-eq (count @sent) 1 "one request")
+    (let [req (first @sent)
+          seen (pr-str req)
+          name (let [n (vs/getprop auth "name")] (if (string? n) n ""))
+          where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))
+          absent (cond-> ["authorization" "cookie"]
+                   (and (= "header" where) (seq name)) (conj (str/lower-case name)))]
+      (doseq [header absent]
+        (t/is-false (contains? (:headers req) header) (str header " was sent: " seen)))
+      (t/is-false (some #(re-find #"(?i)^(basic|bearer)\b" %) (vals (:headers req)))
+                  (str "a credential header was sent: " seen))
+      (when (and (= "query" where) (seq name))
+        (let [query (or (second (re-find #"\?([^#]*)" (:url req))) "")
+              names (map #(java.net.URLDecoder/decode ^String (first (str/split % #"=" 2)) "UTF-8")
+                         (remove str/blank? (str/split query #"&")))]
+          (t/is-false (some #{name} names) (str "the credential parameter was sent: " seen))))
+      (println "keyless: sent 1 request, no credential"))))
+
+(defn run [rec]
+  (t/run-check rec "construction-keyless"
+    (fn []
+      (let [cfg (config/make-config)
+            options (map-or (vs/getprop cfg "options") (vs/jm))
+            scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
+            credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
+            auth (map-or (vs/getprop scheme "auth") (map-or (vs/getprop options "auth") (vs/jm)))]
+        (cond
+          (= "hmac" (vs/getprop scheme "kind"))
+          (println "keyless: skipped, the first scheme signs, which the hmac feature does")
+
+          (some #(let [v (vs/getprop options %)] (and (string? v) (seq v))) ["apikey" "secret"])
+          (println "keyless: skipped, this SDK's config sets a credential")
+
+          (seq credential) (refused credential)
+
+          :else (sends auth))))))

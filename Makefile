@@ -129,8 +129,9 @@ reset:
 # dispatches publish.yml — which builds and tests on CI, publishes to npm and
 # writes the v<V> tag.
 #
-# NO SUITE RUNS HERE. The release gate is the publish workflow's own build
-# and test, with the toolchains its runner has. The full run, every target's
+# NO SUITE RUNS HERE. The release gate is the publish workflow's own jobs:
+# the pull-request suite, and the toolchain lanes main has not already passed
+# at the same fingerprint (ts/build/lanes.js). The full run, every target's
 # toolchain included, is nightly.yml: once a day, or on demand with
 # `gh workflow run nightly.yml --ref main`.
 #
@@ -191,7 +192,7 @@ publish:
 	@echo
 	@echo "dispatched. watch with:  gh run list --workflow=publish.yml --limit 1"
 
-.PHONY: comments comments-test deps deps-test hooks
+.PHONY: comments comments-test deps deps-test auth-shapes auth-shapes-test hooks
 comments:
 	node tools/comment-gate.cjs
 
@@ -207,6 +208,14 @@ deps:
 
 deps-test:
 	node --test tools/dep-gate.test.cjs
+
+# How many APIs a refusing default would stop, from the committed snapshot
+# (tools/auth-shapes.json). CORPUS=<dir> scans a corpus directory instead.
+auth-shapes:
+	node tools/auth-shapes.cjs $(if $(CORPUS),--corpus "$(CORPUS)")
+
+auth-shapes-test:
+	node --test tools/auth-shapes.test.cjs
 
 hooks:
 	git config core.hooksPath .githooks

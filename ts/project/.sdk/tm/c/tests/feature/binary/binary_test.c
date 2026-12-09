@@ -3010,7 +3010,6 @@ static bool a6_record(void) {
   voxgig_value* features = getp(make_config(), "feature");
   if (!has("stream") || !voxgig_is_map(getp(features, "metrics")) ||
       !voxgig_is_map(getp(features, "audit"))) {
-    printf("binary: A6's record case skipped, this SDK has no metrics, audit or stream plugin\n");
     return true;
   }
   ProjectNameSDK* sdk = scripted(plain_file, NULL, cmap(1, "feature", cmap(3,
@@ -4604,7 +4603,6 @@ static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* d
 static bool h38_faults(void) {
   Feature* probe = make_feature("netsim");
   if (0 != strcmp(probe->vt->name(probe), "netsim")) {
-    printf("binary: H38's case skipped, this SDK has no netsim feature\n");
     return true;
   }
   voxgig_value* netsim = cmap(2, "active", v_bool(true), "body", cmap(2,

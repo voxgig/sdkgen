@@ -5,6 +5,7 @@
 # is chosen by name, and only a generated feature can be switched on.
 
 require "minitest/autorun"
+require "uri"
 require_relative "../ProjectName_sdk"
 
 class ConstructionTest < Minitest::Test
@@ -86,5 +87,57 @@ class ConstructionTest < Minitest::Test
     assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => { "active" => false } } })
     assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => {} } })
     assert_kind_of Hash, construct({ "auth" => nil, "feature" => { "nosuch" => on }, "extend" => [Carrier.new] })
+  end
+
+  # A base of its own, so the client takes the first scheme, not a server's.
+  KEYLESS_BASE = "https://keyless.example.test"
+
+  # A client built with no credential, outside test mode, as this SDK's config
+  # describes it: created, with its one request carrying none, unless the
+  # project requires the credential, when construction is refused.
+  def test_construction_keyless
+    config = ProjectNameConfig.shared_config
+    options = config["options"] || {}
+    scheme = (config["schemes"] || [])[0] || {}
+    credential = scheme["credential"].is_a?(Array) ? scheme["credential"] : (config["credential"] || [])
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
+    skip("keyless: skipped, the first scheme signs, which the hmac feature does") if "hmac" == scheme["kind"]
+    if %w[apikey secret].any? { |name| options[name].is_a?(String) && !options[name].empty? }
+      skip("keyless: skipped, this SDK's config sets a credential")
+    end
+
+    sent = []
+    fetcher = lambda do |_ctx, fullurl, fetchdef|
+      given = (fetchdef || {})["headers"] || {}
+      sent << { url: fullurl, headers: given.to_h { |k, v| [k.to_s.downcase, v.to_s] } }
+      [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
+    end
+    opts = { "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }
+
+    unless credential.empty?
+      err = assert_raises(ProjectNameError) { ProjectNameSDK.new(opts) }
+      assert_equal "auth_required", err.code, err.message
+      (credential + ["\"auth\" => nil"]).each { |name| assert_includes err.message, name }
+      assert_empty sent, "a refused client sent a request"
+      puts "keyless: refused without #{credential.join(", ")}"
+      return
+    end
+
+    res = ProjectNameSDK.new(opts).direct({ "path" => "/keyless", "method" => "GET" })
+    assert_equal true, res["ok"], "the request failed: #{res["err"].inspect}"
+    assert_equal 1, sent.length, "one request"
+
+    seen = sent[0].inspect
+    name = auth["name"].is_a?(String) ? auth["name"] : ""
+    where = auth["in"].is_a?(String) && !auth["in"].empty? ? auth["in"] : "header"
+    ["authorization", "cookie", "header" == where ? name.downcase : ""].each do |header|
+      refute sent[0][:headers].key?(header), "#{header} was sent: #{seen}"
+    end
+    refute(sent[0][:headers].values.any? { |v| v =~ /\A(basic|bearer)\b/i }, "a credential header was sent: #{seen}")
+    if "query" == where && !name.empty?
+      query = URI.decode_www_form(URI.parse(sent[0][:url]).query || "").map(&:first)
+      refute_includes query, name, "the credential parameter was sent: #{seen}"
+    end
+    puts "keyless: sent 1 request, no credential"
   end
 end

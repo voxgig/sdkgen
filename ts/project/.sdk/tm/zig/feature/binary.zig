@@ -157,11 +157,11 @@ pub const Plugins = struct {
 // Unicode's format characters (category Cf), the bidirectional and
 // zero-width ones among them; std has no category table.
 const FORMAT_CHARS = [_][2]u21{
-    .{ 0x00AD, 0x00AD }, .{ 0x0600, 0x0605 }, .{ 0x061C, 0x061C }, .{ 0x06DD, 0x06DD }, .{ 0x070F, 0x070F },
-    .{ 0x0890, 0x0891 }, .{ 0x08E2, 0x08E2 }, .{ 0x180E, 0x180E }, .{ 0x200B, 0x200F }, .{ 0x202A, 0x202E },
-    .{ 0x2060, 0x2064 }, .{ 0x2066, 0x206F }, .{ 0xFEFF, 0xFEFF }, .{ 0xFFF9, 0xFFFB }, .{ 0x110BD, 0x110BD },
-    .{ 0x110CD, 0x110CD }, .{ 0x13430, 0x1343F }, .{ 0x1BCA0, 0x1BCA3 }, .{ 0x1D173, 0x1D17A },
-    .{ 0xE0001, 0xE0001 }, .{ 0xE0020, 0xE007F },
+    .{ 0x00AD, 0x00AD },   .{ 0x0600, 0x0605 },   .{ 0x061C, 0x061C },   .{ 0x06DD, 0x06DD },   .{ 0x070F, 0x070F },
+    .{ 0x0890, 0x0891 },   .{ 0x08E2, 0x08E2 },   .{ 0x180E, 0x180E },   .{ 0x200B, 0x200F },   .{ 0x202A, 0x202E },
+    .{ 0x2060, 0x2064 },   .{ 0x2066, 0x206F },   .{ 0xFEFF, 0xFEFF },   .{ 0xFFF9, 0xFFFB },   .{ 0x110BD, 0x110BD },
+    .{ 0x110CD, 0x110CD }, .{ 0x13430, 0x1343F }, .{ 0x1BCA0, 0x1BCA3 }, .{ 0x1D173, 0x1D17A }, .{ 0xE0001, 0xE0001 },
+    .{ 0xE0020, 0xE007F },
 };
 
 // Controls (C0, C1), line and paragraph separators, format characters, and
@@ -214,7 +214,7 @@ pub fn safe_name(name: []const u8) ?[]const u8 {
     const reserved = std.mem.eql(u8, stem, "con") or std.mem.eql(u8, stem, "prn") or
         std.mem.eql(u8, stem, "aux") or std.mem.eql(u8, stem, "nul") or
         (4 == stem.len and (std.mem.startsWith(u8, stem, "com") or std.mem.startsWith(u8, stem, "lpt")) and
-        std.ascii.isDigit(stem[3]));
+            std.ascii.isDigit(stem[3]));
     if (reserved) base = fmt("_{s}", .{base});
     return cut_utf8(base, 255);
 }
@@ -970,8 +970,7 @@ const SaveFactory = struct {
 
     fn named_sink(ptr: *anyopaque, info: TransferInfo) Res(ChunkSink) {
         const self: *SaveFactory = @ptrCast(@alignCast(ptr));
-        const name = info.name orelse self.fallback orelse return .{ .err = mk("binary_path_refused",
-            "The server gave no usable file name, and saveInto() was given none in its name option.") };
+        const name = info.name orelse self.fallback orelse return .{ .err = mk("binary_path_refused", "The server gave no usable file name, and saveInto() was given none in its name option.") };
         const inside = switch (self.fs.inside(self.dir, name)) {
             .err => |e| return .{ .err = e },
             .ok => |f| f,

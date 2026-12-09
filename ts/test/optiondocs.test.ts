@@ -110,6 +110,21 @@ describe('client options table', () => {
     ok(described['probe.depth'], 'a described block lost its members')
   })
 
+  // A client is refused without its credential only in a project that requires it.
+  test('the auth row says a client is created without a credential only where one is required', async () => {
+    const plain = table(await render(makeModel(['ts'], undefined, BASIC_TEMPLATED)))
+    strictEqual(plain.auth[2], 'How the client sends its credential, set key by key in the ' +
+      '`auth.*` rows. Null sends no credential, even where one is set.')
+
+    const required = table(await render(makeModel(['ts'], undefined,
+      BASIC_TEMPLATED + 'main: kit: config: auth: required: true\n')))
+    strictEqual(required.auth[2], 'How the client sends its credential, set key by key in the ' +
+      '`auth.*` rows. Null sends no credential, so a client that calls only endpoints needing ' +
+      'none is created without one.')
+    strictEqual(fact(makeModel(['ts'], undefined, BASIC_TEMPLATED).main[KIT], 'optdoc').auth.required,
+      undefined, 'the required text is left beside the desc')
+  })
+
   test('a default is the project configuration where it sets one, else the schema\'s', async () => {
     const model = makeModel(['ts'], undefined, BASIC_TEMPLATED)
     const out = await render(model)

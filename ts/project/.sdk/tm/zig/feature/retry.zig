@@ -106,8 +106,7 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
             if (streamed and !transfer.idempotent(ctx, fetchdef)) return res;
             if (streamed and reopen != .function) {
                 const status = sup.fres_status(res) orelse -1;
-                return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "",
-                    h.jo(&.{.{ "status", h.vnum(status) }})));
+                return ctx.fail_err(spent(std.fmt.allocPrint(h.A(), "status {d}", .{status}) catch "", h.jo(&.{.{ "status", h.vnum(status) }})));
             }
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
             track_attempt_ok(track, attempt + 1, res, wait);
@@ -134,8 +133,7 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
 }
 
 fn spent(failed: []const u8, cause: Value) *err.ProjectNameError {
-    const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(),
-        "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
+    const e = err.ProjectNameError.make("binary_source_spent", std.fmt.allocPrint(h.A(), "The request failed ({s}) and is not retried: its body is a stream, which cannot be sent again.", .{failed}) catch "");
     e.cause = cause;
     return e;
 }

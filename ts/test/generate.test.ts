@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { describe, before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, fail } from 'node:assert'
 
 import Fs, { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -26,6 +26,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY,
 } from './generateharness'
 import { CODEC_MODEL } from './codeccases'
+import { test } from './testpart'
 
 
 const BEARER = "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"
@@ -4963,6 +4964,32 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A program a target's Makefile links is build output, so its .gitignore
+  // names it.
+  test('every program a Makefile links is gitignored', async () => {
+    const targets = sdkTargets()
+    const out = await generate(targets)
+    const unignored: string[] = []
+
+    for (const target of targets) {
+      const makefile = out[target + '/Makefile']
+      if (null == makefile) continue
+      const ignore = (out[target + '/.gitignore'] ?? '').split('\n')
+        .map((l: string) => l.trim().replace(/^\/|\/$/g, ''))
+        .filter((l: string) => '' !== l && !l.startsWith('#'))
+        .map((l: string) => new RegExp('^' + l.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '.*') + '$'))
+      for (const m of makefile.matchAll(/(?:^|\s)-o\s+([A-Za-z_][\w.-]*)(?=\s|$)/gm)) {
+        if (!ignore.some((p: RegExp) => p.test(m[1]))) {
+          unignored.push(target + '/' + m[1])
+        }
+      }
+    }
+
+    deepStrictEqual([...new Set(unignored)], [])
+  })
+
+
   // What `npm publish` actually ships.
   //
   // With no `files` entry npm packs everything not gitignored — the whole
@@ -7461,9 +7488,36 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(/"tenant": "DEMO_SERVER_TENANT"/.test(main) && /opts\["server"\] = serverVars/.test(main),
         target + ': main.go does not read the server variable')
     }
-    ok(/"secret": secret/.test(basic['py-data/demo_data/__init__.py']), 'py-data data() drops the secret')
+    const found = basic['py-data/demo_data/__init__.py']
+    ok(/opts\["secret"\] = secret/.test(found), 'py-data data() drops the secret')
+    ok(!/if not (token|secret):/.test(found), 'py-data data() refuses a credential before the SDK does')
     for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
       ok(basic['py-data/' + file].includes('DEMO_SECRET'), 'py-data: ' + file + ' omits the secret')
+      ok(/still builds the client/.test(basic['py-data/' + file]) &&
+        !/requires the credential/.test(basic['py-data/' + file]),
+      'py-data: ' + file + ' does not say a client is built without the credential')
+    }
+  })
+
+
+  // The SDK decides, with its exemptions; data() turns its refusal into where to set the key.
+  test('py-data: data() refuses a missing credential only where the SDK does', async () => {
+    const out = await generate(['py', 'py-data'], undefined,
+      BASIC_TEMPLATED + '\nmain: kit: config: auth: required: true\n')
+    const client = out['py-data/demo_data/__init__.py']
+    ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
+    ok(client.includes('    opts: dict = {}\n    if token:\n        opts["apikey"] = token\n' +
+      '    if secret:\n        opts["secret"] = secret\n    if base_url:'), client)
+    ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
+      '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
+      '        if token:\n            raise ValueError(\n' +
+      '                auth.missing_token_message("DEMO", "DEMO_SECRET", "secret")) from err\n' +
+      '        raise ValueError(auth.missing_token_message("DEMO")) from err\n' +
+      '    return DemoData(sdk, base_url, opts)\n'), client)
+    for (const file of ['README.md', 'AGENTS.md', 'notebooks/quickstart.ipynb']) {
+      ok(/requires the credential/.test(out['py-data/' + file]) &&
+        !/still builds the client/.test(out['py-data/' + file]),
+      'py-data: ' + file + ' does not say the project requires the credential')
     }
   })
 

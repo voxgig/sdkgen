@@ -658,3 +658,131 @@ test "pipeline make_point: an allow list entry may name an action" {
     try testing.expectEqualStrings("plain", akPoint("load", r, points));
     try testing.expectEqualStrings("point_op_allow", akPoint("list", r, points));
 }
+
+// ---- construction: a client built with no credential --------------------
+
+// A base of its own, so the client takes the first scheme, not a server's.
+const KEYLESS_BASE = "https://keyless.example.test";
+
+// Records each request, [url, fetchdef], and answers 200.
+const KeylessFetch = struct {
+    calls: std.ArrayList(Value),
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *KeylessFetch = @ptrCast(@alignCast(p));
+        self.calls.append(h.A(), arg) catch {};
+        return fh.fh_response(200, h.omap(), h.jo(&.{.{ "content-type", h.vstr("application/json") }}));
+    }
+};
+
+// A value that begins with the word basic or bearer, in any case.
+fn keylessPrefixed(value: []const u8) bool {
+    for ([_][]const u8{ "basic", "bearer" }) |word| {
+        if (value.len < word.len or !std.ascii.eqlIgnoreCase(value[0..word.len], word)) continue;
+        if (value.len == word.len) return true;
+        const next = value[word.len];
+        if (!(std.ascii.isAlphanumeric(next) or next == '_')) return true;
+    }
+    return false;
+}
+
+fn keylessQueryHas(url: []const u8, name: []const u8) bool {
+    const q = std.mem.indexOfScalar(u8, url, '?') orelse return false;
+    var it = std.mem.splitScalar(u8, url[q + 1 ..], '&');
+    while (it.next()) |pair| {
+        const key = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
+        if (std.mem.eql(u8, key, name)) return true;
+    }
+    return false;
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+test "construction keyless" {
+    const config = sdk.make_config();
+    const options = h.getp(config, "options");
+    const schemes = h.getp(config, "schemes");
+    const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
+    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
+    const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
+    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+        std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
+        return error.SkipZigTest;
+    }
+    for ([_][]const u8{ "apikey", "secret" }) |name| {
+        const set: []const u8 = h.get_str(options, name) orelse "";
+        if (set.len > 0) {
+            std.debug.print("keyless: skipped, this SDK's config sets a credential\n", .{});
+            return error.SkipZigTest;
+        }
+    }
+
+    const rec = h.A().create(KeylessFetch) catch unreachable;
+    rec.* = .{ .calls = .empty };
+    const opts = h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), KeylessFetch.call) }}) },
+    });
+
+    const listed: []const Value = if (credential == .array) credential.array.data.items else &.{};
+    if (listed.len > 0) {
+        switch (sdk.SDK.new(opts)) {
+            .ok => return error.KeylessClientCreated,
+            .err => |e| {
+                try testing.expectEqualStrings("auth_required", e.code);
+                var line: std.ArrayList(u8) = .empty;
+                try line.appendSlice(h.A(), "keyless: refused without ");
+                for (listed, 0..) |name, i| {
+                    const text: []const u8 = if (name == .string) name.string else "";
+                    try testing.expect(std.mem.indexOf(u8, e.msg, text) != null);
+                    if (i > 0) try line.appendSlice(h.A(), ", ");
+                    try line.appendSlice(h.A(), text);
+                }
+                try testing.expect(std.mem.indexOf(u8, e.msg, ".auth = null") != null);
+                try testing.expectEqual(@as(usize, 0), rec.calls.items.len);
+                std.debug.print("{s}\n", .{line.items});
+            },
+        }
+        return;
+    }
+
+    const client = switch (sdk.SDK.new(opts)) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("a client built without a credential was refused: {s}\n", .{e.msg});
+            return error.KeylessClientRefused;
+        },
+    };
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("/keyless") }, .{ "method", h.vstr("GET") } }));
+    try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)));
+    try testing.expectEqual(@as(usize, 1), rec.calls.items.len);
+
+    const url: []const u8 = switch (h.get_elem(rec.calls.items[0], h.vnum(0), h.vnull())) {
+        .string => |s| s,
+        else => "",
+    };
+    const headers = h.getp(h.get_elem(rec.calls.items[0], h.vnum(1), h.vnull()), "headers");
+    const name: []const u8 = h.get_str(auth, "name") orelse "";
+    const where_in: []const u8 = h.get_str(auth, "in") orelse "";
+    const where: []const u8 = if (where_in.len == 0) "header" else where_in;
+    if (headers == .object) {
+        var it = headers.object.iterator();
+        while (it.next()) |kv| {
+            const header = kv.key_ptr.*;
+            const credential_header = std.ascii.eqlIgnoreCase(header, "authorization") or
+                std.ascii.eqlIgnoreCase(header, "cookie") or
+                (std.mem.eql(u8, where, "header") and name.len > 0 and std.ascii.eqlIgnoreCase(header, name));
+            if (credential_header) std.debug.print("keyless: the header {s} was sent\n", .{header});
+            try testing.expect(!credential_header);
+            const value: []const u8 = switch (kv.value_ptr.*) {
+                .string => |s| s,
+                else => "",
+            };
+            try testing.expect(!keylessPrefixed(value));
+        }
+    }
+    if (std.mem.eql(u8, where, "query") and name.len > 0) {
+        try testing.expect(!keylessQueryHas(url, name));
+    }
+    std.debug.print("keyless: sent 1 request, no credential\n", .{});
+}

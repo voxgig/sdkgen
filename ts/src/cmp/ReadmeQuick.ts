@@ -3,7 +3,7 @@ import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
 import { KIT, getModelPath } from '../types'
-import { credentialPlacement } from '../utility'
+import { quickCredential } from '../utility'
 import { optionalComponent } from '../helpers/optional'
 import { entityOps } from '../helpers/opShape'
 import { seriesList } from '../helpers/text'
@@ -11,7 +11,7 @@ import { seriesList } from '../helpers/text'
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$ } = props
-  const placement = credentialPlacement(ctx$.model)
+  const said = quickCredential(ctx$.model, 'readme')
 
   // The entity each language's quick start takes: the first active one.
   const entity = Object.values(getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {})
@@ -23,7 +23,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
 This tutorial walks through ${seriesList(['creating a client',
     ...(ops.includes('list') ? ['listing entities'] : []),
-    ...(ops.includes('load') ? ['loading a specific record'] : [])])}.${'' === placement ? '' : ' ' + placement}
+    ...(ops.includes('load') ? ['loading a specific record'] : [])])}.${'' === said ? '' : ' ' + said}
 
 `)
 

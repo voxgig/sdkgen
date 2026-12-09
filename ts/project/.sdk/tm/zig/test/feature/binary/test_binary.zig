@@ -1371,8 +1371,7 @@ test "binary: a server file name and a digest field" {
 
 test "binary: the range rules" {
     const tr = sdk.transfer;
-    for ([_][]const u8{ "bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10", "bytes 0x0-9/10",
-        "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10", "bytes  0-9/10", "bytes 0-0/0" }) |refused| {
+    for ([_][]const u8{ "bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10", "bytes 0x0-9/10", "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10", "bytes  0-9/10", "bytes 0-0/0" }) |refused| {
         try std.testing.expect(tr.contentRange(refused) == null);
     }
     try std.testing.expectEqual(@as(?u64, 10), tr.contentRange("bytes 0-9/10").?.total);
@@ -1392,7 +1391,6 @@ test "binary: the range rules" {
         try std.testing.expectEqual(r.want, tr.rangeAnswered(r.asked, tr.contentRange(r.header)));
     }
 }
-
 
 // The same handle in test mode, against the test feature's byte store: no
 // fetch of the suite's own, every slot seeded or written through the feature.
@@ -1574,7 +1572,6 @@ test "binary: an entity keeps its own transfer info" {
     }
     try std.testing.expectEqual(@as(?u64, STORE), (first.xinfo.?(first.ptr, s.slot) orelse return error.NoInfo).size);
 }
-
 
 // What the reviews found, a case per rule. This target ships no transport:
 // every case answers from a scripted system.fetch, and where a case names
@@ -2421,7 +2418,6 @@ test "binary: hardening" {
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
 
-
 // What the wire may do to a transfer, around a scripted system.fetch: this
 // target ships no transport, so a connection closed early is a body that
 // fails after its first chunks, and a slow network is a clock the suite
@@ -2641,7 +2637,6 @@ test "binary: transport" {
     std.debug.print("binary: transport ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
-
 
 // A broken save() resumed: the listener is a scripted system.fetch that
 // answers one call at a time and reads the case's plan as each request
@@ -3074,7 +3069,6 @@ test "binary: resume" {
     std.debug.print("binary: resume ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
-
 
 // A resume from a token, and inside one save, against scripted answers: a
 // file of KSIZE bytes whose strong validator is "k1".
@@ -3541,10 +3535,7 @@ fn tH38() !void {
     for (slots().read.items) |r| {
         if (0 < r.slot.len) json_op = r;
     }
-    const s = json_op orelse {
-        std.debug.print("binary: H38: no read slot here has an operation of its own beside it, the case is not run\n", .{});
-        return;
-    };
+    const s = json_op orelse return;
     const seed = A().alloc(u8, STORE) catch unreachable;
     for (seed, 0..) |*b, i| b.* = @truncate(i * 5 + 3);
     const testopts = h.jo(&.{
@@ -3558,7 +3549,6 @@ fn tH38() !void {
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
     try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
 }
-
 
 // Upload sessions, in both dialects, for each session entity this SDK has.
 // This target ships no transport: the session listener is a system.fetch in

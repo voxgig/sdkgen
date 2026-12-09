@@ -1,5 +1,5 @@
 
-import { test, describe, before, after } from 'node:test'
+import { before, after } from 'node:test'
 import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert'
 
 import { X509Certificate } from 'node:crypto'
@@ -12,7 +12,7 @@ import { spawn, spawnSync, ChildProcess } from 'node:child_process'
 
 import { memfs } from 'memfs'
 
-import { SdkGen } from '../dist/sdkgen.js'
+import { SdkGen, findFeatureSources } from '../dist/sdkgen.js'
 import { npmCommand } from '../dist/helpers/npm'
 import { shippedProvides } from '../dist/helpers/applicability'
 
@@ -33,8 +33,11 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import { test, describe } from './lanepart'
+import { heldLines } from './heldwords'
 import {
   PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
@@ -70,6 +73,10 @@ import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, GETONLY_VAULT_PATH,
   getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
+
+// HTTP Basic, every call of which the definition leaves open: the quick
+// starts make the client without the key and the secret.
+const BASIC_OPEN = BASIC_TEMPLATED + "main: kit: entity: &: op: &: points: [&: { cr: 'optional' }]\n"
 
 
 // A list requiring a Lua keyword and `__proto__`, which an object literal must compute.
@@ -360,10 +367,11 @@ function tsc(cwd: string, project: string) {
 
 
 // `top` also writes the project's root files (the root README.md) into the
-// directory above `root`, where a generated suite reading them looks.
+// directory above `root`, where a generated suite reading them looks. `api`
+// replaces the fixture API, as apiSource answers one.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean }, adjust?: (model: any) => void,
+  project?: { name?: string, top?: boolean, api?: string }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -374,7 +382,7 @@ async function generateTo(
     pino: makeLog(),
   })
 
-  const model = makeModel([target], project?.name, extra, features)
+  const model = makeModel([target], project?.name, extra, features, undefined, project?.api)
   adjust?.(model)
 
   const cwd = process.cwd()
@@ -435,13 +443,14 @@ async function generateAway(
 
 // Several targets of one model, each in its own directory under root, as a
 // consumer target's go.work replace expects of the SDK it wraps.
-async function generateBeside(targets: string[], root: string, extra?: string): Promise<void> {
+async function generateBeside(targets: string[], root: string, extra?: string, features?: string[]):
+  Promise<void> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
   try {
-    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra), root: makeRoot() })
+    const res = await sdkgen.generate({ model: makeModel(targets, undefined, extra, features), root: makeRoot() })
     strictEqual(res.ok, true, targets.join(', ') + ': generation did not report ok')
   }
   finally {
@@ -773,6 +782,93 @@ describe('dotnet test failure reports', () => {
 // The secrets suites assert the key the SDK sends, so the API takes one.
 const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault: active: true }\n' +
   'main: kit: config: auth: active: true'
+
+
+// Vendored zig that zig fmt would change, by its path in a generated SDK. Each
+// is fixed upstream and arrives with the next checkpoint.
+const ZIG_FMT_UPSTREAM = [
+  'feature/secrets/plugins/minivault.zig',
+]
+
+
+// The definition whose every operation needs its credential, so a project
+// may require it.
+const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
+
+// An SDK of that definition with the test feature alone, every other feature
+// declared off, in a project that requires its credential or does not.
+async function generateAsWritten(
+  target: string, sdkroot: string, required: boolean, api: string, ctor = /new HqLiveSportsSDK\(/,
+): Promise<Record<string, string>> {
+  const off = EVERY_FEATURE.filter((feature) => 'test' !== feature)
+    .map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join('')
+  const files = await generateTo(target, sdkroot, (required ? AUTH_REQUIRED : '') + off, ['test'],
+    { top: true, api })
+  deepStrictEqual(findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .map((source: { name: string }) => source.name).filter((name: string) => 'test' !== name), [],
+  target + ': the SDK carries the source of a feature other than test')
+  ok(ctor.test(String(files['README.md'])),
+    target + ': the README builds no HqLiveSportsSDK, so the blocks below test nothing')
+  return files
+}
+
+// Blocks a README might hold, for that SDK: a client built with no credential,
+// one given its key from an environment variable read first or in the options,
+// and one told to send none.
+const AS_WRITTEN_TS = {
+  keyless: 'const client = new HqLiveSportsSDK()\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envRead: 'const apikey = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
+    'if (null == apikey || \'\' === apikey) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
+    'const client = new HqLiveSportsSDK({ apikey })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  authNull: 'const client = new HqLiveSportsSDK({ auth: null })\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+  assigned: 'const options = { base: \'http://localhost:8080\' }\n' +
+    'const client = new HqLiveSportsSDK(options)\n' +
+    'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
+    'console.log(feature.data())',
+}
+
+// The line each README example test prints, in the same words in every
+// language: the clients it built as written, the constructions it read as a
+// signature, and those it could not evaluate.
+const README_SUMMARY = /^[#\s]*readme: built (\d+) as written, (\d+) signatures, (\d+) not evaluable\s*$/m
+
+function readmeSummary(out: string): { built: number, signatures: number, unjudged: number } {
+  const m = README_SUMMARY.exec(out)
+  ok(null != m, 'the README example test printed no summary line:\n' + tail(out, 40))
+  return { built: Number(m![1]), signatures: Number(m![2]), unjudged: Number(m![3]) }
+}
+
+// The signatures the generator writes in a target's documents: calls in the
+// blocks its README test runs whose whole argument list is one name (`call`
+// captures it) the block never assigns.
+function signaturesWritten(sdkroot: string, fence: string, call: RegExp,
+  runs: (code: string) => boolean = () => true): number {
+  return docBlocks(sdkroot, fence).filter((block) => runs(block.code)).flatMap((block) =>
+    [...block.code.matchAll(call)].map((m) => m[1]).filter((name) => {
+      const at = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return !new RegExp('(?<![\\w$.])' + at + '\\s*(?::=|=(?![=>~]))').test(block.code) &&
+        !new RegExp('\\b(?:my|our|local|const|let|var)\\b[^\\n;=]*' + at + '\\b').test(block.code)
+    })).length
+}
+
+// The summary of a generated README run unedited: something built as written,
+// nothing it could not evaluate, and the signatures the generator writes.
+function generatedSummary(t: any, out: string, written: number, what: string): void {
+  const summary = readmeSummary(out)
+  t.diagnostic(what + ': ' + README_SUMMARY.exec(out)![0].replace(/^[#\s]+/, ''))
+  ok(0 < summary.built && 0 === summary.unjudged && written === summary.signatures,
+    what + ': expected at least 1 built, 0 not evaluable and ' + written + ' signatures, got ' +
+    JSON.stringify(summary) + ':\n' + tail(out, 40))
+}
 
 
 describe('generated SDK compiles', () => {
@@ -1243,6 +1339,40 @@ pub fn main() void {
   })
 
 
+  // A generated zig SDK's `make lint` is `zig fmt --check .`, here over every
+  // feature and plugin. A vendored file is formatted upstream, so its pin
+  // fails once the file is clean.
+  test('zig: the generated SDK passes zig fmt --check', async (t) => {
+    const zig = toolchain('zig')
+    if (null == zig) return t.skip('no zig toolchain here (zig)')
+    const version = run(zig, ['version'], tmp)
+    const found = version.out.trim().split(/\r?\n/)[0] || ''
+    if (!version.ok || !/^0\.16\./.test(found)) {
+      return t.skip('zig 0.16 is required by the generated build.zig; found: ' +
+        (found || tail(version.out, 3)))
+    }
+
+    const sdkroot = Path.join(tmp, 'zig-fmt')
+    await generateTo('zig', sdkroot, binaryModel([], true) + mixed('zig'), FULLSET_FEATURES,
+      undefined, (model: any) => {
+        for (const feature of Object.values(model.main.kit.feature) as any[]) {
+          for (const plugin of Object.values(feature?.plugin ?? {}) as any[]) {
+            if (null != plugin && 'object' === typeof plugin) plugin.active = true
+          }
+        }
+      })
+
+    for (const file of ZIG_FMT_UPSTREAM) {
+      ok(Fs.existsSync(Path.join(sdkroot, file)), file + ' is pinned but not generated')
+      ok(!run(zig, ['fmt', '--check', file], sdkroot).ok, file + ' is formatted now: remove its pin')
+    }
+    const exclude = ZIG_FMT_UPSTREAM.flatMap((file) => ['--exclude', file])
+    const checked = run(zig, ['fmt', '--check', ...exclude, '.'], sdkroot)
+    ok(checked.ok, 'zig fmt --check names files the generated SDK holds unformatted:\n' +
+      tail(checked.out))
+  })
+
+
   // The README example tests find `tsc` and strip a snippet's types through
   // the TypeScript installed beside the SDK, which here is sdkgen's own. They
   // compile the snippets in the OS temp directory, whose mtime moves while the
@@ -1274,6 +1404,8 @@ pub fn main() void {
     ['examples with HTTP Basic in the header and a templated server URL', 'ts-readme-basic-templated',
       BASIC_TEMPLATED],
     ['examples with HTTP Basic in the query', 'ts-readme-basic-query', BASIC_QUERY],
+    ['examples with HTTP Basic whose every call is open, built without the key', 'ts-readme-basic-open',
+      BASIC_OPEN],
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
     ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
@@ -1304,6 +1436,15 @@ pub fn main() void {
           /apikey:/.test(code) && /secret:/.test(code) && /tenant:/.test(code) && !/region:/.test(code) :
           /apikey:/.test(code) && !/secret:/.test(code),
           'the README examples do not pass exactly what the constructor needs')
+      }
+      if (BASIC_OPEN === extra) {
+        const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
+        const at = readme.indexOf('\n## Tutorial: your first API call\n')
+        ok(-1 < at, 'the README has no tutorial')
+        const tutorial = readme.slice(at + 1, readme.indexOf('\n## ', at + 4))
+        const code = (tutorial.match(/```[a-z]*\n[\s\S]*?```/g) ?? []).join('\n')
+        ok(!/apikey:|secret:/.test(code) && /tenant:/.test(code),
+          'the README tutorial passes a key no call it makes needs')
       }
 
       const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
@@ -1377,6 +1518,82 @@ pub fn main() void {
     ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
     ok(/^\s*ok \d+ - .*every runnable example executes/m.test(suite.out),
       'the README example tests did not run the examples:\n' + tail(suite.out, 40))
+  })
+
+
+  // Each client a block constructs is built as written too, outside test mode,
+  // where the project's credential refusal applies.
+  let hqSource: Promise<string> | undefined
+  const asWrittenSuite = async (dir: string, required: boolean, blocks: string[]) => {
+    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, 'ts')
+    await generateAsWritten('ts', sdkroot, required, await hqSource)
+    linkDeps(sdkroot)
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n```ts\n' + block + '\n```\n').join(''))
+    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+    return run(process.execPath,
+      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+      sdkroot, nestedTestEnv())
+  }
+
+  test('typescript: the README example tests fail a block whose client the project refuses without its credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
+      ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+        /Pass the credential it names, or auth: null/.test(suite.out) &&
+        suite.out.includes('const client = new HqLiveSportsSDK()'),
+      'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    })
+
+  test('typescript: the README example tests pass that block where the project does not require the credential',
+    async () => {
+      const suite = await asWrittenSuite('ts-readme-keyless-open', false, [AS_WRITTEN_TS.keyless])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+        tail(suite.out, 40))
+    })
+
+  test('typescript: the README example tests pass blocks that pass the credential from the environment, or auth: null',
+    async () => {
+      const blocks = [AS_WRITTEN_TS.envRead, AS_WRITTEN_TS.envOption, AS_WRITTEN_TS.authNull]
+      const suite = await asWrittenSuite('ts-readme-credential-required', true, blocks)
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      ok(blocks.length < readmeSummary(suite.out).built,
+        'the README example tests did not build these blocks as written:\n' + tail(suite.out, 40))
+    })
+
+  for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+    test('typescript: the README example tests pass the generated README of a project that ' + project +
+      ' its credential', async (t) => {
+      const dir = 'ts-readme-generated-' + (required ? 'required' : 'open')
+      const suite = await asWrittenSuite(dir, required, [])
+      ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
+      generatedSummary(t, suite.out, signaturesWritten(Path.join(tmp, dir, 'ts'), 'ts',
+        /\bnew HqLiveSportsSDK\(\s*([A-Za-z_$][\w$]*)\s*\)/g), 'typescript')
+    })
+  }
+
+  test('typescript: the README example tests build a client from options the block assigns, and fail ' +
+    'it where those hold no credential the project requires', async () => {
+    const suite = await asWrittenSuite('ts-readme-assigned-required', true, [AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
+    ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
+    ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
+      tail(suite.out, 40))
+  })
+
+  test('typescript: the README example tests report every client the project refuses', async () => {
+    const suite = await asWrittenSuite('ts-readme-every-refusal', true, [AS_WRITTEN_TS.keyless, AS_WRITTEN_TS.assigned])
+    ok(!suite.ok, 'the README example tests passed clients the SDK refuses:\n' + tail(suite.out, 60))
+    ok(suite.out.includes('const client = new HqLiveSportsSDK()') &&
+      suite.out.includes('const client = new HqLiveSportsSDK(options)'),
+    'the failure does not quote each refused block:\n' + tail(suite.out, 80))
   })
 
 
@@ -7316,8 +7533,12 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 // credential, so its corpus step must skip the section and say why.
 const CREDNAME_STRICT = ['c', 'cpp', 'rust', 'csharp', 'kotlin', 'swift', 'zig', 'elixir', 'ocaml']
 
+// The one model whose project requires the credential, where a client built
+// without it is refused; in every other one it is created without it.
+const CREDNAME_REQUIRED = 'an HTTP Basic API whose project requires its credential'
+
 const CREDNAME_MODELS: {
-  name: string, extra: string, lanes?: string[], public?: boolean,
+  name: string, extra: string, lanes?: string[], public?: boolean, required?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -7364,7 +7585,24 @@ main: kit: config: auth: { active: false }
 `,
     public: true,
   },
+  {
+    name: CREDNAME_REQUIRED,
+    extra: `
+main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
+`,
+    required: true,
+  },
 ]
+
+// What each SDK's keyless construction test prints once it has passed: the
+// one request a client built with no credential sent, carrying none; or,
+// where the project requires the credential, the options it was refused
+// without. A test that skipped prints neither.
+const KEYLESS_SENT = /keyless: sent 1 request, no credential/
+const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
+
+// The models a lane with no prepareAuth step runs its keyless test under.
+const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
 
 
 // The prepareAuth corpus section, in the shape create-sdkgen compiles. The
@@ -7420,6 +7658,11 @@ type CredNameStep = {
   // For a public API, what the step prints in place of `ran`: the corpus
   // step skips the section and says why. Null where the step cannot run.
   public?: RegExp | null,
+  // The keyless construction test, whose line `ran` is not: KEYLESS_SENT,
+  // or KEYLESS_REFUSED under the model whose project requires the credential.
+  keyless?: boolean,
+  // Builds what a later step runs, so it runs before the keyless test alone.
+  builds?: boolean,
 }
 
 type CredNameLane = {
@@ -7427,6 +7670,8 @@ type CredNameLane = {
   needs: string,
   prepare?: (sdkroot: string) => string | null,
   steps: CredNameStep[],
+  // The models the lane runs, where not every one.
+  only?: string[],
 }
 
 
@@ -7471,6 +7716,18 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => Fs.existsSync(TSC)
+          ? {
+            bin: process.execPath,
+            args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'construction.test.js')],
+            env: nestedTestEnv(),
+          }
+          : null,
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7501,6 +7758,16 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^\s*ok \d+ - auth-basic/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => ({
+          bin: process.execPath,
+          args: ['--test', '--test-reporter=tap', Path.join('test', 'construction.test.js')],
+          env: nestedTestEnv(),
+        }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7533,6 +7800,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic/,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
+      {
+        name: 'the construction suite, keyless test and refusals',
+        keyless: true,
+        cmd: () => {
+          const go = toolchain('go')
+          return null == go ? null : { bin: go, args: ['test', './test/', '-run', 'TestConstruction', '-v'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7551,6 +7827,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /1 passed/,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7568,6 +7850,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => minitest(['test/primary_utility_test.rb', '-v', '-n', 'test_prepare_auth_basic']),
         ran: /1 runs, \d+ assertions, 0 failures, 0 errors/,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => minitest(['test/construction_test.rb', '-v']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7589,6 +7877,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the summary is what is read.
         public: /Tests: 1, Assertions: \d+, Skipped: 1\./,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => phpunit(['test/ConstructionTest.php']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7608,6 +7902,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => busted(['--filter', 'prepareAuth', 'test/primary_utility_test.lua']),
         ran: /1 success \/ 0 failures \/ 0 errors/,
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => busted(['test/construction_test.lua']),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7638,6 +7938,15 @@ const CREDNAME_LANES: CredNameLane[] = [
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const perl = toolchain('perl')
+          return null == perl ? null : { bin: perl, args: ['-Ilib', 't/construction.t'] }
+        },
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7657,6 +7966,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /test result: ok\. 1 passed; 0 failed/,
         public: /^SKIP prepareAuth: this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => cargoTest(['--test', 'construction_test', '--', '--nocapture']),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7668,12 +7983,14 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cc = cCompiler()
           return null == make || null == cc ? null : {
             bin: make,
-            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out'],
+            args: ['CC=' + cc, 'tests/pipeline_test.out', 'tests/primary_corpus_test.out',
+              'tests/construction_test.out'],
           }
         },
         ran: /primary_corpus_test\.out/,
@@ -7692,6 +8009,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\(s\) FAILED$/m,
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'tests', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7700,12 +8023,14 @@ const CREDNAME_LANES: CredNameLane[] = [
     steps: [
       {
         name: 'the suites build',
+        builds: true,
         cmd: () => {
           const make = toolchain('make')
           const cxx = cxxCompiler()
           return null == make || null == cxx ? null : {
             bin: make,
-            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out'],
+            args: ['-j2', 'CXX=' + cxx, 'test/pipeline_test.out', 'test/primary_utility_test.out',
+              'test/construction_test.out'],
           }
         },
         ran: /primary_utility_test\.out/,
@@ -7723,6 +8048,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         }),
         ran: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: (sdkroot) => ({ bin: Path.join(sdkroot, 'test', 'construction_test.out'), args: [] }),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7752,6 +8083,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /^\s*Total tests: 1\s*\n\s*Passed: 1\s*$/m,
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => dotnetTest('ConstructionTest', 'detailed'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7771,6 +8108,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => junitReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => gradleTest('*ConstructionTest*'),
+        report: (sdkroot) => junitReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7797,6 +8141,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /Executed 1 test, with 0 failures/,
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => swiftTest('ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7815,6 +8165,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: /primary prepareAuth: [1-9]\d* case/,
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => zigTest('construction keyless'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7832,6 +8188,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => mixTest([Path.join('test', 'primary_utility_test.exs'), '--only', 'prepare_auth']),
         ran: /^PRIMARY prepareAuth: CASES [1-9]\d* /m,
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => mixTest([Path.join('test', 'construction_test.exs')]),
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -7853,6 +8215,13 @@ const CREDNAME_LANES: CredNameLane[] = [
         // no case but the one a public API skips.
         public: null,
       },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        // Linked into the sdk suite, which this reruns, built.
+        cmd: () => ocamlMake('test-sdk'),
+        ran: KEYLESS_SENT,
+      },
     ],
   },
   {
@@ -7871,6 +8240,46 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
         ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
+      },
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => maven(['-Dtest=ConstructionTest']),
+        report: (sdkroot) => surefireReport(sdkroot, 'ConstructionTest'),
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const scalacli = toolchain('scala-cli')
+          return null == scalacli ? null
+            : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConstructionTestMain'] }
+        },
+        ran: KEYLESS_SENT,
+      },
+    ],
+  },
+  {
+    target: 'clojure',
+    needs: 'the clojure CLI (`clojure`)',
+    only: KEYLESS_MODELS,
+    steps: [
+      {
+        name: 'the keyless construction test',
+        keyless: true,
+        cmd: () => {
+          const clj = toolchain('clojure')
+          return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+        },
+        ran: KEYLESS_SENT,
       },
     ],
   },
@@ -8038,6 +8447,7 @@ describe('generated auth tests discover the credential name', () => {
     const strict = CREDNAME_STRICT.includes(lane.target)
     for (const model of CREDNAME_MODELS) {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
+      if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public))
 
     test(lane.target + ': ' + model.name,
@@ -8076,11 +8486,20 @@ describe('generated auth tests discover the credential name', () => {
           }
 
           ok(true === step.byline || ran.ok,
-            lane.target + ': ' + step.name + ' FAILED for ' + model.name +
-            ' - the generated test names the credential instead of reading ' +
-            'where prepareAuth put it:\n' + tail(ran.out))
+            lane.target + ': ' + step.name + ' FAILED for ' + model.name + (step.keyless
+              ? ' - a client built without its credential was refused, or sent one,' +
+                ' or a construction case failed:\n'
+              : ' - the generated test names the credential instead of reading ' +
+                'where prepareAuth put it:\n') + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless) {
+            const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+            ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
+              (model.required ? 'refusing' : 'sending no credential for') +
+              ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+            continue
+          }
           if (model.public && null != step.public) {
             ok(step.public.test(seen),
               lane.target + ': ' + step.name + ' did not report what a public API ' +
@@ -8097,6 +8516,139 @@ describe('generated auth tests discover the credential name', () => {
     }
   }
 
+})
+
+
+// The keyless construction test again, on SDKs generated from the real
+// definitions in test/fixture/authshape/ as apidef models them, so each
+// target builds what an API's own operations make of it. The definition
+// whose every operation needs its credential runs once more in a project
+// that requires it, which refuses the client naming only that credential.
+const AUTHSHAPE_UNITS = [
+  ...AUTH_SHAPES.map((shape) => ({ shape, required: false })),
+  ...AUTH_SHAPES.filter((shape) => shape.file.startsWith('all-required.'))
+    .map((shape) => ({ shape, required: true })),
+]
+
+describe('SDKs generated from real definitions, built without their credential', () => {
+
+  let tmp = ''
+  const sources = new Map<string, Promise<string>>()
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-authshape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // One apidef run per definition, whichever units of it this process runs.
+  function source(shape: { file: string, slug: string }): Promise<string> {
+    if (!sources.has(shape.file)) {
+      sources.set(shape.file, apiSource(Path.join(tmp, 'def', shape.slug), shape))
+    }
+    return sources.get(shape.file)!
+  }
+
+  for (const lane of CREDNAME_LANES) {
+    const steps = lane.steps.filter((step) => step.keyless || step.builds)
+    for (const { shape, required } of AUTHSHAPE_UNITS) {
+      const line = required
+        ? new RegExp('keyless: refused without ' + shape.needs.join(', ') + '(?![\\w,])')
+        : KEYLESS_SENT
+
+    test(lane.target + ': the ' + shape.slug + ' definition' +
+      (required ? ', in a project that requires its credential' : ''),
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        removeTree(sdkroot)
+        await generateTo(lane.target, sdkroot, required ? AUTH_REQUIRED : undefined, undefined,
+          { api: await source(shape) })
+
+        const cmds = steps.map((step) => step.cmd(sdkroot))
+        if (cmds.some((cmd) => null == cmd)) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        if (null != notready) {
+          return t.skip(lane.target + ': ' + notready)
+        }
+
+        for (let at = 0; at < steps.length; at++) {
+          const step = steps[at]
+          const cmd = cmds[at]!
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' +
+              tail(ran.out, 3))
+          }
+
+          const gap = UNUSABLE.find((re) => re.test(ran.out))
+          if (null != gap && !ran.ok) {
+            return t.skip(lane.target + ': toolchain present but not usable (' +
+              gap.source + '):\n' + tail(ran.out))
+          }
+
+          ok(true === step.byline || ran.ok,
+            lane.target + ': ' + step.name + ' FAILED for the ' + shape.file + ' definition:\n' +
+            tail(ran.out))
+
+          const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          const want = step.keyless ? line : step.ran
+          ok(want.test(seen), lane.target + ': ' + step.name + ' did not print ' + want.source +
+            ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
+        }
+      })
+    }
+  }
+
+})
+
+
+// py-data's data() builds its client the way the SDK's keyless construction
+// test does, through the same stub: created and sending no credential, or,
+// where the project requires the credential, refused by the SDK. Each of the
+// SDK's exemptions builds it in either project, so the SDK carries the
+// features they need.
+const DATA_EXEMPT = [
+  /keyless: auth=None, sent 1 request, no credential/,
+  /keyless: test mode, built the client/,
+  /keyless: secrets, sent 1 request with the credential it held/,
+]
+
+describe('data() without a credential, as the SDK it wraps', () => {
+
+  let tmp = ''
+
+  before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
+  after(() => { if ('' !== tmp) removeTree(tmp) })
+
+  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name))) {
+    test('py-data: data() without a credential, ' + model.name, async (t) => {
+      const cmd = pytest(['test/test_keyless.py', '-q', '-s'])
+      if (null == cmd) return t.skip('no python with pytest here')
+      if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
+
+      const root = Path.join(tmp, model.required ? 'required' : 'open')
+      removeTree(root)
+      await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
+      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+      for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
+        t.diagnostic('py-data: ' + said)
+      }
+      ok(line.test(ran.out), 'py-data: data() did not report ' +
+        (model.required ? 'refusing' : 'sending no credential for') +
+        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      for (const exempt of DATA_EXEMPT) {
+        ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
+      }
+    })
+  }
 })
 
 
@@ -8608,7 +9160,7 @@ const CLEAN_LANES: CleanLane[] = [
 // One sweep: the SDK generated from `model`, its shipped sweep run, and each
 // line it prints required.
 async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
-  features: string[], label: string) {
+  features: string[], label: string): Promise<string | undefined> {
   const files = await generateTo(lane.target, sdkroot, model, features)
 
   ok(null != files[lane.runner],
@@ -8678,6 +9230,7 @@ async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: strin
 
   const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
   strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+  return ran.out
 }
 
 
@@ -10133,11 +10686,44 @@ describe('the go concurrency lane', () => {
 })
 
 
+// A feature suite names the features it drives, and must pass in an SDK that
+// lacks some by skipping their tests. Each lane below runs with its whole
+// set, then with these left out: netsim, which a project carries only where
+// it adds it, and all but the test feature.
+const FEATURE_SUITE_LEAVES: { title: string, keep: (feature: string) => boolean }[] = [
+  { title: ' in an SDK without netsim', keep: (feature) => 'netsim' !== feature },
+  { title: ' in an SDK with the test feature alone', keep: (feature) => 'test' === feature },
+]
+
+// Generates an SDK with part of a feature set. The rest is declared and off:
+// generation drops the source and tests of a declared feature only, which
+// leaves the SDK as `target add` leaves a project that never added it. A lane
+// whose SDK still carries that source proves nothing, so it must be gone.
+async function generateLeaving(
+  target: string, sdkroot: string, features: string[], keep: (feature: string) => boolean,
+): Promise<Record<string, string>> {
+  const on = features.filter(keep)
+  const off = EVERY_FEATURE.filter((feature) => !on.includes(feature))
+  const files = await generateTo(target, sdkroot,
+    off.map((name) => `main: kit: feature: ${name}: { title: '${name}', active: false }\n`).join(''),
+    on)
+  const left = findFeatureSources(Fs, sdkroot, EVERY_FEATURE)
+    .filter((source: { name: string }) => off.includes(source.name))
+    .map((source: { path: string }) => source.path)
+  deepStrictEqual(left, [], target + ': the SDK still carries the source of a feature that is off')
+  return files
+}
+
 // The feature suite a generated SDK ships drives each present feature through
 // the SDK's own offline harness, which no other lane runs.
 const FEATURE_SUITE_LANES: { target: string, runner: string }[] = [
   { target: 'ts', runner: Path.join('dist-test', 'feature.test.js') },
   { target: 'js', runner: Path.join('test', 'feature.test.js') },
+]
+
+// netsim too: the audit test, and the failure-path tests, skip without it.
+const FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout',
 ]
 
 // The features that pass what they record through clean, and the cache, which
@@ -10466,9 +11052,7 @@ describe('the feature suite runs from a generated SDK', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
       }
       const sdkroot = Path.join(tmp, lane.target)
-      // netsim too: the audit test, and the failure-path tests, skip without it.
-      await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'rbac', 'retry', 'timeout'])
+      await generateTo(lane.target, sdkroot, undefined, FEATURE_SUITE_FEATURES)
       const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
@@ -10487,6 +11071,26 @@ describe('the feature suite runs from a generated SDK', () => {
       strictEqual(tapRan(ran.out, 'action-keys-clean'), FEATURE_SUITE_ACTION_KEY_CLEAN_TESTS,
         lane.target + ': not every test of a cleaned action ran in the generated feature suite:\n' +
         tail(ran.out))
+    })
+
+    FEATURE_SUITE_LEAVES.forEach((leaves, at) => {
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const clean = CLEAN_LANES.find((l) => l.target === lane.target)!
+        if (null == clean.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        await generateLeaving(lane.target, sdkroot, FEATURE_SUITE_FEATURES, leaves.keep)
+        const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(process.execPath, ['--test', '--test-reporter=tap', lane.runner],
+          sdkroot, nestedTestEnv())
+        ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED' + leaves.title + ':\n' +
+          tail(ran.out, 60))
+        ok(/^# pass [1-9]\d*$/m.test(ran.out), lane.target + ': the feature suite ran no test' +
+          leaves.title + ':\n' + tail(ran.out))
+      })
     })
   }
 
@@ -12592,6 +13196,298 @@ describe('the README examples run for a slug carrying the word client', () => {
 })
 
 
+// The blocks below, in each target that runs its README examples: a client
+// built with no credential, one given its key from an environment variable
+// read first or in the options, and one told to send none. go runs only a
+// complete program, so its blocks are programs importing the module its
+// README does.
+const GO_PROGRAM = (readme: string, body: string, os = false) => '```go\npackage main\n\nimport (\n\t"fmt"\n' +
+  (os ? '\t"os"\n' : '') + '\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] + '\n)\n\nfunc main() {\n' + body +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n' +
+  '\tfeature, err := client.Feature(nil).Load(map[string]any{"feature": "example_feature", "sport": "example_sport"}, nil)\n' +
+  '\tif err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(feature.(sdk.Entity).Data())\n}\n```'
+
+const AS_WRITTEN_LANES: {
+  target: string,
+  // How the README builds a client.
+  ctor: RegExp,
+  // The fence of the target's blocks, a construction from one name (captured),
+  // and which blocks its README test builds as written.
+  fence: string,
+  signature: RegExp,
+  runs?: (code: string) => boolean,
+  command?: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  keyless: (readme: string) => string,
+  // The line of the keyless block a failure quotes.
+  quoted: string,
+  envRead: (readme: string) => string,
+  envOption: (readme: string) => string,
+  authNull: (readme: string) => string,
+  // A client built from options the block assigns, holding no credential.
+  assigned: (readme: string) => string,
+  assignedQuoted: string,
+}[] = [
+  {
+    target: 'py',
+    ctor: /HqLiveSportsSDK\(/,
+    fence: 'python',
+    signature: /(?<![\w.])HqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // Its summary goes to stdout, which pytest keeps for a failure alone.
+    command: () => pytest(['test/test_readme_examples.py', '-q', '-s']),
+    keyless: () => '```python\nclient = HqLiveSportsSDK()\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    quoted: 'client = HqLiveSportsSDK()',
+    envRead: () => '```python\nimport os\n\napikey = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if not apikey:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
+      'client = HqLiveSportsSDK({"apikey": apikey})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    envOption: () => '```python\nimport os\n\n' +
+      'client = HqLiveSportsSDK({"apikey": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": None})\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assigned: () => '```python\noptions = {"base": "http://localhost:8080"}\nclient = HqLiveSportsSDK(options)\n' +
+      'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
+      'print(feature.data_get())\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK(options)',
+  },
+  {
+    target: 'rb',
+    ctor: /HqLiveSportsSDK\.new/,
+    fence: 'ruby',
+    signature: /HqLiveSportsSDK\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```ruby\nclient = HqLiveSportsSDK.new\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    quoted: 'client = HqLiveSportsSDK.new',
+    envRead: () => '```ruby\napikey = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
+      'raise "set HQ_LIVE_SPORTS_README_KEY" if apikey.to_s.empty?\n' +
+      'client = HqLiveSportsSDK.new({ "apikey" => apikey })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "apikey" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => nil })\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assigned: () => '```ruby\noptions = { "base" => "http://localhost:8080" }\n' +
+      'client = HqLiveSportsSDK.new(options)\n' +
+      'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
+      'puts feature.data_get\n```',
+    assignedQuoted: 'client = HqLiveSportsSDK.new(options)',
+  },
+  {
+    target: 'php',
+    ctor: /new HqLiveSportsSDK\(/,
+    fence: 'php',
+    signature: /new HqLiveSportsSDK\(\s*(\$?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```php\n<?php\n$client = new HqLiveSportsSDK();\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    quoted: '$client = new HqLiveSportsSDK();',
+    envRead: () => '```php\n<?php\n$apikey = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
+      'if ($apikey === false || $apikey === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
+      '$client = new HqLiveSportsSDK(["apikey" => $apikey]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["apikey" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => null]);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assigned: () => '```php\n<?php\n$options = ["base" => "http://localhost:8080"];\n' +
+      '$client = new HqLiveSportsSDK($options);\n' +
+      '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
+      'print_r($feature->data_get());\n```',
+    assignedQuoted: '$client = new HqLiveSportsSDK($options);',
+  },
+  {
+    target: 'lua',
+    ctor: /sdk\.new\(/,
+    fence: 'lua',
+    signature: /\bsdk\.new\(\s*([A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```lua\nlocal client = sdk.new()\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    quoted: 'local client = sdk.new()',
+    envRead: () => '```lua\nlocal apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if apikey == nil or apikey == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
+      'local client = sdk.new({ apikey = apikey })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    // A lua table holds no nil: false asks for no credential.
+    authNull: () => '```lua\nlocal client = sdk.new({ auth = false })\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assigned: () => '```lua\nlocal options = { base = "http://localhost:8080" }\nlocal client = sdk.new(options)\n' +
+      'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
+      'if err then error(err) end\nprint(feature:data_get())\n```',
+    assignedQuoted: 'local client = sdk.new(options)',
+  },
+  {
+    target: 'perl',
+    ctor: /HqLiveSportsSDK->new/,
+    fence: 'perl',
+    signature: /HqLiveSportsSDK->new\(\s*([$%@]?[A-Za-z_]\w*)\s*\)/g,
+    keyless: () => '```perl\nmy $client = HqLiveSportsSDK->new();\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    quoted: 'my $client = HqLiveSportsSDK->new();',
+    envRead: () => '```perl\nmy $apikey = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
+      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $apikey && length $apikey;\n' +
+      'my $client = HqLiveSportsSDK->new({ \'apikey\' => $apikey });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => undef });\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assigned: () => '```perl\nmy $options = { \'base\' => \'http://localhost:8080\' };\n' +
+      'my $client = HqLiveSportsSDK->new($options);\n' +
+      'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
+      'print ref($feature), "\\n";\n```',
+    assignedQuoted: 'my $client = HqLiveSportsSDK->new($options);',
+  },
+  {
+    target: 'go',
+    ctor: /sdk\.NewHqLiveSportsSDK\(/,
+    fence: 'go',
+    signature: /sdk\.NewHqLiveSportsSDK\(\s*([A-Za-z_]\w*)\s*\)/g,
+    // A complete program, or a file example, runs; any other fragment compiles.
+    runs: (code) => code.includes('func main') || code.includes('.Binary('),
+    keyless: (readme) => GO_PROGRAM(readme, '\tclient, err := sdk.NewHqLiveSportsSDK(nil)\n'),
+    quoted: 'client, err := sdk.NewHqLiveSportsSDK(nil)',
+    envRead: (readme) => GO_PROGRAM(readme, '\tapikey := os.Getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      '\tif apikey == "" {\n\t\tpanic("set HQ_LIVE_SPORTS_README_KEY")\n\t}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": apikey})\n', true),
+    envOption: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
+    authNull: (readme) => GO_PROGRAM(readme,
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": nil})\n'),
+    assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
+      '\tclient, err := sdk.NewHqLiveSportsSDK(options)\n'),
+    assignedQuoted: 'client, err := sdk.NewHqLiveSportsSDK(options)',
+  },
+]
+
+
+describe('the README examples build each client as written', () => {
+
+  let tmp = ''
+  let hqSource: Promise<string> | undefined
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-aswritten-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  // The target's README suite, run over its generated README with the blocks
+  // appended, or null where the toolchain is missing.
+  const asWrittenLane = async (t: any, lane: typeof AS_WRITTEN_LANES[number], dir: string,
+    required: boolean, blocks: ((readme: string) => string)[]) => {
+    const readme = README_LANES.find((row) => row.target === lane.target)!
+    hqSource = hqSource ?? apiSource(Path.join(tmp, 'def-hq'), HQ_SHAPE)
+    const sdkroot = Path.join(tmp, dir, lane.target)
+    const files = await generateAsWritten(lane.target, sdkroot, required, await hqSource, lane.ctor)
+    ok(null != files[readme.runner], lane.target + ': ' + readme.runner + ' was not generated')
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+      blocks.map((block) => '\n' + block(String(files['README.md'])) + '\n').join(''))
+
+    const cmd = (lane.command ?? readme.command)()
+    if (null == cmd) {
+      t.skip('no usable ' + lane.target + ' toolchain here (' + readme.needs + ')')
+      return null
+    }
+    const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    if (ran.unlaunchable) {
+      t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      return null
+    }
+    return { ...ran, lane: readme }
+  }
+
+  for (const lane of AS_WRITTEN_LANES) {
+    test(lane.target + ': the README example tests fail a block whose client the project refuses ' +
+      'without its credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-required', true, [lane.keyless])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes('Pass the credential it names') && ran.out.includes(lane.quoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+    })
+
+    test(lane.target + ': the README example tests pass that block where the project does not require ' +
+      'the credential', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-keyless-open', false, [lane.keyless])
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests pass blocks that pass the credential from the ' +
+      'environment, or ask for none', async (t) => {
+      const blocks = [lane.envRead, lane.envOption, lane.authNull]
+      const ran = await asWrittenLane(t, lane, lane.target + '-credential-required', true, blocks)
+      if (null == ran) return
+      ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+      ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+      ok(blocks.length < readmeSummary(ran.out).built, lane.target + ': the README suite did not build these ' +
+        'blocks as written:\n' + tail(ran.out, 40))
+    })
+
+    for (const [project, required] of [['requires', true], ['does not require', false]] as [string, boolean][]) {
+      test(lane.target + ': the README example tests pass the generated README of a project that ' +
+        project + ' its credential', async (t) => {
+        const dir = lane.target + '-generated-' + (required ? 'required' : 'open')
+        const ran = await asWrittenLane(t, lane, dir, required, [])
+        if (null == ran) return
+        ok(ran.ok, lane.target + ': the README examples failed:\n' + tail(ran.out, 60))
+        ok(ran.lane.ran.test(ran.out), lane.target + ': the README suite reported no full run:\n' + tail(ran.out))
+        generatedSummary(t, ran.out, signaturesWritten(Path.join(tmp, dir, lane.target), lane.fence,
+          lane.signature, lane.runs), lane.target)
+      })
+    }
+
+    test(lane.target + ': the README example tests build a client from options the block assigns, and ' +
+      'fail it where those hold no credential the project requires', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-assigned-required', true, [lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
+      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+        ran.out.includes(lane.assignedQuoted),
+      lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
+      ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
+        tail(ran.out, 40))
+    })
+
+    test(lane.target + ': the README example tests report every client the project refuses', async (t) => {
+      const ran = await asWrittenLane(t, lane, lane.target + '-every-refusal', true, [lane.keyless, lane.assigned])
+      if (null == ran) return
+      ok(!ran.ok, lane.target + ': the README examples passed clients the SDK refuses:\n' + tail(ran.out, 60))
+      ok(ran.out.includes(lane.quoted) && ran.out.includes(lane.assignedQuoted),
+        lane.target + ': the failure does not quote each refused block:\n' + tail(ran.out, 80))
+    })
+  }
+})
+
+
 // The documented examples of the languages below, compiled against the
 // generated SDK: each block in the target's language in its README, its
 // REFERENCE and the root README. A fragment is compiled inside a function, with
@@ -13345,6 +14241,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       ok(/APIKEY/.test(code) && !/SECRET/.test(code),
         lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
     }
+    if ('basic-open' === shape) {
+      ok(!/APIKEY|SECRET/.test(code) && /"tenant"/.test(code),
+        lane.target + ': the examples build the client with a key no call they make needs')
+    }
 
     check?.(blocks)
 
@@ -13363,8 +14263,10 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
       ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
   }
 
-  // The last model names a load parameter and a create field a"b\c.
-  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')]]
+  // The last two: a load parameter and a create field named a"b\c, and Basic
+  // with every call open, whose quick starts make the client without the key.
+  const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')],
+    ['basic-open', BASIC_OPEN]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
       await docLane(t, lane, shape, extra)
@@ -16937,7 +17839,7 @@ describe('the binary feature runs from a generated SDK', () => {
       strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
     })
 
-    test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {
+    test(lane.target + ': binary trim: the feature leaves nothing behind when off', async (t) => {
       if (null == lane.command()) {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
@@ -16955,12 +17857,18 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
         'binary_feature_inactive,binary_feature_inactive' +
         (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
+    })
 
-      const sessions = SESSION_TARGETS.includes(lane.target)
-      for (const without of lanePlugins(lane.target)) {
+    for (const without of lanePlugins(lane.target)) {
+      test(lane.target + ': binary trim: the ' + without + ' plugin leaves nothing behind', async (t) => {
+        if (null == lane.command()) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without),
+            SESSION_TARGETS.includes(lane.target)),
           ['test', 'log', 'binary'])
         // A plugin's folder takes an underscore where a module name takes no hyphen.
         const folders = [without, without.replace(/-/g, '_')].map((n) => 'feature/binary/plugin/' + n + '/')
@@ -16976,8 +17884,8 @@ describe('the binary feature runs from a generated SDK', () => {
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))
-      }
-    })
+      })
+    }
   }
 })
 
@@ -17841,6 +18749,10 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
 // Each generated SDK's own suites, run as its consumer runs them. The targeted
 // lanes above read one line each; these read the exit of a whole suite.
 
+const NATIVE_FEATURE_SUITE_FEATURES = [
+  ...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout',
+]
+
 // The feature suites of the dynamic targets, beside the ts and js lane above.
 const NATIVE_FEATURE_SUITE_LANES: {
   target: string,
@@ -17928,22 +18840,27 @@ describe('the native feature suites run from a generated SDK', () => {
     if ('' !== tmp) removeTree(tmp)
   })
 
+  const whole = { title: '', keep: null as null | ((feature: string) => boolean) }
   for (const lane of NATIVE_FEATURE_SUITE_LANES) {
-    test(lane.target + ': the generated feature suite passes', async (t) => {
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-      const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, undefined,
-        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout'])
-      ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
-        'expected ' + lane.runner)
+    [whole, ...FEATURE_SUITE_LEAVES].forEach((leaves, at) => {
+      const what = 'feature suite' + leaves.title
+      test(lane.target + ': the generated feature suite passes' + leaves.title, async (t) => {
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+        const sdkroot = Path.join(tmp, lane.target + '-' + at)
+        const files = null == leaves.keep
+          ? await generateTo(lane.target, sdkroot, undefined, NATIVE_FEATURE_SUITE_FEATURES)
+          : await generateLeaving(lane.target, sdkroot, NATIVE_FEATURE_SUITE_FEATURES, leaves.keep)
+        ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
+          'expected ' + lane.runner)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      const skip = suiteVerdict(lane.target, 'feature suite', ran)
-      if (null != skip) return t.skip(skip)
-      ok(lane.ran.test(ran.out), lane.target + ': the feature suite ran no test:\n' + tail(ran.out))
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        const skip = suiteVerdict(lane.target, what, ran)
+        if (null != skip) return t.skip(skip)
+        ok(lane.ran.test(ran.out), lane.target + ': the ' + what + ' ran no test:\n' + tail(ran.out))
+      })
     })
   }
 })
@@ -18816,7 +19733,9 @@ const SHAPES: Shape[] = [
   { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
     codec: true, slot: true, nightly: [] },
   { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
-    codec: false, slot: false, nightly: [] },
+    codec: true, slot: false, nightly: [] },
+  // An append is a raw request body, but its session driver's, so no codec
+  // suite is generated for it.
   { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
     codec: false, slot: false, nightly: ['binary'] },
   { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
@@ -18847,6 +19766,16 @@ const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: b
 const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
+
+// Every line of a suite's run that begins `binary: `, `codec: ` or `clean: `,
+// logged; any that is no tally must be the reference's words for what was
+// left out, or a platform line of its target.
+function heldToWords(t: any, target: string, out: string): void {
+  const { lines, strange } = heldLines(target, out)
+  for (const line of lines) t.diagnostic(line)
+  deepStrictEqual(strange, [], 'the ' + target + ' suite said what it left out in words ' +
+    'that are not the reference\'s')
+}
 
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
@@ -18906,6 +19835,7 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
           ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
         strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+        heldToWords(t, lane.target, ran.out)
         // A suite whose client could not be built would say the API has no slot.
         ok(!shape.slot || 0 < Number(line?.[1] ?? 0), 'the ' + lane.target +
           ' binary suite ran no case for an API with a slot:\n' + tail(ran.out))
@@ -18942,6 +19872,7 @@ describe('a generated suite passes whatever its API holds', () => {
         ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
           tail(ran.out))
         strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+        heldToWords(t, lane.target, ran.out)
       })
     }
 
@@ -18954,8 +19885,9 @@ describe('a generated suite passes whatever its API holds', () => {
         // to send, with the binary feature and its plugins shipped.
         const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
           shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
-        await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+        const out = await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
           [...CLEAN_FEATURES, 'binary'], shape.key)
+        if (null != out) heldToWords(t, lane.target, out)
       })
     }
   }

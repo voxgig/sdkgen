@@ -51,19 +51,16 @@ const StreamContent = struct {
         const self: *StreamContent = @ptrCast(@alignCast(p));
         // The caller's own failure is named by its code, its message not repeated.
         const n = switch (self.reader.read(buf)) {
-            .err => |e| return .{ .err = if (std.mem.startsWith(u8, e.code, "binary_")) e else SdkError.make("binary_source_refused",
-                std.fmt.allocPrint(h.A(), "The stream source failed while it was sent ({s}).", .{e.code}) catch "") },
+            .err => |e| return .{ .err = if (std.mem.startsWith(u8, e.code, "binary_")) e else SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "The stream source failed while it was sent ({s}).", .{e.code}) catch "") },
             .n => |n| n,
         };
         self.count += n;
         if (self.size) |size| {
             if (size < self.count) {
-                return .{ .err = SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(),
-                    "A stream source gave more than the {d} bytes it declared.", .{size}) catch "") };
+                return .{ .err = SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "A stream source gave more than the {d} bytes it declared.", .{size}) catch "") };
             }
             if (0 == n and self.count != size) {
-                return .{ .err = SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(),
-                    "A stream source gave {d} of the {d} bytes it declared.", .{ self.count, size }) catch "") };
+                return .{ .err = SdkError.make("binary_source_refused", std.fmt.allocPrint(h.A(), "A stream source gave {d} of the {d} bytes it declared.", .{ self.count, size }) catch "") };
             }
         }
         return .{ .n = n };

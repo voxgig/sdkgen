@@ -304,8 +304,9 @@ const AUTH_STATES: [string, string, string?][] = [
   ['basic while the spec declares no auth', "main: kit: config: auth: { basic: true, in: 'header' }"],
 ]
 
-// The options construction is refused without, in each state above.
-const CREDENTIAL: Record<string, string[]> = {
+// The options each state's scheme authenticates with: what construction is
+// refused without, in a project that requires its credential.
+const NEEDS: Record<string, string[]> = {
   'public': [],
   'bearer, renamed, no prefix': ['apikey'],
   'basic in the header': ['apikey', 'secret'],
@@ -321,20 +322,26 @@ describe('auth, server and environment facts', () => {
 
   test('auth: each part equals the code it is computed for, in every auth state', () => {
     for (const [label, extra, api] of AUTH_STATES) {
-      const model = makeModel(['ts'], undefined, extra, undefined, undefined, api)
-      const auth = fact(model.main[KIT], 'auth')
-      const basic = isHttpBasicAuth(model)
-      const where = resolveAuthIn(model)
-      deepStrictEqual(auth, {
-        apikey: isAuthActive(model),
-        suppressed: isAuthSuppressed(model),
-        basic,
-        in: where,
-        name: resolveAuthName(model),
-        prefix: resolveAuthPrefix(model),
-        secret: basic && 'header' === where && !isAuthSuppressed(model),
-        credential: CREDENTIAL[label],
-      }, label)
+      for (const required of [false, true]) {
+        const model = makeModel(['ts'], undefined,
+          extra + (required ? '\nmain: kit: config: auth: required: true\n' : ''), undefined, undefined, api)
+        const auth = fact(model.main[KIT], 'auth')
+        const basic = isHttpBasicAuth(model)
+        const where = resolveAuthIn(model)
+        const suppressed = isAuthSuppressed(model)
+        deepStrictEqual(auth, {
+          apikey: isAuthActive(model),
+          suppressed,
+          basic,
+          in: where,
+          name: resolveAuthName(model),
+          prefix: resolveAuthPrefix(model),
+          secret: basic && 'header' === where && !suppressed,
+          required: required && !suppressed,
+          needs: NEEDS[label],
+          credential: required ? NEEDS[label] : [],
+        }, label + (required ? ', required' : ''))
+      }
     }
   })
 
@@ -417,7 +424,10 @@ describe('auth, server and environment facts', () => {
 // credential meets, as apidef records them.
 describe('security scheme facts', () => {
 
-  function payconex(extra = '') {
+  // PayConex asked for the refusal, so its project requires the credential.
+  const REQUIRED = '\nmain: kit: config: auth: required: true\n'
+
+  function payconex(extra = REQUIRED) {
     const model = makeModel(['ts', 'go'], undefined, PAYCONEX_MODEL + extra, ['test', 'log', 'hmac'],
       undefined, API_AUTH)
     model.const = { name: model.name, year: 2026 }
@@ -427,44 +437,71 @@ describe('security scheme facts', () => {
 
   const BASIC_ALTERNATIVE = {
     scheme: 'basicAuth', primary: false, kind: 'basic', in: 'header', name: 'Authorization',
-    prefix: 'Basic', credential: ['apikey', 'secret'],
+    prefix: 'Basic', needs: ['apikey', 'secret'], credential: ['apikey', 'secret'],
   }
 
   test('schemes: an hmac primary compiles its format once, beside its Basic alternative', () => {
     const kit = payconex().main[KIT]
     deepStrictEqual(fact(kit, 'schemes'), [{
       scheme: 'hmac', primary: true, kind: 'hmac', in: 'header', name: 'Authorization',
-      prefix: 'Bearer', credential: ['apikey', 'secret'], hmac: PAYCONEX_FORMAT,
+      prefix: 'Bearer', needs: ['apikey', 'secret'], credential: ['apikey', 'secret'], hmac: PAYCONEX_FORMAT,
     }, BASIC_ALTERNATIVE])
     deepStrictEqual(fact(kit, 'servers').map((s: any) => [s.name, s.scheme]),
       [['prod', 'hmac'], ['cert', 'basicAuth']])
     strictEqual(fact(kit, 'auth').secret, true)
+    strictEqual(fact(kit, 'auth').required, true)
     deepStrictEqual(fact(kit, 'auth').credential, ['apikey', 'secret'])
   })
 
+  test('schemes: a project that does not require its credential is refused without none', () => {
+    const kit = payconex('').main[KIT]
+    strictEqual(fact(kit, 'auth').required, false)
+    deepStrictEqual(fact(kit, 'auth').needs, ['apikey', 'secret'])
+    deepStrictEqual(fact(kit, 'auth').credential, [])
+    deepStrictEqual(fact(kit, 'schemes').map((s: any) => [s.scheme, s.needs, s.credential]), [
+      ['hmac', ['apikey', 'secret'], []], ['basicAuth', ['apikey', 'secret'], []]])
+
+    const off = payconex(REQUIRED + 'main: kit: config: auth: active: false\n').main[KIT]
+    strictEqual(fact(off, 'auth').required, false)
+    deepStrictEqual(fact(off, 'auth').credential, [])
+  })
+
   test('config: every target carries the schemes a client chooses between', () => {
-    const model = payconex()
-    for (const target of ['ts', 'go']) {
-      const def = configDefinition(model, target).def
-      deepStrictEqual(def.schemes, [PAYCONEX_SCHEME, {
-        name: 'basicAuth', kind: 'basic', credential: ['apikey', 'secret'],
-        auth: { prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' },
-      }], target)
-      deepStrictEqual(def.servers.map((s: any) => s.scheme), ['hmac', 'basicAuth'], target)
-      strictEqual(def.feature.hmac.transport, 'sign', target)
+    const basic = (credential: string[]) => ({
+      name: 'basicAuth', kind: 'basic', credential,
+      auth: { prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' },
+    })
+    for (const [extra, credential] of [[REQUIRED, ['apikey', 'secret']], ['', []]] as [string, string[]][]) {
+      const model = payconex(extra)
+      for (const target of ['ts', 'go']) {
+        const def = configDefinition(model, target).def
+        deepStrictEqual(def.schemes, [{ ...PAYCONEX_SCHEME, credential }, basic(credential)], target)
+        deepStrictEqual(def.credential, 0 === credential.length ? undefined : credential, target)
+        deepStrictEqual(def.servers.map((s: any) => s.scheme), ['hmac', 'basicAuth'], target)
+        strictEqual(def.feature.hmac.transport, 'sign', target)
+      }
     }
   })
 
   test('optdoc: the scheme option is listed where there is a choice, the seam where a scheme signs', () => {
     const listed = (model: any) => Object.fromEntries(['auth.scheme', 'secret', 'system.now', 'system.nonce']
       .map((name) => [name, fact(model.main[KIT], 'optdoc')[name].listed]))
-    deepStrictEqual(listed(payconex()), {
-      'auth.scheme': true, secret: true, 'system.now': true, 'system.nonce': true,
-    })
+    for (const extra of [REQUIRED, '']) {
+      deepStrictEqual(listed(payconex(extra)), {
+        'auth.scheme': true, secret: true, 'system.now': true, 'system.nonce': true,
+      })
+    }
     deepStrictEqual(listed(makeModel(['ts'], undefined,
       "main: kit: info: security: { scheme: 'bearerAuth', type: 'http', prefix: 'Bearer' }",
       undefined, undefined, API_AUTH)), {
       'auth.scheme': false, secret: false, 'system.now': false, 'system.nonce': false,
+    })
+    // The secret a Basic alternative takes is listed whether or not construction needs it.
+    deepStrictEqual(listed(makeModel(['ts'], undefined,
+      "main: kit: info: security: { scheme: 'bearerAuth', type: 'http', prefix: 'Bearer', alternatives: " +
+      "[[ { scheme: 'basicAuth', type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' } ]] }",
+      undefined, undefined, API_AUTH)), {
+      'auth.scheme': true, secret: true, 'system.now': false, 'system.nonce': false,
     })
   })
 

@@ -2,8 +2,12 @@
 // features: a client without the credential is refused unless exempt, a server
 // is chosen by name, and only a generated feature can be switched on.
 
-use RUSTCRATE::core::helpers::{get_str, ja, jo};
-use RUSTCRATE::{test_sdk, CtxSpec, ProjectNameError, Value};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, vfn};
+use RUSTCRATE::utility::voxgigstruct::get_elem;
+use RUSTCRATE::{make_config, test_sdk, CtxSpec, ProjectNameError, ProjectNameSDK, Value};
 
 fn config() -> Value {
     jo(vec![
@@ -124,4 +128,110 @@ fn construction_refuses_a_feature_the_sdk_does_not_generate() {
             panic!("expected a client, got {}", err.msg);
         }
     }
+}
+
+// A base of its own, so the client takes the first scheme, not a server's.
+const KEYLESS_BASE: &str = "https://keyless.example.test";
+
+fn strings(list: &Value) -> Vec<String> {
+    match list {
+        Value::List(items) => items.borrow().iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
+#[test]
+fn construction_keyless() {
+    let config = make_config();
+    let options = getp(&config, "options");
+    let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
+    let credential = match getp(&scheme, "credential") {
+        Value::List(_) => strings(&getp(&scheme, "credential")),
+        _ => strings(&getp(&config, "credential")),
+    };
+    let auth = match getp(&scheme, "auth") {
+        Value::Map(_) => getp(&scheme, "auth"),
+        _ => getp(&options, "auth"),
+    };
+    if get_str(&scheme, "kind").as_deref() == Some("hmac") {
+        println!("keyless: skipped, the first scheme signs, which the hmac feature does");
+        return;
+    }
+    if ["apikey", "secret"].iter().any(|name| get_str(&options, name).is_some_and(|v| !v.is_empty())) {
+        println!("keyless: skipped, this SDK's config sets a credential");
+        return;
+    }
+
+    let sent: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = sent.clone();
+    let fetch = vfn(move |args| {
+        let url = get_elem(args, &Value::Num(0.0), Value::Noval).as_str().unwrap_or_default().to_string();
+        let mut headers = Vec::new();
+        if let Value::Map(given) = getp(&get_elem(args, &Value::Num(1.0), Value::Noval), "headers") {
+            for (name, value) in given.borrow().iter() {
+                headers.push((name.to_lowercase(), value.as_str().unwrap_or_default().to_string()));
+            }
+        }
+        seen.borrow_mut().push((url, headers));
+        jo(vec![
+            ("status", Value::Num(200.0)),
+            ("statusText", Value::str("OK")),
+            ("headers", jo(vec![("content-type", Value::str("application/json"))])),
+            ("body", Value::str("{}")),
+            ("json", vfn(|_| Value::empty_map())),
+        ])
+    });
+    let opts = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
+
+    if !credential.is_empty() {
+        match ProjectNameSDK::new(opts) {
+            Ok(_) => panic!("a client built without {} was created", credential.join(", ")),
+            Err(err) => {
+                assert_eq!(err.code, "auth_required", "{}", err.msg);
+                for name in credential.iter().map(String::as_str).chain(["\"auth\": Value::Null"]) {
+                    assert!(err.msg.contains(name), "{}: {}", name, err.msg);
+                }
+            }
+        }
+        assert_eq!(sent.borrow().len(), 0, "a refused client sent a request");
+        println!("keyless: refused without {}", credential.join(", "));
+        return;
+    }
+
+    let client = match ProjectNameSDK::new(opts) {
+        Ok(client) => client,
+        Err(err) => panic!("a client built without a credential was refused: {}", err.msg),
+    };
+    let res = client
+        .direct(jo(vec![("path", Value::str("/keyless")), ("method", Value::str("GET"))]))
+        .expect("direct answers");
+    assert_eq!(getp(&res, "ok"), Value::Bool(true), "the request failed: {:?}", get_str(&res, "err"));
+    let sent = sent.borrow();
+    assert_eq!(sent.len(), 1, "one request");
+
+    let (url, headers) = &sent[0];
+    let seen = format!("{} {:?}", url, headers);
+    let name = get_str(&auth, "name").unwrap_or_default();
+    let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
+    let mut absent = vec!["authorization".to_string(), "cookie".to_string()];
+    if "header" == place && !name.is_empty() {
+        absent.push(name.to_lowercase());
+    }
+    for header in &absent {
+        assert!(!headers.iter().any(|(sent, _)| sent == header), "{} was sent: {}", header, seen);
+    }
+    for (_, value) in headers {
+        let word = value.to_lowercase();
+        let word = word.split(|c: char| !c.is_alphanumeric() && '_' != c).next().unwrap_or_default();
+        assert!("basic" != word && "bearer" != word, "a credential header was sent: {}", seen);
+    }
+    if "query" == place && !name.is_empty() {
+        let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
+        assert!(!query.split('&').any(|pair| pair.split('=').next() == Some(name.as_str())),
+            "the credential parameter was sent: {}", seen);
+    }
+    println!("keyless: sent 1 request, no credential");
 }

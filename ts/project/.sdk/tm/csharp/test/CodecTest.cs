@@ -1464,7 +1464,6 @@ public class CodecTest
         var read = Slots().FirstOrDefault(s => "read" == s.Way);
         if (read.Accessor == null)
         {
-            _out.WriteLine("codec: core read: this SDK has no binary read");
             return;
         }
         var file = Latin1.GetBytes("CORE-" + new string('c', 95));
@@ -1534,6 +1533,5 @@ public class CodecTest
 
         var broken = Core(200, Typed(), new BrokenAfter(file[..40])).Err;
         Assert.True("binary_truncated" == broken?.Code && !broken.Message.Contains("socket hang up"), broken?.Message);
-        _out.WriteLine("codec: core read held");
     }
 }
