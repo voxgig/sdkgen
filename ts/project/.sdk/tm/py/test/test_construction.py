@@ -179,15 +179,20 @@ def test_construction_keyless_401():
            for name in ("apikey", "secret")):
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
+    # What the transport was given last, by lower-cased name.
+    given = {}
+
     def fetcher(ctx, fullurl, fetchdef):
+        given.clear()
+        given.update({str(k).lower(): str(v) for k, v in ((fetchdef or {}).get("headers") or {}).items()})
         return {"status": 401, "statusText": "Unauthorized",
                 "headers": {"content-type": "application/json"},
                 "json": lambda: {}, "body": "{}"}, None
 
     point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
 
-    def answer(given):
-        client = ProjectNameSDK(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **given))
+    def answer(opts):
+        client = ProjectNameSDK(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}}, **opts))
         utility = client.get_utility()
         ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
         for step in (utility.make_spec, utility.make_request, utility.make_response):
@@ -212,3 +217,30 @@ def test_construction_keyless_401():
     keyed = answer({name: "k1" for name in (needs if 0 < len(needs) else ["apikey"])})
     assert keyed == bare
     print("keyless: 401 with a credential reads " + keyed)
+    if credential:
+        return
+
+    # The caller's own header under the scheme's name, its first letter upper
+    # case: where it went out, the refusal cannot say none was sent.
+    auth = scheme.get("auth")
+    if not isinstance(auth, dict):
+        auth = options.get("auth") or {}
+    # The config omits the name where it is the default.
+    lower = (auth.get("name") if isinstance(auth.get("name"), str)
+             else "authorization" if needs else "").lower()
+    if "header" != (auth.get("in") or "header") or "" == lower:
+        print("keyless: 401 with the caller's own header: none, the scheme places no header")
+        return
+    own = lower[:1].upper() + lower[1:]
+    sent = read = removed = 0
+    for off in ({}, {"auth": None}):
+        said = answer(dict({"headers": {own: "OWN01"}}, **off))
+        if "OWN01" == given.get(lower):
+            sent += 1
+            assert said == bare, own + " went out, yet the refusal reads: " + said
+            read += 1
+        else:
+            removed += 1
+            assert 0 == len(needs) or said.startswith(bare + ": no credential was sent: "), said
+    print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
+          (sent, read, ", removed %d" % removed if removed else ""))

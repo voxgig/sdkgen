@@ -89,11 +89,12 @@ function credName(name: any): string {
 }
 
 
+${ownSpelled(spec.where)}
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 function credentialMark(ctx: Context, options: any, sent: boolean): void {
-  if (null == ctx.out || secretsActive(options)) {
+  if (null == ctx.out || secretsActive(options)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx.spec?.headers, options))' : ''}) {
     return
   }
   const needs = options.__derived__?.scheme?.needs ?? ctx.config?.needs
@@ -227,6 +228,18 @@ function ownHeader(where: string): string {
     credentialMark(ctx, options, true)
     return spec
   }
+`
+}
+
+
+function ownSpelled(where: string): string {
+  return 'header' !== where ? '' : `
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+function ownSpelled(headers: any, options: any): boolean {
+  const named = [CRED_name, credName(options.auth?.name)]
+  return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
+}
 `
 }
 

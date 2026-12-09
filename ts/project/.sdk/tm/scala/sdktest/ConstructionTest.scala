@@ -142,10 +142,16 @@ object SdkConstructionTestMain {
       return
     }
 
-    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, _) =>
+    // What the transport was given last, by lower-cased name.
+    val wire = new LinkedHashMap[String, String]()
+    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, fetchdef) => {
+      wire.clear()
+      Option(map(fetchdef.get("headers"))).foreach(_.forEach((name, value) =>
+        wire.put(name.toLowerCase(java.util.Locale.ROOT), String.valueOf(value))))
       om("status" -> Integer.valueOf(401), "statusText" -> "Unauthorized",
         "headers" -> om("content-type" -> "application/json"),
         "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
+    }
     def point = om("parts" -> new ArrayList[Object](), "args" -> om("params" -> new ArrayList[Object]()),
       "params" -> new ArrayList[Object](), "alias" -> om(), "transform" -> om())
 
@@ -187,6 +193,44 @@ object SdkConstructionTestMain {
       }
       val keyed = answer(om((if (needs.isEmpty) List("apikey") else needs).map(name => name -> "k1")*))
       said("keyless.401.keyed", bare, keyed, "keyless: 401 with a credential reads " + keyed)
+    }
+    if (credential.nonEmpty) return
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal cannot say none was sent.
+    val auth = Option(if (scheme == null) null else map(scheme.get("auth")))
+      .orElse(Option(map(options.get("auth")))).getOrElse(om())
+    // The config omits the name where it is the default.
+    val lower = (auth.get("name") match {
+      case s: String => s
+      case _ => if (needs.isEmpty) "" else "authorization"
+    }).toLowerCase(java.util.Locale.ROOT)
+    val place = auth.get("in") match { case s: String if s.nonEmpty => s; case _ => "header" }
+    if ("header" != place || lower.isEmpty) {
+      println("keyless: 401 with the caller's own header: none, the scheme places no header")
+      return
+    }
+    val own = lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1)
+    rep.scope("keyless.own") {
+      val bare = "request: 401: Unauthorized"
+      var sent = 0
+      var read = 0
+      var removed = 0
+      for (off <- List(false, true)) {
+        val set = om("headers" -> om(own -> "OWN01"))
+        if (off) set.put("auth", null)
+        val got = answer(set)
+        if ("OWN01" == wire.get(lower)) {
+          sent += 1
+          rep.eq("keyless.own.bare", bare, got)
+          if (bare == got) read += 1
+        } else {
+          removed += 1
+          rep.check("keyless.own.removed", needs.isEmpty || got.startsWith(bare + ": no credential was sent: "), got)
+        }
+      }
+      if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read +
+        (if (0 < removed) ", removed " + removed else ""))
     }
   }
 }

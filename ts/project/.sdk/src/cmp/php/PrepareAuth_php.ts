@@ -212,13 +212,30 @@ function authName(spec: AuthSpec): string {
 // the call's context for the error of a 401 or 403. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 function credentialMark(spec: AuthSpec): string {
-  return `
+  const header = 'header' === spec.where
+  return (!header ? '' : `
+    // A header the caller set under the scheme's name in another case is not
+    // cleared, and goes out.
+    private static function ownSpelled(?array $headers, array $options): bool
+    {
+        $named = [self::HEADER_AUTH, self::authName($options)];
+        foreach (array_keys($headers ?? []) as $key) {
+            if (in_array(strtolower((string) $key), $named, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+`) + `
     private static function credentialMark(${spec.Name}Context $ctx, array $options, bool $sent): void
     {
         if (${spec.Name}MakeOptions::secrets_active($options)) {
             return;
         }
-        if ($sent) {
+` + (!header ? '' : `        if (!$sent && self::ownSpelled($ctx->spec?->headers, $options)) {
+            return;
+        }
+`) + `        if ($sent) {
             $ctx->out['credential'] = ['sent' => true];
             return;
         }

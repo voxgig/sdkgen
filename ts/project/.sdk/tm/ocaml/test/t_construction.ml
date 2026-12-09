@@ -104,7 +104,11 @@ let () =
       else if text (getp options "apikey") <> "" || text (getp options "secret") <> "" then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
-        let fetch = Func (fun _ _ _ _ ->
+        (* What the transport was given last, by lower-cased name. *)
+        let given = ref [] in
+        let fetch = Func (fun _ args _ _ ->
+            let headers = getp (getelem args (Num 1.)) "headers" in
+            given := List.map (fun k -> (String.lowercase_ascii k, text (getp headers k))) (keysof headers);
             jo [("status", Num 401.); ("statusText", Str "Unauthorized");
                 ("headers", jo [("content-type", Str "application/json")]);
                 ("json", json_thunk (empty_map ()))]) in
@@ -144,5 +148,34 @@ let () =
         let keyed = answer (List.map (fun name -> (name, Str "k1"))
                               (if needs = [] then ["apikey"] else needs)) in
         check_str "keyless: the error with a credential" keyed bare;
-        print_endline ("keyless: 401 with a credential reads " ^ keyed)
+        print_endline ("keyless: 401 with a credential reads " ^ keyed);
+        (* The caller's own header under the scheme's name, its first letter
+         * upper case: where it went out, the refusal cannot say none was sent. *)
+        let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
+        (* The config omits the name where it is the default. *)
+        let lower = match String.lowercase_ascii (text (getp auth "name")) with
+          | "" when needs <> [] -> "authorization" | n -> n in
+        let where = match text (getp auth "in") with "" -> "header" | w -> w in
+        if credential <> [] then ()
+        else if where <> "header" || lower = "" then
+          print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
+        else begin
+          let own = String.capitalize_ascii lower in
+          let prefix = bare ^ ": no credential was sent: " in
+          let sent = ref 0 and read = ref 0 and removed = ref 0 in
+          List.iter (fun off ->
+              let said = answer ([("headers", jo [(own, Str "OWN01")])] @ off) in
+              if List.assoc_opt lower !given = Some "OWN01" then begin
+                incr sent;
+                check_str (own ^ " went out, yet the refusal reads: " ^ said) said bare;
+                if said = bare then incr read
+              end else begin
+                incr removed;
+                check said (needs = [] || (String.length said >= String.length prefix
+                                           && String.sub said 0 (String.length prefix) = prefix))
+              end)
+            [[]; [("auth", Null)]];
+          print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, bare %d%s"
+                           !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
+        end
       end)

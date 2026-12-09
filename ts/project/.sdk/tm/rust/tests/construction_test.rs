@@ -260,7 +260,17 @@ fn construction_keyless_401() {
         return;
     }
 
-    let fetch = vfn(|_| {
+    // What the transport was given last, by lower-cased name.
+    let given: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = given.clone();
+    let fetch = vfn(move |args| {
+        let mut headers = Vec::new();
+        if let Value::Map(sent) = getp(&get_elem(args, &Value::Num(1.0), Value::Noval), "headers") {
+            for (name, value) in sent.borrow().iter() {
+                headers.push((name.to_lowercase(), value.as_str().unwrap_or_default().to_string()));
+            }
+        }
+        *seen.borrow_mut() = headers;
         jo(vec![
             ("status", Value::Num(401.0)),
             ("statusText", Value::str("Unauthorized")),
@@ -318,4 +328,43 @@ fn construction_keyless_401() {
     let keyed = answer(names.iter().map(|name| (name.as_str(), Value::str("k1"))).collect());
     assert_eq!(keyed, bare);
     println!("keyless: 401 with a credential reads {}", keyed);
+    if !credential.is_empty() {
+        return;
+    }
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal cannot say none was sent.
+    let auth = match getp(&scheme, "auth") {
+        Value::Map(_) => getp(&scheme, "auth"),
+        _ => getp(&options, "auth"),
+    };
+    // The config omits the name where it is the default.
+    let lower = get_str(&auth, "name")
+        .unwrap_or_else(|| if needs.is_empty() { String::new() } else { "authorization".to_string() })
+        .to_lowercase();
+    let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
+    if "header" != place || lower.is_empty() {
+        println!("keyless: 401 with the caller's own header: none, the scheme places no header");
+        return;
+    }
+    let own = lower[..1].to_uppercase() + &lower[1..];
+    let (mut sent, mut read, mut removed) = (0, 0, 0);
+    for off in [false, true] {
+        let mut extra = vec![("headers", jo(vec![(own.as_str(), Value::str("OWN01"))]))];
+        if off {
+            extra.push(("auth", Value::Null));
+        }
+        let said = answer(extra);
+        let went = given.borrow().iter().any(|(name, value)| *name == lower && "OWN01" == value);
+        if went {
+            sent += 1;
+            assert_eq!(said, bare, "{} went out, yet the refusal reads: {}", own, said);
+            read += 1;
+        } else {
+            removed += 1;
+            assert!(needs.is_empty() || said.starts_with(&format!("{}: no credential was sent: ", bare)), "{}", said);
+        }
+    }
+    println!("keyless: 401 with the caller's own header: sent {}, bare {}{}", sent, read,
+        if 0 < removed { format!(", removed {}", removed) } else { String::new() });
 }

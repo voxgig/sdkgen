@@ -95,14 +95,29 @@ func authName(options map[string]any) string {
 	return credName
 }
 
-// Whether a credential went onto this request under the scheme's name, kept on
+${'header' !== spec.where ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+func ownSpelled(headers map[string]any, options map[string]any) bool {
+	declared := authName(options)
+	for key := range headers {
+		if lower := strings.ToLower(key); lower == credName || lower == declared {
+			return true
+		}
+	}
+	return false
+}
+
+`}// Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 func credentialMark(ctx *core.Context, options map[string]any, sent bool) {
 	if ctx.Out == nil || secretsActive(options) {
 		return
 	}
-	if sent {
+${'header' !== spec.where ? '' : `	if !sent && ownSpelled(ctx.Spec.Headers, options) {
+		return
+	}
+`}	if sent {
 		ctx.Out["credential"] = map[string]any{"sent": sent}
 		return
 	}

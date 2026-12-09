@@ -163,14 +163,32 @@ ${consts}
         ? ${header ? '((String) name).toLowerCase(java.util.Locale.ROOT)' : '(String) name'} : CRED_NAME;
   }
 
-  // Whether a credential went onto this request under the scheme's name, kept on
+${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
+  // cleared, and goes out.
+  static boolean ownSpelled(Map<String, Object> headers, Map<String, Object> options) {
+    String declared = authName(options);
+    if (null != headers) {
+      for (String key : headers.keySet()) {
+        String lower = String.valueOf(key).toLowerCase(java.util.Locale.ROOT);
+        if (lower.equals(CRED_NAME) || lower.equals(declared)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+`}  // Whether a credential went onto this request under the scheme's name, kept on
   // the call's context for the error a 401 or 403 becomes. None where the secrets
   // feature places the credential, later and perhaps on another thread.
   static void credentialMark(Context ctx, Map<String, Object> options, boolean sent) {
     if (null == ctx.out || MakeOptions.secretsActive(options)) {
       return;
     }
-    Map<String, Object> mark = new LinkedHashMap<>();
+${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx.spec.headers, options)) {
+      return;
+    }
+`}    Map<String, Object> mark = new LinkedHashMap<>();
     mark.put("sent", sent);
     if (!sent) {
       Object needs = Struct.getpath(options, List.of("__derived__", "scheme", "needs"));

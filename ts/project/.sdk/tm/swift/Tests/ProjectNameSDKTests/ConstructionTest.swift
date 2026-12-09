@@ -116,7 +116,13 @@ final class ConstructionTest: XCTestCase {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
 
-    let fetcher: FetcherFunc = { _, _, _ in
+    // What the transport was given last, by lower-cased name.
+    var given: [String: String] = [:]
+    let fetcher: FetcherFunc = { _, _, fetchdef in
+      given = [:]
+      for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
+        given[name.lowercased()] = value.asString ?? "\(value)"
+      }
       let res = VMap()
       res.entries["status"] = .int(401)
       res.entries["statusText"] = .string("Unauthorized")
@@ -161,5 +167,40 @@ final class ConstructionTest: XCTestCase {
     let keyed = try answer((needs.isEmpty ? ["apikey"] : needs).map { ($0, Value.string("k1")) })
     XCTAssertEqual(keyed, bare)
     print("keyless: 401 with a credential reads " + keyed)
+    if !credential.isEmpty {
+      return
+    }
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal cannot say none was sent.
+    let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
+    // The config omits the name where it is the default.
+    let lower = (gp(auth, "name").asString ?? (needs.isEmpty ? "" : "authorization")).lowercased()
+    let place = gp(auth, "in").asString ?? ""
+    if !(place.isEmpty || "header" == place) || lower.isEmpty {
+      print("keyless: 401 with the caller's own header: none, the scheme places no header")
+      return
+    }
+    let own = lower.prefix(1).uppercased() + lower.dropFirst()
+    var sent = 0
+    var read = 0
+    var removed = 0
+    for off in [false, true] {
+      var extra: [(String, Value)] = [("headers", .map(vm((own, .string("OWN01")))))]
+      if off {
+        extra.append(("auth", .null))
+      }
+      let said = try answer(extra)
+      if "OWN01" == given[lower] {
+        sent += 1
+        XCTAssertEqual(said, bare, own + " went out, yet the refusal reads: " + said)
+        if bare == said { read += 1 }
+      } else {
+        removed += 1
+        XCTAssertTrue(needs.isEmpty || said.hasPrefix(bare + ": no credential was sent: "), said)
+      }
+    }
+    print("keyless: 401 with the caller's own header: sent \(sent), bare \(read)"
+      + (0 < removed ? ", removed \(removed)" : ""))
   }
 }

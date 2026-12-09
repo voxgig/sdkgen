@@ -213,12 +213,22 @@ ${clear(spec, '$name', '    ')}  }
 // the call's context for the error of a 401 or 403. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 function credentialMark(spec: AuthSpec): string {
-  return `
+  const header = 'header' === spec.where
+  return (!header ? '' : `
+# A header the caller set under the scheme's name in another case is not
+# cleared, and goes out.
+my $own_spelled = sub {
+  my ($headers, $options) = @_;
+  my %named = ($CRED_NAME => 1, $auth_name->($options) => 1);
+  return ref($headers) eq 'HASH' && grep { $named{lc $_} } keys %$headers;
+};
+`) + `
 my $credential_mark = sub {
   my ($ctx, $options, $sent) = @_;
   return unless ref($ctx->{out}) eq 'HASH';
   return if secrets_active($options);
-  if ($sent) {
+` + (!header ? '' : `  return if !$sent && $own_spelled->(ref($ctx->{spec}) ? $ctx->{spec}{headers} : undef, $options);
+`) + `  if ($sent) {
     $ctx->{out}{credential} = { sent => Voxgig::Struct::JTRUE() };
     return;
   }

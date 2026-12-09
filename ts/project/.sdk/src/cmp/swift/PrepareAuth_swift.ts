@@ -104,7 +104,7 @@ private let optionSecret = "secret"` : ''
 private let headerAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"${basicConst}
 private let notFound = "__NOTFOUND__"
-${authName('headerAuth', true)}${MARK_HELPER}
+${authName('headerAuth', true)}${markHelper(true)}
 func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   guard let spec = ctx.spec else {
     throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
@@ -226,7 +226,7 @@ function renderQuery(spec: AuthSpec): string {
 private let queryAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"
 private let notFound = "__NOTFOUND__"
-${authName('queryAuth', false)}${MARK_HELPER}
+${authName('queryAuth', false)}${markHelper(false)}
 func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   guard let spec = ctx.spec else {
     throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
@@ -280,7 +280,7 @@ private let cookieHeader = "cookie"
 private let cookieAuth = ${swiftString(spec.name)}
 private let optionApikey = "apikey"
 private let notFound = "__NOTFOUND__"
-${authName('cookieAuth', false)}${MARK_HELPER}
+${authName('cookieAuth', false)}${markHelper(false)}
 // The cookie header minus the named pair, every other cookie untouched.
 private func cookiesWithoutCred(_ headers: VMap, _ name: String) -> String {
   guard let existing = headers.entries[cookieHeader]?.asString, existing != "" else {
@@ -354,7 +354,15 @@ ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
 }
 
 
-const MARK_HELPER = `
+function markHelper(header: boolean): string {
+  return (!header ? '' : `
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+private func ownSpelled(_ headers: VMap?, _ options: VMap) -> Bool {
+  let named = [headerAuth.lowercased(), prepareAuthName(options)]
+  return headers?.entries.keys.contains { named.contains($0.lowercased()) } ?? false
+}
+`) + `
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
@@ -362,7 +370,10 @@ private func credentialMark(_ ctx: Context, _ options: VMap, _ sent: Bool) {
   if secretsActive(options) {
     return
   }
-  if sent {
+` + (!header ? '' : `  if !sent && ownSpelled(ctx.spec?.headers, options) {
+    return
+  }
+`) + `  if sent {
     ctx.out["credential"] = VMap([("sent", .bool(true))])
     return
   }
@@ -377,6 +388,7 @@ private func credentialMark(_ ctx: Context, _ options: VMap, _ sent: Bool) {
   ])
 }
 `
+}
 
 
 // The client's `auth.name` option, when set, replaces the declared name; a

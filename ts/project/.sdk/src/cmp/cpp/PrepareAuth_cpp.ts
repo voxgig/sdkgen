@@ -125,7 +125,8 @@ SpecPtr prepareAuth(CtxPtr ctx) {
 ` + tail
   }
 
-  const helpers = markHelper() + (own ? ownHelper() : '') + (cookie ? cookieHelper() : '')
+  const helpers = markHelper(own ? credLiteral(spec.where, spec.name) : null) + (own ? ownHelper() : '') +
+    (cookie ? cookieHelper() : '')
 
 
   const preamble = `SpecPtr prepareAuth(CtxPtr ctx) {
@@ -242,15 +243,35 @@ ${place(spec.where)}
 }
 
 
-function markHelper(): string {
-  return `// Whether a credential went onto this request under the scheme's name, kept on
+// A query or cookie scheme names no header of its own, so passes no name.
+function markHelper(header: string | null): string {
+  return (null == header ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+bool ownSpelled(const Value& headers, const Value& options) {
+  auto fold = [](std::string s) {
+    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return s;
+  };
+  std::string declared = fold(as_str(Struct::getpath(options, {"auth", "name"})));
+  if (!headers.is_map()) return false;
+  for (const auto& kv : *headers.as_map()) {
+    std::string key = fold(kv.first);
+    if (key == ${cppstr(header)} || (!declared.empty() && key == declared)) return true;
+  }
+  return false;
+}
+
+`) + `// Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 void credentialMark(CtxPtr ctx, const Value& options, bool sent) {
   if (secretsActive(options)) {
     return;
   }
-  if (sent) {
+` + (null == header ? '' : `  if (!sent && ctx->spec && ownSpelled(ctx->spec->headers, options)) {
+    return;
+  }
+`) + `  if (sent) {
     ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
     return;
   }

@@ -591,7 +591,12 @@ caller's context, on another thread in nine targets, so a mark written there
 races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
 if one does. The mark records nothing that changes the request after the
 auth step: a credential a project's own hook adds, a caller-supplied transport,
-the paging follow under a query scheme, and a cross-origin redirect.
+the paging follow under a query scheme, and a cross-origin redirect. A
+credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still reads as none sent; under the scheme's own
+header name in any spelling the message is bare, since the auth step leaves no
+mark where the request already carries that header (each target's mark
+helper; a query scheme has no header to look for).
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus

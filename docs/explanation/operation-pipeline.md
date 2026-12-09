@@ -159,6 +159,11 @@ that places the credential in the query, carries the mark of the call's
 first request. So does a request the transport redirects to another origin,
 which may not carry the credential header.
 
+A credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still reads as none sent. Under the scheme's
+own header name, in any spelling, the message is bare: the auth step leaves
+no mark where the request already carries that header.
+
 ## Beyond the pipeline: lifecycle and state hooks
 
 Features can also hook points that are not part of a single request:

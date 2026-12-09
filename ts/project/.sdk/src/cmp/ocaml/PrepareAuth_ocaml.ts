@@ -123,7 +123,7 @@ function renderHeader(spec: AuthSpec, head: string): string {
 let option_apikey = "apikey"
 ${spec.basic ? `let option_secret = "secret"
 ` : ''}let not_found = "__NOTFOUND__"
-${authName(true)}${MARK_HELPER}
+${authName(true)}${markHelper(true)}
 (* A call passing the credential header as an argument its operation
  * declares sends that value, under the declared or the run-time name.
  * A redirect to another origin drops what the registry knows. *)
@@ -193,7 +193,7 @@ function renderQuery(spec: AuthSpec, head: string): string {
   return head + `
 let option_apikey = "apikey"
 let not_found = "__NOTFOUND__"
-${authName(false)}${MARK_HELPER}
+${authName(false)}${markHelper(false)}
 let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   match ctx.c_spec with
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
@@ -234,7 +234,7 @@ function renderCookie(spec: AuthSpec, head: string): string {
 let cookie_header = "cookie"
 let option_apikey = "apikey"
 let not_found = "__NOTFOUND__"
-${authName(false)}${MARK_HELPER}
+${authName(false)}${markHelper(false)}
 (* Rewrite the cookie header with the named pair set (Some v) or removed
  * (None), every other cookie kept in order. *)
 let cookie_set (headers : value) (name : string) (v : string option) : unit =
@@ -278,14 +278,26 @@ ${signedArm(spec, 'cookie_set headers cred_name None')}     | _ ->
 }
 
 
-const MARK_HELPER = `
+function markHelper(header: boolean): string {
+  return (!header ? '' : `
+(* A header the caller set under the scheme's name in another case is not
+ * cleared, and goes out. *)
+let own_spelled (headers : value) (options : value) : bool =
+  let named = [cred_name; auth_name options] in
+  match headers with
+  | Map _ -> List.exists (fun k -> List.mem (String.lowercase_ascii k) named) (keysof headers)
+  | _ -> false
+`) + `
 (* Whether a credential went onto this request under the scheme's name, kept on
  * the call's context for the error a 401 or 403 becomes. c_out holds only the
  * pipeline's typed slots, so the mark is a scratch value. None where the
  * secrets feature places the credential, later and perhaps on another thread. *)
 let credential_mark (ctx : ctx) (options : value) (sent : bool) : unit =
   if Sdk_helpers.secrets_active options then ()
-  else if sent then scratch_set ctx "credential" (jo [("sent", Bool true)])
+` + (!header ? '' : `  else if (not sent) && (match ctx.c_spec with
+      | Some sp -> own_spelled sp.sp_headers options
+      | None -> false) then ()
+`) + `  else if sent then scratch_set ctx "credential" (jo [("sent", Bool true)])
   else begin
     let needs = match getpath_s options "__derived__.scheme.needs" with
       | List r -> !r
@@ -295,6 +307,7 @@ let credential_mark (ctx : ctx) (options : value) (sent : bool) : unit =
       (jo [("sent", Bool false); ("off", Bool off); ("needs", List (ref needs))])
   end
 `
+}
 
 
 // The client's `auth.name` option, when set, replaces the declared name; a

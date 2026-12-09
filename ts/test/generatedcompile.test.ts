@@ -7640,14 +7640,18 @@ const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
 
 // What the same test prints once a 401 has answered it: the options the keyless
-// client's error names, where that client can be built; that the error of one
-// with auth switched off says so, where the scheme takes an option; and the
-// error of one built with its credential, which carries nothing new.
-function keyless401(model: { names: string, required?: boolean }): RegExp[] {
+// client's error names, where it can be built; that auth switched off says so,
+// where the scheme takes an option; the keyed client's error, unchanged; and how
+// often its own header under the scheme's name went out, read bare, or was
+// removed. A header scheme must count two.
+function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
+  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
     ...('no option' === model.names ? [] : [/keyless: 401 with auth off says so/]),
     /keyless: 401 with a credential reads request: 401: Unauthorized\r?$/m,
+    ...(model.required ? [] : [new RegExp("keyless: 401 with the caller's own header: (" + counted +
+      (model.header ? '' : '|none, the scheme places no header') + ')\\r?$', 'm')]),
   ]
 }
 
@@ -8548,7 +8552,7 @@ describe('generated auth tests discover the credential name', () => {
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
               (model.required ? 'refusing' : 'sending no credential for') +
               ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-            for (const said of keyless401(model)) {
+            for (const said of keyless401({ ...model, header: /\bin: 'header'/.test(model.extra) })) {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
@@ -8656,6 +8660,7 @@ describe('SDKs generated from real definitions, built without their credential',
             ' for the ' + shape.file + ' definition:\n' + tail(ran.out))
           const said = step.keyless ? keyless401({
             names: 0 === shape.needs.length ? 'no option' : shape.needs.join(' and '), required,
+            header: null != shape.absent.header && 0 < shape.needs.length,
           }) : []
           for (const hint of said) {
             ok(hint.test(seen), lane.target + ': ' + step.name + ' did not report what a 401 to it says (' +

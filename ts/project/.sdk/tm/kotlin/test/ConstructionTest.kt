@@ -117,7 +117,13 @@ class ConstructionTest {
       assumeFalse(value is String && "" != value, "keyless: skipped, this SDK's config sets a credential")
     }
 
-    val fetcher: FetcherFn = { _, _, _ ->
+    // What the transport was given last, by lower-cased name.
+    val given = linkedMapOf<String, String>()
+    val fetcher: FetcherFn = { _, _, fetchdef ->
+      given.clear()
+      for ((name, value) in (fetchdef["headers"] as? Map<*, *>) ?: mapOf<Any?, Any?>()) {
+        given[name.toString().lowercase()] = value.toString()
+      }
       linkedMapOf<String, Any?>("status" to 401, "statusText" to "Unauthorized",
         "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
         "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
@@ -126,10 +132,10 @@ class ConstructionTest {
       "args" to linkedMapOf<String, Any?>("params" to mutableListOf<Any?>()), "params" to mutableListOf<Any?>(),
       "alias" to linkedMapOf<String, Any?>(), "transform" to linkedMapOf<String, Any?>())
 
-    val answer = { given: Map<String, Any?> ->
+    val answer = { set: Map<String, Any?> ->
       val opts = linkedMapOf<String, Any?>("base" to base,
         "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))
-      opts.putAll(given)
+      opts.putAll(set)
       val client = ProjectNameSDK(opts)
       val utility = client.getUtility()
       val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point),
@@ -159,5 +165,40 @@ class ConstructionTest {
     val keyed = answer((if (needs.isEmpty()) listOf("apikey") else needs).associateWith { "k1" })
     assertEquals(bare, keyed)
     println("keyless: 401 with a credential reads " + keyed)
+    if (credential.isNotEmpty()) {
+      return
+    }
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal cannot say none was sent.
+    val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
+    // The config omits the name where it is the default.
+    val lower = (auth["name"] as? String ?: if (needs.isEmpty()) "" else "authorization").lowercase()
+    val where = (auth["in"] as? String).let { if (it.isNullOrEmpty()) "header" else it }
+    if ("header" != where || lower.isEmpty()) {
+      println("keyless: 401 with the caller's own header: none, the scheme places no header")
+      return
+    }
+    val own = lower.substring(0, 1).uppercase() + lower.substring(1)
+    var sent = 0
+    var read = 0
+    var removed = 0
+    for (off in listOf(false, true)) {
+      val set = linkedMapOf<String, Any?>("headers" to linkedMapOf<String, Any?>(own to "OWN01"))
+      if (off) {
+        set["auth"] = null
+      }
+      val said = answer(set)
+      if ("OWN01" == given[lower]) {
+        sent++
+        assertEquals(bare, said, "$own went out, yet the refusal reads: $said")
+        read++
+      } else {
+        removed++
+        assertTrue(needs.isEmpty() || said.startsWith("$bare: no credential was sent: "), said)
+      }
+    }
+    println("keyless: 401 with the caller's own header: sent $sent, bare $read" +
+      (if (0 < removed) ", removed $removed" else ""))
   }
 }

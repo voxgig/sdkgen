@@ -84,8 +84,16 @@ test('construction: keyless 401', async (t) => {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
-  const fetch = async () => new Response('{}',
-    { status: 401, statusText: 'Unauthorized', headers: { 'content-type': 'application/json' } })
+  // What the transport was given last, by lower-cased name.
+  let given: Record<string, string> = {}
+  const fetch = async (_url: any, init: any) => {
+    given = {}
+    for (const [name, value] of Object.entries(init?.headers ?? {})) {
+      given[name.toLowerCase()] = String(value)
+    }
+    return new Response('{}',
+      { status: 401, statusText: 'Unauthorized', headers: { 'content-type': 'application/json' } })
+  }
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
 
   const answer = async (options: any): Promise<string> => {
@@ -115,4 +123,35 @@ test('construction: keyless 401', async (t) => {
   const keyed = await answer(Object.fromEntries((0 < needs.length ? needs : ['apikey']).map((name) => [name, 'k1'])))
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
+  if (0 < credential.length) {
+    return
+  }
+
+  // The caller's own header under the scheme's name, its first letter upper
+  // case: where it went out, the refusal cannot say none was sent.
+  const auth = scheme?.auth ?? cfg.options?.auth ?? {}
+  // The config omits the name where it is the default.
+  const lower = String(auth.name ?? (0 < needs.length ? 'authorization' : '')).toLowerCase()
+  if ('header' !== (auth.in ?? 'header') || '' === lower) {
+    console.log("keyless: 401 with the caller's own header: none, the scheme places no header")
+    return
+  }
+  const own = lower.charAt(0).toUpperCase() + lower.slice(1)
+  let sent = 0
+  let read = 0
+  let removed = 0
+  for (const off of [{}, { auth: null }]) {
+    const said = await answer({ headers: { [own]: 'OWN01' }, ...off })
+    if ('OWN01' === given[lower]) {
+      sent++
+      strictEqual(said, bare, own + ' went out, yet the refusal reads: ' + said)
+      read++
+    }
+    else {
+      removed++
+      ok(0 === needs.length || said.startsWith(bare + ': no credential was sent: '), said)
+    }
+  }
+  console.log("keyless: 401 with the caller's own header: sent " + sent + ', bare ' + read +
+    (0 < removed ? ', removed ' + removed : ''))
 })

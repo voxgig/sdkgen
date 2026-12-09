@@ -180,10 +180,14 @@ static void keyless(void) {
   if (fails == CT_FAILS) printf("keyless: sent 1 request, no credential\n");
 }
 
-// Answers every request 401, with a JSON body of {}.
+static voxgig_value* KEYLESS_401_HEADERS = NULL;
+
+// Answers every request 401, with a JSON body of {}, and keeps the headers
+// it was given.
 static voxgig_value* keyless_401_fetch(void* ud, voxgig_value* args) {
   (void)ud;
-  (void)args;
+  voxgig_list* al = v_is_list(args) ? voxgig_as_list(args) : NULL;
+  KEYLESS_401_HEADERS = NULL != al && 2 <= al->len ? v_clone(getp(al->items[1], "headers")) : NULL;
   return cmap(4,
     "status", v_num(401),
     "statusText", v_str("Unauthorized"),
@@ -298,6 +302,55 @@ static void keyless_401(void) {
   CHECK_STR_EQ(keyed, bare, "keyless 401: the error with a credential");
   if (fails == CT_FAILS) printf("keyless: 401 with a credential reads %s\n", keyed);
   free(keyed);
+  if (0 < ncred || fails != CT_FAILS) return;
+
+  // The caller's own header under the scheme's name, its first letter upper
+  // case: where it went out, the refusal cannot say none was sent.
+  voxgig_value* auth = NULL != scheme && v_is_map(getp(scheme, "auth"))
+    ? getp(scheme, "auth") : getp(options, "auth");
+  const char* name = NULL == auth ? NULL : get_str(auth, "name");
+  const char* where = NULL == auth ? NULL : get_str(auth, "in");
+  // The config omits the name where it is the default.
+  if ((NULL == name || '\0' == name[0]) && 0 < nn) name = "authorization";
+  if (!(NULL == where || '\0' == where[0] || 0 == strcmp(where, "header")) || NULL == name || '\0' == name[0]) {
+    printf("keyless: 401 with the caller's own header: none, the scheme places no header\n");
+    return;
+  }
+  char own[256];
+  snprintf(own, sizeof(own), "%s", name);
+  for (size_t i = 0; '\0' != own[i]; i++) own[i] = (char)tolower((unsigned char)own[i]);
+  own[0] = (char)toupper((unsigned char)own[0]);
+  char prefix[256];
+  snprintf(prefix, sizeof(prefix), "%s: no credential was sent: ", bare);
+  int sent = 0, read = 0, removed = 0;
+  for (int off = 0; off < 2; off++) {
+    voxgig_value* extra = cmap(1, "headers", cmap(1, own, v_str("OWN01")));
+    if (off) setp(extra, "auth", v_null());
+    char* said = keyless_answer(extra);
+    bool went = false;
+    voxgig_map* hm = v_is_map(KEYLESS_401_HEADERS) ? voxgig_as_map(KEYLESS_401_HEADERS) : NULL;
+    for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+      voxgig_value* value = hm->entries[i].value;
+      if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(value) &&
+          0 == strcmp(voxgig_as_string(value), "OWN01")) went = true;
+    }
+    if (went) {
+      sent++;
+      CHECK_STR_EQ(said, bare, "keyless 401: the caller's own header went out, so the refusal reads bare");
+      if (NULL != said && 0 == strcmp(said, bare)) read++;
+    } else {
+      removed++;
+      CHECK(0 == nn || (NULL != said && 0 == strncmp(said, prefix, strlen(prefix))),
+        NULL == said ? "keyless 401: no message" : said);
+    }
+    free(said);
+  }
+  if (fails != CT_FAILS) return;
+  if (0 < removed) {
+    printf("keyless: 401 with the caller's own header: sent %d, bare %d, removed %d\n", sent, read, removed);
+  } else {
+    printf("keyless: 401 with the caller's own header: sent %d, bare %d\n", sent, read);
+  }
 }
 
 int main(void) {

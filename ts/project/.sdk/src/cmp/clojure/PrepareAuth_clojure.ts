@@ -282,11 +282,19 @@ function authName(declared: string, header: boolean): string {
   (let [given (vs/getpath options "auth.name")]
     (if (and (string? given) (not= "" given)) ${header ? '(.toLowerCase ^String given java.util.Locale/ROOT)' : 'given'} ${declared})))
 
-;; Whether a credential went onto this request under the scheme's name, kept on
+${!header ? '' : `;; A header the caller set under the scheme's name in another case is not
+;; cleared, and goes out.
+(defn- own-spelled? [headers options]
+  (let [named (hash-set ${declared} (prepare-auth-name options))]
+    (boolean (and (vs/ismap headers)
+                  (some #(contains? named (.toLowerCase (str %) java.util.Locale/ROOT)) (vs/keysof headers))))))
+
+`};; Whether a credential went onto this request under the scheme's name, kept on
 ;; the call's context for the error a 401 or 403 becomes. None where the secrets
 ;; feature places the credential, later and perhaps on another thread.
 (defn- credential-mark! [ctx options sent]
-  (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? options)))
+  (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? options))${!header ? '' : `
+             (or sent (not (own-spelled? (some-> (oget ctx :spec) (oget :headers)) options)))`})
     (out-set! ctx "credential"
               (if sent
                 (vs/jm "sent" true)

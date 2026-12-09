@@ -836,6 +836,8 @@ step put none on the request. These keep the message they had:
 
 - a request the auth step put a credential on, from the `apikey` option or
   a header the call passed;
+- a request that carries a header the caller set in the client's `headers`
+  option under the scheme's own header name, in any spelling;
 - every request of a client whose `secrets` feature is active, whatever
   its provider chain resolves and whether or not it buys a token;
 - any other status;
@@ -864,6 +866,13 @@ request after that step:
 - a redirect the transport follows to another origin, which may not carry
   the credential header: a `401` from there reads as before.
 
+A credential the caller sets in the client's `headers` option under another
+header name, or as a cookie, still reads as none sent. Under the scheme's
+own header name, in any spelling, the message is bare, since the auth step
+leaves no mark where the request already carries that header. A scheme that
+places the credential in the query has no header to look for, so a
+credential the caller puts in the query some other way reads as none sent.
+
 The error code `request_status`, the status on the error, `notFound` and
 the leading `request: <status>: <statusText>` do not change, and no request
 is added, retried, refused or altered: the server still decides. Code that
@@ -882,9 +891,9 @@ A regeneration with 4.65.0 changes these files, and no other:
 | --- | --- | --- |
 | Each SDK target | its config file | The config gains `needs`, the names of the options that set the credential: at its top where the scheme takes any, and in each scheme it lists. The auth step copies it into its mark. |
 | Each SDK target | its options step | The check that lets a client whose `secrets` feature is active go without its credential becomes a function of its own, which the auth step calls too. |
-| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active. It places, removes and signs nothing it did not before. |
+| Each SDK target | its auth step | At each exit that places a credential or leaves the request without one, the step marks the call's own context with what it did, unless the client's `secrets` feature is active, or, where it placed none, unless the request already carries a header under the scheme's own name in any spelling. It places, removes and signs nothing it did not before. |
 | Each SDK target | its result step | A `401` or `403` whose mark says nothing was sent adds the ending that [Read the message of a 401 or 403 sent without a credential](#read-the-message-of-a-401-or-403-sent-without-a-credential) describes to the `request_status` message. |
-| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says. |
+| Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
 | Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
 | Each SDK target | `README.md` | Where the scheme takes the credential from the client's options, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |

@@ -124,7 +124,7 @@ static const char* auth_name(voxgig_value* options) {
   const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
   return (NULL == name || '\\0' == name[0]) ? CRED_NAME : name;
 }`}
-${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${MARK_HELPER}${header ? OWN_HELPER : ''}`
+${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}${markHelper(header)}`
 
   const head = `
 // Places or clears the credential under name, the one in effect.
@@ -268,13 +268,15 @@ ${clear(spec.where, 'CRED_NAME', 4)}
 }
 
 
-const MARK_HELPER = `
+function markHelper(header: boolean): string {
+  return `
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 static void credential_mark(Context* ctx, voxgig_value* options, bool sent) {
   if (make_options_secrets_active(options)) return;
-  if (sent) {
+` + (!header ? '' : `  if (!sent && NULL != ctx->spec && own_spelled(ctx->spec->headers, options)) return;
+`) + `  if (sent) {
     ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
     return;
   }
@@ -287,6 +289,7 @@ static void credential_mark(Context* ctx, voxgig_value* options, bool sent) {
     "needs", v_is_list(needs) ? v_clone(needs) : v_list()));
 }
 `
+}
 
 
 const OWN_HELPER = `
@@ -322,6 +325,21 @@ static bool own_header(Context* ctx, voxgig_value* options) {
   }
   voxgig_release(hargs);
   return own;
+}
+
+// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+static bool own_spelled(voxgig_value* headers, voxgig_value* options) {
+  if (!voxgig_is_map(headers)) return false;
+  voxgig_value* rt = getpath2(options, "auth", "name");
+  const char* runtime = voxgig_is_string(rt) && '\\0' != voxgig_as_string(rt)[0]
+    ? voxgig_as_string(rt) : NULL;
+  voxgig_map* m = voxgig_as_map(headers);
+  for (size_t i = 0; i < m->len; i++) {
+    const char* key = m->entries[i].key;
+    if (ascii_same(key, CRED_NAME) || (NULL != runtime && ascii_same(key, runtime))) return true;
+  }
+  return false;
 }
 `
 

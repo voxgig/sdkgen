@@ -260,11 +260,21 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  const mark = `  # Whether a credential went onto this request under the scheme's name, kept on
+  const header = 'header' === spec.where
+  const mark = (!header ? '' : `  # A header the caller set under the scheme's name in another case is not
+  # cleared, and goes out.
+  defp own_spelled?(headers, options) do
+    named = [@cred_name, auth_name(options)]
+    S.ismap(headers) and Enum.any?(S.keysof(headers), &(String.downcase(&1) in named))
+  end
+
+`) + `  # Whether a credential went onto this request under the scheme's name, kept on
   # the call's context for the error of a 401 or 403. None where the secrets
   # feature places the credential, later and perhaps on another thread.
   defp credential_mark(ctx, options, sent) do
-    if not ${spec.Name}.MakeOptions.secrets_active(options), do: put_mark(ctx, options, sent)
+    if not ${spec.Name}.MakeOptions.secrets_active(options)${!header ? '' : ` and
+         (sent or not own_spelled?(S.getpath(ctx, "spec.headers"), options))`},
+       do: put_mark(ctx, options, sent)
   end
 
   defp put_mark(ctx, _options, true) do

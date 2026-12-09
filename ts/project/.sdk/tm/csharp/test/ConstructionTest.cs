@@ -162,8 +162,19 @@ public class ConstructionTest
             }
         }
 
-        var fetcher = (Context _, string _, Dictionary<string, object?> _) =>
-            (object?)new Dictionary<string, object?>
+        // What the transport was given last, by lower-cased name.
+        var given = new Dictionary<string, string>();
+        var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
+        {
+            given.Clear();
+            if (fetchdef.TryGetValue("headers", out var hraw) && hraw is Dictionary<string, object?> headers)
+            {
+                foreach (var header in headers)
+                {
+                    given[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                }
+            }
+            return (object?)new Dictionary<string, object?>
             {
                 ["status"] = 401,
                 ["statusText"] = "Unauthorized",
@@ -171,6 +182,7 @@ public class ConstructionTest
                 ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
                 ["body"] = "{}",
             };
+        };
         Dictionary<string, object?> Point() => new()
         {
             ["parts"] = new List<object?>(),
@@ -180,14 +192,14 @@ public class ConstructionTest
             ["transform"] = new Dictionary<string, object?>(),
         };
 
-        string Answer(Dictionary<string, object?> given)
+        string Answer(Dictionary<string, object?> set)
         {
             var opts = new Dictionary<string, object?>
             {
                 ["base"] = KeylessBase,
                 ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
             };
-            foreach (var entry in given)
+            foreach (var entry in set)
             {
                 opts[entry.Key] = entry.Value;
             }
@@ -225,5 +237,51 @@ public class ConstructionTest
             .ToDictionary(name => name, name => (object?)"k1"));
         Assert.Equal(bare, keyed);
         Console.WriteLine("keyless: 401 with a credential reads " + keyed);
+        if (0 < credential.Count)
+        {
+            return;
+        }
+
+        // The caller's own header under the scheme's name, its first letter upper
+        // case: where it went out, the refusal cannot say none was sent.
+        var auth = (scheme != null && scheme.TryGetValue("auth", out var araw) &&
+                araw is Dictionary<string, object?> a ? a : null)
+            ?? (options.TryGetValue("auth", out var oaraw) && oaraw is Dictionary<string, object?> oa ? oa : null)
+            ?? new Dictionary<string, object?>();
+        // The config omits the name where it is the default.
+        var lower = (auth.GetValueOrDefault("name") as string ?? (0 < needs.Count ? "authorization" : "")).ToLowerInvariant();
+        var where = auth.GetValueOrDefault("in") as string ?? "";
+        if (!("" == where || "header" == where) || "" == lower)
+        {
+            Console.WriteLine("keyless: 401 with the caller's own header: none, the scheme places no header");
+            return;
+        }
+        var own = lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1);
+        int sent = 0, read = 0, removed = 0;
+        foreach (var off in new[] { false, true })
+        {
+            var set = new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { [own] = "OWN01" },
+            };
+            if (off)
+            {
+                set["auth"] = null;
+            }
+            var said = Answer(set);
+            if ("OWN01" == given.GetValueOrDefault(lower))
+            {
+                sent++;
+                Assert.True(bare == said, own + " went out, yet the refusal reads: " + said);
+                read++;
+            }
+            else
+            {
+                removed++;
+                Assert.True(0 == needs.Count || said.StartsWith(bare + ": no credential was sent: "), said);
+            }
+        }
+        Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
+            + (0 < removed ? ", removed " + removed : ""));
     }
 }

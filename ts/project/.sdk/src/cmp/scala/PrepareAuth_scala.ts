@@ -375,12 +375,22 @@ function authName(header: boolean): string {
       case _ => CRED_NAME
     }
 
-  // Whether a credential went onto this request under the scheme's name, kept on
+${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
+  // cleared, and goes out.
+  private def ownSpelled(headers: java.util.Map[String, Object], options: Object): Boolean = {
+    val declared = authName(options)
+    val named = Set(CRED_NAME.toLowerCase(java.util.Locale.ROOT), declared)
+    headers != null && headers.keySet.toArray.exists(key =>
+      named.contains(String.valueOf(key).toLowerCase(java.util.Locale.ROOT)))
+  }
+
+`}  // Whether a credential went onto this request under the scheme's name, kept on
   // the call's context for the error a 401 or 403 becomes. None where the secrets
   // feature places the credential, later and perhaps on another thread.
   private def credentialMark(ctx: Context, options: java.util.Map[String, Object], sent: Boolean): Unit = {
     if (ctx.out == null || MakeOptions.secretsActive(options)) return
-    val mark = new java.util.LinkedHashMap[String, Object]()
+${!header ? '' : `    if (!sent && ctx.spec != null && ownSpelled(ctx.spec.headers, options)) return
+`}    val mark = new java.util.LinkedHashMap[String, Object]()
     mark.put("sent", java.lang.Boolean.valueOf(sent))
     if (!sent) {
       val needs = Struct.getpath(options, java.util.List.of("__derived__", "scheme", "needs")) match {

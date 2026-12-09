@@ -121,15 +121,21 @@ describe("construction", function()
       end
     end
 
-    local fetcher = function()
+    -- What the transport was given last, by lower-cased name.
+    local given = {}
+    local fetcher = function(_ctx, _fullurl, fetchdef)
+      given = {}
+      for k, v in pairs((fetchdef or {}).headers or {}) do
+        given[string.lower(tostring(k))] = tostring(v)
+      end
       return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
         json = function() return {} end, body = "{}" }, nil
     end
     local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
 
-    local function answer(given)
+    local function answer(set)
       local opts = { base = KEYLESS_BASE, utility = { fetcher = fetcher } }
-      for key, val in pairs(given) do
+      for key, val in pairs(set) do
         opts[key] = val
       end
       local client = sdk.new(opts)
@@ -167,5 +173,39 @@ describe("construction", function()
     local keyed = answer(keys)
     assert.are.equal(bare, keyed)
     print("keyless: 401 with a credential reads " .. keyed)
+    if #credential > 0 then
+      return
+    end
+
+    -- The caller's own header under the scheme's name, its first letter upper
+    -- case: where it went out, the refusal cannot say none was sent.
+    local auth = type(scheme.auth) == "table" and scheme.auth
+      or (type(options.auth) == "table" and options.auth or {})
+    -- The config omits the name where it is the default.
+    local lower = type(auth.name) == "string" and string.lower(auth.name) or (#needs > 0 and "authorization" or "")
+    local where = type(auth["in"]) == "string" and auth["in"] ~= "" and auth["in"] or "header"
+    if where ~= "header" or lower == "" then
+      print("keyless: 401 with the caller's own header: none, the scheme places no header")
+      return
+    end
+    local own = string.upper(lower:sub(1, 1)) .. lower:sub(2)
+    local sent, read, removed = 0, 0, 0
+    for _, off in ipairs({ false, true }) do
+      local set = { headers = { [own] = "OWN01" } }
+      if off then
+        set.auth = false
+      end
+      local said = answer(set)
+      if given[lower] == "OWN01" then
+        sent = sent + 1
+        assert.are.equal(bare, said, own .. " went out, yet the refusal reads: " .. said)
+        read = read + 1
+      else
+        removed = removed + 1
+        assert.is_true(#needs == 0 or said:find(bare .. ": no credential was sent: ", 1, true) == 1, said)
+      end
+    end
+    print("keyless: 401 with the caller's own header: sent " .. sent .. ", bare " .. read ..
+      (removed > 0 and ", removed " .. removed or ""))
   end)
 end)

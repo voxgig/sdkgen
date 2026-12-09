@@ -66,19 +66,28 @@
           (t/is-false (some #{name} names) (str "the credential parameter was sent: " seen))))
       (println "keyless: sent 1 request, no credential"))))
 
-(defn- unauthorized [credential needs]
+(defn- unauthorized [credential needs auth]
   (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
                      "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
-        answer (fn [given]
+        ;; What the transport was given last, by lower-cased name.
+        given (atom {})
+        answer (fn [extra]
                  (let [opts (vs/jm "base" keyless-base
                                    "utility"
                                    (vs/jm "fetcher"
-                                          (fn [_ctx _url _fetchdef]
+                                          (fn [_ctx _url fetchdef]
+                                            (let [headers (vs/getprop fetchdef "headers")]
+                                              (reset! given
+                                                      (if (vs/ismap headers)
+                                                        (into {} (map (fn [k] [(str/lower-case (str k))
+                                                                               (str (vs/getprop headers k))])
+                                                                      (vs/keysof headers)))
+                                                        {})))
                                             [(vs/jm "status" 401 "statusText" "Unauthorized"
                                                     "headers" (vs/jm "content-type" "application/json")
                                                     "body" "{}" "json" (fn [] (vs/jm)))
                                              nil])))
-                       _ (.putAll ^java.util.Map opts ^java.util.Map given)
+                       _ (.putAll ^java.util.Map opts ^java.util.Map extra)
                        cl (client/make-sdk opts)
                        utility (client/get-utility cl)
                        ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
@@ -105,7 +114,33 @@
       (println "keyless: 401 with auth off says so"))
     (let [keyed (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) (if (seq needs) needs ["apikey"]))))]
       (t/is-eq keyed bare "a 401 with a credential")
-      (println (str "keyless: 401 with a credential reads " keyed)))))
+      (println (str "keyless: 401 with a credential reads " keyed)))
+    ;; The caller's own header under the scheme's name, its first letter upper
+    ;; case: where it went out, the refusal cannot say none was sent.
+    (when (empty? credential)
+      ;; The config omits the name where it is the default.
+      (let [lower (let [n (vs/getprop auth "name")]
+                    (cond (string? n) (str/lower-case n) (seq needs) "authorization" :else ""))
+            where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))]
+        (if (or (not= "header" where) (empty? lower))
+          (println "keyless: 401 with the caller's own header: none, the scheme places no header")
+          (let [own (str (str/upper-case (subs lower 0 1)) (subs lower 1))
+                tally (reduce
+                       (fn [tally off]
+                         (let [said (answer (if off
+                                              (vs/jm "headers" (vs/jm own "OWN01") "auth" nil)
+                                              (vs/jm "headers" (vs/jm own "OWN01"))))]
+                           (if (= "OWN01" (get @given lower))
+                             (do (t/is-eq said bare (str own " went out, yet the refusal reads: " said))
+                                 (cond-> (update tally :sent inc) (= bare said) (update :read inc)))
+                             (do (t/is-true (or (empty? needs)
+                                                (str/starts-with? said (str bare ": no credential was sent: ")))
+                                            said)
+                                 (update tally :removed inc)))))
+                       {:sent 0 :read 0 :removed 0}
+                       [false true])]
+            (println (str "keyless: 401 with the caller's own header: sent " (:sent tally) ", bare " (:read tally)
+                          (when (pos? (:removed tally)) (str ", removed " (:removed tally)))))))))))
 
 (defn run [rec]
   (t/run-check rec "construction-keyless"
@@ -136,7 +171,8 @@
             options (map-or (vs/getprop cfg "options") (vs/jm))
             scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
             credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
-            needs (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) []))]
+            needs (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) []))
+            auth (map-or (vs/getprop scheme "auth") (map-or (vs/getprop options "auth") (vs/jm)))]
         (cond
           (= "hmac" (vs/getprop scheme "kind"))
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
@@ -144,4 +180,4 @@
           (some #(let [v (vs/getprop options %)] (and (string? v) (seq v))) ["apikey" "secret"])
           (println "keyless: skipped, this SDK's config sets a credential")
 
-          :else (unauthorized credential needs))))))
+          :else (unauthorized credential needs auth))))))

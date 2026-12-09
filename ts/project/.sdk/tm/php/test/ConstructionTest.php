@@ -211,16 +211,22 @@ class ConstructionTest extends TestCase
             }
         }
 
-        $fetcher = function ($ctx, $fullurl, $fetchdef) {
+        // What the transport was given last, by lower-cased name.
+        $given = [];
+        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$given) {
+            $given = [];
+            foreach ((array)($fetchdef['headers'] ?? []) as $k => $v) {
+                $given[strtolower((string)$k)] = (string)$v;
+            }
             return [['status' => 401, 'statusText' => 'Unauthorized',
                 'headers' => ['content-type' => 'application/json'],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
-        $answer = function (array $given) use ($fetcher, $point): string {
+        $answer = function (array $set) use ($fetcher, $point): string {
             $client = new ProjectNameSDK(array_merge(
-                ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $given));
+                ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $set));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
             foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
@@ -251,5 +257,35 @@ class ConstructionTest extends TestCase
         $keyed = $answer(array_fill_keys(0 < count($needs) ? $needs : ['apikey'], 'k1'));
         $this->assertSame($bare, $keyed);
         fwrite(STDERR, 'keyless: 401 with a credential reads ' . $keyed . "\n");
+        if (0 < count($credential)) {
+            return;
+        }
+
+        // The caller's own header under the scheme's name, its first letter upper
+        // case: where it went out, the refusal cannot say none was sent.
+        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth']
+            : (is_array($options['auth'] ?? null) ? $options['auth'] : []);
+        // The config omits the name where it is the default.
+        $lower = strtolower(is_string($auth['name'] ?? null) ? $auth['name'] : (0 < count($needs) ? 'authorization' : ''));
+        $where = is_string($auth['in'] ?? null) && '' !== $auth['in'] ? $auth['in'] : 'header';
+        if ('header' !== $where || '' === $lower) {
+            fwrite(STDERR, "keyless: 401 with the caller's own header: none, the scheme places no header\n");
+            return;
+        }
+        $own = ucfirst($lower);
+        $sent = $read = $removed = 0;
+        foreach ([[], ['auth' => null]] as $off) {
+            $said = $answer(array_merge(['headers' => [$own => 'OWN01']], $off));
+            if ('OWN01' === ($given[$lower] ?? null)) {
+                $sent++;
+                $this->assertSame($bare, $said, $own . ' went out, yet the refusal reads: ' . $said);
+                $read++;
+            } else {
+                $removed++;
+                $this->assertTrue(0 === count($needs) || str_starts_with($said, $bare . ': no credential was sent: '), $said);
+            }
+        }
+        fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', bare ' . $read
+            . (0 < $removed ? ', removed ' . $removed : '') . "\n");
     }
 }

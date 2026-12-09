@@ -67,7 +67,18 @@ defmodule ProjectName.ConstructionTest do
         is_binary(value) and value != ""
       end)
 
-    fetcher = fn _ctx, _url, _fetchdef ->
+    # What the transport was given last, by lower-cased name.
+    {:ok, given} = Agent.start_link(fn -> %{} end)
+
+    fetcher = fn _ctx, _url, fetchdef ->
+      headers = S.getprop(fetchdef, "headers")
+
+      Agent.update(given, fn _ ->
+        if S.ismap(headers),
+          do: Map.new(S.keysof(headers), &{String.downcase(&1), S.getprop(headers, &1)}),
+          else: %{}
+      end)
+
       {S.jm(["status", 401, "statusText", "Unauthorized",
              "headers", S.jm(["content-type", "application/json"]), "body", "{}",
              "json", fn -> S.jm([]) end]), nil}
@@ -77,8 +88,8 @@ defmodule ProjectName.ConstructionTest do
       S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
             "alias", S.jm([]), "transform", S.jm([])])
 
-    answer = fn given ->
-      client = ProjectName.new(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ given))
+    answer = fn extra ->
+      client = ProjectName.new(S.jm(["base", @keyless_base, "utility", S.jm(["fetcher", fetcher])] ++ extra))
       utility = ProjectName.get_utility(client)
       ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(client))
 
@@ -123,6 +134,47 @@ defmodule ProjectName.ConstructionTest do
         keyed = answer.(Enum.flat_map(if([] == needs, do: ["apikey"], else: needs), &[&1, "k1"]))
         assert bare == keyed
         IO.puts("keyless: 401 with a credential reads " <> keyed)
+
+        # The caller's own header under the scheme's name, its first letter upper
+        # case: where it went out, the refusal cannot say none was sent.
+        auth = map_or(S.getprop(scheme, "auth"), map_or(S.getprop(options, "auth"), S.jm([])))
+        # The config omits the name where it is the default.
+        lower =
+          cond do
+            is_binary(S.getprop(auth, "name")) -> String.downcase(S.getprop(auth, "name"))
+            [] != needs -> "authorization"
+            true -> ""
+          end
+        where = S.getprop(auth, "in")
+        where = if is_binary(where) and where != "", do: where, else: "header"
+
+        cond do
+          [] != credential ->
+            nil
+
+          "header" != where or "" == lower ->
+            IO.puts("keyless: 401 with the caller's own header: none, the scheme places no header")
+
+          true ->
+            {first, rest} = String.split_at(lower, 1)
+            own = String.upcase(first) <> rest
+
+            tally =
+              Enum.reduce([[], ["auth", nil]], %{sent: 0, read: 0, removed: 0}, fn off, tally ->
+                said = answer.(["headers", S.jm([own, "OWN01"])] ++ off)
+
+                if "OWN01" == Agent.get(given, &Map.get(&1, lower)) do
+                  assert bare == said, own <> " went out, yet the refusal reads: " <> said
+                  %{tally | sent: tally.sent + 1, read: tally.read + 1}
+                else
+                  assert [] == needs or String.starts_with?(said, bare <> ": no credential was sent: "), said
+                  %{tally | removed: tally.removed + 1}
+                end
+              end)
+
+            IO.puts("keyless: 401 with the caller's own header: sent #{tally.sent}, bare #{tally.read}" <>
+                      if(tally.removed > 0, do: ", removed #{tally.removed}", else: ""))
+        end
     end
   end
 

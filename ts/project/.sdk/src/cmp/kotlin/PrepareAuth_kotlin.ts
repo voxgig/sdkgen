@@ -373,14 +373,24 @@ private fun prepareAuthName(options: Any?): String {
   return if (name is String && "" != name) ${header ? 'name.lowercase()' : 'name'} else ${declared}
 }
 
-// Whether a credential went onto this request under the scheme's name, kept on
+${!header ? '' : `// A header the caller set under the scheme's name in another case is not
+// cleared, and goes out.
+private fun ownSpelled(headers: Map<String, Any?>?, options: Map<String, Any?>): Boolean {
+  val declared = prepareAuthName(options)
+  return headers?.keys?.any { it.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared } } == true
+}
+
+`}// Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 private fun credentialMark(ctx: Context, options: Map<String, Any?>, sent: Boolean) {
   if (secretsActive(options)) {
     return
   }
-  if (sent) {
+${!header ? '' : `  if (!sent && ownSpelled(ctx.spec?.headers, options)) {
+    return
+  }
+`}  if (sent) {
     ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent)
     return
   }

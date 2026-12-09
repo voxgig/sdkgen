@@ -260,7 +260,14 @@ static void keyless_401() {
     return;
   }
 
-  vs::Injector fetch = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+  // What the transport was given last, by lower-cased name.
+  auto given = std::make_shared<std::vector<std::pair<std::string, std::string>>>();
+  vs::Injector fetch = [given](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    given->clear();
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) given->push_back({lower(kv.first), textOf(kv.second)});
+    }
     Value response = fh::fhResponse(401, vmap(), vmap({{"content-type", Value("application/json")}}));
     map_put(response, "statusText", Value("Unauthorized"));
     return response;
@@ -309,6 +316,42 @@ static void keyless_401() {
   std::string keyed = answer(keyedOpts);
   ASSERT_EQ(keyed, bare, "keyless: the error with a credential");
   if (fails == sdktest::fails()) std::cout << "keyless: 401 with a credential reads " << keyed << "\n";
+  if (!credential.empty() || fails != sdktest::fails()) return;
+
+  // The caller's own header under the scheme's name, its first letter upper
+  // case: where it went out, the refusal cannot say none was sent.
+  Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth") : getp(options, "auth");
+  // The config omits the name where it is the default.
+  std::string name = lower(textOf(getp(auth, "name")));
+  if (name.empty() && !needs.empty()) name = "authorization";
+  std::string where = textOf(getp(auth, "in"));
+  if (!(where.empty() || "header" == where) || name.empty()) {
+    std::cout << "keyless: 401 with the caller's own header: none, the scheme places no header\n";
+    return;
+  }
+  std::string own = name;
+  own[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(own[0])));
+  int sent = 0, read = 0, removed = 0;
+  for (bool off : {false, true}) {
+    Value extra = vmap({{"headers", vmap({{own, Value("OWN01")}})}});
+    if (off) map_put(extra, "auth", Value(nullptr));
+    std::string said = answer(extra);
+    bool went = false;
+    for (const auto& header : *given) {
+      if (name == header.first && "OWN01" == header.second) went = true;
+    }
+    if (went) {
+      sent++;
+      ASSERT_EQ(said, bare, own + " went out, yet the refusal reads: " + said);
+      if (bare == said) read++;
+    } else {
+      removed++;
+      ASSERT_TRUE(needs.empty() || 0 == said.rfind(bare + ": no credential was sent: ", 0), said);
+    }
+  }
+  if (fails != sdktest::fails()) return;
+  std::cout << "keyless: 401 with the caller's own header: sent " << sent << ", bare " << read
+            << (0 < removed ? ", removed " + std::to_string(removed) : std::string()) << "\n";
 }
 
 int main() {

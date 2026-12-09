@@ -179,7 +179,7 @@ ${credential(spec.Name, spec.secrets)}`
     end
 `
 
-  return head + consts + mark(spec.Name) + preamble + basicBlock + place(spec.where, clear('name'), spec.Name) + `
+  return head + consts + mark(spec.Name, !(query || cookie)) + preamble + basicBlock + place(spec.where, clear('name'), spec.Name) + `
     ${spec.Name}Utilities.credential_mark(ctx, options, sent)
     return spec, nil
   }
@@ -192,11 +192,21 @@ end
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error of a 401 or 403. None where the secrets
 // feature places the credential, later and perhaps on another thread.
-function mark(Name: string): string {
-  return `  def self.credential_mark(ctx, options, sent)
+function mark(Name: string, header: boolean): string {
+  return (!header ? '' : `  # A header the caller set under the scheme's name in another case is not
+  # cleared, and goes out.
+  def self.own_spelled?(headers, options)
+    own_name = ${Name}Struct.getpath(options, "auth.name")
+    named = [HEADER_AUTH]
+    named << own_name.downcase if own_name.is_a?(String) && !own_name.empty?
+    headers.is_a?(Hash) && headers.keys.any? { |key| named.include?(key.to_s.downcase) }
+  end
+
+`) + `  def self.credential_mark(ctx, options, sent)
     return unless ctx.respond_to?(:out) && ctx.out.is_a?(Hash)
     return if secrets_active?(options)
-    if sent
+` + (!header ? '' : `    return if !sent && own_spelled?(ctx.spec&.headers, options)
+`) + `    if sent
       ctx.out["credential"] = { "sent" => true }
       return
     end

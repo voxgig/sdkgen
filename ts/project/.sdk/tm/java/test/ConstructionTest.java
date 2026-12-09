@@ -257,7 +257,15 @@ public class ConstructionTest {
           "keyless: skipped, this SDK's config sets a credential");
     }
 
+    // What the transport was given last, by lower-cased name.
+    Map<String, String> given = new LinkedHashMap<>();
     Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      given.clear();
+      if (fetchdef.get("headers") instanceof Map) {
+        for (Map.Entry<String, Object> header : ((Map<String, Object>) fetchdef.get("headers")).entrySet()) {
+          given.put(header.getKey().toLowerCase(Locale.ROOT), String.valueOf(header.getValue()));
+        }
+      }
       Map<String, Object> res = new LinkedHashMap<>();
       res.put("status", 401);
       res.put("statusText", "Unauthorized");
@@ -268,9 +276,9 @@ public class ConstructionTest {
     Map<String, Object> point = fhMap("parts", new ArrayList<>(), "args", fhMap("params", new ArrayList<>()),
         "params", new ArrayList<>(), "alias", fhMap(), "transform", fhMap());
 
-    Function<Map<String, Object>, String> answer = (given) -> {
+    Function<Map<String, Object>, String> answer = (set) -> {
       Map<String, Object> opts = fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher));
-      opts.putAll(given);
+      opts.putAll(set);
       ProjectNameSDK client = new ProjectNameSDK(opts);
       Utility utility = client.getUtility();
       Context ctx = utility.makeContext.apply(fhMap("opname", "list", "point", point), client.getRootCtx());
@@ -302,5 +310,45 @@ public class ConstructionTest {
     String keyed = answer.apply(keys);
     assertEquals(bare, keyed);
     System.out.println("keyless: 401 with a credential reads " + keyed);
+    if (!credential.isEmpty()) {
+      return;
+    }
+
+    // The caller's own header under the scheme's name, its first letter upper
+    // case: where it went out, the refusal cannot say none was sent.
+    Map<String, Object> auth = scheme != null && Helpers.toMapAny(scheme.get("auth")) != null
+        ? Helpers.toMapAny(scheme.get("auth")) : Helpers.toMapAny(options.get("auth"));
+    if (auth == null) {
+      auth = new LinkedHashMap<>();
+    }
+    // The config omits the name where it is the default.
+    String lower = auth.get("name") instanceof String ? ((String) auth.get("name")).toLowerCase(Locale.ROOT)
+        : needs.isEmpty() ? "" : "authorization";
+    String where = auth.get("in") instanceof String && !"".equals(auth.get("in")) ? (String) auth.get("in") : "header";
+    if (!"header".equals(where) || lower.isEmpty()) {
+      System.out.println("keyless: 401 with the caller's own header: none, the scheme places no header");
+      return;
+    }
+    String own = lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1);
+    int sent = 0;
+    int read = 0;
+    int removed = 0;
+    for (boolean off : new boolean[] {false, true}) {
+      Map<String, Object> set = fhMap("headers", fhMap(own, "OWN01"));
+      if (off) {
+        set.put("auth", null);
+      }
+      String said = answer.apply(set);
+      if ("OWN01".equals(given.get(lower))) {
+        sent++;
+        assertEquals(bare, said, own + " went out, yet the refusal reads: " + said);
+        read++;
+      } else {
+        removed++;
+        assertTrue(needs.isEmpty() || said.startsWith(bare + ": no credential was sent: "), said);
+      }
+    }
+    System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
+        + (0 < removed ? ", removed " + removed : ""));
   }
 }

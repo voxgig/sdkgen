@@ -382,7 +382,15 @@ function authName(declared: string, header: boolean): string {
         StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) is string name && name != ""
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
 
-    // Whether a credential went onto this request under the scheme's name, kept on
+${!header ? '' : `    // A header the caller set under the scheme's name in another case is not
+    // cleared, and goes out.
+    private static bool OwnSpelled(IDictionary<string, object?>? headers, object? options)
+    {
+        var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(options) };
+        return headers != null && headers.Keys.Any(key => named.Contains(key.ToLowerInvariant()));
+    }
+
+`}    // Whether a credential went onto this request under the scheme's name, kept on
     // the call's context for the error a 401 or 403 becomes. None where the secrets
     // feature places the credential, later and perhaps on another thread.
     private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
@@ -391,7 +399,11 @@ function authName(declared: string, header: boolean): string {
         {
             return;
         }
-        if (sent)
+${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
+        {
+            return;
+        }
+`}        if (sent)
         {
             ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
             return;

@@ -156,14 +156,17 @@ class ConstructionTest < Minitest::Test
       skip("keyless: skipped, this SDK's config sets a credential")
     end
 
-    fetcher = lambda do |_ctx, _fullurl, _fetchdef|
+    # What the transport was given last, by lower-cased name.
+    given = {}
+    fetcher = lambda do |_ctx, _fullurl, fetchdef|
+      given = ((fetchdef || {})["headers"] || {}).to_h { |k, v| [k.to_s.downcase, v.to_s] }
       [{ "status" => 401, "statusText" => "Unauthorized", "headers" => { "content-type" => "application/json" },
          "json" => -> { {} }, "body" => "{}" }, nil]
     end
     point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
 
-    answer = lambda do |given|
-      client = ProjectNameSDK.new({ "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }.merge(given))
+    answer = lambda do |set|
+      client = ProjectNameSDK.new({ "base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher } }.merge(set))
       utility = client.get_utility
       ctx = utility.make_context.call({ "opname" => "list", "point" => point }, client.get_root_ctx)
       [utility.make_spec, utility.make_request, utility.make_response].each do |step|
@@ -190,5 +193,32 @@ class ConstructionTest < Minitest::Test
     keyed = answer.call((needs.empty? ? ["apikey"] : needs).to_h { |name| [name, "k1"] })
     assert_equal bare, keyed
     puts "keyless: 401 with a credential reads #{keyed}"
+    return unless credential.empty?
+
+    # The caller's own header under the scheme's name, its first letter upper
+    # case: where it went out, the refusal cannot say none was sent.
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
+    # The config omits the name where it is the default.
+    lower = auth["name"].is_a?(String) ? auth["name"].downcase : (needs.empty? ? "" : "authorization")
+    where = auth["in"].is_a?(String) && !auth["in"].empty? ? auth["in"] : "header"
+    if "header" != where || lower.empty?
+      puts "keyless: 401 with the caller's own header: none, the scheme places no header"
+      return
+    end
+    own = lower[0].upcase + lower[1..]
+    sent = read = removed = 0
+    [{}, { "auth" => nil }].each do |off|
+      said = answer.call({ "headers" => { own => "OWN01" } }.merge(off))
+      if "OWN01" == given[lower]
+        sent += 1
+        assert_equal bare, said, "#{own} went out, yet the refusal reads: #{said}"
+        read += 1
+      else
+        removed += 1
+        assert(needs.empty? || said.start_with?("#{bare}: no credential was sent: "), said)
+      end
+    end
+    puts "keyless: 401 with the caller's own header: sent #{sent}, bare #{read}" \
+      "#{removed.positive? ? ", removed #{removed}" : ""}"
   end
 end

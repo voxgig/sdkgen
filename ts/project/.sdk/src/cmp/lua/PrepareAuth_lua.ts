@@ -104,7 +104,7 @@ local function auth_name(options)
   end
   return ${CRED}
 end
-` + MARK + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
+` + mark(where) + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
 ---@param ctx ${spec.project}Context
 ---@return ${spec.project}Spec?
 ---@return ${spec.project}Error?
@@ -288,12 +288,33 @@ const BASIC = `
 
 
 // Whether a credential went onto this request, kept on the call's context: none under secrets.
-const MARK = `
+function mark(where: string): string {
+  const header = 'header' === where
+  return (!header ? '' : `
+-- A header the caller set under the scheme's name in another case is not
+-- cleared, and goes out.
+local function own_spelled(headers, options)
+  if type(headers) ~= "table" then
+    return false
+  end
+  local declared = auth_name(options)
+  for key in pairs(headers) do
+    local lower = (tostring(key):gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+    if lower == HEADER_AUTH or lower == declared then
+      return true
+    end
+  end
+  return false
+end
+`) + `
 local function credential_mark(ctx, options, sent)
   if ctx.out == nil or helpers.secrets_active(options) then
     return
   end
-  if sent then
+` + (!header ? '' : `  if not sent and own_spelled(ctx.spec and ctx.spec.headers, options) then
+    return
+  end
+`) + `  if sent then
     ctx.out.credential = { sent = true }
     return
   end
@@ -311,6 +332,7 @@ local function credential_mark(ctx, options, sent)
 end
 
 `
+}
 
 
 // Lua 5.4 has no base64, and the vendored sekreto encoder lives inside the

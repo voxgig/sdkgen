@@ -403,11 +403,21 @@ def _credential(client: Any, options: dict[str, Any]) -> Any:
 // the call's context for the error of a 401 or 403. None where the secrets
 // feature places the credential, later and perhaps on another thread.
 function markFn(spec: AuthSpec): string {
-  return `
+  const header = 'header' === spec.where
+  return (!header ? '' : `
+# A header the caller set under the scheme's name in another case is not
+# cleared, and goes out.
+def _own_spelled(headers: Any, options: dict[str, Any]) -> bool:
+    named = (HEADER_AUTH, _auth_name(options))
+    return isinstance(headers, dict) and any(str(key).lower() in named for key in headers)
+
+`) + `
 def _credential_mark(ctx: ${spec.Name}Context, options: dict[str, Any], sent: bool) -> None:
     if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(options):
         return
-    if sent:
+` + (!header ? '' : `    if not sent and _own_spelled(ctx.spec.headers, options):
+        return
+`) + `    if sent:
         ctx.out["credential"] = {"sent": True}
         return
     needs = vs.getpath(options, "__derived__.scheme.needs")
