@@ -945,6 +945,26 @@ slot has a handle.
 codec, `binary`, transfer and clean suites take the reference's cases and
 words, with its timing margins. No SDK source changes with them.
 
+### The `secrets` feature keeps the HTTP Basic pair when it sends again
+
+4.65.0 changes one request the `secrets` feature sends. Where a client
+chose an HTTP Basic scheme that the API declares beside a primary scheme
+that is not Basic, and set `auth.basic`, the request the feature sends
+again after a `401`, with the token it bought, now carries the Basic pair,
+as the client's first request did. Earlier releases sent the bought token
+bare on that request. A client of any other scheme sends what it sent
+before.
+
+The feature's file changes in each bundled SDK target that carries it, and
+so does its suite. Each target's primary corpus test changes too, with the
+test support it reads, so that these suites run where the API's primary
+scheme signs: they use the first declared scheme that places a key, and
+skip by name where the API declares none. In `ocaml`, the `Makefile`
+builds that support into the corpus test, and a comment changes in
+`sdk_runtime.ml`. In a `c` SDK that carries the `hmac` feature,
+`feature/hmac.c` sizes one buffer for what it prints, which ends a
+compiler warning.
+
 ### Know which generated files change in 4.65.0
 
 For the bundled targets, the message, and the line the commands add,
