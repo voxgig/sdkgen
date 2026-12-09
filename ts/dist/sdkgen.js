@@ -223,6 +223,7 @@ const optspec_1 = require("./helpers/optspec");
 Object.defineProperty(exports, "optionSpec", { enumerable: true, get: function () { return optspec_1.optionSpec; } });
 Object.defineProperty(exports, "featureOptionSpec", { enumerable: true, get: function () { return optspec_1.featureOptionSpec; } });
 Object.defineProperty(exports, "entitySpecMap", { enumerable: true, get: function () { return optspec_1.entitySpecMap; } });
+const option_1 = require("./helpers/option");
 const fileFlow_1 = require("./helpers/fileFlow");
 Object.defineProperty(exports, "fileContentDigest", { enumerable: true, get: function () { return fileFlow_1.fileContentDigest; } });
 const opShape_1 = require("./helpers/opShape");
@@ -518,6 +519,7 @@ function SdkGen(opts) {
         (0, targetguard_1.refuseBrokenTargets)(model);
         (0, opShape_1.warnUngeneratedOps)(model, log, (0, resolve_1.targetOrigins)(model));
         (0, facts_1.warnUnsignedDigests)(model, log);
+        (0, option_1.warnAdoptedOptions)(model, log);
         let Root = spec.root;
         if (null == Root && null != config?.root) {
             clear(config.root);

@@ -1,6 +1,7 @@
 import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
+import type { OptionRecord } from './option'
 
 
 type OptionKind = 'string' | 'map' | 'list'
@@ -12,8 +13,8 @@ type ClientOption = {
 }
 
 
-// The options a caller sets, in the order a table lists them. Each is listed
-// only where the optspec declares it; `feature` the option spec adds per target.
+// The options a caller sets, in the order a table lists them, by path. Each is
+// listed only where an active option record is set at or under it.
 const DOCUMENTED: [string, OptionKind, string][] = [
   ['apikey', 'string', 'API key for authentication.'],
   ['secret', 'string', 'API secret for authentication.'],
@@ -34,7 +35,9 @@ const DOCUMENTED: [string, OptionKind, string][] = [
 function clientOptions(model: any): ClientOption[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
-  const declared = new Set<string>(fact(kit, 'option').map((o: any) => o.name).concat('feature'))
+  const declared = new Set<string>((Object.values(fact(kit, 'option')) as OptionRecord[])
+    .filter((rec) => rec.active && null == rec.feature)
+    .map((rec) => rec.path.split('.')[0]))
   const svars = fact(kit, 'server')
   const required = svars.filter((v: any) => v.required)
 

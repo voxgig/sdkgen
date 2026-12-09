@@ -39,3 +39,10 @@ main: kit: feature: test: config: optspec: {
   # seeded slot bytes, keyed by entity name, record id and slot name
   binary: '`$MAP`'
 }
+
+
+main: kit: feature: test: option: {
+  entity: desc: 'Seed data, keyed by entity name and then by id.'
+  net: desc: 'A network simulation, with the options of `netsim`.'
+  binary: desc: 'Seed bytes for binary slots, keyed by entity name, then id, then slot name.'
+}

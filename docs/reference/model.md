@@ -242,7 +242,7 @@ create-sdkgen over it), and an item from a package that still ships
 | `main.kit.target.<name>` | object | A language target. |
 | `main.kit.entity.<name>` | object | An API entity. |
 | `main.kit.feature.<name>` | object | A feature. |
-| `main.kit.option.<name>` | object | A named option. |
+| `main.kit.option.<id>` | object | A client option, as a record (see below). |
 
 > `kit` is the value of the `KIT` constant (`'kit'`), exported by
 > `@voxgig/apidef`. Code should index with `KIT`, e.g.
@@ -766,6 +766,7 @@ the guide never reaches the model, so the pair no longer collides.
 | `config.options` | object | — | Option DEFAULTS, one key per option: the generated constructor starts each feature's options from these and lays the caller's on top, key by key, so `active: true` here switches the feature on. Also the README's option table, and — read by example — each option's type in the generated option spec. |
 | `config.optspec` | object | `{}` | Types for options a default cannot describe: callbacks and injected values with no default, or an option whose default understates its type (netsim's `latency: 0`, which is also a `{ min, max }` map). Values are `struct.validate` sentinels. A union is written `` ['`$NOF`', {min: 1}, a, b] ``: struct has no `` `$ONE` ``, and generation refuses a spec that names it. A name in both takes its type from here and its default from `config.options`. |
 | `config.strict` | boolean | `true` | Reject an option neither map declares at construction, naming it. `false` passes any key through, for a feature that takes keys of its own choosing. |
+| `option.<key>` | object | — | What the option at `config.options.<key>` or `config.optspec.<key>` is called and means: `name`, its canonical name where that differs from the key, and `desc`, one line on what it does. `active` has the description `'Whether the feature is on.'` unless the block gives one. The fact pass reads both into the option's record (see [feature options](#feature-options-are-records-too)). |
 | `hook.<Hook>.active` | boolean | `false` | Enable a pipeline/lifecycle hook. |
 | `hook.<Hook>.await` | boolean | `false` | Whether the hook is awaited. |
 | `deps.<lang>.<dep>` | object | — | Per-language runtime deps (`active`, `version`, `kind`, `optional`). |
@@ -849,28 +850,180 @@ Its `config.options`, all overridable per project:
 | `register` | boolean | `true` | Register the descriptor with the bound station. |
 | `capture` | string | `'meta'` | Capture depth: `meta` \| `headers` \| `full`. |
 
-## `main.kit.option.<name>`
+## `main.kit.option.<id>`
+
+A client option, as a record keyed by its id. The base model declares one
+record for each option a caller can set, and the fact pass reads the records
+into the spec every target validates against, the client options table in
+every `REFERENCE.md`, and the credential a client cannot be built without.
+The id is the option's canonical name; `path` is where a caller sets it.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `name` | string | `key()` | Option name. |
-| `active` | boolean | `true` | Whether the option is present. |
+| `name` | string | `key()` | The id. |
+| `active` | boolean | `true` | Whether a caller can set the option. An inactive record stays in the model and out of the spec. |
+| `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. |
+| `type` | any | — | A `struct.validate` spec for the value. |
+| `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. |
+| `was` | list | `[]` | Paths the option was set at before. The fact pass keeps them, and no generated client reads them. |
+| `required` | boolean | `false` | Whether a caller must set the option. The fact pass keeps the flag, and no generated client checks it. |
+| `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
+| `group` | string | `''` | The part of the client the option configures: `credential`, `auth`, `endpoint`, `request`, `transport`, `policy`, `redaction` or `extension`, and `feature` for an option of a feature. |
+| `desc` | string | `''` | One line of meaning, printed in the client options table. |
+| `when.required.desc` | string | `''` | The line the table prints in place of `desc` where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef). Empty keeps `desc`. |
+| `target` | list | `[]` | The targets whose spec carries the option. Empty means every target. |
+
+A record whose canonical name is new keeps the key it replaces as its path,
+so the spec each SDK validates against is the one it was: `password` is set
+at `secret`, `path.prefix` and `path.suffix` at `prefix` and `suffix`,
+`server.name` at `server`, and `limit.buffer` at `maxBuffer`. A record that
+holds others under its path, such as `auth`, has the type `{}`.
+
+The base model also declares records that start inactive. `token`,
+`username`, `key.id`, `key.secret` and `server.variable` share their paths
+with active records; `client.id`, `client.secret`, `client.scope` and
+`refresh` lie inside the `secrets` feature's `exchange` option; and no
+generated client reads `auth.active`.
+
+Every field of a base record is a default, so a project's own value wins. A
+project writes only the fields it changes, in its own model:
+
+```aontu
+main: kit: option: {
+  base: default: 'https://api.example.com'
+  'path.suffix': active: false
+  region: { type: '`$STRING`', desc: 'The region the account is in.' }
+}
+```
+
+Generated code reads each option at the path the base model gives it. A
+project that moves an option's `path` changes what construction accepts and
+what the table lists, and the client still reads the option at its old path.
+`ts/test/option.test.ts` pins an option moved, retired, given a new default
+and added.
+
+### Feature options are records too
+
+The fact pass derives a record from each option of each active feature: one
+for `active`, and one for each key of the feature's `config.options` and
+`config.optspec`. The id is `feature.<feature>.` followed by the option's
+canonical name, which is the `name` in the feature's `option` block where it
+has one and the key where not. The path is `feature.<feature>.<key>`, the
+key the feature's source reads, so the `retry` feature's `retries` is the
+record `feature.retry.count`, set at `feature.retry.retries`, and the
+`binary` feature's `maxBytes` is `feature.binary.size.max`. The record
+takes its `desc` from the block, its `type` from `config.optspec` and its
+`default` from `config.options`, and two keys of one feature may not share
+a canonical name. An option whose value is a map, such as the `binary`
+feature's `session` or the `secrets` feature's `exchange`, is one record.
+
+A project changes such a record by its id, as it would a client option's:
+
+```aontu
+main: kit: option: 'feature.retry.jitter': active: false
+```
+
+The record decides what construction accepts, and no more: the feature's
+source still reads its options at their keys and starts from
+`config.options`, and the features section of each document reads the
+feature's model.
+
+### What the fact pass refuses
+
+Generation stops with an error that starts `sdkgen options:` and names the
+record, when:
+
+- a record has neither a `type` nor a `default`;
+- a record's spec names `` `$ONE` ``, which `validate` refuses: write
+  `` ['`$NOF`', {min: 1}, a, b] `` for a union;
+- a record's `default` does not validate against its `type`, checked with
+  the struct port the js target vendors;
+- two active records share a path;
+- a path runs through a record that is not a map, or lies under one whose
+  keys a caller chooses: a map that declares `` `$CHILD` `` or
+  `` `$OPEN` ``, such as `headers`, or a feature that declares
+  `strict: false`;
+- a segment of a path is not a word: letters and digits, starting with a
+  letter.
+
+### The client options table
+
+Each SDK target's `REFERENCE.md` has a `## Client options` section, before its
+features section, written by `ReadmeRefOptions`. Nothing in it is written by
+hand.
+
+The rows are the options of the spec the SDK validates against, named by
+path, with the `feature` map each target's spec adds, in name order. A key
+that is a struct directive, or one wrapped in double underscores such as
+`__derived__`, is never a row. Each row's description is the `desc` of the
+record set at that path, or its `when.required.desc` where the project
+requires its credential and the record has one: the `auth` row says there
+that a client calling only endpoints that need no credential is created
+without one.
+
+A map that declares each of its keys, such as `auth` or `clean`, is a block,
+and each of its members is a row of its own, named by its dotted path:
+`auth.prefix`. A block that is a record of its own, such as `auth`, is also a
+row ahead of its members, with their defaults as its own; its `desc` is where
+to say what the block as a whole takes, such as `auth: null`. A map whose
+keys the caller chooses is one row of type `map`. Such a map declares
+`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
+`feature` do.
+
+A type is printed as `struct.validate` names it, as the feature reference
+prints one: a concrete default names its kind (`string`, `number`,
+`boolean`), a sentinel names itself (`any`), and a union lists its members
+(`number | nil`). The words are the same in every target, as the option
+names are.
+
+A default is what the client starts from: the value the generated config's
+`options` holds, else the spec's own. A map's default is its entries from
+both, leaving out any entry that is itself empty, and `none` when no entry is
+left. The cell of a record marked `secret` reads `none` whatever the model
+holds, and a block's default leaves out its secret members.
+
+`apikey` and the `auth` block are listed only where the client takes a
+credential, and `password`, set at `secret`, only where it sends one, by
+rules in `ts/model/fact.aontu` keyed by record id. `auth.scheme` is listed
+only where the API declares more than one named scheme, and `system.now` and
+`system.nonce` only where one of its schemes signs. The targets whose
+options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
+out `extend` and `utility`, since that union holds no feature instance or
+function. `ts/test/generate.test.ts` checks the table in every SDK target's
+`REFERENCE.md`.
 
 ## `main.kit.optspec`
 
-The SDK client's option schema: one declaration that every target validates
-against. It is a `struct.validate` spec written by example, so a concrete
-value is both the type and the default — `base:
-'http://localhost:8000'` means "a string, defaulting to that" — and a
-`` `$SENTINEL` `` constrains without defaulting.
+The SDK client's option schema: one `struct.validate` spec that every target
+validates against. The fact pass assembles it from the active records, each
+record's type placed at its path, in path order, and then the `feature` map:
+one entry for each active feature, holding that feature's records at their
+keys, each of which a caller may leave out. A client option's record with no
+`type` is typed by its default, as struct reads an example, so `base:
+'http://localhost:8000'` means "a string, defaulting to that"; a sentinel
+constrains without defaulting. A feature's record with no `type` is typed by
+the kind of its default, since the feature fills in its own defaults. The
+result is the `optspec` fact, and `optionSpec(model, target)` returns one
+target's, without the records whose `target` names others.
 
 The generator writes it into each SDK as a `Schema` module — `src/Schema.ts`
 in TypeScript, `core/schema.go` in Go, `sdk_schema.ml` in OCaml — and the
 SDK's own `makeOptions` validates the caller's options against it at
-construction. Add an option here and every target accepts it; nothing else
-needs editing.
+construction. Add a record and every target accepts it; nothing else needs
+editing.
 
-| Key | Meaning |
+A project that still declares keys under `main.kit.optspec` has each read
+as a record whose id is its path. A concrete value becomes the record's
+`default`, and a sentinel, a map or a union its `type`, in place of what the
+active record at that path held. Generation warns (`option-adopted`) and
+names the record to write instead; a later release refuses these keys. A key
+that is the id of a record set at another path stops generation, since
+nothing says which option it meant.
+
+Each option below is named by the path a caller sets, which is the record's
+id except where the [records](#mainkitoptionid) say otherwise.
+
+| Path | Meaning |
 | --- | --- |
 | `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright, and the Lua SDK spells it `auth = false`. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one built with `auth: null` construct without it there too. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
@@ -890,8 +1043,8 @@ needs editing.
 | `maxBuffer` | The most bytes a response body read into memory may hold: a raw text body, or the bytes of a binary handle's `bytes()`. Checked against the declared length first and against the count while reading. 16 MiB. |
 | `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
-`feature` is not declared here: it is assembled per target from each active
-feature's own `config.options` and `config.optspec`.
+`feature` holds each active feature's own options, assembled per target
+from the feature's records.
 
 ### TLS trust by target
 
@@ -922,63 +1075,12 @@ feature, which needs a per-target implementation on top of the module.
 
 ## `main.kit.optdoc`
 
-What each client option means, for the options table in every SDK target's
-`REFERENCE.md`. An entry is keyed by the option's dotted path in the option
-spec: `apikey`, `'auth.prefix'`, `'clean.mask'`.
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `desc` | string | `''` | One line of meaning, printed in the table's Description cell. |
-| `credential` | boolean | `false` | The option holds a credential. Its default is never printed: the cell reads `none`. |
-
-This block is the one place an option's meaning is written. A project that
-adds an option to `main.kit.optspec` can describe it here in its own model.
-An option with no entry still has its row, with an empty description, and
-`ts/test/optiondocs.test.ts` pins that. A base entry is concrete, so a project
-that writes other text for it fails to unify.
-
-### The client options table
-
-Each SDK target's `REFERENCE.md` has a `## Client options` section, before its
-features section, written by `ReadmeRefOptions`. Nothing in it is written by
-hand.
-
-The rows are the options of the spec the SDK validates against, which is
-`main.kit.optspec` with the `feature` map each target's spec adds, in name
-order. A key that is a struct directive, or one wrapped in double underscores
-such as `__derived__`, is never a row.
-
-A map that declares each of its keys, such as `auth` or `clean`, is a block,
-and each of its members is a row of its own, named by its dotted path:
-`auth.prefix`. A block with an `optdoc` entry, such as `auth`, is also a row
-ahead of its members, with their defaults as its own; its description is
-where to say what the block as a whole takes, such as `auth: null`. A map
-whose keys the caller chooses is one row of type `map`. Such a map declares
-`` `$CHILD` `` or `` `$OPEN` ``, or no key at all, as `headers`, `server` and
-`feature` do.
-
-A type is printed as `struct.validate` names it, as the feature reference
-prints one: a concrete default names its kind (`string`, `number`,
-`boolean`), a sentinel names itself (`any`), and a union lists its members
-(`number | nil`). The words are the same in every target, as the option
-names are.
-
-A default is what the client starts from: the value the generated config's
-`options` holds, else the spec's own. A map's default is its entries from
-both, leaving out any entry that is itself empty, and `none` when no entry is
-left. A credential's cell reads `none` whatever the model holds, and a
-block's default leaves out its credential members.
-
-`apikey` and the `auth` block are listed only where the client takes a
-credential, and `secret` only where it sends one, by rules in
-`ts/model/fact.aontu` over the auth facts. `auth.scheme` is listed only
-where the API declares more than one named scheme, and `system.now` and
-`system.nonce` only where one of its schemes signs. The targets whose
-options are a closed value union (`c`, `cpp`, `ocaml`, `rust`, `zig`) leave
-out `extend` and `utility`, since that union holds no feature instance or
-function.
-`ts/test/generate.test.ts` checks the table in every SDK target's
-`REFERENCE.md`.
+An entry here, keyed by an option's path, is read into the record set at
+that path: its `desc` becomes the record's `desc`, its `required` text the
+record's `when.required.desc`, and `credential: true` its `secret`. An entry
+with no record at its path becomes a new record, typed `{}` where records
+lie under its path. Generation warns (`option-adopted`) and names the record
+to write instead, as it does for `main.kit.optspec`.
 
 ## `main.kit.quickdoc`
 

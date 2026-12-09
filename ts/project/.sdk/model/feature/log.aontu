@@ -37,3 +37,9 @@ main: kit: feature: log: config: optspec: {
   # a logger to use instead of the built-in one; it is called as logger.info(record)
   logger: '`$ANY`'
 }
+
+
+main: kit: feature: log: option: {
+  level: desc: 'The log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`.'
+  logger: desc: 'A logger to use in place of the built-in one.'
+}
