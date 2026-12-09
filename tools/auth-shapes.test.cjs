@@ -356,7 +356,8 @@ test('the snapshot parses, is sorted, and its rows add up', () => {
     if ('unread' === r.shape) assert.notEqual(r.note, '', r.slug)
   }
 
-  const text = Fs.readFileSync(shapes.SNAPSHOT, 'utf8')
+  // A Windows checkout carries CRLF; the tool writes LF.
+  const text = Fs.readFileSync(shapes.SNAPSHOT, 'utf8').replace(/\r\n/g, '\n')
   assert.equal(shapes.snapshotText([...snap.rows].reverse(), snap.taken), text)
 })
 
