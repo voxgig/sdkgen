@@ -1151,6 +1151,7 @@ class TestSecretsAuthOff(unittest.TestCase):
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
 
 
+@keying
 @placing
 class TestSecretsRefusalReadsBare(unittest.TestCase):
     """With the feature active the auth step leaves no mark, since the

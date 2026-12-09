@@ -5703,6 +5703,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         clientGrant(lane.target, out)
         refreshExpiry(lane.target, out)
         exchangeUrl(lane.target, out)
+        refusalBare(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)

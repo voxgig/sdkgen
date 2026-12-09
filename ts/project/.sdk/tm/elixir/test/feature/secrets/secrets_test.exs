@@ -1552,6 +1552,7 @@ defmodule ProjectName.SecretsTest do
   # server sent it.
   describe "secrets refusal" do
     if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
 
     test "reads bare with the feature active" do
       refused = fn env, fextra, statuses ->

@@ -69,7 +69,7 @@ const SUITES: Record<string, Suite> = {
     gate: /^NOAUTH = "auth" not in shared_config\(\)\.get\("options", \{\}\)\nplacing = pytest\.mark\.skipif\(\s*NOAUTH, reason=/m,
     whole: (src) => {
       const classes = count(src, /^class Test\w+\(unittest\.TestCase\):$/gm)
-      const placed = count(src, /^@placing\nclass Test\w+\(unittest\.TestCase\):$/gm)
+      const placed = count(src, /^@keying\n@placing\nclass Test\w+\(unittest\.TestCase\):$/gm)
       const off = count(src, /^class TestSecretsAuthOff\(unittest\.TestCase\):$/gm)
       return 1 < classes && 1 === off && classes === placed + off ? null
         : placed + ' of ' + classes + ' test classes skip, ' + off + ' runs with auth off'
@@ -178,7 +178,7 @@ const SUITES: Record<string, Suite> = {
     before: /^\s*(test|describe) "/m,
     whole: (src) => {
       const all = count(src, /^ {2}describe "/gm)
-      const gated = count(src, /^ {2}describe "[^"]+" do\n {4}if @noauth, do: @describetag\(skip: @noauth\)$/gm)
+      const gated = count(src, /^ {2}describe "[^"]+" do\n {4}if @noauth, do: @describetag\(skip: @noauth\)\n {4}if @keyless, do: @describetag\(skip: @keyless\)$/gm)
       const off = count(src, /^ {2}describe "secrets with auth off" do$/gm)
       return 1 < all && 1 === off && all === gated + off ? null
         : gated + ' of ' + all + ' describe blocks skip, ' + off + ' runs with auth off'

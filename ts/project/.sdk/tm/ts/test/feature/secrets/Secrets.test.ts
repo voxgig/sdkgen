@@ -1426,7 +1426,7 @@ describe('secrets with auth off', () => {
 
 // With the feature active the auth step leaves no mark, since the credential
 // is placed later, at the transport: a refusal reads as the server sent it.
-describe('secrets refusal reads bare', { skip: NOAUTH }, () => {
+describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
 
   const BARE = /request: 401: [^:]*$/
   const seen = { resolved: 0, purchased: 0, none: 0 }
@@ -1446,7 +1446,7 @@ describe('secrets refusal reads bare', { skip: NOAUTH }, () => {
 
   // The message of the first entity operation that reaches the API and fails.
   async function refused(stub: any, fopts: any): Promise<string> {
-    const sdk = new (SDK as any)({
+    const sdk = keyedSdk({
       base: 'http://bare.test/api',
       system: { fetch: stub.fetch },
       feature: { secrets: { active: true, providers: [{ kind: 'env', prefix: ENVPREFIX }], ...fopts } },
