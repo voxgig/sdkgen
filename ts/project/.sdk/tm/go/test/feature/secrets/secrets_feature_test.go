@@ -1932,3 +1932,62 @@ func TestAuthOff(t *testing.T) {
 	fmt.Printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
 		by, len(sent), credentials, bought)
 }
+
+// With the feature active the auth step leaves no mark, since the credential
+// is placed later, at the transport: a refusal reads as the server sent it.
+func TestSecretsRefusalReadsBare(t *testing.T) {
+	skipWithoutAuth(t)
+	bare := "request: 401: X"
+	entity, opname := routableOp(t)
+	refused := func(t *testing.T, w *wire, extra map[string]any) string {
+		t.Helper()
+		err, _ := callNamedOp(secretsClient(w, map[string]any{"feature": secretsOpts(extra)}),
+			entity, opname).(error)
+		if nil == err {
+			t.Fatal("a 401 did not fail the operation")
+		}
+		msg := err.Error()
+		if !strings.HasSuffix(msg, bare) {
+			t.Fatalf("expected the message to end %q, got %q", bare, msg)
+		}
+		return msg
+	}
+	resolved, purchased, none := 0, 0, 0
+
+	t.Run("a credential the chain resolved", func(t *testing.T) {
+		os.Setenv(envprefix+"APIKEY", "BAREKEY01")
+		defer os.Unsetenv(envprefix + "APIKEY")
+		w := makewire()
+		w.apistatus = []int{401}
+		refused(t, w, nil)
+		credentialIs(t, w.api()[0].auth, "BAREKEY01")
+		resolved++
+	})
+
+	t.Run("a token the exchange bought", func(t *testing.T) {
+		os.Setenv(envprefix+"REFRESH_TOKEN", "BAREREFRESH01")
+		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+		w := makewire()
+		w.apistatus = []int{401, 401}
+		refused(t, w, map[string]any{"name": "refresh_token", "exchange": map[string]any{"active": true}})
+		if api := w.api(); 2 != len(w.token()) || 2 != len(api) {
+			t.Fatalf("expected two purchases and two calls, got %d and %d", len(w.token()), len(api))
+		}
+		credentialIs(t, w.api()[1].auth, "ACCESS02")
+		purchased++
+	})
+
+	t.Run("a chain that resolves nothing", func(t *testing.T) {
+		os.Unsetenv(envprefix + "APIKEY")
+		w := makewire()
+		w.apistatus = []int{401}
+		refused(t, w, nil)
+		if w.api()[0].has {
+			t.Fatalf("nothing resolved, yet the %s header went out: %q", credheader, w.api()[0].auth)
+		}
+		none++
+	})
+
+	fmt.Printf("secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n",
+		resolved, purchased, none)
+}

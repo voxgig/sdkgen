@@ -209,26 +209,26 @@ func registerFileTools(server *mcp.Server, opts map[string]any, dir string) erro
 func saveFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args SaveFileArgs) (*mcp.CallToolResult, any, error) {
 	if err := fileSlotFor(args.Entity, args.Slot, false); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	path, rel, err := root.target(args.Path)
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	client, err := files()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
 		return toolError(args.Entity + " has no file slot")
 	}
 	if _, err := handle.Save(ctx, path, map[string]any{"overwrite": args.Overwrite}, nil); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	info, err := handle.Info()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	return describeFile(info, rel)
 }
@@ -236,15 +236,15 @@ func saveFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), ro
 func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args SaveFileIntoArgs) (*mcp.CallToolResult, any, error) {
 	if err := fileSlotFor(args.Entity, args.Slot, false); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	dir, rel, err := root.directory(args.Dir)
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	client, err := files()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
@@ -255,11 +255,11 @@ func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error)
 		opts["name"] = args.Name
 	}
 	if _, err := handle.SaveInto(ctx, dir, opts, nil); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	info, err := handle.Info()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	chosen, _ := info["name"].(string)
 	if "" == chosen {
@@ -271,15 +271,15 @@ func saveFileInto(ctx context.Context, files func() (*sdk.ProjectNameSDK, error)
 func putFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), root *fileRoot,
 	args PutFileArgs) (*mcp.CallToolResult, any, error) {
 	if err := fileSlotFor(args.Entity, args.Slot, true); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	path, rel, err := root.source(args.Path)
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	client, err := files()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	handle := fileHandleFor(client, args.Entity, args.Slot, args.Query)
 	if nil == handle {
@@ -287,18 +287,18 @@ func putFile(ctx context.Context, files func() (*sdk.ProjectNameSDK, error), roo
 	}
 	source, err := client.Binary.Path(path, nil)
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	opts := map[string]any{}
 	if "" != args.IfMatch {
 		opts["ifMatch"] = args.IfMatch
 	}
 	if _, err := handle.Put(ctx, source, opts, nil); err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	info, err := handle.Info()
 	if err != nil {
-		return toolError(err.Error())
+		return opError(err)
 	}
 	return describeFile(info, rel)
 }

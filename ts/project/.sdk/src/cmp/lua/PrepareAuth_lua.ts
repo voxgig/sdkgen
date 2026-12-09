@@ -91,8 +91,8 @@ return prepare_auth_util
 
   return head + `
 local vs = require("utility.struct.struct")
-` + ('cookie' === where || 'header' === where ? `local helpers = require("core.helpers")
-` : '') + `
+local helpers = require("core.helpers")
+
 ` + consts + `
 
 -- The client's auth.name option, when set, replaces the name the API declares.
@@ -104,7 +104,7 @@ local function auth_name(options)
   end
   return ${CRED}
 end
-` + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
+` + mark(where) + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
 ---@param ctx ${spec.project}Context
 ---@return ${spec.project}Spec?
 ---@return ${spec.project}Error?
@@ -130,12 +130,14 @@ ${'header' !== where ? '' : `
     end
   end
   if own then
+    credential_mark(ctx, options, true)
     return spec, nil
   end
 `}
   -- Public APIs that need no auth omit the options.auth block entirely.
   if options.auth == nil then
 ${clear(where, CRED, 4)}
+    credential_mark(ctx, options, false)
     return spec, nil
   end
 ${!spec.signed ? '' : `
@@ -154,14 +156,15 @@ ${clear(where, CRED, 4)}
 
   local apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
 ` + (basic ? BASIC : '') + `
-  if apikey == nil
-    or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == ""))
-  then
-${clear(where, 'name', 4)}
-  else
+  local sent = not (apikey == nil
+    or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
+  if sent then
 ${place(where)}
+  else
+${clear(where, 'name', 4)}
   end
 
+  credential_mark(ctx, options, sent)
   return spec, nil
 end
 
@@ -257,9 +260,9 @@ const BASIC = `
       secret = ""
     end
 
-    if apikey == nil
-      or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == ""))
-    then
+    local sent = not (apikey == nil
+      or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
+    if not sent then
       headers[name] = nil
     else
       local auth_prefix = ""
@@ -278,9 +281,63 @@ const BASIC = `
       end
     end
 
+    credential_mark(ctx, options, sent)
     return spec, nil
   end
 `
+
+
+// Whether a credential went onto this request, kept on the call's context: none under secrets.
+function mark(where: string): string {
+  const header = 'header' === where
+  return (!header ? '' : `
+-- A header the caller set under the scheme's name in another case is not
+-- cleared, and goes out.
+local function own_spelled(headers, options)
+  if type(headers) ~= "table" then
+    return false
+  end
+  local declared = auth_name(options)
+  for key in pairs(headers) do
+    local lower = (tostring(key):gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+    if lower == HEADER_AUTH or lower == declared then
+      return true
+    end
+  end
+  return false
+end
+`) + `
+local function credential_mark(ctx, options, sent)
+  if ctx.out == nil or helpers.secrets_active(options) then
+    return
+  end
+` + (!header ? '' : `  if not sent and own_spelled(ctx.spec and ctx.spec.headers, options) then
+    return
+  end
+`) + `  if sent then
+    ctx.out.credential = { sent = true }
+    return
+  end
+  local needs = vs.getpath(options, "__derived__.scheme.needs")
+  if not vs.islist(needs) then
+    needs = vs.getprop(ctx.config, "needs")
+  end
+  local copy = {}
+  local unset = {}
+  if vs.islist(needs) then
+    for i, need in ipairs(needs) do
+      copy[i] = need
+      local value = options[need]
+      if type(value) ~= "string" or value == "" then
+        unset[#unset + 1] = need
+      end
+    end
+  end
+  ctx.out.credential = { sent = false, off = options.auth == nil, needs = copy, unset = unset }
+end
+
+`
+}
 
 
 // Lua 5.4 has no base64, and the vendored sekreto encoder lives inside the

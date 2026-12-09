@@ -1540,6 +1540,47 @@ SKIP: {
   delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
 }
 
+# With the feature active the auth step leaves no mark, since the credential
+# is placed later, at the transport: a refusal reads as the server sent it.
+SKIP: {
+  my %seen = ('resolved' => 0, 'purchased' => 0, 'none' => 0);
+
+  my $refused = sub {
+    my ($stub, $sopts, $what) = @_;
+    my $op = listable_op(secrets_sdk($stub, $sopts));
+    return 0 unless defined $op;
+    my $out = eval { $op->(); 1 };
+    my $msg = "$@";
+    ok(!$out, "bare: $what: a 401 fails the operation");
+    like($msg, qr/request: 401: [^:]*\z/, "bare: $what: the refusal reads bare");
+    return 1;
+  };
+
+  clear_env();
+  $ENV{$ENVPREFIX . 'APIKEY'} = 'BAREKEY01';
+  my $stub = counting_fetch('apistatus' => [401]);
+  skip('this SDK has no listable entity', 1) unless $refused->($stub, envchain(), 'resolved');
+  credential_is(api_calls($stub)->[0]{auth}, 'BAREKEY01', 'bare: the chain resolved');
+  $seen{resolved}++;
+
+  clear_env();
+  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'BAREREFRESH01';
+  $stub = counting_fetch('apistatus' => [401, 401]);
+  $refused->($stub, envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), 'bought');
+  is(scalar @{ api_calls($stub) }, 2, 'bare: the refusal was retried with a bought token');
+  credential_is(api_calls($stub)->[1]{auth}, 'ACCESS02', 'bare: the retry');
+  $seen{purchased}++;
+
+  clear_env();
+  $stub = counting_fetch('apistatus' => [401]);
+  $refused->($stub, envchain(), 'none');
+  no_credential(api_calls($stub)->[0]{auth}, 'bare: nothing resolved');
+  $seen{none}++;
+
+  print STDERR "secrets: 401 bare with a resolved credential: $seen{resolved}, after a purchase: "
+    . "$seen{purchased}, with none: $seen{none}\n";
+}
+
 clear_env();
 
 auth_off('option', 'auth' => undef);

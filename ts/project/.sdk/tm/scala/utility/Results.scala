@@ -14,7 +14,8 @@ object ResultBasic {
       result.statusText = response.statusText
 
       if (result.status >= 400) {
-        val msg = "request: " + result.status + ": " + result.statusText
+        val msg = "request: " + result.status + ": " + result.statusText +
+          credentialHint(ctx, result.status)
         if (result.err != null) {
           val prevmsg = result.err.getMessage
           result.err = ctx.makeError("request_status", prevmsg + ": " + msg)
@@ -27,6 +28,24 @@ object ResultBasic {
     }
 
     result
+  }
+
+  // A 401 or 403 to a request the auth step marked as sent without a
+  // credential names the options the scheme takes that the client has not set,
+  // or says auth is switched off. No mark, no hint.
+  private def credentialHint(ctx: Context, status: Int): String = {
+    val marked = if (ctx.out == null) null else ctx.out.get("credential")
+    val mark = marked match { case m: JMap[?, ?] => m; case _ => new LinkedHashMap[String, Object]() }
+    val needs = mark.get("needs") match { case l: java.util.List[?] => l.toArray.toList.map(one => String.valueOf(one)); case _ => Nil }
+    val unset = mark.get("unset") match { case l: java.util.List[?] => l.toArray.toList.map(one => String.valueOf(one)); case _ => Nil }
+    if ((401 != status && 403 != status) || java.lang.Boolean.FALSE != mark.get("sent") || needs.isEmpty) {
+      return ""
+    }
+    if (java.lang.Boolean.TRUE == mark.get("off")) {
+      return ": auth is switched off for this client"
+    }
+    if (unset.isEmpty) "" else
+      ": the " + unset.mkString(" and ") + (if (1 < unset.size) " options are" else " option is") + " not set"
   }
 }
 

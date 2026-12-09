@@ -1084,8 +1084,12 @@ scheme, is refused with `auth_required`, naming each missing option. A
 client built with `auth: null`, one in test mode and one with the `secrets`
 feature active are still made. The generated config lists the options a
 client is refused without in `credential`, and each scheme's in its own
-`credential`; both are empty unless the project sets the key. Set it in the
-project's own model:
+`credential`; both are empty unless the project sets the key. It lists the
+options that set the credential in `needs`, and each scheme's in its own
+`needs`, whether or not the project sets the key: a `401` or `403` to a
+request that carried no credential names them in its message, except where
+the client's `secrets` feature is active. Set it in the project's own
+model:
 
 ```aontu
 # .sdk/model/project.aontu

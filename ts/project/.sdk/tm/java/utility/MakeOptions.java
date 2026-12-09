@@ -25,6 +25,12 @@ final class MakeOptions {
 
   private MakeOptions() {}
 
+  // The secrets feature supplies the credential at the transport, after the
+  // construction check and the auth step.
+  static boolean secretsActive(Map<String, Object> options) {
+    return Boolean.TRUE.equals(Struct.getpath(options, List.of("feature", "secrets", "active")));
+  }
+
   private static List<Map<String, Object>> maps(Object list) {
     List<Map<String, Object>> out = new ArrayList<>();
     if (list instanceof List) {
@@ -415,8 +421,7 @@ final class MakeOptions {
         }
       }
     }
-    if (!missing.isEmpty() && !authSuppressed && !testmode
-        && !Boolean.TRUE.equals(Struct.getpath(opts, List.of("feature", "secrets", "active")))) {
+    if (!missing.isEmpty() && !authSuppressed && !testmode && !secretsActive(opts)) {
       throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("auth_required",
           sdkname + ": the API requires a credential: set the " + String.join(" and ", missing)
           + " option" + (1 < missing.size() ? "s" : "") + ", or, for a client that calls only "

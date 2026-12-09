@@ -294,6 +294,11 @@ object MakePoint {
 
 object MakeOptions {
 
+  // The secrets feature supplies the credential at the transport, after the
+  // construction check and the auth step.
+  def secretsActive(options: java.util.Map[String, Object]): Boolean =
+    java.lang.Boolean.TRUE == Struct.getpath(options, java.util.List.of("feature", "secrets", "active"))
+
   // A {name} placeholder in a templated server URL (an OpenAPI server variable).
   private val SERVER_VAR = "\\{([A-Za-z0-9_]+)\\}".r
 
@@ -623,8 +628,7 @@ object MakeOptions {
         }
       case _ =>
     }
-    if (!missing.isEmpty && !authSuppressed && !testmode &&
-        java.lang.Boolean.TRUE != Struct.getpath(opts, java.util.List.of("feature", "secrets", "active"))) {
+    if (!missing.isEmpty && !authSuppressed && !testmode && !secretsActive(opts)) {
       throw refuse("auth_required", sdkname + ": the API requires a credential: set the " +
         String.join(" and ", missing) + " option" + (if (missing.size > 1) "s" else "") +
         ", or, for a client that calls only endpoints needing no credential, pass " +

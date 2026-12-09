@@ -1422,3 +1422,81 @@ describe('secrets with auth off', () => {
   })
 
 })
+
+
+// With the feature active the auth step leaves no mark, since the credential
+// is placed later, at the transport: a refusal reads as the server sent it.
+describe('secrets refusal reads bare', { skip: NOAUTH }, () => {
+
+  const BARE = /request: 401: [^:]*$/
+  const seen = { resolved: 0, purchased: 0, none: 0 }
+
+
+  beforeEach(() => {
+    delete process.env[ENVPREFIX + 'APIKEY']
+    delete process.env[ENVPREFIX + 'REFRESH_TOKEN']
+  })
+
+
+  after(() => {
+    console.log('secrets: 401 bare with a resolved credential: ' + seen.resolved +
+      ', after a purchase: ' + seen.purchased + ', with none: ' + seen.none)
+  })
+
+
+  // The message of the first entity operation that reaches the API and fails.
+  async function refused(stub: any, fopts: any): Promise<string> {
+    const sdk = new (SDK as any)({
+      base: 'http://bare.test/api',
+      system: { fetch: stub.fetch },
+      feature: { secrets: { active: true, providers: [{ kind: 'env', prefix: ENVPREFIX }], ...fopts } },
+    })
+    for (const accessor of Object.getOwnPropertyNames(Object.getPrototypeOf(sdk))) {
+      if (!/^[A-Z]/.test(accessor) || 'function' !== typeof sdk[accessor]) continue
+      const ent = sdk[accessor]()
+      for (const opname of ['list', 'load']) {
+        if ('function' !== typeof ent?.[opname]) continue
+        const before = stub.api().length
+        try {
+          await ent[opname]({})
+        }
+        catch (err: any) {
+          if (before < stub.api().length) {
+            assert.match(err.message, BARE)
+            return err.message
+          }
+        }
+      }
+    }
+    assert.fail('no entity operation reached the API and failed')
+  }
+
+
+  test('a credential the chain resolved', async () => {
+    process.env[ENVPREFIX + 'APIKEY'] = 'BAREKEY01'
+    const stub = stubfetch({ apiStatus: [401] })
+    await refused(stub, {})
+    authIs(stub.api()[0], 'BAREKEY01')
+    seen.resolved++
+  })
+
+
+  test('a token the exchange bought', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'BAREREFRESH01'
+    const stub = stubfetch({ apiStatus: [401, 401] })
+    await refused(stub, { name: 'refresh_token', exchange: { active: true } })
+    assert.equal(stub.token().length, 2, 'expected the first purchase and one on the refusal')
+    assert.equal(stub.api().length, 2, 'expected the request to be retried once')
+    authIs(stub.api()[1], 'ACCESS02')
+    seen.purchased++
+  })
+
+
+  test('a chain that resolves nothing', async () => {
+    const stub = stubfetch({ apiStatus: [401] })
+    await refused(stub, {})
+    assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')
+    seen.none++
+  })
+
+})

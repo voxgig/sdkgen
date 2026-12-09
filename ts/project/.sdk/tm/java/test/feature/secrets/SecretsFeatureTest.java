@@ -1679,4 +1679,44 @@ public class SecretsFeatureTest {
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
   }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  @Test
+  public void active_aRefusalReadsBare() {
+    java.util.regex.Pattern bare = java.util.regex.Pattern.compile("request: 401: [^:]*$");
+    java.util.function.BiConsumer<Wire, Map<String, Object>> refused = (w, opts) -> {
+      lasterr.set(null);
+      driveEntityOp(liveClient(w, opts), w);
+      RuntimeException err = lasterr.get();
+      assertNotNull(err, "a 401 did not fail the operation");
+      assertTrue(bare.matcher(String.valueOf(err.getMessage())).find(),
+          "expected a bare message, got: " + err.getMessage());
+    };
+    int[] seen = new int[3];
+
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("envlike", "APIKEY", "BAREKEY01"))));
+    credentialIs(wire.api().get(0).auth, "BAREKEY01");
+    seen[0]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 401));
+    refused.accept(wire, exchangeOpts());
+    assertEquals(2, wire.token().size(), "expected the first purchase and one on the refusal");
+    assertEquals(2, wire.api().size(), "expected the request to be retried once");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+    seen[1]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("empty", "UNUSED", "UNUSED01"))));
+    assertFalse(wire.api().get(0).has, "nothing resolved, yet a credential went out");
+    seen[2]++;
+
+    System.out.println("secrets: 401 bare with a resolved credential: " + seen[0]
+        + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
+  }
 }

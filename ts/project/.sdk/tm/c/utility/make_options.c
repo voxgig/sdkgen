@@ -260,6 +260,10 @@ static const char* mo_text(voxgig_value* val, const char* key) {
   return NULL == text ? "" : text;
 }
 
+bool make_options_secrets_active(voxgig_value* options) {
+  return mo_true(getpath3(options, "feature", "secrets", "active"));
+}
+
 /* The digests the signer carries: the vendored crypto has SHA-256 alone. */
 static const char* const SIGN_DIGESTS[] = { "sha256", NULL };
 
@@ -717,8 +721,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   if (!mo_named_server(options, opts, config, cleancfg, sdkname, &server, err)) return NULL;
   if (!mo_resolve_base(opts, server, sdkname, testmode, err)) return NULL;
   if (!mo_require_known_features(opts, config, cleancfg, sdkname, err)) return NULL;
-  bool exempt = auth_suppressed || testmode
-    || mo_true(getpath3(opts, "feature", "secrets", "active"));
+  bool exempt = auth_suppressed || testmode || make_options_secrets_active(opts);
   voxgig_value* credential = NULL == scheme || !v_is_list(getp(scheme, "credential"))
     ? getp(config, "credential") : getp(scheme, "credential");
   if (!mo_require_credential(opts, credential, cleancfg, sdkname, exempt, err)) return NULL;

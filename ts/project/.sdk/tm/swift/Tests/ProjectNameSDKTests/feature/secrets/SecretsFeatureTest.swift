@@ -1646,4 +1646,47 @@ final class SecretsFeatureTest: XCTestCase {
     print("secrets: auth off by \(declared ? "option" : "config"): \(sent.count) request(s), " +
       "\(sent.filter(carries).count) credential(s), \(bought) token(s)")
   }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  func testARefusalReadsBareWithTheFeatureActive() {
+    func refused(_ w: SecretsWire, _ feature: Value) -> Bool {
+      let err = driveEntityOp(secretsClient(w, [("feature", feature)]), w)
+      let msg = messageOf(err)
+      XCTAssertNotNil(err, "a 401 did not fail the operation")
+      let bare = nil != msg.range(of: "request: 401: [^:]*$", options: .regularExpression)
+      XCTAssertTrue(bare, "expected a bare message, got: " + msg)
+      return nil != err && bare
+    }
+    var seen = [0, 0, 0]
+
+    var w = SecretsWire()
+    w.apistatus = [401]
+    if refused(w, chainOpts(working("BAREKEY01"))) {
+      credentialIs(w.api()[0].auth, "BAREKEY01")
+      seen[0] += 1
+    }
+
+    w = SecretsWire()
+    w.apistatus = [401, 401]
+    if refused(w, chainOpts(working("BAREREFRESH01"), [exchangeOn()])) {
+      XCTAssertEqual(2, w.token().count, "expected the first purchase and one on the refusal")
+      XCTAssertEqual(2, w.api().count, "expected the request to be retried once")
+      if 2 <= w.api().count {
+        credentialIs(w.api()[1].auth, "ACCESS02")
+      }
+      seen[1] += 1
+    }
+
+    w = SecretsWire()
+    w.apistatus = [401]
+    if refused(w, chainOpts(.nat(SecretsProbeProvider("empty:test") { _ in nil }))) {
+      XCTAssertFalse(w.api()[0].hasAuth, "nothing resolved, yet a credential went out")
+      seen[2] += 1
+    }
+
+    print("secrets: 401 bare with a resolved credential: \(seen[0]), after a purchase: " +
+      "\(seen[1]), with none: \(seen[2])")
+  }
 }

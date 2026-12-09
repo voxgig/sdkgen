@@ -159,6 +159,15 @@ static Context* corpus_ctx(ProjectNameSDK* cl, voxgig_value* ctxmap) {
   if (voxgig_is_map(op)) ctx->options = voxgig_clone(op);
   voxgig_value* cf = mget(ctxmap, "config");
   if (voxgig_is_map(cf)) ctx->config = voxgig_clone(cf);
+  /* A context starts with no step output; a case may set some, such as the
+   * auth step's mark. */
+  voxgig_value* out = mget(ctxmap, "out");
+  if (voxgig_is_map(out)) {
+    voxgig_map* om = voxgig_as_map(out);
+    for (size_t i = 0; i < om->len; i++) {
+      ctx_out_extra_set(ctx, om->entries[i].key, voxgig_clone(om->entries[i].value));
+    }
+  }
   return ctx;
 }
 

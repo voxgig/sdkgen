@@ -1285,6 +1285,49 @@ let () =
 
   ()
 
+(* With the feature active the auth step leaves no mark, since the
+ * credential is placed later, at the transport: a refusal reads as the server
+ * sent it. *)
+let () =
+  test "active.a_refusal_reads_bare" (fun () ->
+      let bare (msg : string) : bool =
+        let at = "request: 401: " in
+        let la = String.length at and lm = String.length msg in
+        let rec find i = if i + la > lm then None
+          else if String.sub msg i la = at then Some (i + la) else find (i + 1) in
+        match find 0 with
+        | Some j -> not (String.contains (String.sub msg j (lm - j)) ':')
+        | None -> false in
+      let refused (fopts : (string * value) list) : recorder * bool =
+        let (r, fetch) = recorder () in
+        r.reply <- Some (fun _ url _ ->
+            if is_token url then
+              ok200 (jo [("access_token", Str ("ACCESS0" ^ string_of_int (List.length (token_calls r))))])
+            else status_res 401 (jo [("id", Str "r01")]));
+        let msg = match drive_entity (live fetch fopts) r with Error m -> m | Ok () -> "" in
+        if not (bare msg) then print_endline ("expected a bare message, got: " ^ msg);
+        check "the refusal reads as the server sent it" (bare msg);
+        (r, bare msg) in
+      let seen = Array.make 3 0 in
+
+      let (r, ok) = refused [("providers", ja [memory [("APIKEY", Str "BAREKEY01")]])] in
+      check "resolved: the chain's key was sent" (credential_is (auth_of r 0) "BAREKEY01");
+      if ok then seen.(0) <- seen.(0) + 1;
+
+      let (r, ok) = refused [("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "BAREREFRESH01")]]);
+                             ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])] in
+      check_int "purchased: the first purchase and one on the refusal" (List.length (token_calls r)) 2;
+      check_int "purchased: retried once" (List.length (api_calls r)) 2;
+      check "purchased: the retry's token" (credential_is (auth_of r 1) "ACCESS02");
+      if ok then seen.(1) <- seen.(1) + 1;
+
+      let (r, ok) = refused [("providers", ja [memory [("OTHER", Str "x")]])] in
+      check "none: nothing resolved, yet a credential went out" (absent (auth_of r 0));
+      if ok then seen.(2) <- seen.(2) + 1;
+
+      Printf.printf "secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n"
+        seen.(0) seen.(1) seen.(2))
+
 (* Off by the config where it declares no auth, else by `auth: null`: either
  * way the feature places no credential, buys no token and retries nothing. *)
 let () =

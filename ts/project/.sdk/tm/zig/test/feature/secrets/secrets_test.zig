@@ -1646,3 +1646,46 @@ test "auth off: the feature places no credential and buys no token" {
         if (declared) "option" else "config", sent, credentials, bought,
     });
 }
+
+fn bare(msg: []const u8) bool {
+    const at = "request: 401: ";
+    const i = std.mem.indexOf(u8, msg, at) orelse return false;
+    return std.mem.indexOfScalar(u8, msg[i + at.len ..], ':') == null;
+}
+
+// With the feature active the auth step leaves no mark, since the
+// credential is placed later, at the transport: a refusal reads as the
+// server sent it.
+test "secrets active: a refusal reads bare with the feature active" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    var seen = [3]usize{ 0, 0, 0 };
+
+    var w = Wire.new();
+    w.apistatus = &.{401};
+    var drove = drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new("BAREKEY01", null).fn_val()}), vnull())));
+    if (!drove.ran) return error.SkipZigTest;
+    if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
+    try testing.expect(!drove.ok and bare(drove.msg));
+    try credential_is(w.api()[0].auth, "BAREKEY01");
+    seen[0] += 1;
+
+    w = Wire.new();
+    w.apistatus = &.{ 401, 401 };
+    drove = drive_entity(secrets_client(w, h.omap(), exchange_opts(h.ja(&.{Scripted.new("BAREREFRESH01", null).fn_val()}), vnull())));
+    if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
+    try testing.expect(!drove.ok and bare(drove.msg));
+    try testing.expect(w.token_calls() == 2);
+    try testing.expect(w.api().len == 2);
+    try credential_is(w.api()[1].auth, "ACCESS02");
+    seen[1] += 1;
+
+    w = Wire.new();
+    w.apistatus = &.{401};
+    drove = drive_entity(secrets_client(w, h.omap(), secrets_opts(h.ja(&.{Scripted.new(null, null).fn_val()}), vnull())));
+    if (!bare(drove.msg)) std.debug.print("expected a bare message, got: {s}\n", .{drove.msg});
+    try testing.expect(!drove.ok and bare(drove.msg));
+    try testing.expect(w.api()[0].auth == null);
+    seen[2] += 1;
+
+    std.debug.print("\nsecrets: 401 bare with a resolved credential: {d}, after a purchase: {d}, with none: {d}\n", .{ seen[0], seen[1], seen[2] });
+}

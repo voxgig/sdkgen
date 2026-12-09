@@ -1030,6 +1030,9 @@ void feature_init_util(Context* ctx, Feature* f);
 voxgig_value* make_fetch_def_util(Context* ctx, PNError** err);
 Context* make_context_util(CtxSpec spec, Context* basectx);
 voxgig_value* make_options_util(Context* ctx, PNError** err);
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+bool make_options_secrets_active(voxgig_value* options);
 // The first digest a signing scheme needs that this SDK cannot compute, or NULL.
 const char* make_options_uncarried_digest(voxgig_value* scheme);
 char* make_options_digest_refusal(const char* sdkname, const char* scheme, const char* digest);

@@ -491,6 +491,15 @@ fn corpusCtxOpts(alloc: std.mem.Allocator, ctxstd: StdJson, sdkopts: sdk.Value) 
     if (ctxstd.object.get("reqmatch")) |v| {
         ctx.reqmatch = try vs.fromStdJson(alloc, v);
     }
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    if (ctxstd.object.get("out")) |v| {
+        if (v == .object) {
+            var it = v.object.iterator();
+            while (it.next()) |kv| {
+                ctx.out_set(kv.key_ptr.*, .{ .val = try vs.fromStdJson(alloc, kv.value_ptr.*) });
+            }
+        }
+    }
     return ctx;
 }
 

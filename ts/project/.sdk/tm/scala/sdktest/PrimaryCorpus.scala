@@ -159,6 +159,8 @@ object PrimaryCorpus {
     vget(ctxmap, "match") match { case Noval => (); case v => ctx.matchData = jmap(v) }
     vget(ctxmap, "options") match { case m @ VMap(_) => ctx.options = jmap(m); case _ => }
     vget(ctxmap, "config") match { case m @ VMap(_) => ctx.config = jmap(m); case _ => }
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    vget(ctxmap, "out") match { case m @ VMap(_) => ctx.out.putAll(jmap(m)); case _ => }
     ctx
   }
 

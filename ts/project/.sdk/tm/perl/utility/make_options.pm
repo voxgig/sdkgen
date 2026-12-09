@@ -21,6 +21,14 @@ our %REGISTRY;
 
 # The model's options for a feature sit beneath the caller's, key by key: a
 # key the caller sets replaces the default whole, so a list is never merged.
+# The secrets feature supplies the credential at the transport, after the
+# construction check and the auth step.
+sub secrets_active {
+  my ($options) = @_;
+  return ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($options, 'feature.secrets.active'));
+}
+
+
 sub feature_defaults {
   my ($cfgfeature, $feature) = @_;
   return undef if defined $feature && !Voxgig::Struct::ismap($feature);
@@ -383,8 +391,7 @@ $REGISTRY{make_options} = sub {
     my $val = $opts->{$_};
     !(defined $val && !ref $val && '' ne $val)
   } @{ Voxgig::Struct::islist($credential) ? $credential : [] };
-  if (@missing && !$authsuppressed && !$testmode
-    && !ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($opts, 'feature.secrets.active'))) {
+  if (@missing && !$authsuppressed && !$testmode && !secrets_active($opts)) {
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('auth_required',
       "$sdkname: the API requires a credential: set the " . join(' and ', @missing)
       . ' option' . (1 < @missing ? 's' : '') . ', or, for a client that calls only endpoints'

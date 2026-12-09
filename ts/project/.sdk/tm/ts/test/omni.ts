@@ -61,6 +61,10 @@ function sdkhooks(sdk: any) {
       const ctx = null == hook ? val : hook.call(utility, val)
       if (null != ctx && 'object' === typeof ctx) {
         ; (ctx as any).utility = utility
+        // A context starts with no step output; a case may set some, such as the auth step's mark.
+        if (ctx !== val && null != (val as any)?.out && 'object' === typeof (val as any).out) {
+          Object.assign((ctx as any).out, (val as any).out)
+        }
       }
       return ctx
     },

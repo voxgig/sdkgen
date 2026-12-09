@@ -286,8 +286,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 			needed = append(needed, name)
 		}
 	}
-	secrets, _ := vs.GetPath(opts, []any{"feature", "secrets", "active"}).(bool)
-	if 0 < len(needed) && !authsuppressed && !testmode && !secrets {
+	if 0 < len(needed) && !authsuppressed && !testmode && !secretsActive(opts) {
 		plural := ""
 		if 1 < len(needed) {
 			plural = "s"
@@ -628,4 +627,11 @@ func cleanOmit(m map[string]any, keys ...string) map[string]any {
 		delete(out, k)
 	}
 	return out
+}
+
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+func secretsActive(options map[string]any) bool {
+	active, _ := vs.GetPath(options, []any{"feature", "secrets", "active"}).(bool)
+	return active
 }

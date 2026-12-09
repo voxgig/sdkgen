@@ -361,8 +361,7 @@ let make_options_util (ctx : ctx) : value =
             (match getp opts name with Str v when v <> "" -> None | _ -> Some name)
           | _ -> None) !r
     | _ -> [] in
-  (if missing <> [] && not auth_suppressed && not testmode
-      && not (is_true (getpath_s opts "feature.secrets.active")) then
+  (if missing <> [] && not auth_suppressed && not testmode && not (secrets_active opts) then
      refuse "auth_required"
        (sdkname ^ ": the API requires a credential: set the "
         ^ String.concat " and " missing ^ " option"

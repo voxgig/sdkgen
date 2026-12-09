@@ -98,13 +98,15 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::${spec.errtype};
-use crate::core::helpers::{getp, getpath, setp};
+use crate::core::helpers::{getp, getpath, ja, jo, setp};
 use crate::core::spec::Spec;
+use crate::core::types::OutVal;
 ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
 ` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
 ` : ''}${'header' === spec.where ? `use crate::utility::param::call_args;
-` : ''}use crate::utility::voxgigstruct as vs;
+` : ''}use crate::utility::make_options::secrets_active;
+use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
 ${credComment(spec.where)}
@@ -122,6 +124,64 @@ fn auth_name(options: &Value) -> String {
     }
 }
 ${'cookie' === spec.where ? COOKIE_HELPER : ''}
+${'header' !== spec.where ? '' : `
+/// A header the caller set under the scheme's name in another case is not
+/// cleared, and goes out.
+fn own_spelled(headers: &Value, options: &Value) -> bool {
+    let declared = auth_name(options);
+    match headers {
+        Value::Map(m) => m.borrow().keys().any(|k| {
+            let k = k.to_lowercase();
+            k == CRED_NAME || k == declared
+        }),
+        _ => false,
+    }
+}
+`}
+/// Whether a credential went onto this request under the scheme's name, kept on
+/// the call's context for the error a 401 or 403 becomes. None where the secrets
+/// feature places the credential, later and perhaps on another thread.
+fn credential_mark(ctx: &Rc<Context>, options: &Value, sent: bool) {
+    if secrets_active(options) {
+        return;
+    }
+${'header' !== spec.where ? '' : `    if !sent {
+        if let Some(spec) = ctx.spec.borrow().clone() {
+            if own_spelled(&spec.borrow().headers, options) {
+                return;
+            }
+        }
+    }
+`}    let mark = if sent {
+        jo(vec![("sent", Value::Bool(true))])
+    } else {
+        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {
+            Value::List(items) => Value::List(items),
+            _ => getp(&ctx.config.borrow(), "needs"),
+        };
+        let needs: Vec<Value> = match needs {
+            Value::List(items) => items.borrow().clone(),
+            _ => vec![],
+        };
+        let unset: Vec<Value> = needs
+            .iter()
+            .filter(|need| match getp(options, &vs::stringify(need, None, false)) {
+                Value::Str(s) => s.is_empty(),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let auth = getp(options, "auth");
+        jo(vec![
+            ("sent", Value::Bool(false)),
+            ("off", Value::Bool(auth.is_noval() || auth.is_null())),
+            ("needs", ja(needs)),
+            ("unset", ja(unset)),
+        ])
+    };
+    ctx.out_set("credential", OutVal::Val(mark));
+}
+
 pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.errtype}> {
     let spec = ctx.spec.borrow().clone().ok_or_else(|| {
         ctx.make_error("auth_no_spec", "Expected context spec property to be defined.")
@@ -146,6 +206,7 @@ ${'header' !== spec.where ? '' : `
         }
     }
     if own {
+        credential_mark(ctx, &options, true);
         return Ok(spec);
     }
 `}
@@ -153,6 +214,7 @@ ${'header' !== spec.where ? '' : `
     let auth = getp(&options, "auth");
     if auth.is_noval() || auth.is_null() {
         ${clear(spec.where, 'CRED_NAME')};
+        credential_mark(ctx, &options, false);
         return Ok(spec);
     }
 ${signedBlock(spec.signed, spec.where)}
@@ -219,6 +281,7 @@ ${signedBlock(spec.signed, spec.where)}
             }
         }
 
+        credential_mark(ctx, &options, !skip);
         return Ok(spec);
     }
 `
@@ -230,6 +293,7 @@ ${signedBlock(spec.signed, spec.where)}
 ${place(spec.where)}
     }
 
+    credential_mark(ctx, &options, !skip);
     Ok(spec)
 }
 `

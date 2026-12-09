@@ -4,6 +4,13 @@
 import Foundation
 
 
+// The secrets feature supplies the credential at the transport, after the
+// construction check and the auth step.
+func secretsActive(_ options: VMap) -> Bool {
+  gpath(options, "feature", "secrets", "active") == .bool(true)
+}
+
+
 func makeOptionsUtil(_ ctx: Context) -> VMap {
   let options = ctx.options ?? VMap()
 
@@ -205,8 +212,7 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   }
 
   do {
-    let exempt = authSuppressed || testmode
-      || gpath(result, "feature", "secrets", "active") == .bool(true)
+    let exempt = authSuppressed || testmode || secretsActive(result)
     try requireCredential(result, config, sdkname, exempt, ctx,
                           scheme.flatMap { gp($0, "credential").asList })
     if let chosen = scheme {

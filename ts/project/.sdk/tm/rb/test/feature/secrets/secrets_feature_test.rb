@@ -1545,4 +1545,48 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: auth off by #{by}: #{sent.length} request(s), " \
       "#{sent.count { |c| carries.call(c) }} credential(s), #{bought} token(s)"
   end
+
+  # With the feature active the auth step leaves no mark, since the
+  # credential is placed later, at the transport: a refusal reads as the
+  # server sent it.
+  def test_with_the_feature_active_a_refusal_reads_bare
+    seen = { "resolved" => 0, "purchased" => 0, "none" => 0 }
+
+    refused = lambda do |wire, fopts|
+      client = secrets_client(wire, "feature" => secrets_opts(fopts))
+      before = wire.api.length
+      err = drive_refusal(client) { before < wire.api.length }
+      refute_nil err, "a 401 did not fail the operation"
+      assert_match(/request: 401: [^:]*\z/, err.message)
+    end
+
+    setenv("APIKEY", "BAREKEY01")
+    wire = Wire.new
+    wire.apistatus = [401]
+    refused.call(wire, {})
+    assert_credential wire.api[0]["auth"], "BAREKEY01"
+    seen["resolved"] += 1
+    clearenv("APIKEY")
+
+    setenv("REFRESH_TOKEN", "BAREREFRESH01")
+    wire = Wire.new
+    wire.apistatus = [401, 401]
+    refused.call(wire, { "name" => "refresh_token", "exchange" => { "active" => true } })
+    assert_equal 2, wire.api.length, "expected the request to be retried once"
+    assert_credential wire.api[1]["auth"], "ACCESS02"
+    seen["purchased"] += 1
+    clearenv("REFRESH_TOKEN")
+
+    wire = Wire.new
+    wire.apistatus = [401]
+    refused.call(wire, {})
+    refute wire.api[0]["has"], "nothing resolved, yet the #{CREDHEADER} header went out"
+    seen["none"] += 1
+
+    puts "secrets: 401 bare with a resolved credential: #{seen["resolved"]}, " \
+      "after a purchase: #{seen["purchased"]}, with none: #{seen["none"]}"
+  ensure
+    clearenv("APIKEY")
+    clearenv("REFRESH_TOKEN")
+  end
 end

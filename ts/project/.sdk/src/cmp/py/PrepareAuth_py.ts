@@ -87,6 +87,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 function renderHeader(spec: AuthSpec, head: string): string {
   return head + (spec.basic ? `import base64
 ` : '') + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 from ${spec.pkg}.utility.param import call_args
 ` + typed(spec) + `
 
@@ -95,7 +96,7 @@ OPTION_APIKEY = "apikey"
 ` + (spec.basic ? `OPTION_SECRET = "secret"
 ` : '') + `NOT_FOUND = "__NOTFOUND__"
 
-` + authName('HEADER_AUTH', true) + credentialFn(spec) + `
+` + authName('HEADER_AUTH', true) + credentialFn(spec) + markFn(spec) + `
 def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
@@ -114,11 +115,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         # A redirect to another origin drops what the registry knows.
         for val in own:
             ctx.utility.clean_add(ctx, vs.stringify(val))
+        _credential_mark(ctx, options, True)
         return spec, None
 
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         headers.pop(HEADER_AUTH, None)
+        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
     name = _auth_name(options)
@@ -129,13 +132,12 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 ` + basicBlock(spec) + `
-    if (
+    sent = not (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    ):
-        headers.pop(name, None)
-    else:
+    )
+    if sent:
         auth_prefix = ""
         ap = vs.getpath(options, "auth.prefix")
         if isinstance(ap, str):
@@ -147,7 +149,10 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         headers[name] = (
             auth_prefix + " " + apikey_val if auth_prefix else apikey_val
         )
+    else:
+        headers.pop(name, None)
 
+    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -197,6 +202,7 @@ function basicBlock(spec: AuthSpec): string {
                 auth_prefix + " " + b64 if auth_prefix else b64
             )
 
+        _credential_mark(ctx, options, not no_apikey)
         return spec, None
 `
 }
@@ -214,12 +220,13 @@ function signedBlock(spec: AuthSpec, clear: string): string {
 
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 ` + typed(spec) + `
 QUERY_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('QUERY_AUTH', false) + credentialFn(spec) + `
+` + authName('QUERY_AUTH', false) + credentialFn(spec) + markFn(spec) + `
 def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
@@ -232,6 +239,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         query.pop(QUERY_AUTH, None)
+        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, 'query.pop(QUERY_AUTH, None)') + `
     name = _auth_name(options)
@@ -242,13 +250,12 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 
-    if (
+    sent = not (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    ):
-        query.pop(name, None)
-    else:
+    )
+    if sent:
         apikey_val = ""
         if isinstance(apikey, str):
             apikey_val = apikey
@@ -256,7 +263,10 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         # thing any API reads: the prefix is a header convention, so it is
         # dropped here deliberately rather than silently concatenated.
         query[name] = apikey_val
+    else:
+        query.pop(name, None)
 
+    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -264,6 +274,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
 function renderCookie(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
+from ${spec.pkg}.utility.make_options import secrets_active
 from ${spec.pkg}.utility.prepare_headers import cookie_keep
 ` + typed(spec) + `
 
@@ -272,7 +283,7 @@ COOKIE_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('COOKIE_AUTH', false) + credentialFn(spec) + `
+` + authName('COOKIE_AUTH', false) + credentialFn(spec) + markFn(spec) + `
 def _cookies_without_cred(headers: dict[str, Any], name: str) -> str:
     """The cookie header minus the named pair, every other cookie untouched."""
     existing = headers.get(COOKIE_HEADER)
@@ -313,6 +324,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         _apply_cookie(headers, COOKIE_AUTH, None)
+        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, '_apply_cookie(headers, COOKIE_AUTH, None)') + `
     name = _auth_name(options)
@@ -323,20 +335,22 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 
-    if (
+    sent = not (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    ):
-        _apply_cookie(headers, name, None)
-    else:
+    )
+    if sent:
         apikey_val = ""
         if isinstance(apikey, str):
             apikey_val = apikey
         # NO PREFIX IN A COOKIE either - a cookie carries a bare
         # \`name=value\` pair, not a header's scheme-prefixed credential.
         _apply_cookie(headers, name, apikey_val)
+    else:
+        _apply_cookie(headers, name, None)
 
+    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -380,6 +394,39 @@ def _credential(client: Any, options: dict[str, Any]) -> Any:
     if isinstance(held, str) and "" != held:
         return held
     return vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
+
+`
+}
+
+
+// Whether a credential went onto this request under the scheme's name, kept on
+// the call's context for the error of a 401 or 403. None where the secrets
+// feature places the credential, later and perhaps on another thread.
+function markFn(spec: AuthSpec): string {
+  const header = 'header' === spec.where
+  return (!header ? '' : `
+# A header the caller set under the scheme's name in another case is not
+# cleared, and goes out.
+def _own_spelled(headers: Any, options: dict[str, Any]) -> bool:
+    named = (HEADER_AUTH, _auth_name(options))
+    return isinstance(headers, dict) and any(str(key).lower() in named for key in headers)
+
+`) + `
+def _credential_mark(ctx: ${spec.Name}Context, options: dict[str, Any], sent: bool) -> None:
+    if not isinstance(getattr(ctx, "out", None), dict) or secrets_active(options):
+        return
+` + (!header ? '' : `    if not sent and _own_spelled(ctx.spec.headers, options):
+        return
+`) + `    if sent:
+        ctx.out["credential"] = {"sent": True}
+        return
+    needs = vs.getpath(options, "__derived__.scheme.needs")
+    if not isinstance(needs, list):
+        needs = vs.getprop(ctx.config, "needs")
+    needs = list(needs) if isinstance(needs, list) else []
+    unset = [need for need in needs if not isinstance(options.get(need), str) or "" == options.get(need)]
+    ctx.out["credential"] = {"sent": False, "off": options.get("auth") is None,
+                             "needs": needs, "unset": unset}
 
 `
 }
