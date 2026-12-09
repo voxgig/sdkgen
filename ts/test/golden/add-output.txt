@@ -466,7 +466,7 @@ src/cmp/csharp/ReadmeTopQuick_csharp.ts 685b464341cb
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1719680896a3
 src/cmp/csharp/Schema_csharp.ts a898466bc43d
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
-src/cmp/csharp/TestClean_csharp.ts a9ee0afff067
+src/cmp/csharp/TestClean_csharp.ts 3569b6be13dc
 src/cmp/csharp/TestDirect_csharp.ts bd339ab6b1fa
 src/cmp/csharp/TestEntity_csharp.ts ea9b5ece706d
 src/cmp/csharp/Test_csharp.ts 881ebab279a4
@@ -503,7 +503,7 @@ tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
 tm/csharp/test/AuthCredential.cs d4b40f654eda
-tm/csharp/test/CodecTest.cs 5d85050e5950
+tm/csharp/test/CodecTest.cs f01e253a2105
 tm/csharp/test/ConcurrencyTest.cs b5682eff8d7f
 tm/csharp/test/ConstructionTest.cs 7d78959531ed
 tm/csharp/test/CustomUtilityTest.cs a909ed678d84

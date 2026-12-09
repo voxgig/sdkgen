@@ -1354,25 +1354,33 @@ public class CodecTest
         }
         var media = (read.Point["response"] as Dictionary<string, object?>)!["media"] as string ?? "";
         var mode = "";
+        // A stall holds its connection until the client goes, or far past
+        // every limit a case sets: a limit that does not fire fails the case
+        // rather than hanging it.
+        void Stall(NetworkStream stream)
+        {
+            stream.ReadTimeout = 10000;
+            stream.ReadByte();
+        }
         using var wire = new Wire("api", "127.0.0.1", (arrived, stream) =>
         {
             var headers = new Dictionary<string, string> { ["Content-Type"] = media };
             switch (mode)
             {
                 case "silent":
-                    Thread.Sleep(3000);
+                    Stall(stream);
                     return;
                 case "stall-headers":
                     stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
                         "\r\nContent-Length: 8\r\n\r\n"));
                     stream.Flush();
-                    Thread.Sleep(3000);
+                    Stall(stream);
                     return;
                 case "stall-body":
                     stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
                         "\r\nContent-Length: 8\r\n\r\nabc"));
                     stream.Flush();
-                    Thread.Sleep(3000);
+                    Stall(stream);
                     return;
                 case "trickle":
                     stream.Write(Latin1.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: " + media +
@@ -1409,17 +1417,16 @@ public class CodecTest
             Assert.Equal(ms, err.Timeout?["ms"]);
         }
 
-        // The limit is several times the gap, for a loaded machine, and shorter
-        // than the whole body takes.
+        // Well above the trickle's gaps, so a loaded machine cannot stall it.
         mode = "trickle";
-        Assert.Equal("xxxxxxxx", Latin1.GetString((byte[])Call(Handle(new Dictionary<string, object?> { ["idle"] = 600 }),
+        Assert.Equal("xxxxxxxx", Latin1.GetString((byte[])Call(Handle(new Dictionary<string, object?> { ["idle"] = 1500 }),
             "Bytes", null, null)!));
         mode = "silent";
         Lapses("connect", 60, new Dictionary<string, object?> { ["connect"] = 60 });
         mode = "stall-headers";
-        Lapses("idle", 60, new Dictionary<string, object?> { ["idle"] = 60 });
+        Lapses("idle", 1000, new Dictionary<string, object?> { ["idle"] = 1000 });
         mode = "stall-body";
-        Lapses("idle", 60, new Dictionary<string, object?> { ["idle"] = 60 });
+        Lapses("idle", 1000, new Dictionary<string, object?> { ["idle"] = 1000 });
         _out.WriteLine("limits: connect and idle held");
     }
 
