@@ -2598,8 +2598,9 @@ final class BinaryTest: XCTestCase {
         }
       }
 
-      // Measured against an entity that made no transfer: where the platform
-      // keeps that one too, the case says so and checks nothing.
+      // An entity's own context holds the entity, a cycle ARC never frees, so
+      // both entities are let go of it first. The one that made no transfer
+      // shows the measure works.
       add("H17: the feature keeps no entity alive") { _ in
         let s = Scripted { _, _, _ in reply(200, typed(read), file) }
         weak var plain: ProjectNameEntityBase? = nil
@@ -2612,12 +2613,11 @@ final class BinaryTest: XCTestCase {
           _ = try pair.h.bytes(nil, nil)
           try check(try pair.h.info() != nil, "no info")
           moved = pair.ent
+          untouched.entctx.entity = nil
+          pair.ent.entctx.entity = nil
         }
-        if plain != nil {
-          print("binary: hardening: an entity outlives its scope here, H17 not measured")
-          return
-        }
-        try check(moved == nil, "the feature kept an entity alive")
+        try check(plain == nil, "an entity that made no transfer outlived its scope")
+        try check(moved == nil, "a transfer kept its entity alive")
       }
 
       if has("stream") {

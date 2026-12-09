@@ -391,7 +391,8 @@ func transferTimeout(_ ctx: Context?, _ kind: String, _ ms: Int) -> ProjectNameE
 // limit has lapsed, so an expiry fails the read waiting on it.
 final class TransferWatch {
   private let lock = NSLock()
-  private let ctx: Context?
+  // Weak: the context holds the response whose reader holds this watch.
+  private weak var ctx: Context?
   private let connect: Int
   private let idle: Int
   private var last = Date()

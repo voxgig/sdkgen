@@ -2376,7 +2376,7 @@ tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift b68116bf2caf
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift 759b5cf9141a
 tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift c203361dfbe2
-tm/swift/Sources/ProjectNameSDK/utility/Transfer.swift cffddec7d16e
+tm/swift/Sources/ProjectNameSDK/utility/Transfer.swift ec7c96d13407
 tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift fa5e8315d00c
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift c9792b35a8a4
