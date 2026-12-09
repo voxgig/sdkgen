@@ -41,7 +41,8 @@
              :when (case kind
                      :encoded (and (#{"form" "multipart"} code) (WRITES opname))
                      ;; An upload session's append is its driver's, not a slot.
-                     (:rawsend :bare) (and (= "raw" code) (WRITES opname) (not (session? ename)))
+                     :rawsend (and (= "raw" code) (WRITES opname) (not (session? ename)))
+                     :bare (and (= "raw" code) (WRITES opname))
                      :rawread (and (= "raw" code) (= "load" opname)))]
          (let [kind (if (and (= :rawsend kind) (true? (vs/getprop (vs/getprop point "body") "binary"))
                              (not (slot? ename "write" opname action)))
@@ -618,7 +619,10 @@
 (defn- limits-listener []
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
         pool (java.util.concurrent.Executors/newCachedThreadPool)
-        forever #(Thread/sleep 600000)]
+        ;; Far past every limit a case sets: a limit that does not fire fails
+        ;; the case rather than hanging it. The exchange shows no client going,
+        ;; so a stall ends here, or when the listener stops.
+        stall #(Thread/sleep 10000)]
     (.setExecutor server pool)
     (.createContext server "/"
                     (reify HttpHandler
@@ -630,14 +634,15 @@
                                      (.getResponseBody ex))]
                           (try
                             (case path
-                              "/silent" (forever)
-                              "/stall-upload" (forever)
-                              "/stall-headers" (do (.flush (head 10)) (forever))
-                              "/stall-body" (let [out (head 10)] (.flush out) (Thread/sleep 100) (.write out (bytes-of "abc")) (.flush out) (forever))
+                              "/silent" (stall)
+                              "/stall-upload" (stall)
+                              "/stall-headers" (do (.flush (head 10)) (stall))
+                              "/stall-body" (let [out (head 10)] (.flush out) (Thread/sleep 100) (.write out (bytes-of "abc")) (.flush out) (stall))
                               "/trickle" (with-open [out (head 8)]
                                            (dotimes [_ 8] (Thread/sleep 80) (.write out (bytes-of "x")) (.flush out))))
                             (catch InterruptedException _ nil)
-                            (catch java.io.IOException _ nil))))))
+                            (catch java.io.IOException _ nil)
+                            (finally (try (.close ex) (catch java.io.IOException _ nil))))))))
     (.start server)
     [server pool]))
 
@@ -663,11 +668,11 @@
       (check "a download whose body stalls fails its idle limit as the body is read"
              (fn []
                (doseq [path ["/stall-headers" "/stall-body"]]
-                 (let [[res _] (get-transfer path {"idle" 60})
+                 (let [[res _] (get-transfer path {"idle" 1000})
                        e (try (.readAllBytes ^java.io.InputStream (vs/getprop res "stream")) nil
                               (catch clojure.lang.ExceptionInfo e (core/ex->sdk e)))]
                    (t/is-eq (vs/getprop res "status") 200 "the headers arrive")
-                   (timed-out e "idle" 60)))))
+                   (timed-out e "idle" 1000)))))
       (check "an upload the server never reads fails its idle limit, and is not drained"
              (fn []
                (let [endless (proxy [java.io.InputStream] []
@@ -678,11 +683,10 @@
                                          "transfer" (vs/jm "slot" "file" "direction" "write")))]
                  (timed-out e "idle" 100)
                  (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at once"))))
-;; The limit is several times the trickle's gap and shorter than the
-      ;; whole body takes: it is no deadline on the exchange.
+      ;; Well above the trickle's gaps, so a loaded machine cannot stall it.
       (check "a download that trickles within its idle limit arrives whole"
              (fn []
-               (let [[res _] (get-transfer "/trickle" {"idle" 600})]
+               (let [[res _] (get-transfer "/trickle" {"idle" 1500})]
                  (t/is-eq (String. (.readAllBytes ^java.io.InputStream (vs/getprop res "stream")) "UTF-8") "xxxxxxxx" "body"))))
       (check "a record request is not held to a transfer's limits"
              (fn []

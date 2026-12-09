@@ -262,11 +262,11 @@ tm/clojure/src/sdk/core.clj fb9de06dc32f
 tm/clojure/src/sdk/features.clj 630ea1d8751f
 tm/clojure/src/voxgig/struct.clj 6e0703947202
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
-tm/clojure/test/sdk/test/codec_test.clj 4f9f1912f10a
+tm/clojure/test/sdk/test/codec_test.clj 1891f590d1b4
 tm/clojure/test/sdk/test/concurrency.clj 77f7b0103d04
 tm/clojure/test/sdk/test/construction.clj 0649453e13bb
 tm/clojure/test/sdk/test/feature.clj 4a5c778b29ef
-tm/clojure/test/sdk/test/feature/binary/binary_test.clj 088e67f741d7
+tm/clojure/test/sdk/test/feature/binary/binary_test.clj ba4756a06b7c
 tm/clojure/test/sdk/test/feature/hmac.clj 885a6b185181
 tm/clojure/test/sdk/test/feature/secrets.clj 6a8672698fb8
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
