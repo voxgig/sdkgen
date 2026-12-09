@@ -11,6 +11,8 @@ import * as struct from '@voxgig/struct'
 
 import { configDefinition } from '../dist/sdkgen'
 
+import { jsSchema, schema } from './featureharness'
+
 
 const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
@@ -23,7 +25,7 @@ function loadTs(rel: string): any {
     filePath: file,
   }).code
 
-  const req = (p: string) => '../types' === p ? {} : p.startsWith('.') ?
+  const req = (p: string) => '../types' === p ? {} : p.endsWith('/Schema') ? schema() : p.startsWith('.') ?
     loadTs(Path.relative(TM, Path.resolve(Path.dirname(file), p)) + '.ts') : require(p)
 
   const mod: any = { exports: {} }
@@ -38,6 +40,7 @@ const STEPS = [
   'TransformRequest', 'MakeUrl',
 ]
 
+jsSchema()
 const PIPES: Record<string, any> = {
   ts: Object.assign({}, ...STEPS.map((s) => loadTs('ts/src/utility/' + s + 'Utility.ts'))),
   js: Object.assign({}, ...STEPS.map((s) =>

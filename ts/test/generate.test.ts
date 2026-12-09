@@ -26,6 +26,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY,
 } from './generateharness'
 import { CODEC_MODEL } from './codeccases'
+import { optionUtility } from './featureharness'
 import { test } from './testpart'
 
 
@@ -1523,11 +1524,17 @@ describe('generate', () => {
       const param = findFile(out, 'utility/ParamUtility.js')
       ok(null != param, 'the js parameter utility was not generated')
 
+      // The whole source tree: the transform's requires reach the generated Schema.
       const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-xreq-'))
-      const file = Path.join(tmp, 'TransformRequestUtility.js')
-      writeFileSync(file, emitted as string)
-      writeFileSync(Path.join(tmp, 'ParamUtility.js'), param as string)
-      const { transformRequest } = require(file)
+      for (const [path, text] of filesFor(out, 'js')) {
+        if (path.startsWith('js/src/')) {
+          const dest = Path.join(tmp, path)
+          Fs.mkdirSync(Path.dirname(dest), { recursive: true })
+          writeFileSync(dest, text)
+        }
+      }
+      const { transformRequest } =
+        require(Path.join(tmp, 'js', 'src', 'utility', 'TransformRequestUtility.js'))
 
       const run = (reqdata: any) => transformRequest({
         spec: null,
@@ -2738,7 +2745,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         : src
       const mod: any = { exports: {} }
       new Function('exports', 'require', 'module', js)(mod.exports,
-        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } : {}, mod)
+        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
+          path.endsWith('OptionUtility') ? optionUtility(lang as 'ts' | 'js') : {}, mod)
 
       const header = (options: any) => {
         const spec: any = { headers: {} }

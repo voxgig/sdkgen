@@ -7,7 +7,7 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import * as struct from '@voxgig/struct'
 
-import { CLEAN_DEFAULTS, sandboxLoad } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, schema } from './featureharness'
 import { applyFacts, fact } from '../dist/helpers/facts'
 
 
@@ -353,7 +353,7 @@ describe('clean: the registry makeOptions builds', () => {
     const { makeOptions } = sandboxLoad(
       Path.join(TM, 'ts', 'src', 'utility', 'MakeOptionsUtility.ts'), {
         '../types': {},
-        '../Schema': { OPTSPEC },
+        '../Schema': schema({ OPTSPEC }),
         './CleanUtility': cleanmod,
       })
     return { cleanmod, makeOptions }
