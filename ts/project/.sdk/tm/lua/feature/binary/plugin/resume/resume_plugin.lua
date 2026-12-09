@@ -162,8 +162,10 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
     settled = true
     local err = xfer.body_failure(ctx, failure, offset, total)
     let_go(res)
-    local keep = transfer.keepPartial == true and 0 < offset and strong(etag) and total ~= nil
-      and offset < total and code_of(err) ~= "binary_digest_mismatch"
+    -- A partial is kept only while it holds exactly the bytes its token binds.
+    local keep = transfer.keepPartial == true and 0 < offset and offset == out.size()
+      and strong(etag) and total ~= nil and offset < total
+      and code_of(err) ~= "binary_digest_mismatch"
     if keep then
       out.keep()
       local token = {
@@ -401,7 +403,13 @@ local function receive(feature, env, ctx, response, transfer, expect, out)
             fail(ex)
           end
           part = nil
-          whole(nxt, ex)
+          local wok, werr = pcall(whole, nxt, ex)
+          if not wok then
+            -- Raised as it is: the unsettled exit lets the answer and the
+            -- partial go, and a token naming the partial goes too.
+            feature:_drop_token(ctx.entity, transfer.slot, out.part)
+            error(werr, 0)
+          end
           expect = ex
           hash = hasher(digest)
           transfer.total = total

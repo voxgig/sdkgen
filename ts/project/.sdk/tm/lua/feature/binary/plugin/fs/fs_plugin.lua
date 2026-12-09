@@ -444,6 +444,10 @@ local function sink(ctx, file, opts, kept)
       box.f:seek("set", position)
       local ok, reason = box.f:write(chunk)
       if not ok then
+        -- Lua cannot cut a file short, so a chunk that fails partway is not
+        -- taken back: the position is what the file holds, or the chunk's
+        -- end where that cannot be told.
+        position = box.f:seek("end") or position + #chunk
         error(writing(reason), 0)
       end
       position = position + #chunk
