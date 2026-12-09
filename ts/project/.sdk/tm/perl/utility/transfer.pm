@@ -441,6 +441,16 @@ sub timeout_error {
   return $err;
 }
 
+# A response's cancel that runs once, whoever asks first: the read a limit
+# ends, or the caller.
+# (CodeRef|Any $cancel) -> CodeRef|Any
+sub _once {
+  my ($cancel) = @_;
+  return $cancel unless ref $cancel eq 'CODE';
+  my $done = 0;
+  return sub { $cancel->(@_) unless $done++ };
+}
+
 # Runs one exchange of a file transfer under its connect and idle limits:
 # connect until the first byte moves either way (a request body chunk pulled
 # or the response headers read), then idle between bytes, the response body
@@ -498,7 +508,8 @@ sub timed_transfer {
   # The wrapper outlives the call inside the response the context holds, so
   # it holds its error rather than the context.
   my $stream = $res->{stream};
-  my $cancel = $res->{cancel};
+  my $cancel = _once($res->{cancel});
+  $res->{cancel} = $cancel if ref $cancel eq 'CODE';
   my $stalled = timeout_error($ctx, 'idle', $idle);
   my $ring_idle = sub { $expired //= $stalled; die $expired };
   $res->{stream} = sub {
@@ -553,7 +564,8 @@ sub socket_timed_transfer {
 
   # Holds its error rather than the context, as the alarm path's wrapper does.
   my $stream = $res->{stream};
-  my $cancel = $res->{cancel};
+  my $cancel = _once($res->{cancel});
+  $res->{cancel} = $cancel if ref $cancel eq 'CODE';
   my $idle_error = timeout_error($ctx, 'idle', $idle);
   my $stalled;
   $res->{stream} = sub {
