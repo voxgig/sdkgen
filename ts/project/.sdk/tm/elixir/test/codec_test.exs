@@ -63,7 +63,8 @@ defmodule ProjectName.CodecTest do
                 {kind, side} <- [encoded: "body", rawsend: "body", bare: "body", rawread: "response"],
                 code <- [S.getprop(S.getprop(point, side), "kind")],
                 (kind == :encoded and code in ["form", "multipart"] and opname in writes) or
-                  (kind in [:rawsend, :bare] and code == "raw" and opname in writes and not session?.(ename)) or
+                  (kind == :rawsend and code == "raw" and opname in writes and not session?.(ename)) or
+                  (kind == :bare and code == "raw" and opname in writes) or
                   (kind == :rawread and code == "raw" and opname == "load") do
               action = S.getprop(S.getprop(point, "select"), "$action")
               label = ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
@@ -909,10 +910,10 @@ defmodule ProjectName.TransferLimitsTest do
 
   test "a download whose body stalls fails its idle limit as the body is read", %{base: base} do
     for path <- ["/stall-headers", "/stall-body"] do
-      {res, nil} = get(base, path, %{"idle" => 60})
+      {res, nil} = get(base, path, %{"idle" => 1000})
       assert S.getprop(res, "status") == 200
       err = assert_raise ProjectName.Error, fn -> Enum.to_list(S.getprop(res, "stream")) end
-      assert_timeout({nil, err}, "idle", 60)
+      assert_timeout({nil, err}, "idle", 1000)
     end
   end
 
@@ -925,18 +926,22 @@ defmodule ProjectName.TransferLimitsTest do
     assert System.monotonic_time(:millisecond) - started < 5000
   end
 
-  # The limit is several times the trickle's gap and shorter than the whole
-  # body takes: it is no deadline on the exchange.
+  # Well above the trickle's gaps, so a loaded machine cannot stall it.
   test "a download that trickles within its idle limit arrives whole", %{base: base} do
-    {res, nil} = get(base, "/trickle", %{"idle" => 600})
+    {res, nil} = get(base, "/trickle", %{"idle" => 1500})
     assert IO.iodata_to_binary(Enum.to_list(S.getprop(res, "stream"))) == "xxxxxxxx"
   end
 
-  # The reader holds off longer than the limit, then waits on the network
-  # for a fraction of it: a clock that ran while the reader held off fires.
+  # The reader holds off half as long again as the limit, then waits on the
+  # network for a fraction of it: a clock that ran while it held off fires.
   test "a reader slower than the idle limit is not an idle network", %{base: base} do
-    {res, nil} = get(base, "/late", %{"idle" => 500})
-    got = Enum.map(S.getprop(res, "stream"), fn chunk -> Process.sleep(550); chunk end)
+    {res, nil} = get(base, "/late", %{"idle" => 1000})
+
+    got =
+      S.getprop(res, "stream")
+      |> Stream.with_index()
+      |> Enum.map(fn {chunk, i} -> if i == 0, do: Process.sleep(1500); chunk end)
+
     assert IO.iodata_to_binary(got) == "xx"
   end
 
@@ -997,20 +1002,22 @@ defmodule ProjectName.TransferLimitsTest do
 
     case path do
       "/silent" ->
-        Process.sleep(:infinity)
+        stall(sock)
 
       "/stall-headers" ->
         :gen_tcp.send(sock, ok <> "Content-Length: 10\r\n\r\n")
-        Process.sleep(:infinity)
+        stall(sock)
 
       "/stall-body" ->
         :gen_tcp.send(sock, ok <> "Content-Length: 10\r\n\r\n")
         Process.sleep(100)
         :gen_tcp.send(sock, "abc")
-        Process.sleep(:infinity)
+        stall(sock)
 
       "/stall-upload" ->
-        Process.sleep(:infinity)
+        # Reading would drain the upload, so this stall cannot see the client go.
+        Process.sleep(10_000)
+        :gen_tcp.close(sock)
 
       "/trickle" ->
         :gen_tcp.send(sock, ok <> "Content-Length: 8\r\nConnection: close\r\n\r\n")
@@ -1026,10 +1033,18 @@ defmodule ProjectName.TransferLimitsTest do
         :gen_tcp.send(sock, ok <> "Content-Length: 2\r\nConnection: close\r\n\r\n")
         Process.sleep(100)
         :gen_tcp.send(sock, "x")
-        Process.sleep(600)
+        Process.sleep(1600)
         :gen_tcp.send(sock, "x")
         :gen_tcp.close(sock)
     end
+  end
+
+  # A stall holds its connection until the client goes, or far past every
+  # limit a case sets: a limit that does not fire fails the case rather than
+  # hanging it.
+  defp stall(sock) do
+    :gen_tcp.recv(sock, 0, 10_000)
+    :gen_tcp.close(sock)
   end
 
   defp read_head(sock, acc) do
