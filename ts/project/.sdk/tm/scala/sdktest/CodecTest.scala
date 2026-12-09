@@ -646,9 +646,10 @@ object CodecJoins {
   // The two origins: the API on 127.0.0.1, the other on localhost.
   final class Origin(host: String, route: (String, Int) => (Int, Seq[(String, String)], String)) {
     private val server = HttpServer.create(new InetSocketAddress(host, 0), 0)
+    private val workers = java.util.concurrent.Executors.newCachedThreadPool()
     val arrivals = new ArrayList[(String, String, Map[String, String], Array[Byte])]()
     val base: String = "http://" + host + ":" + server.getAddress.getPort
-    server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool())
+    server.setExecutor(workers)
     server.createContext("/", (ex: HttpExchange) => {
       val headers = scala.collection.mutable.Map[String, String]()
       ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
@@ -663,7 +664,7 @@ object CodecJoins {
     })
     server.start()
     def reset(): Unit = arrivals.synchronized(arrivals.clear())
-    def stop(): Unit = server.stop(0)
+    def stop(): Unit = { server.stop(0); workers.shutdownNow() }
     def paths: Seq[String] = arrivals.synchronized(arrivals.toArray.toSeq.map(_.asInstanceOf[(String, String, Map[String, String], Array[Byte])]._2))
     def all: Seq[(String, String, Map[String, String], Array[Byte])] =
       arrivals.synchronized(arrivals.toArray.toSeq.map(_.asInstanceOf[(String, String, Map[String, String], Array[Byte])]))
