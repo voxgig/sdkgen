@@ -1407,6 +1407,8 @@ pub fn main() void {
     // An entity's files as the README and the reference show them: by the
     // handle alone, and with the feature, its plugins and an upload session.
     ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples of a slot whose route has no path parameter', 'ts-readme-files-lone',
+      idlessArtworkModel],
     ['the file examples, with the binary feature', 'ts-readme-files',
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
   ] as [string, string, string | undefined | (() => string), string[]?][]) {
@@ -13520,6 +13522,12 @@ describe('the README examples run for a slug carrying the word client', () => {
           'load or create example with the quoted name')
       })
 
+    test(lane.target + ': the README file examples run for a slot whose route has no path parameter',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-lone-slot', idlessArtworkModel(), /artwork\.binary|artwork\.Binary|artwork->binary|artwork:binary/i,
+          'artwork file example')
+      })
+
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
         await readmeLane(t, lane, lane.target + '-basic-templated', BASIC_TEMPLATED, /APIKEY/,
@@ -20582,6 +20590,34 @@ main: kit: flow: FileArtworkFlow: {
       f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
   ]
 }
+`
+}
+
+// An entity with no id and no fields whose one read is at a route with no
+// path parameter, as apidef builds github's octocat.
+function idlessArtworkModel(): string {
+  const cut = (from: string, to: string) =>
+    CODEC_MODEL.slice(CODEC_MODEL.indexOf(from), CODEC_MODEL.indexOf(to))
+  return cut('main: kit: entity: episode:', 'main: kit: entity: artwork:') +
+    cut('main: kit: flow: BasicEpisodeFlow:', 'main: kit: flow: BasicArtworkFlow:') + `
+main: kit: entity: artwork: {
+  alias: field: {}
+  name: "artwork"
+  field: {}
+  fields: {}
+  op: {
+    load: {
+      name: "load"
+      points: [ {
+        g: {}, m: "GET", o: "/artwork", s: [{ lit: "artwork" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }
+  }
+}
+
+main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "BasicArtworkFlow", step: [] }
 `
 }
 
