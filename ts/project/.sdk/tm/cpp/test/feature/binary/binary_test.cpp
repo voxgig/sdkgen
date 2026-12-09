@@ -1526,6 +1526,7 @@ struct ScriptBody {
   std::size_t failAt = std::string::npos;
   int pulls = 0;
   bool cancelled = false;
+  int cancels = 0;
   std::function<void()> onPull;
 };
 
@@ -1545,6 +1546,7 @@ Value answerOf(int status, const Value& headers, const std::string& data) {
                                         const Value&) -> Value {
     if (arg.is_string() && "cancel" == arg.as_string()) {
       b->cancelled = true;
+      b->cancels++;
       return Value::undef();
     }
     b->pulls++;
@@ -2866,6 +2868,123 @@ void h26Token() {
   expect((std::vector<std::string>{ "a.bin", "b.bin" }) == entries(s.dir), "the directory");
 }
 
+// Every answer the loop leaves behind is let go once: a cut one before the
+// rest is asked for, a refused continuation as it fails, an aborted one
+// where the signal stopped it.
+void letGoOnce() {
+  const std::size_t head = 5000;
+  std::vector<std::string> problems;
+  auto problem = [&problems](bool ok, const std::string& what) {
+    if (!ok) problems.push_back(what);
+  };
+  // Each answer a script gave, and the releases of the one before each
+  // request after the first.
+  auto given = std::make_shared<std::vector<std::shared_ptr<ScriptBody>>>();
+  auto seen = std::make_shared<std::vector<int>>();
+  auto take = [given](Value res) {
+    given->push_back(LAST_BODY);
+    return res;
+  };
+  auto atAsk = [given, seen]() { seen->push_back(given->back()->cancels); };
+  auto released = [given]() {
+    std::string out;
+    for (const auto& b : *given) out += (out.empty() ? "" : ", ") + std::to_string(b->cancels);
+    return out;
+  };
+  auto shown = [seen]() {
+    std::string out;
+    for (int n : *seen) out += (out.empty() ? "" : ", ") + std::to_string(n);
+    return "[" + out + "]";
+  };
+  auto each = [given](int n) {
+    if (given->size() != static_cast<std::size_t>(n)) return false;
+    for (const auto& b : *given) {
+      if (1 != b->cancels) return false;
+    }
+    return true;
+  };
+  auto wholeHeaders = []() {
+    return vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+      { "content-length", Value(std::to_string(RSIZE)) } });
+  };
+  Scratch s;
+
+  auto cut = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 == call) return take(cutAt(head));
+    atAsk();
+    if (2 == call) return take(restFrom(2 * head));
+    BODY_FAIL_AT = head;
+    Value res = restFrom(head);
+    BODY_FAIL_AT = std::string::npos;
+    return take(res);
+  }));
+  cut.save(s.dir + "/r0.bin");
+  expect(readFile(s.dir + "/r0.bin") == rfull(), "the file is not the whole");
+  problem(*seen == std::vector<int>{ 1, 1 }, "cut: released before each ask " + shown());
+  problem(each(3), "cut: released " + released());
+
+  given->clear();
+  auto refusedRest = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    return take(0 == call ? cutAt(head) : restFrom(head + 1));
+  }));
+  expectCode(refused([&]() { refusedRest.save(s.dir + "/r1.bin"); }), "binary_truncated");
+  problem(each(2), "refused: released " + released());
+
+  given->clear();
+  auto flag = std::make_shared<std::atomic<bool>>(false);
+  Value stop = Value(vs::Injector([flag](vs::Injection&, const Value&, const std::string&,
+                                         const Value&) -> Value {
+    flag->store(true);
+    return Value::undef();
+  }));
+  auto aborted = readHandle(scripted([=](int, const std::string&, const Value&) {
+    Value res = answerOf(200, wholeHeaders(), rfull());
+    LAST_BODY->step = head;
+    return take(res);
+  }));
+  expectCode(refused([&]() {
+    aborted.save(s.dir + "/r2.bin", Value::undef(),
+      vmap({ { "signal", binarySignal(flag) }, { "progress", stop } }));
+  }), "request_aborted");
+  problem(each(1), "aborted: released " + released());
+
+  given->clear();
+  seen->clear();
+  auto stalled = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 < call) {
+      atAsk();
+      return take(restFrom(head));
+    }
+    Value res = answerOf(200, wholeHeaders(), rfull());
+    ScriptBody* b = LAST_BODY.get();
+    b->step = head;
+    b->onPull = [b]() {
+      if (2 == b->pulls) std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    };
+    return take(res);
+  }, vmap({ { "idle", Value(200) } })));
+  stalled.save(s.dir + "/r3.bin");
+  expect(readFile(s.dir + "/r3.bin") == rfull(), "the stalled file is not the whole");
+  problem(*seen == std::vector<int>{ 1 } && each(2), "stall: at ask " + shown() + ", released " + released());
+
+  given->clear();
+  seen->clear();
+  auto ended = readHandle(scripted([=](int call, const std::string&, const Value&) {
+    if (0 < call) {
+      atAsk();
+      return take(restFrom(head));
+    }
+    return take(answerOf(200, wholeHeaders(), rfull().substr(0, head)));
+  }));
+  ended.save(s.dir + "/r4.bin");
+  expect(readFile(s.dir + "/r4.bin") == rfull(), "the short file is not the whole");
+  problem(*seen == std::vector<int>{ 1 } && each(2), "short: at ask " + shown() + ", released " + released());
+
+  std::string why;
+  for (const auto& p : problems) why += (why.empty() ? "" : "; ") + p;
+  expect(problems.empty(), why);
+}
+
 // A declared megabyte, its first answer broken after CUT bytes, the rest
 // answered from where it was asked.
 void h23Resumed() {
@@ -4157,6 +4276,8 @@ void hardCases() {
         hard("H25: a kept partial that is a link, has another name, or other content is refused", h25Refused);
         hard("H25: a partial swapped for a link while it is written is never moved into place", h25Swapped);
         hard("H26: a failed save's token is on its error, and a later save of the slot keeps it", h26Token);
+        hard("every answer the loop leaves is let go once, a broken one before the rest is asked for",
+          letGoOnce);
       }
     }
   }
