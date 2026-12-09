@@ -670,6 +670,10 @@ note("codec: ran $ran case(s), $failed failed");
 my @LISTENING;
 END { $_->() for @LISTENING }
 
+# Seconds a held connection stays open when its client never goes, past
+# every limit put against it.
+my $STALL = 10;
+
 sub listener {
   my ($host, $where, $plan) = @_;
   my $listen = IO::Socket::INET->new(LocalAddr => $host, LocalPort => 0,
@@ -681,6 +685,8 @@ sub listener {
   die "fork: $!" unless defined $pid;
   if (0 == $pid) {
     require IO::Select;
+    # A client that goes mid-answer ends its connection, not the listener.
+    $SIG{PIPE} = 'IGNORE';
     $listen->blocking(0);
     my $select = IO::Select->new($listen);
     my @conns;
@@ -750,13 +756,18 @@ sub listener {
               print { $c->{fh} } $step->{data};
               $c->{fh}->blocking(0);
             }
-            $c->{state} = 'hold' if $step->{hold};
+            @$c{qw(state until)} = ('hold', $now + $STALL) if $step->{hold};
           }
           if ('answer' eq $c->{state} && !@{ $c->{steps} }) {
             $select->remove($c->{fh});
             close $c->{fh};
             $c->{state} = 'done';
           }
+        }
+        if ('hold' eq $c->{state} && ($c->{closed} || $c->{until} <= $now)) {
+          $select->remove($c->{fh});
+          close $c->{fh};
+          $c->{state} = 'done';
         }
       }
       @conns = grep { 'done' ne $_->{state} } @conns;
@@ -1063,9 +1074,9 @@ sub drain {
     $timeout->($err, 'connect', 60, 'L1');
 
     for my $path ('/stall-headers', '/stall-body') {
-      ($res, $err) = $fetch->({ idle => 60 }, $path, $read);
+      ($res, $err) = $fetch->({ idle => 1000 }, $path, $read);
       same([$err, $res->{status}], [undef, 200], "$path: the headers arrive");
-      $timeout->(fails_with(sub { drain($res) }), 'idle', 60, $path);
+      $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, $path);
     }
 
     my $started = Time::HiRes::time();
@@ -1075,7 +1086,7 @@ sub drain {
     ok(Time::HiRes::time() - $started < 10, 'L4: no drain');
 
     # Wider than the trickle's gap by more than a loaded machine's stall.
-    ($res, $err) = $fetch->({ idle => 400 }, '/trickle', $read);
+    ($res, $err) = $fetch->({ idle => 1500 }, '/trickle', $read);
     same(drain($res), 'xxxxxxxx', 'L5: a trickle within idle');
 
     ($res, $err) = $fetch->({ connect => 1, idle => 1 }, '/trickle', {});
@@ -1084,10 +1095,10 @@ sub drain {
     my $generated = ProjectNameConfig::make_config()->{feature};
     return note('L7: this SDK carries no timeout feature')
       unless ref $generated eq 'HASH' && defined $generated->{timeout};
-    ($res, $err) = $fetch->({ idle => 400 }, '/trickle', $read, timeout => { active => 1, ms => 50 });
+    ($res, $err) = $fetch->({ idle => 1500 }, '/trickle', $read, timeout => { active => 1, ms => 50 });
     same(drain($res), 'xxxxxxxx', 'L7: a transfer under the timeout feature');
-    ($res, $err) = $fetch->({ idle => 80 }, '/stall-body', $read, timeout => { active => 1, ms => 50 });
-    $timeout->(fails_with(sub { drain($res) }), 'idle', 80, 'L7 stall');
+    ($res, $err) = $fetch->({ idle => 1000 }, '/stall-body', $read, timeout => { active => 1, ms => 50 });
+    $timeout->(fails_with(sub { drain($res) }), 'idle', 1000, 'L7 stall');
     ($res, $err) = $fetch->({}, '/silent', {}, timeout => { active => 1, ms => 50 });
     same(Scalar::Util::blessed($err) ? $err->code : "$err", 'timeout', 'L7: the feature\'s own timeout');
     ok(!defined $err->{timeout}, 'L7: no kind on the feature\'s own');

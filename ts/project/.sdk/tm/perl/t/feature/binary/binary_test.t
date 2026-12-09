@@ -2162,22 +2162,23 @@ sub transport_cases {
 
     if (has('stream')) {
       $add->('H30: the idle limit times the network, not a reader that waits', sub {
-        my $opts = { idle => 200 };
+        # Each reader waits once, half as long again as the limit: the reader
+        # after its first chunk and the unread stream wait while the sink does.
+        my $opts = { idle => 1000 };
+        my $wait = 1.5;
         my $reader = (handle(client($BASE, $opts), $read))[1]->stream;
-        my $got = 0;
-        while (defined(my $c = $reader->read)) {
-          $got += length $c;
-          Time::HiRes::sleep(0.3);
-        }
-        is($got, $SIZE, 'a reader that waits');
-        my $piped = 0;
-        (handle(client($BASE, $opts), $read))[1]->pipe(sub { $piped += length $_[0];
-          Time::HiRes::sleep(0.3) });
-        is($piped, $SIZE, 'a sink that waits');
         my $unread = (handle(client($BASE, $opts), $read))[1]->stream;
-        Time::HiRes::sleep(0.5);
+        my $got = length($reader->read // '');
+        my $piped = 0;
+        (handle(client($BASE, $opts), $read))[1]->pipe(sub {
+          Time::HiRes::sleep($wait) unless $piped;
+          $piped += length $_[0];
+        });
+        while (defined(my $c = $reader->read)) { $got += length $c }
         my $late = 0;
         while (defined(my $c = $unread->read)) { $late += length $c }
+        is($got, $SIZE, 'a reader that waits');
+        is($piped, $SIZE, 'a sink that waits');
         is($late, $SIZE, 'a stream left unread');
       });
     }
