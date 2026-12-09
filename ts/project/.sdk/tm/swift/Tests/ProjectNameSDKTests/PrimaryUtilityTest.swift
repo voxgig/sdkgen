@@ -430,6 +430,8 @@ final class PrimaryUtilityTest: XCTestCase {
   // A Django route answers its slashless form with a relative Location. The
   // transport follows each hop, and answers a "manual" fetch with the 3xx.
   func testFetcherRedirect() throws {
+    // A peer that closes first fails a write, not the process.
+    _ = signal(SIGPIPE, SIG_IGN)
     #if os(Linux)
     let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
     #else
@@ -528,6 +530,8 @@ final class PrimaryUtilityTest: XCTestCase {
 
   // A listener on a loopback port of its own: its descriptor and its origin.
   private func redirectListener() -> (Int32, String) {
+    // A peer that closes first fails a write, not the process.
+    _ = signal(SIGPIPE, SIG_IGN)
     #if os(Linux)
     let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
     #else

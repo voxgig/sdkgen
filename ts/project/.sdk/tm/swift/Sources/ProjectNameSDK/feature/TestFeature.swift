@@ -200,9 +200,17 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
   return .map(q)
 }
 
+// A load point that answers bytes under no action: the entity's unnamed read.
+private func testUnnamedRead(_ load: Value) -> Bool {
+  return gpath(load, "select", "$action").asString == nil && gpath(load, "response", "kind").asString == "raw" &&
+    gpath(load, "response", "binary").asBool == true
+}
+
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-private func testSlotKind(_ point: VMap?, _ opname: String) -> String? {
+// body whose binary fields each fill a slot. A raw binary write is a slot's
+// when named by its action, or unnamed beside the entity's unnamed read; any
+// other is the operation's own body, and a record call like any other.
+private func testSlotKind(_ point: VMap?, _ opname: String, _ loads: [Value]) -> String? {
   let writes = opname == "create" || opname == "update" || opname == "patch"
   if opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
     gpath(point, "response", "binary").asBool == true
@@ -210,7 +218,10 @@ private func testSlotKind(_ point: VMap?, _ opname: String) -> String? {
     return "read"
   }
   if writes && gpath(point, "body", "kind").asString == "raw" && gpath(point, "body", "binary").asBool == true {
-    return "write"
+    let named = gpath(point, "select", "$action").asString != nil
+    if named || loads.contains(where: { testUnnamedRead($0) }) {
+      return "write"
+    }
   }
   if writes && gpath(point, "body", "kind").asString == "multipart" &&
     (gpath(point, "body", "fields").asList?.items ?? []).contains(where: { gp($0, "binary").asBool == true })
@@ -420,6 +431,8 @@ public final class TestFeature: BaseFeature {
     let type: String
     var etag: String? = nil
     var digest: String? = nil
+    // Seeded with no type: answered as the type the read declares.
+    var untyped = false
 
     init(_ data: Data, _ type: String, _ digest: String? = nil) {
       self.data = data
@@ -479,7 +492,8 @@ public final class TestFeature: BaseFeature {
         entity.entries[op.entity] = .map(entmap)
       }
 
-      let slotkind = testSlotKind(ctx2.point, op.name)
+      let loads = gpath(ctx2.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
+      let slotkind = testSlotKind(ctx2.point, op.name, loads)
       if slotkind == "read" || slotkind == "write" {
         return try self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!)
       }
@@ -617,10 +631,13 @@ public final class TestFeature: BaseFeature {
       for (id, slotsv) in idsv.asMap?.entries ?? [:] {
         for (slot, seed) in slotsv.asMap?.entries ?? [:] {
           let plain = seed.asMap
-          stored[SlotKey(entity: entity, id: id, slot: slot == rawBodyKey ? "" : slot)] = StoredSlot(
+          let type = plain.flatMap { gp($0, "type").asString }
+          let seeded = StoredSlot(
             testSeedBytes(plain.map { gp($0, "data") } ?? seed),
-            plain.flatMap { gp($0, "type").asString } ?? "application/octet-stream",
+            type ?? "application/octet-stream",
             plain.flatMap { gp($0, "digest").asString })
+          seeded.untyped = type == nil
+          stored[SlotKey(entity: entity, id: id, slot: slot == rawBodyKey ? "" : slot)] = seeded
         }
       }
     }
@@ -692,9 +709,10 @@ public final class TestFeature: BaseFeature {
       return testBytesAnswer(304, "Not Modified", vm(("etag", .string(slotted.etag ?? ""))), nil)
     }
 
+    let type = slotted.untyped ? gpath(ctx.point, "response", "media").asString ?? slotted.type : slotted.type
     let tags = vm(
       ("etag", .string(slotted.etag ?? "")), ("accept-ranges", .string("bytes")),
-      ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(slotted.type)))
+      ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(type)))
     let ifRange = testHeader(headers, "if-range").trimmingCharacters(in: .whitespaces)
     let range = ifRange.isEmpty || ifRange == slotted.etag ? testRangeOf(testHeader(headers, "range"), size) : nil
     if let span = range, span.start < 0 {
@@ -759,6 +777,7 @@ public final class TestFeature: BaseFeature {
 
   private func makeNetsim(_ net: VMap, _ inner: @escaping FetcherFunc) -> FetcherFunc {
     netcalls = 0
+    let faults = bodyFaults(gp(net, "body").asMap, foptSleep(net))
 
     func pickLatency() -> Int {
       let l = gp(net, "latency")
@@ -804,7 +823,8 @@ public final class TestFeature: BaseFeature {
         return .map(r)
       }
       try sleepMs(ctx, fetchdef, pickLatency())
-      return try inner(ctx, url, fetchdef)
+      let answered = try inner(ctx, url, fetchdef)
+      return faults(ctx, answered, fetchdef)
     }
   }
 }

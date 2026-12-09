@@ -1192,6 +1192,8 @@ final class SecretsFeatureTest: XCTestCase {
 
   private func withOrigins(_ run: (RedirectOrigins) -> Void) {
     func listener() -> (Int32, String) {
+      // A peer that closes first fails a write, not the process.
+      _ = signal(SIGPIPE, SIG_IGN)
       #if os(Linux)
       let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
       #else

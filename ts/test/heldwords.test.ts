@@ -11,7 +11,7 @@ const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
 
 // The targets whose shape lanes read their suites, and the reference.
 const TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua',
-  'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+  'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const held = (target: string, line: string) => 0 === heldLines(target, line + '\n').strange.length
 

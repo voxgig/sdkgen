@@ -178,3 +178,17 @@ func bodyItems(_ body: Value, _ data: Value, _ lifted: VMap)
   }
   return items
 }
+
+// At most max bytes of UTF-8, cut between scalars, never inside one.
+func cutUtf8(_ text: String, _ max: Int) -> String {
+  var out = String.UnicodeScalarView()
+  var size = 0
+  for scalar in text.unicodeScalars {
+    size += String(scalar).utf8.count
+    if max < size {
+      break
+    }
+    out.append(scalar)
+  }
+  return String(out)
+}
