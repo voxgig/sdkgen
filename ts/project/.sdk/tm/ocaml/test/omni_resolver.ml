@@ -144,6 +144,7 @@ type run = {
   pack : O.runpack;
   mutable pass : int;             (* corpus CASES executed and passed *)
   mutable groups : int;           (* corpus groups driven *)
+  mutable withheld : int;         (* corpus CASES declined by name *)
   mutable failures : string list;
   mutable skipped : string list;
 }
@@ -158,7 +159,7 @@ let provider = O.empty_provider
 
 let make_run_spec (spec : O.json) (name : string) : run =
   let runner = O.make_runner_spec spec provider in
-  { pack = runner name None; pass = 0; groups = 0; failures = []; skipped = [] }
+  { pack = runner name None; pass = 0; groups = 0; withheld = 0; failures = []; skipped = [] }
 
 let make_run (testfile : string) (name : string) : run =
   make_run_spec (O.loadspec testfile) name
@@ -236,16 +237,18 @@ let entrycount (node : O.json) : int =
 let oneline (text : string) : string =
   String.concat " | " (String.split_on_char '\n' text)
 
+(* Absent, malformed, or empty. NAMED, never silent: a group that stopped
+ * running is the failure mode the vendored engine exists to prevent. *)
+let vacant (r : run) (label : string) (node : O.json) (count : int) : unit =
+  r.skipped <- Printf.sprintf "%s (%s)" label
+      (if O.isabsent node then "absent from corpus"
+       else if count = 0 then "empty set" else "no set")
+    :: r.skipped
+
 let drive (r : run) (nullflag : bool) (label : string) (node : O.json)
     (call : O.json array -> O.json) : unit =
   let count = entrycount node in
-  if count <= 0 then
-    (* Absent, malformed, or empty. NAMED, never silent: a group that stopped
-     * running is the failure mode the vendored engine exists to prevent. *)
-    r.skipped <- Printf.sprintf "%s (%s)" label
-        (if O.isabsent node then "absent from corpus"
-         else if count = 0 then "empty set" else "no set")
-      :: r.skipped
+  if count <= 0 then vacant r label node count
   else begin
     r.groups <- r.groups + 1;
     let flags = { O.null = nullflag; O.name = Some label } in
@@ -268,6 +271,16 @@ let runset_args (r : run) ?(nullflag = true) (label : string) (node : O.json)
     (subject : V.value array -> V.value) : unit =
   drive r nullflag label node (wrapargs subject)
 
+(* A group the suite declines, named with its reason. Only its cases count as
+ * withheld, so declining an empty group cannot turn a run of none into a skip. *)
+let withhold (r : run) (label : string) (reason : string) (node : O.json) : unit =
+  let count = entrycount node in
+  if count <= 0 then vacant r label node count
+  else begin
+    r.withheld <- r.withheld + count;
+    r.skipped <- Printf.sprintf "%s (%s)" label reason :: r.skipped
+  end
+
 (* ---------------- reporting ------------------------------------------ *)
 
 let report (r : run) (prefix : string) : unit =
@@ -276,9 +289,13 @@ let report (r : run) (prefix : string) : unit =
     List.iter (fun s -> print_endline ("SKIP " ^ s)) (List.rev r.skipped);
   Printf.printf "\n%sPASS %d  FAIL %d\n" prefix r.pass (List.length r.failures);
   Printf.printf "%sGROUPS %d  SKIPPED %d\n" prefix r.groups (List.length r.skipped);
-  (* A run that executes nothing is not a pass. *)
+  (* A run that executes nothing is not a pass, unless it declined each case
+   * by name. *)
   if 0 = r.pass then begin
-    print_endline (prefix ^ "the corpus executed no cases");
-    exit 1
+    if 0 = r.withheld then begin
+      print_endline (prefix ^ "the corpus executed no cases");
+      exit 1
+    end;
+    Printf.printf "%sSKIP the corpus executed no cases: %d withheld by name\n" prefix r.withheld
   end;
   if [] <> r.failures then exit 1

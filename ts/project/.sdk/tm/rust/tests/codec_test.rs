@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 mod codec_entities;
+mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -887,7 +888,7 @@ fn binary_origins_through_the_handle() {
                 let rs = getp(&point, "response");
                 let rb = getp(&point, "body");
                 let want = if read { get_str(&rs, "media").unwrap_or_default() } else { "application/json".to_string() };
-                let client = new_client(jo(vec![
+                let client = new_client(common::signed(jo(vec![
                     ("base", Value::str(format!("{}/redirect-", o.api))),
                     ("apikey", Value::str(SECRET)),
                     ("secret", Value::str(SECRET)),
@@ -896,7 +897,7 @@ fn binary_origins_through_the_handle() {
                         ("authorization", Value::str(format!("Bearer {}", SECRET))),
                         ("x-want", Value::str(want)),
                     ])),
-                ]));
+                ])));
                 let e = entity(&client, &ename).expect("the entity");
                 (e.set)(params(&point));
                 let slot = action(&point).unwrap_or_default();

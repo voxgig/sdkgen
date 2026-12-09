@@ -8,10 +8,12 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
@@ -517,6 +519,16 @@ class PipelineTest {
     return Spec(m)
   }
 
+  // A client that signs leaves the credential to the hmac feature, so these
+  // cases run on the scheme keyed pins, and skip where the API declares none.
+  private fun authKeyed(sdkopts: MutableMap<String, Any?>): MutableMap<String, Any?> {
+    val pinned = RunnerSupport.keyed(sdkopts)
+    Assumptions.assumeTrue(null != pinned, RunnerSupport.UNKEYED)
+    return pinned!!
+  }
+
+  private fun authScheme(sdkopts: Map<String, Any?>): Any? = Helpers.toMapAny(sdkopts["auth"])?.get("scheme")
+
   @Test
   fun prepareAuth_guardsMissingSpec() {
     val client = plClient(fhMap("apikey", "K"))
@@ -528,8 +540,9 @@ class PipelineTest {
 
   @Test
   fun prepareAuth_apikeyWithPrefixSpaceJoined() {
-    val cred = AuthCredential.discover()
-    val client = plClient(fhMap("apikey", "K", "auth", fhMap("prefix", "Bearer", "basic", false)))
+    val sdkopts = authKeyed(fhMap("apikey", "K", "auth", fhMap("prefix", "Bearer", "basic", false)))
+    val cred = AuthCredential.discover(authScheme(sdkopts))
+    val client = plClient(sdkopts)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
@@ -539,8 +552,9 @@ class PipelineTest {
 
   @Test
   fun prepareAuth_rawApikeyEmptyPrefixAsIs() {
-    val cred = AuthCredential.discover()
-    val client = plClient(fhMap("apikey", "K", "auth", fhMap("prefix", "", "basic", false)))
+    val sdkopts = authKeyed(fhMap("apikey", "K", "auth", fhMap("prefix", "", "basic", false)))
+    val cred = AuthCredential.discover(authScheme(sdkopts))
+    val client = plClient(sdkopts)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
@@ -550,8 +564,9 @@ class PipelineTest {
 
   @Test
   fun prepareAuth_emptyApikeyDropsHeader() {
-    val cred = AuthCredential.discover()
-    val client = plClient(fhMap("apikey", "", "auth", fhMap("prefix", "Bearer", "basic", false)))
+    val sdkopts = authKeyed(fhMap("apikey", "", "auth", fhMap("prefix", "Bearer", "basic", false)))
+    val cred = AuthCredential.discover(authScheme(sdkopts))
+    val client = plClient(sdkopts)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = AuthCredential.seed(cred)
@@ -561,8 +576,9 @@ class PipelineTest {
 
   @Test
   fun prepareAuth_missingApikeyDropsHeader() {
-    val cred = AuthCredential.discover()
-    val client = plClient(fhMap("auth", fhMap("prefix", "Bearer", "basic", false)))
+    val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer", "basic", false)))
+    val cred = AuthCredential.discover(authScheme(sdkopts))
+    val client = plClient(sdkopts)
     val options = client.optionsMap()
     val apikey = options["apikey"]
     if (apikey is String && "" != apikey) {
@@ -578,8 +594,9 @@ class PipelineTest {
 
   @Test
   fun prepareAuth_publicApiNoAuthBlockDropsHeader() {
-    val cred = AuthCredential.discover()
-    val client = plClient(fhMap("apikey", "K"))
+    val sdkopts = authKeyed(fhMap("apikey", "K"))
+    val cred = AuthCredential.discover(authScheme(sdkopts))
+    val client = plClient(sdkopts)
     val options = client.optionsMap()
     if (options["auth"] != null) {
       // Option validation supplies an auth shape for this SDK.

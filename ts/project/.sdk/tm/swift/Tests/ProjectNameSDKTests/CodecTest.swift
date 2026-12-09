@@ -1079,7 +1079,7 @@ final class CodecTest: XCTestCase {
       if let hosts = hosts {
         options.entries["feature"] = .map(vm(("binary", .map(vm(("hosts", .list(hosts.map { Value.string($0) })))))))
       }
-      let client = ProjectNameSDK(options)
+      let client = ProjectNameSDK(SdkRunner.signed(options))
       last = client
       let ent = make(client)
       _ = ent.data(.map(CodecTest.needs(point)))

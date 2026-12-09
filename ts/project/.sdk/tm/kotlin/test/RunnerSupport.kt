@@ -464,6 +464,18 @@ object RunnerSupport {
     return out
   }
 
+  // Whether a client of these options would sign: its scheme is one the hmac
+  // feature signs with.
+  fun signs(opts: Map<String, Any?>?): Boolean {
+    val scope = linkedMapOf<String, Any?>()
+    for (key in listOf("auth", "server", "base")) {
+      if (opts?.containsKey(key) == true) scope[key] = opts[key]
+    }
+    val schemes = (Config.sharedConfig()["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
+    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), listOf("auth", "scheme"))
+    return "hmac" == schemes.firstOrNull { name == it["name"] }?.get("kind")
+  }
+
   const val UNKEYED = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
 
@@ -473,14 +485,9 @@ object RunnerSupport {
   // none.
   fun keyed(opts: Map<String, Any?>?): MutableMap<String, Any?>? {
     val given = LinkedHashMap<String, Any?>(opts ?: mapOf())
-    val scope = linkedMapOf<String, Any?>()
-    for (key in listOf("auth", "server", "base")) {
-      if (given.containsKey(key)) scope[key] = given[key]
-    }
+    if (!signs(given)) return given
     val config = Config.sharedConfig()
     val schemes = (config["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
-    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), listOf("auth", "scheme"))
-    if ("hmac" != schemes.firstOrNull { name == it["name"] }?.get("kind")) return given
     val primary = placement(Struct.getpath(config, listOf("options", "auth")))
     val scheme = schemes.firstOrNull { "hmac" != it["kind"] && primary == placement(it["auth"]) }
       ?: return null
@@ -491,4 +498,17 @@ object RunnerSupport {
   }
 
   private fun placement(auth: Any?): Any = (auth as? Map<*, *>)?.get("in") ?: "header"
+
+  // A client that would sign is refused while the signer is off, so where
+  // this SDK carries the signer these options switch it on, as a caller would.
+  fun signed(opts: Map<String, Any?>?): MutableMap<String, Any?> {
+    val given = LinkedHashMap<String, Any?>(opts ?: mapOf())
+    if (null == (Config.sharedConfig()["feature"] as? Map<*, *>)?.get("hmac") || !signs(given)) return given
+    val feature = LinkedHashMap<String, Any?>(Helpers.toMapAny(given["feature"]) ?: mapOf())
+    val hmac = LinkedHashMap<String, Any?>(Helpers.toMapAny(feature["hmac"]) ?: mapOf())
+    hmac["active"] = true
+    feature["hmac"] = hmac
+    given["feature"] = feature
+    return given
+  }
 }

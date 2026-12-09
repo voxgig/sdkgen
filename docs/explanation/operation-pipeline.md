@@ -192,8 +192,12 @@ another origin, which may not carry the credential header.
 
 A credential the caller sets in the client's `headers` option under another
 header name, or as a cookie, still gets the ending. Under the scheme's own
-header name, in any spelling, the message is bare: the auth step leaves no
-mark where the request already carries that header.
+header name, the message is bare where that header goes out: the auth step
+leaves no mark where the request already carries it. The step writes the
+header's name in lower case, and where it places no credential it clears
+that key. A header the caller set under exactly that name, all in lower
+case, is cleared with it, so the request goes without it and the message
+has the ending. In any other case the caller's header goes out.
 
 ## Beyond the pipeline: lifecycle and state hooks
 

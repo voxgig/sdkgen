@@ -9,6 +9,7 @@ use strict;
 use warnings;
 use Test::More;
 use FindBin;
+use Cwd ();
 use lib "$FindBin::Bin/../lib";
 use IO::Socket::INET ();
 use JSON::PP ();
@@ -20,6 +21,7 @@ use Digest::SHA ();
 use MIME::Base64 ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $PROBE = ProjectNameSDK->new({ 'base' => 'http://127.0.0.1:1', 'auth' => undef });
 my $CONFIG = $PROBE->get_root_ctx->{config};
@@ -872,10 +874,17 @@ sub drain {
     }
     same($tally{leaked}, 0, 'no credential reached another origin');
   };
-  my $client_with = sub {
+  my $opts_with = sub {
     my (%extra) = @_;
-    return ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
+    return ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
       clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET" }, %extra });
+  };
+  my $client_with = sub { ProjectNameSDK->new($opts_with->(@_)) };
+  # A signer that hashes the body cannot read a stream, so a stream goes out on
+  # the scheme keyed pins; undef where the API declares none.
+  my $stream_with = sub {
+    my $opts = ProjectNameTestRunner::keyed($opts_with->(@_));
+    return defined $opts ? ProjectNameSDK->new($opts) : undef;
   };
   my $fetch = sub {
     my ($client, $path, $def) = @_;
@@ -916,8 +925,9 @@ sub drain {
       : 'an upload never follows to another origin') => sub {
       $clear->();
       my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET, secret => $SECRET,
-        clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
+      my $client = ProjectNameSDK->new(ProjectNameTestRunner::signed({ base => $api->{base}, apikey => $SECRET,
+        secret => $SECRET, clean => { values => $SECRET },
+        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } }));
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
       $ent->match_set(params($point));
@@ -965,13 +975,18 @@ sub drain {
     ($res, $err) = $fetch->($plain, '/up-out', { method => 'PUT', body => 'UP' });
     same($res->{status}, 307, 'O2: a PUT with a body answers the 307');
 
+    my $streamer = $stream_with->();
     for my $up ([{ body => 'UP', transfer => { direction => 'write' } }, 'bytes'],
       [{ body => do { my @c = ('U', 'P'); sub { shift @c } }, transfer => { direction => 'write' } }, 'stream'],
       [{ body => 'UP', transfer => { direction => 'read' } }, 'read direction']) {
-      $clear->();
-      ($res, $err) = $fetch->($client, '/up-out', { method => 'PUT', %{ $up->[0] } });
-      $refused->($err, "O3 $up->[1]", qr/an upload never follows/);
-      same($wheres->(), ['api'], "O3 $up->[1]: only the API reached");
+      my $via = 'stream' eq $up->[1] ? $streamer : $client;
+      SKIP: {
+        skip("O3 $up->[1]: " . ProjectNameTestRunner::UNKEYED(), 4) unless defined $via;
+        $clear->();
+        ($res, $err) = $fetch->($via, '/up-out', { method => 'PUT', %{ $up->[0] } });
+        $refused->($err, "O3 $up->[1]", qr/an upload never follows/);
+        same($wheres->(), ['api'], "O3 $up->[1]: only the API reached");
+      }
     }
 
     $clear->();
@@ -983,24 +998,27 @@ sub drain {
     $bare->();
     $tally{followed}++;
 
-    $clear->();
-    my @once = ('ON', 'CE');
-    ($res, $err) = $fetch->($client, '/up-in', { method => 'PUT', body => sub { shift @once },
-      transfer => { direction => 'write' } });
-    $refused->($err, 'O5', qr/cannot be sent again/);
-    same(scalar @{ $api->{arrived}->() }, 1, 'O5: one arrival');
+    SKIP: {
+      skip('O5 and O6: ' . ProjectNameTestRunner::UNKEYED(), 8) unless defined $streamer;
+      $clear->();
+      my @once = ('ON', 'CE');
+      ($res, $err) = $fetch->($streamer, '/up-in', { method => 'PUT', body => sub { shift @once },
+        transfer => { direction => 'write' } });
+      $refused->($err, 'O5', qr/cannot be sent again/);
+      same(scalar @{ $api->{arrived}->() }, 1, 'O5: one arrival');
 
-    $clear->();
-    my $reopened = 0;
-    my $open = sub { my @c = ('RE', 'OPEN'); sub { shift @c } };
-    ($res, $err) = $fetch->($client, '/up-in', { method => 'PUT', body => $open->(),
-      reopen => sub { $reopened++; $open->() }, transfer => { direction => 'write' } });
-    same([$err, $res->{status}], [undef, 200], 'O6: followed on its own origin');
-    same($reopened, 1, 'O6: reopened once');
-    my $arr = $api->{arrived}->();
-    same([map { $_->{body} } @$arr], ['REOPEN', 'REOPEN'], 'O6: both carry the body');
-    ok($carries->($arr->[1]), 'O6: the same origin kept its credential');
-    $tally{followed}++;
+      $clear->();
+      my $reopened = 0;
+      my $open = sub { my @c = ('RE', 'OPEN'); sub { shift @c } };
+      ($res, $err) = $fetch->($streamer, '/up-in', { method => 'PUT', body => $open->(),
+        reopen => sub { $reopened++; $open->() }, transfer => { direction => 'write' } });
+      same([$err, $res->{status}], [undef, 200], 'O6: followed on its own origin');
+      same($reopened, 1, 'O6: reopened once');
+      my $arr = $api->{arrived}->();
+      same([map { $_->{body} } @$arr], ['REOPEN', 'REOPEN'], 'O6: both carry the body');
+      ok($carries->($arr->[1]), 'O6: the same origin kept its credential');
+      $tally{followed}++;
+    }
 
     $clear->();
     my $cdn = $client_with->(feature => { binary => { hosts => ['cdn.example.com'] } });

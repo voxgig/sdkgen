@@ -681,6 +681,23 @@ public static class TestRunner
         return outlist;
     }
 
+    // Whether a client of these options would sign: its scheme is one the
+    // hmac feature signs with.
+    public static bool Signs(Dictionary<string, object?>? opts)
+    {
+        var scope = new Dictionary<string, object?>();
+        foreach (var key in new[] { "auth", "server", "base" })
+        {
+            if (opts != null && opts.TryGetValue(key, out var v)) scope[key] = v;
+        }
+        var schemes = (StructUtils.GetProp(SdkConfig.SharedConfig(), "schemes") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+        var name = StructUtils.GetPath(ProjectNameSDK.TestSDK(null, scope).OptionsMap(),
+            StructUtils.Jt("auth", "scheme"));
+        var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
+        return "hmac".Equals(StructUtils.GetProp(chosen, "kind"));
+    }
+
     public const string Unkeyed = "a client of these options signs, and this SDK declares" +
         " no scheme placing a credential where its primary does";
 
@@ -691,21 +708,13 @@ public static class TestRunner
     public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts)
     {
         var given = opts == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(opts);
-        var scope = new Dictionary<string, object?>();
-        foreach (var key in new[] { "auth", "server", "base" })
+        if (!Signs(given))
         {
-            if (given.TryGetValue(key, out var v)) scope[key] = v;
+            return given;
         }
         var config = SdkConfig.SharedConfig();
         var schemes = (StructUtils.GetProp(config, "schemes") as System.Collections.IList)?
             .Cast<object?>().ToList() ?? new List<object?>();
-        var name = StructUtils.GetPath(ProjectNameSDK.TestSDK(null, scope).OptionsMap(),
-            StructUtils.Jt("auth", "scheme"));
-        var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
-        if (!"hmac".Equals(StructUtils.GetProp(chosen, "kind")))
-        {
-            return given;
-        }
         static object Placement(object? auth) => StructUtils.GetProp(auth, "in") ?? "header";
         var primary = Placement(StructUtils.GetPath(config, StructUtils.Jt("options", "auth")));
         var scheme = schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind"))
@@ -718,6 +727,26 @@ public static class TestRunner
             ? new Dictionary<string, object?>(am) : new Dictionary<string, object?>();
         auth["scheme"] = StructUtils.GetProp(scheme, "name");
         given["auth"] = auth;
+        return given;
+    }
+
+    // A client that would sign is refused while the signer is off, so where
+    // this SDK carries the signer these options switch it on, as a caller
+    // would.
+    public static Dictionary<string, object?> Signed(Dictionary<string, object?>? opts)
+    {
+        var given = opts == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(opts);
+        if (null == StructUtils.GetPath(SdkConfig.SharedConfig(), StructUtils.Jt("feature", "hmac")) || !Signs(given))
+        {
+            return given;
+        }
+        var feature = given.TryGetValue("feature", out var f) && f is Dictionary<string, object?> fm
+            ? new Dictionary<string, object?>(fm) : new Dictionary<string, object?>();
+        var hmac = feature.TryGetValue("hmac", out var h) && h is Dictionary<string, object?> hm
+            ? new Dictionary<string, object?>(hm) : new Dictionary<string, object?>();
+        hmac["active"] = true;
+        feature["hmac"] = hmac;
+        given["feature"] = feature;
         return given;
     }
 }

@@ -70,6 +70,24 @@ FH bool fh_present(const char* csv) {
 
 // ---- a scheme that places a key ---------------------------------------------
 
+// Whether a client of these options would sign: its scheme is one the hmac
+// feature signs with.
+FH bool fh_signs(voxgig_value* opts) {
+  voxgig_value* scope = v_map();
+  const char* keys[] = {"auth", "server", "base"};
+  for (size_t i = 0; voxgig_is_map(opts) && i < 3; i++) {
+    voxgig_value* v = voxgig_map_get(voxgig_as_map(opts), keys[i]);
+    if (NULL != v) setp(scope, keys[i], v);
+  }
+  voxgig_value* schemes = getp(make_config(), "schemes");
+  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
+  const char* name = get_str(getp(sdk_options_map(test_sdk(NULL, scope)), "auth"), "scheme");
+  for (size_t i = 0; NULL != sl && NULL != name && i < sl->len; i++) {
+    if (v_str_eq(getp(sl->items[i], "name"), name)) return v_str_eq(getp(sl->items[i], "kind"), "hmac");
+  }
+  return false;
+}
+
 // A test of where the credential goes needs a scheme that places one. Where a
 // client of these options would sign, they are pinned to the first declared
 // scheme placing a key where the primary does; NULL where there is none.
@@ -83,21 +101,9 @@ FH const char* fh_placement(voxgig_value* auth) {
 
 FH voxgig_value* fh_keyed(voxgig_value* opts) {
   voxgig_value* given = voxgig_is_map(opts) ? voxgig_clone(opts) : v_map();
-  voxgig_value* scope = v_map();
-  const char* keys[] = {"auth", "server", "base"};
-  for (size_t i = 0; i < 3; i++) {
-    voxgig_value* v = voxgig_map_get(voxgig_as_map(given), keys[i]);
-    if (NULL != v) setp(scope, keys[i], v);
-  }
+  if (!fh_signs(given)) return given;
   voxgig_value* config = make_config();
-  voxgig_value* schemes = getp(config, "schemes");
-  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
-  const char* name = get_str(getp(sdk_options_map(test_sdk(NULL, scope)), "auth"), "scheme");
-  voxgig_value* chosen = NULL;
-  for (size_t i = 0; NULL != sl && NULL != name && i < sl->len; i++) {
-    if (v_str_eq(getp(sl->items[i], "name"), name)) chosen = sl->items[i];
-  }
-  if (NULL == chosen || !v_str_eq(getp(chosen, "kind"), "hmac")) return given;
+  voxgig_list* sl = voxgig_as_list(getp(config, "schemes"));
   const char* primary = fh_placement(getpath2(config, "options", "auth"));
   for (size_t i = 0; i < sl->len; i++) {
     voxgig_value* s = sl->items[i];
@@ -112,6 +118,25 @@ FH voxgig_value* fh_keyed(voxgig_value* opts) {
     }
   }
   return NULL;
+}
+
+// A client that would sign is refused while the signer is off, so where this
+// SDK carries the signer these options switch it on, as a caller would.
+FH voxgig_value* fh_signed(voxgig_value* opts) {
+  voxgig_value* given = voxgig_is_map(opts) ? voxgig_clone(opts) : v_map();
+  if (!fh_has_feature("hmac") || !fh_signs(given)) return given;
+  voxgig_value* feature = getp(given, "feature");
+  if (!voxgig_is_map(feature)) {
+    feature = v_map();
+    setp(given, "feature", feature);
+  }
+  voxgig_value* hmac = getp(feature, "hmac");
+  if (!voxgig_is_map(hmac)) {
+    hmac = v_map();
+    setp(feature, "hmac", hmac);
+  }
+  setp(hmac, "active", v_bool(true));
+  return given;
 }
 
 // ---- deterministic virtual clock -------------------------------------------
