@@ -9,7 +9,8 @@ import { fact } from '../dist/helpers/facts'
 import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
-import { KIT, SCAFFOLD, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
+import { KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED } from './generateharness'
+import { PAYCONEX_MODEL } from './hmacvectors'
 
 
 const BT = String.fromCharCode(96)
@@ -40,6 +41,14 @@ describe('option records: the shipped set', () => {
     deepStrictEqual(at('auth.scheme'), [true, 'auth.scheme'])
     deepStrictEqual(at('system.now'), [true, 'system.now'])
     deepStrictEqual(at('system.nonce'), [true, 'system.nonce'])
+  })
+
+  test('the binary feature\'s two camel-case options take their canonical names', () => {
+    const rec = records(makeModel(['ts'], undefined, '', ['binary']))
+    const at = (id: string) => [rec[id].path, rec[id].default]
+    deepStrictEqual(at('feature.binary.size.max'), ['feature.binary.maxBytes', 1073741824])
+    deepStrictEqual(at('feature.binary.digest.required'), ['feature.binary.requireDigest', false])
+    ok(!('feature.binary.maxBytes' in rec) && !('feature.binary.requireDigest' in rec))
   })
 
   test('every record has a group and a description, every feature\'s included', () => {
@@ -121,6 +130,14 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
     strictEqual(records(model)['feature.retry.count'].desc, 'Attempts after the first.')
   })
 
+  test('a record\'s description where the project requires the credential is its `when`', () => {
+    const region = `main: kit: option: region: { default: 'eu', desc: 'The region.', ` +
+      `when: required: desc: 'The region the key was issued in.' }\n`
+    const desc = (extra: string) =>
+      fact(makeModel(['ts'], undefined, BASIC_TEMPLATED + region + extra).main[KIT], 'optdoc').region.desc.cell
+    deepStrictEqual([desc(''), desc(AUTH_REQUIRED)], ['The region.', 'The region the key was issued in.'])
+  })
+
   test('a record only some targets carry is in their spec alone', () => {
     const model = makeModel(['ts', 'go'], undefined,
       `main: kit: option: region: { default: 'eu', target: ['ts'] }`)
@@ -138,6 +155,25 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
     deepStrictEqual([auth(moved).needs, auth(AUTH_REQUIRED + moved).credential],
       [['apikey', 'key'], ['apikey', 'key']])
     deepStrictEqual([auth(none).needs, auth(AUTH_REQUIRED + none).credential], [['apikey'], ['apikey']])
+  })
+
+  test('each scheme names the options it needs by the records\' paths', () => {
+    const schemes = (extra: string) => fact(makeModel(['ts'], undefined, PAYCONEX_MODEL + extra,
+      ['test', 'log', 'hmac'], undefined, API_MODEL.replace('auth: false', 'auth: true')).main[KIT],
+    'schemes').map((s: any) => [s.scheme, s.needs, s.credential])
+    deepStrictEqual(schemes(`main: kit: option: password: path: 'key'\n`),
+      [['hmac', ['apikey', 'key'], []], ['basicAuth', ['apikey', 'key'], []]])
+    deepStrictEqual(schemes(AUTH_REQUIRED + `main: kit: option: apikey: path: 'id'\n`),
+      [['hmac', ['id', 'secret'], ['id', 'secret']], ['basicAuth', ['id', 'secret'], ['id', 'secret']]])
+  })
+
+  test('a row listed only where a scheme needs it follows its record to a new path', () => {
+    const optdoc = (extra: string, api = API_MODEL.replace('auth: false', 'auth: true')) =>
+      fact(makeModel(['ts'], undefined, extra, ['test', 'log', 'hmac'], undefined, api).main[KIT], 'optdoc')
+    const signed = optdoc(PAYCONEX_MODEL + `main: kit: option: password: path: 'key'\n`)
+    deepStrictEqual([signed.key.listed, 'secret' in signed, signed['system.now'].listed], [true, false, true])
+    const plain = optdoc('', API_MODEL)
+    deepStrictEqual([plain.secret.listed, plain['system.now'].listed], [false, false])
   })
 })
 
@@ -200,6 +236,20 @@ main: kit: optdoc: region: { desc: 'The region.', credential: true }
       `main: kit: option: 'tls.pin': { type: "${BT}$STRING${BT}" }`,
       'main: kit: option: region: { desc: "The region.", secret: true }',
     ])
+  })
+
+  test('an optdoc text for a project that requires the credential becomes the record\'s `when`', () => {
+    const model = makeModel(['ts'], undefined, BASIC_TEMPLATED + AUTH_REQUIRED + `
+main: kit: optspec: region: 'eu'
+main: kit: optdoc: region: { desc: 'The region.', required: 'The region the key was issued in.' }
+`)
+    deepStrictEqual(records(model).region.when, { required: { desc: 'The region the key was issued in.' } })
+    strictEqual(fact(model.main[KIT], 'optdoc').region.desc.cell, 'The region the key was issued in.')
+
+    const warned: any[] = []
+    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
+    strictEqual(warned[0].adopted[1].write, 'main: kit: option: region: { desc: "The region.", ' +
+      'when: {"required":{"desc":"The region the key was issued in."}} }')
   })
 
   test('a key naming a record set elsewhere is refused, not guessed at', () => {
