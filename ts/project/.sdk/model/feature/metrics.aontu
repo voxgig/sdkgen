@@ -29,3 +29,9 @@ main: kit: feature: metrics: config: optspec: {
   # receives a copy of the counters after each operation
   sink: '`$FUNCTION`'
 }
+
+
+main: kit: feature: metrics: option: {
+  now: desc: 'A clock to use in place of the system\'s.'
+  sink: desc: 'A function called with a copy of the counters after each operation.'
+}

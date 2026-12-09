@@ -7,6 +7,7 @@ import { strictEqual, deepStrictEqual, ok, match } from 'node:assert'
 
 import { Jostraca, Project, Folder, File } from 'jostraca'
 import { memfs } from 'memfs'
+import { Aontu } from 'aontu'
 
 import { ReadmeExplanation, ReadmeErrors, applyFacts } from '../dist/sdkgen.js'
 import { ReadmeStation } from '../dist/cmp/ReadmeStation.js'
@@ -23,11 +24,25 @@ const log: any = {
   child() { return log },
 }
 
+// The shipped option records: the auth facts name each credential by its record.
+let _option: any
+function shippedOptions(): any {
+  if (null == _option) {
+    const path = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
+    const errs: any[] = []
+    const base: any = new Aontu().generate(Fs.readFileSync(path, 'utf8'), { path, errs })
+    strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
+    _option = base.main.kit.option
+  }
+  return JSON.parse(JSON.stringify(_option))
+}
+
 function makeModel(config?: any, features: any = {}, info?: any) {
   return applyFacts({
     name: 'demo',
     const: { name: 'demo', Name: 'Demo' },
     main: { kit: {
+      option: shippedOptions(),
       ...(null == config ? {} : { config }),
       ...(null == info ? {} : { info }),
       entity: {

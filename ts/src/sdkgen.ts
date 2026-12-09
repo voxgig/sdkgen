@@ -87,6 +87,7 @@ import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
+import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { isReservedName, safeVarName, exampleVarName, fileExampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
@@ -348,6 +349,7 @@ function SdkGen(opts: SdkGenOptions) {
 
     warnUngeneratedOps(model, log, targetOrigins(model))
     warnUnsignedDigests(model, log)
+    warnAdoptedOptions(model, log)
 
     let Root = spec.root
 

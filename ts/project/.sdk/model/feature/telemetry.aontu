@@ -34,3 +34,11 @@ main: kit: feature: telemetry: config: optspec: {
   # injected clock
   now: '`$FUNCTION`'
 }
+
+
+main: kit: feature: telemetry: option: {
+  exporter: desc: 'A function called with each finished span.'
+  headers: desc: 'The names of the headers the feature sets, keyed by role.'
+  idgen: desc: 'A function that makes trace and span ids, in place of a random one.'
+  now: desc: 'A clock to use in place of the system\'s.'
+}

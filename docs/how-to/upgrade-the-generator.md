@@ -1057,9 +1057,9 @@ handling" section do not change. The files of each SDK target, where
 A project that changed its copy of one of these templates takes the change
 by the three-way merge `package update` makes.
 
-## Upgrade to 4.65.1
+## Upgrade to 4.66.1
 
-4.65.1 fixes seven defects that generated SDKs showed on real API
+4.66.1 fixes seven defects that generated SDKs showed on real API
 definitions. One fix changes which endpoint a call reaches where an
 operation has several: read
 [Check which endpoint an operation with several endpoints reaches](#check-which-endpoint-an-operation-with-several-endpoints-reaches)
@@ -1069,11 +1069,11 @@ request an SDK sends outside test mode.
 
 ### Check which endpoint an operation with several endpoints reaches
 
-Where an operation of an entity has more than one endpoint, 4.65.1 changes
+Where an operation of an entity has more than one endpoint, 4.66.1 changes
 how the client chooses between them. An operation with one endpoint is as
 it was, and so is the choice a call makes by naming an `$action`.
 
-An endpoint requires fields (`select.exist` in the model). Before 4.65.1 a
+An endpoint requires fields (`select.exist` in the model). Before 4.66.1 a
 required field counted as given only in the call's argument or in what the
 entity holds for that operation: its data for `create`, `update` and
 `patch`, and its match for the other operations. The client then took the
@@ -1180,12 +1180,12 @@ now, as the other nine bundled targets did. A project's corpus already
 holds that section, so these suites run its cases with no change to the
 project.
 
-The cases that pin the two rules of 4.65.1 arrive with the create-sdkgen
+The cases that pin the two rules of 4.66.1 arrive with the create-sdkgen
 release that follows this one, in the corpus a re-scaffold refreshes. They
-fail on templates older than 4.65.1, so update the targets in the same
+fail on templates older than 4.66.1, so update the targets in the same
 change as the corpus.
 
-### Know which generated files change in 4.65.1
+### Know which generated files change in 4.66.1
 
 For the bundled targets, regenerating an SDK whose API has none of the
 preceding shapes changes these files, and no other:

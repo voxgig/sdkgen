@@ -26,3 +26,10 @@ main: kit: feature: rbac: {
     PrePoint: active: true
   }
 }
+
+
+main: kit: feature: rbac: option: {
+  deny: desc: 'Whether an operation no rule names is refused.'
+  permissions: desc: 'The permissions the client holds. `*` grants all of them.'
+  rules: desc: 'The permission an operation needs, keyed by operation key.'
+}

@@ -29,3 +29,11 @@ main: kit: feature: timeout: config: optspec: {
   # injected setTimeout
   setTimer: '`$FUNCTION`'
 }
+
+
+main: kit: feature: timeout: option: {
+  ms: desc: 'The deadline, in milliseconds. Zero or less sets none.'
+  clearTimer: { name: 'timer.clear', desc: 'A function that cancels a timer, in place of the platform\'s.' }
+  now: desc: 'A clock to use in place of the system\'s.'
+  setTimer: { name: 'timer.set', desc: 'A function that starts a timer, in place of the platform\'s.' }
+}

@@ -40,3 +40,12 @@ main: kit: feature: debug: config: optspec: {
   # receives each trace entry as it is recorded
   onEntry: '`$FUNCTION`'
 }
+
+
+main: kit: feature: debug: option: {
+  max: desc: 'The most entries the feature keeps.'
+  redact: desc: 'Header names to mask, added to `clean.keys`.'
+  trace: desc: 'Whether each entry carries the context, the spec and the fetch definition.'
+  now: desc: 'A clock to use in place of the system\'s.'
+  onEntry: { name: 'sink', desc: 'A function called with each finished entry.' }
+}

@@ -1,15 +1,19 @@
 import { KIT } from '@voxgig/apidef'
 
 import { configOptions } from '../utility'
+import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { assembledOptionSpec } from './optspec'
+import { assembleOptionSpec, isOptionKey, legacyRoot } from './option'
+import type { OptionRecord } from './option'
 
 
-// A row of the client options table, before its texts are escaped.
+// A row of the client options table, before its texts are escaped. `id` is
+// the record set at the row's path.
 type OptionDocRow = {
   name: string
+  id?: string
   type: string
   value?: any
   desc: string
@@ -30,12 +34,6 @@ function isMap(v: any): boolean {
 
 function isSentinel(v: any): boolean {
   return 'string' === typeof v && /^`\$/.test(v)
-}
-
-
-// Struct's own keys, and internal keys wrapped in double underscores, name no option.
-function isOptionKey(key: string): boolean {
-  return !isSentinel(key) && !/^__\w+__$/.test(key)
 }
 
 
@@ -89,21 +87,22 @@ function valueAt(obj: any, path: string[]): any {
 
 // One row per option of the assembled spec, in name order. A block's members
 // are rows of their own, named by their dotted path, and the block is a row
-// before them where `optdoc` describes it.
-function optionDocRows(model: any): OptionDocRow[] {
-  const kit = model?.main?.[KIT]
-  if (!isMap(kit?.optspec)) {
+// before them where a record is set at its path.
+function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
+  const client = new Map<string, OptionRecord>(records
+    .filter((rec) => rec.active && null == rec.feature)
+    .map((rec) => [rec.path, rec]))
+  if (0 === client.size) {
     return []
   }
 
   const configured = configOptions(model)
-  const docs = isMap(kit.optdoc) ? kit.optdoc : {}
   const rows: OptionDocRow[] = []
 
   // A block's value leaves out the members whose own default is not printed.
   const shown = (value: any, name: string): any => !isMap(value) ? value :
     Object.fromEntries(Object.entries(value)
-      .filter(([key]: [string, any]) => true !== docs[name + '.' + key]?.credential)
+      .filter(([key]: [string, any]) => true !== client.get(name + '.' + key)?.secret)
       .map(([key, member]: [string, any]) => [key, shown(member, name + '.' + key)]))
 
   const walk = (spec: any, path: string[]) => {
@@ -111,15 +110,16 @@ function optionDocRows(model: any): OptionDocRow[] {
       const at = [...path, key]
       const name = at.join('.')
       const block = isMap(spec[key]) && !isOpenMap(spec[key])
-      if (!block || isMap(docs[name])) {
-        const doc = isMap(docs[name]) ? docs[name] : {}
-        const credential = true === doc.credential
+      const rec = client.get(name)
+      if (!block || undefined !== rec) {
+        const credential = true === rec?.secret
         rows.push({
           name,
+          id: rec?.name,
           type: optionType(spec[key]),
           value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
-          desc: 'string' === typeof doc.desc ? doc.desc : '',
-          required: 'string' === typeof doc.required ? doc.required : '',
+          desc: rec?.desc ?? '',
+          required: rec?.when?.required.desc ?? '',
           credential,
         })
       }
@@ -128,18 +128,20 @@ function optionDocRows(model: any): OptionDocRow[] {
       }
     }
   }
-  walk(assembledOptionSpec(model), [])
+  walk(assembleOptionSpec(records, targetFeatures(model, undefined), undefined,
+    legacyRoot(model.main[KIT])), [])
 
   return rows
 }
 
 
 // Each row's fact, in table order; its escaped texts are placed beside it.
+// `decided` is keyed by record id.
 function optionDocFacts(rows: OptionDocRow[], decided: any): Record<string, any> {
   return Object.fromEntries(rows.map((row: OptionDocRow) => [row.name, {
     name: row.name,
     credential: row.credential,
-    listed: false !== (isMap(decided) ? decided[row.name]?.listed : undefined),
+    listed: false !== (isMap(decided) && null != row.id ? decided[row.id]?.listed : undefined),
   }]))
 }
 

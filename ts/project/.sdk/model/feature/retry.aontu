@@ -32,3 +32,14 @@ main: kit: feature: retry: config: optspec: {
   # injected delay, so a test need not really wait
   sleep: '`$FUNCTION`'
 }
+
+
+main: kit: feature: retry: option: {
+  factor: desc: 'The backoff multiplier.'
+  maxDelay: { name: 'delay.max', desc: 'The longest wait, in milliseconds.' }
+  minDelay: { name: 'delay.min', desc: 'The first wait, in milliseconds, and the ceiling of the jitter.' }
+  retries: { name: 'count', desc: 'Attempts after the first.' }
+  statuses: desc: 'The response statuses treated as transient.'
+  jitter: desc: 'Whether each wait is randomised.'
+  sleep: desc: 'A wait to use in place of a real one.'
+}

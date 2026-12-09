@@ -3,8 +3,9 @@
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
 and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 2026-12-08 by R28, which makes #579's credential refusal opt-in, and
-2026-12-09 by R29 to R38, the rulings on the design note of D33). The
-packages are built in the order of section 11, starting with P1. Checked
+2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
+the points P1 settled as it was built). The packages are built in the
+order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
 the PayConex review's second release and changes the options, and beside the
@@ -27,7 +28,8 @@ approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
 and R29 to R38 answer the questions of the design note of D33. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
-of them after approval the amendment is dated in place. The draft the
+of them after approval the amendment is dated in place, as are the
+points a package settled as it was built. The draft the
 first thirteen were given on is commit 06453bf7 of this file; decisions
 and packages are renumbered here.
 
@@ -525,8 +527,10 @@ main: kit: option: {
   result. The fact pass assembles the validation spec from the records. A
   project that still writes keys under `main.kit.optspec` has each adopted
   as a record whose id is its path, with a warning at generation that
-  names the record to write. The adoption lasts one minor release and then
-  refuses with the fix. `main.kit.optdoc`, where #579 has merged it (F24),
+  names the record to write. The adoption lasts until the canonical
+  release, which refuses with the fix. *Amended 2026-12-09 from P1:* it
+  said one minor release, but by R15 no minor refuses a model the release
+  before it generated. `main.kit.optdoc`, where #579 has merged it (F24),
   is folded into the records the same way: its `desc` is the record's, and
   its `credential` flag is `secret`.
 - **D3.** A feature's options stay in its own model, in `config.options`
@@ -537,7 +541,8 @@ main: kit: option: {
   mechanism then renames, validates and documents both kinds.
 - **D4.** A feature's option has two names: the canonical name a caller
   types, and the key the feature's source reads (R6). Where they differ
-  the feature's model says so, in a `config.option` block that also holds
+  the feature's model says so, in an `option` block beside its `config`
+  (`main.kit.feature.<name>.option`) that also holds
   the option's description, for which `FeatureDocs` has no source today.
   The feature's source keeps its keys: its initialiser receives its
   options in the shape its own model declares (D17). The canonical names
@@ -596,11 +601,19 @@ main: kit: feature: retry: config: {
   `` `$ALL` ``, `` `$EXACT` ``, `` `$LEN` ``, `` `$RANGE` ``, `` `$LIKE` ``,
   `` `$REST` `` and the `` `$OPEN` `` marker.
 - **D10.** A record with a `default` and no `type` is typed by example, as
-  today. A record with neither is refused.
+  today. A record with neither is refused. *Amended 2026-12-09 from P1's
+  review:* 4.65.0 documented `main.kit.option.<name>` with a name and
+  `active` alone and read nothing there, so until P6 such a record names
+  no option and warns (`option-deferred`).
 - **D11.** Generation checks each record: `` `$ONE` `` is refused, as
   `checkedSpec` refuses it now, and the `default` must validate against
   the `type`, run with the struct package the generator already depends
   on. A model mistake then fails at generation and not in every client.
+  *Amended 2026-12-09 from P1's review:* until every target's config
+  carries a client option's default (section 6.4), a client option's
+  record has a `type` or a `default`, and generation refuses both. The
+  check of the default against the type holds for an option of a
+  feature, whose source starts from its own `config.options`.
 - **D12.** The boundary of rust, c, cpp, zig and ocaml stands: their
   options are a closed value union whose function has one fixed shape, so
   `utility` is not expressible there. A record can name the targets that
@@ -1271,12 +1284,14 @@ target whose toolchain is absent named as unverified in the pull request.
   section 8 as records: `path`, `type`, `default`, `desc` and `group`,
   written so a project can override them. A record whose canonical name
   is new carries today's key as its path until P6 (D7).
-- Each bundled feature's model gains its `config.option` block: the
+- Each bundled feature's model gains its option block,
+  `main.kit.feature.<name>.option`: the
   canonical names and a description per option (D4).
 - The fact pass: the resolved records, the checks of D6 and D11, the
   derived feature records, the assembled spec. `optionSpec` reads the
   facts. The adoption of D2.
-- `clientOptions` reads the records, and `DOCUMENTED` goes.
+- `clientOptions` reads the records. `DOCUMENTED` goes in P5, as the
+  *As built* note below says.
 - #579's options parts become records (section 3.7, R14):
   `main.kit.optdoc` is folded in (D2), `params` and the string form of
   `server` are records at today's keys, `main.kit.fact.auth.credential`
@@ -1293,6 +1308,88 @@ package follows #579, which merged on 2026-12-04, and it started on the
 maintainer's approval (R24). The options of the binary feature and of
 the HMAC work become records in whichever of P1 and their pull requests
 lands second.
+
+*As built, 2026-12-09.* The package settled six points the plan left
+open, and it carries the cap R29 asks of sdkgen's next release:
+
+- A feature's option block sits at `main.kit.feature.<name>.option`,
+  not in `config`, since `configDefinition` copies `config` into the
+  generated config, which the proof above leaves unchanged. Each key is
+  the key the feature's source reads, with `name` where the canonical
+  name differs and `desc` for its description.
+- The `required` text R28 added to `main.kit.optdoc` is the record's
+  `when.required.desc`: the line a project that requires its credential
+  prints in place of `desc`.
+- An option whose value is a map today, the binary feature's `session`
+  and the `secrets` feature's `exchange`, is one record at today's key.
+  P6 gives each leaf that section 8.4 names a record of its own.
+- The binary feature as merged has a fourteenth option, `now`, the clock
+  of rule 8, which F31 and the counts of section 8.4 leave out because
+  they read the feature before it merged. It keeps its name and is a
+  record.
+- The `hmac` feature's one option is `active`, which takes the
+  description every feature shares, so its model gains no block.
+- `DOCUMENTED` in `clientOptions.ts` stays until P5. Removing it changes
+  every generated README, which the proof above does not allow, and P5's
+  table by group (D34) replaces it.
+- sdkgen's peer range on apidef is capped below 9.0.0 (R29, and C2.7 of
+  the D33 note).
+
+*Compatibility, 2026-12-09.* A minor may not refuse a model the release
+before it generated (R15), and the first cut of this package did: the
+rules of D6 and D11, applied to every record, refused 21 of 35 models
+that declare options the ways 4.65.0 allows. As built:
+
+- The three rules records add (a default its type refuses, a path under
+  a map whose keys a caller chooses, a path segment that is not a word)
+  refuse a record the model writes under `main.kit.option`. A record read
+  from `main.kit.optspec` or `main.kit.optdoc`, or derived from a
+  feature's `config` and not written there, that breaks one is generated
+  as 4.65.0 generates it, with an `option-deferred` warning. P6 refuses
+  it.
+- The rules 4.65.0 also enforces refuse every record: a `$ONE` in a spec,
+  which 4.65.0 failed on partway through generation and P1 refuses before
+  it, and a path through a value that is not a map, which aontu refused.
+- A key under `main.kit.optspec` that is the id of a record at another
+  path (`token`, `username`, `password`, `client.id`, `path.prefix`,
+  `limit.buffer`) is an option at that key, as before. Its record's id is
+  where it is declared, and the warning asks for an id of the project's
+  own. A description under `main.kit.optdoc` of nothing the spec holds, a
+  `feature` key under `main.kit.optspec`, and a declaration that repeats
+  what the generator defines change nothing, and the warning lists them
+  to remove.
+- Proof: the 35 models, each generated for every bundled target by 4.65.0
+  and by P1. Every model 4.65.0 generates, P1 generates byte for byte but
+  one: a `feature` key under `main.kit.optspec` put the feature options in
+  sorted place in each `Schema`, and they now come last, as for every
+  other model, with the same options accepted. Of the five 4.65.0 refuses
+  or fails on, P1 refuses three and generates two: a project's
+  `main.kit.optdoc` description of an option the base model describes,
+  and a project's `main.kit.optspec` type for one, each of which aontu
+  refused as a second value.
+
+*Review, 2026-12-09.* Four gaps the first review found, each fixed in P1:
+
+- A client option's record with both a `type` and a `default` dropped the
+  default: the spec carries the type, and only the config could carry
+  the default, which every target writes field by field. Generation
+  refuses both (D11, amended); lifting it is P2's and P4's, as each
+  target's config learns to carry a record's default.
+- A directive on `main.kit.optspec` as a whole, such as `` `$OPEN` ``,
+  was dropped, closing a spec 4.65.0 left open. It is generated as
+  before, with an `option-deferred` warning, since no record declares it.
+- A key that holds a dot, under `main.kit.optspec` or a feature's
+  `config`, was read as a nested path. It stays one key, as before, and
+  warns as a segment that is not a word.
+- A path through a part of a record's own `type` was not checked: only a
+  prefix with a record of its own was. The check now walks the type, so
+  a value that is not a map, or a map a caller keys, is refused there
+  too.
+- Found beside them: 4.65.0 documented `main.kit.option.<name>` with a
+  name and `active`, and read nothing there. A record with neither a type
+  nor a default, which P1 refused, names no option and warns (D10,
+  amended), and a declaration under `main.kit.optspec` at its path adds
+  the option, as before.
 
 ### P2. The boundary, in ts and js
 
@@ -1329,7 +1426,7 @@ The language-neutral components and the text guard: the options table by
 group (D34), for which the table #579 adds is the starting point (F24),
 the path helper (D35), and the two variations with their pins (D38). A
 target's own components move to the helper in that target's change, P3 or
-P4.
+P4. `DOCUMENTED` goes with the table by group, since P1 left it in place.
 
 ### P6. The canonical release
 
@@ -1377,6 +1474,16 @@ alone, so it is one window.
   credential record. The `secrets` feature asks its provider chain for
   each credential by its option's id, and `feature.secrets.name`
   defaults to the id (R32, section 8.4).
+- **Map options.** *Added 2026-12-09 from P1.* An option whose value is
+  a map, the binary feature's `session` and the `secrets` feature's
+  `exchange`, gains a record for each leaf section 8.4 names, in place
+  of the one record P1 gave it at today's key.
+- **Deferred rules and the old declarations.** *Added 2026-12-09 from
+  P1.* What P1 generates with an `option-deferred` warning is refused,
+  wherever the record comes from: a default its type refuses, a path
+  under a map whose keys a caller chooses, and a path segment that is not
+  a word. `main.kit.optspec` and `main.kit.optdoc` are refused with the
+  record to write (D2). The migration page lists each.
 - **Proof.** The moved-options lanes stay green with no transition path.
   A lane constructs a client with each old key and requires the refusal
   naming the new one. The whole-suite lanes run in the nightly.
@@ -1638,9 +1745,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
   them.
-- **The keys of a feature's `config.option` block** (D4), settled in P1.
 
-*Amended 2026-12-09.* Three points left this list. The binding of
+*Amended 2026-12-09.* Four points left this list. P1 settled the keys of
+a feature's option block (D4), as its *As built* note says. The binding of
 PayConex's two schemes is its project's to write (R34), in 5.0.0 (R35).
 The design note of D33 was put to the maintainer and ruled (R29 to R38).
 How the records spell a requirement that any one of several sets
