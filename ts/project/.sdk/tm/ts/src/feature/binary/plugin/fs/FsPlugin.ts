@@ -366,12 +366,22 @@ async function sink(ctx: Context, file: string, opts?: any, kept?: Kept) {
     part: Path.basename(part),
     size: () => position,
     write: async (chunk: Uint8Array) => {
+      const start = position
       let at = 0
-      while (at < chunk.byteLength) {
-        const { bytesWritten } = await handle.write(chunk, at, chunk.byteLength - at, position)
-          .catch((err: any) => { throw writing(err) })
-        at += bytesWritten
-        position += bytesWritten
+      try {
+        while (at < chunk.byteLength) {
+          const { bytesWritten } = await handle.write(chunk, at, chunk.byteLength - at, position)
+          at += bytesWritten
+          position += bytesWritten
+        }
+      }
+      catch (err) {
+        // A chunk is kept whole or not at all; a partial that cannot be cut
+        // back keeps the position of what it holds.
+        if (start < position) {
+          await handle.truncate(start).then(() => { position = start }, () => undefined)
+        }
+        throw writing(err)
       }
       hash.update(chunk)
     },

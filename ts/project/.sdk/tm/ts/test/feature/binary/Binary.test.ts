@@ -3049,6 +3049,141 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         strictEqual(h.token(), undefined)
         deepStrictEqual(Fs.readdirSync(dir).sort(), ['a.bin', 'b.bin'])
       })
+
+      // The sink's file calls are faulted on the platform's FileHandle,
+      // reached from a handle the case opens itself.
+      const fileHandle = async () => {
+        const dir = tmpdir()
+        Fs.writeFileSync(Path.join(dir, 'probe'), '')
+        const probe = await Fs.promises.open(Path.join(dir, 'probe'), 'r')
+        await probe.close()
+        return Object.getPrototypeOf(probe)
+      }
+      const errno = (code: string, text: string, call: string) =>
+        Object.assign(new Error(code + ': ' + text + ', ' + call), { code, syscall: call })
+      // A disk that fills: the first write passes, the second writes half of
+      // what it is given, and every one after fails.
+      const filling = (proto: any) => {
+        const real = proto.write
+        let calls = 0
+        return mock.method(proto, 'write', async function (this: any, buf: any, at: number,
+          length: number, position: number) {
+          if (2 < ++calls) throw errno('ENOSPC', 'no space left on device', 'write')
+          return real.call(this, buf, at, 2 === calls ? Math.floor(length / 2) : length, position)
+        })
+      }
+      const stuck = (proto: any) => mock.method(proto, 'truncate', async () => {
+        throw errno('EIO', 'i/o error', 'ftruncate')
+      })
+      // The whole file, with a strong validator, a quarter at a time.
+      const quarters = () => {
+        const size = RSIZE / 4
+        let i = 0
+        return answer(200, typed({ etag: '"k1"', 'content-length': String(RSIZE) }),
+          new ReadableStream({ pull(c) {
+            if (4 === i) return c.close()
+            const at = size * i++
+            c.enqueue(new Uint8Array(FULL.subarray(at, at + size)))
+          } }))
+      }
+
+      add('H44: a write that fails partway through a chunk keeps the partial its token resumes', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        const file = Path.join(dir, 'w.bin')
+        const disk = filling(proto)
+        let err: any
+        try {
+          err = await refused(handle(via(scripted(quarters).fetch), read).h.save(file, { keepPartial: true }))
+        }
+        finally {
+          disk.mock.restore()
+        }
+        strictEqual(err.code, 'binary_path_refused', err.message)
+        const token = err.resume
+        ok(0 < token?.offset, 'the error carries no token')
+        const part = Path.join(dir, String(token.part))
+        ok(Fs.existsSync(part), 'the token\'s partial is gone')
+        const held = Fs.statSync(part).size
+        strictEqual(held, token.offset, 'the partial holds ' + held + ' bytes, its token ' + token.offset)
+        await handle(via(scripted(() => rest(token.offset)).fetch), read).h.save(file, { resume: token })
+        deepStrictEqual(Fs.readFileSync(file), FULL)
+        deepStrictEqual(partials(dir), [])
+      })
+
+      add('H44: a partial that cannot be rolled back is not kept', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        const file = Path.join(dir, 'w.bin')
+        const { h } = handle(via(scripted(quarters).fetch), read)
+        const disk = filling(proto)
+        const cutback = stuck(proto)
+        let err: any
+        try {
+          err = await refused(h.save(file, { keepPartial: true }))
+        }
+        finally {
+          disk.mock.restore()
+          cutback.mock.restore()
+        }
+        strictEqual(err.code, 'binary_path_refused', err.message)
+        strictEqual(err.resume, undefined, 'the error carries a token from ' + err.resume?.offset)
+        strictEqual(h.token(), undefined, 'the client holds a token for the slot')
+        deepStrictEqual(partials(dir), [], 'a partial is left beside the destination')
+        ok(!Fs.existsSync(file), 'the destination was written')
+        ok(0 < cutback.mock.callCount(), 'the partial was never cut back')
+      })
+
+      add('H44: a restart whose truncation fails lets its answer go', async () => {
+        const proto = await fileHandle()
+        const dir = tmpdir()
+        let released = 0
+        const restarted = counted(4, RSIZE / 4, () => released++)
+        const s = scripted((_u, _d, n) => 1 === n ? cut(5000) :
+          answer(200, typed({ etag: '"k2"', 'content-length': String(RSIZE) }), restarted.stream))
+        const { h } = handle(via(s.fetch), read)
+        const cutback = stuck(proto)
+        let err: any
+        try {
+          err = await refused(h.save(Path.join(dir, 'g.bin'), { keepPartial: true }))
+        }
+        finally {
+          cutback.mock.restore()
+        }
+        strictEqual(err.code, 'EIO', err.message)
+        strictEqual(s.calls.length, 2)
+        strictEqual(released, 1, 'the restart\'s answer was let go ' + released + ' time(s)')
+        deepStrictEqual(partials(dir), [], 'a partial is left beside the destination')
+        strictEqual(h.token(), undefined, 'the client holds a token for the slot')
+      })
+
+      if (has('digest')) {
+        add('H44: a resume whose partial cannot be re-read lets its answer go', async () => {
+          const proto = await fileHandle()
+          const k = await kept()
+          let released = 0
+          const continued = counted(1, RSIZE - 5000, () => released++)
+          let armed = false
+          const s = scripted(() => {
+            armed = true
+            return rest(5000, { 'repr-digest': sha('sha-256', FULL) }, continued.stream)
+          })
+          const real = proto.read
+          const unreadable = mock.method(proto, 'read', async function (this: any, ...args: any[]) {
+            if (armed) throw errno('EIO', 'i/o error', 'read')
+            return real.apply(this, args)
+          })
+          let err: any
+          try {
+            err = await refused(handle(via(s.fetch), read).h.save(k.file, { resume: k.token }))
+          }
+          finally {
+            unreadable.mock.restore()
+          }
+          strictEqual(err.code, 'EIO', err.message)
+          strictEqual(released, 1, 'the continuation was let go ' + released + ' time(s)')
+        })
+      }
     }
 
     if (null != write) {
