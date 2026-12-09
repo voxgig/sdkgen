@@ -26,20 +26,21 @@ const entitiesHelp = "// <[SLOT:entityNamesSpaced]>"
 // The variables the credential is read from.
 // #CredentialVars
 
-// refused is the status of a 401 or 403 the last operation failed with.
-var refused int
+// refused is whether the last operation failed with a 401 or 403, or the
+// client was refused for want of its credential.
+var refused bool
 
 // boru's errors do not unwrap, so a word keeps the SDK's status as it fails.
 func noteRefusal(err error) {
 	var sdkErr *sdk.ProjectNameError
-	if errors.As(err, &sdkErr) && (401 == sdkErr.Status || 403 == sdkErr.Status) {
-		refused = sdkErr.Status
+	if errors.As(err, &sdkErr) && (401 == sdkErr.Status || 403 == sdkErr.Status || "auth_required" == sdkErr.Code) {
+		refused = true
 	}
 }
 
 // unsetLine names the credential variables that are unset, after a refusal.
 func unsetLine(out io.Writer, indent string) {
-	if 0 == refused {
+	if !refused {
 		return
 	}
 	unset := []string{}
@@ -98,6 +99,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	client, err := sdk.NewProjectNameSDK(opts)
 	if err != nil {
 		fmt.Fprintf(errOut, "%v\n", err)
+		noteRefusal(err)
+		unsetLine(errOut, "")
 		return 1
 	}
 
@@ -129,7 +132,7 @@ func evalOnce(r *eng.Registry, src string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "parse: %v\n", err)
 		return 1
 	}
-	refused = 0
+	refused = false
 	result, err := eng.NewTop(r).Run(values)
 	if err != nil {
 		fmt.Fprintf(errOut, "error: %v\n", err)
@@ -170,7 +173,7 @@ func repl(r *eng.Registry, in io.Reader, out io.Writer) {
 			fmt.Fprintf(out, "  parse error: %v\n", err)
 			continue
 		}
-		refused = 0
+		refused = false
 		result, err := eng.NewTop(r).Run(values)
 		if err != nil {
 			fmt.Fprintf(out, "  error: %v\n", err)

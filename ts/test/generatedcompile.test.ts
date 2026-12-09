@@ -18374,10 +18374,10 @@ print(df.to_json(orient="records"))
 
 
 
-// A 401 or 403 while a credential variable is unset gets a line of the
-// command's own naming it, after the SDK's error, which reads as the SDK
-// made it. Nothing is added with the variable set, on another status, for
-// an API whose scheme takes no option, or for one whose primary scheme signs.
+// A 401 or 403, or a refusal for a required credential, while a variable is
+// unset gets a line of the command's own naming it after the SDK's error.
+// Nothing is added with the variable set, on another status, for an API whose
+// scheme takes no option, or for one whose primary scheme signs.
 describe('the consumer targets name a credential variable that is unset', () => {
 
   const SIGNS = `main: kit: info: security: {
@@ -18409,7 +18409,9 @@ main: kit: feature: hmac: config: options: active: true
       }
 
       let status = 401
+      let requests = 0
       const api = Http.createServer((_req, res) => {
+        requests++
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end('{}')
       })
@@ -18432,6 +18434,16 @@ main: kit: feature: hmac: config: options: active: true
           proc.on('close', () => { clearTimeout(timer); resolve(out) })
           proc.on('error', (err) => { clearTimeout(timer); resolve(String(err)) })
         })
+      const mcpExit = (bin: string, set: Record<string, string>): Promise<{ code: number | null, err: string }> =>
+        new Promise((resolve) => {
+          const proc = spawn(bin, ['-transport', 'stdio'], { env: env(set) })
+          let err = ''
+          const timer = setTimeout(() => proc.kill('SIGKILL'), RUN_TIMEOUT_MS)
+          proc.stderr.on('data', (c) => { err += String(c) })
+          proc.on('close', (code) => { clearTimeout(timer); resolve({ code, err }) })
+          proc.on('error', (e) => { clearTimeout(timer); resolve({ code: null, err: String(e) }) })
+          proc.stdin.end()
+        })
       const named = (out: string) => (/^DEMO_\w+( and DEMO_\w+)* (is|are) not set\r?$/m.exec(out) ?? ['nothing'])[0]
       const call = { name: 'demo_list', arguments: { entity: 'planet' } }
       const said = async (bin: string, set: Record<string, string>) => {
@@ -18443,14 +18455,16 @@ main: kit: feature: hmac: config: options: active: true
 
       try {
         const auth = (config: string) => 'main: kit: config: auth: ' + config + '\n'
-        for (const [label, model, names, features] of [
+        for (const [label, model, names, features, required] of [
           ['a key', auth("{ active: true, prefix: '', in: 'header', name: 'X-Api-Key' }"), ['DEMO_APIKEY']],
           ['HTTP Basic', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }"),
             ['DEMO_APIKEY', 'DEMO_SECRET']],
           ['a cookie the API sets', auth("{ active: true, prefix: '', in: 'cookie', name: 'session' }"), []],
           ['no scheme', auth('{ active: false }'), []],
           ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
-        ] as [string, string, string[], string[]?][]) {
+          ['HTTP Basic, required', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', " +
+            "name: 'X-Api-Key', required: true }"), ['DEMO_APIKEY', 'DEMO_SECRET'], undefined, true],
+        ] as [string, string, string[], string[]?, boolean?][]) {
           const root = Path.join(tmp, label.replace(/\W+/g, '-'))
           await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)
           const cliBin = Path.join(root, 'go-cli', 'demo-cli' + exe)
@@ -18464,12 +18478,46 @@ main: kit: feature: hmac: config: options: active: true
             names.join(' and ') + (1 < names.length ? ' are' : ' is') + ' not set'
           const keys = Object.fromEntries(names.map((name) => [name, 'k1']))
           const readme = (dir: string) => Fs.readFileSync(Path.join(root, dir, 'README.md'), 'utf8')
-          if (0 < names.length) {
+          if (required) {
+            for (const dir of ['go-cli', 'go-mcp']) {
+              ok(readme(dir).includes('`' + line + '`') && readme(dir).includes('refused before any request is sent'),
+                dir + ', ' + label + ': the README does not show the line after the refusal')
+              ok(!readme(dir).includes('refused with `401`'), dir + ', ' + label + ': the README promises it after a 401')
+            }
+          }
+          else if (0 < names.length) {
             ok(readme('go-cli').includes('`' + line + '`'), 'go-cli, ' + label + ': the README does not show ' + line)
             ok(readme('go-mcp').includes('`' + line + '.`'), 'go-mcp, ' + label + ': the README does not show ' + line)
           }
           else {
             ok(!/not set|is unset/.test(readme('go-cli') + readme('go-mcp')), label + ': a README shows the line')
+          }
+
+          // The client is refused before any request while a variable is unset.
+          if (required) {
+            status = 401
+            for (const set of [{}, { [names[0]]: 'k1' }, { [names[1]]: 'k1' }] as Record<string, string>[]) {
+              const unset = names.filter((name) => null == set[name])
+              const want = unset.join(' and ') + (1 < unset.length ? ' are' : ' is') + ' not set'
+              const before = requests
+              const out = await cliRun(cliBin, set)
+              const lines = out.trim().split(/\r?\n/)
+              ok(1 < lines.length && want === lines[lines.length - 1] && !lines[0].includes(want),
+                'go-cli, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + out)
+              const exit = await mcpExit(mcpBin, set)
+              const logged = exit.err.trim().split(/\r?\n/)
+              ok(0 !== exit.code && 1 < logged.length && logged[logged.length - 1].endsWith(' ' + want),
+                'go-mcp, ' + label + ', ' + JSON.stringify(set) + ': the SDK error, then ' + want + ':\n' + exit.err)
+              strictEqual(requests, before, label + ', ' + JSON.stringify(set) + ': a refused client sent a request')
+            }
+            const out = await cliRun(cliBin, keys)
+            ok(/request: 401: /.test(out) && 'nothing' === named(out), 'go-cli, ' + label + ', set: ' + out)
+            ok(!/not set/.test(await said(mcpBin, keys)), 'go-mcp, ' + label + ', set')
+            const report = 'unset: ' + label + ': refused before any request, then go-cli and go-mcp name ' +
+              'each variable unset; with both set, a 401 and nothing'
+            t.diagnostic(report)
+            console.log(report)
+            continue
           }
 
           // The hmac feature refuses before sending while an option is unset,

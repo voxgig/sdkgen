@@ -120,14 +120,18 @@ func extractData(x any) any {
 // opError is an operation's error as the SDK made it, and, after a 401 or 403,
 // a sentence naming the credential variables that are unset.
 func opError(err error) (*mcp.CallToolResult, any, error) {
-	return toolError(err.Error() + unsetNote(err))
+	if line := unsetLine(err); "" != line {
+		return toolError(err.Error() + "\n" + line + ".")
+	}
+	return toolError(err.Error())
 }
 
-// unsetNote is a sentence naming the credential variables that are unset,
-// after a 401 or 403; empty otherwise.
-func unsetNote(err error) string {
+// unsetLine names the credential variables that are unset, after a 401 or 403
+// or a client refused for want of its credential; empty otherwise.
+func unsetLine(err error) string {
 	var sdkErr *sdk.ProjectNameError
-	if !errors.As(err, &sdkErr) || (401 != sdkErr.Status && 403 != sdkErr.Status) {
+	if !errors.As(err, &sdkErr) ||
+		(401 != sdkErr.Status && 403 != sdkErr.Status && "auth_required" != sdkErr.Code) {
 		return ""
 	}
 	unset := []string{}
@@ -140,9 +144,9 @@ func unsetNote(err error) string {
 	case 0:
 		return ""
 	case 1:
-		return "\n" + unset[0] + " is not set."
+		return unset[0] + " is not set"
 	}
-	return "\n" + strings.Join(unset, " and ") + " are not set."
+	return strings.Join(unset, " and ") + " are not set"
 }
 
 func toolError(msg string) (*mcp.CallToolResult, any, error) {

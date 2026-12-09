@@ -128,6 +128,24 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
+// Whether the project requires its credential, so a client without it is
+// refused before any request.
+function requiresCredential(model: any): boolean {
+  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
+}
+
+
+// The README's sentence on the line a refused client adds.
+function refusedText(names: string[], says: string, where: string): string {
+  const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
+  return 0 === names.length ? '' : `
+With ${phrase(names.map((name) => '`' + name + '`')).replace(' and ', ' or ')} unset, the client is
+refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
+    ', or names only the one that is unset,' : ''} ${where}. The SDK's own message is unchanged.
+`
+}
+
+
 // The variables the credential is read from, as a Go slice; empty for an API
 // with no scheme that takes an option, or whose primary scheme signs.
 function credentialVars(model: any): string {
@@ -535,7 +553,9 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'Optional override of the API base URL.'} |
 
 Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-${unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
+${requiresCredential(model)
+  ? refusedText(credentialNames(model), 'the CLI prints', 'on its own line after the SDK\'s error')
+  : unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags
 
 - \`--help\` / \`-h\` — print usage (words, entities, env vars) and exit.

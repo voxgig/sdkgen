@@ -305,6 +305,27 @@ scheme's own header name.
     }
   })
 
+  // A project that requires its credential refuses a client without it, so
+  // only the ending for auth switched off can reach a reader.
+  test('where the project requires its credential, only the auth-off ending is promised', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key', required: true } }
+    const basic = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key',
+      required: true } }
+    const secrets = { secrets: { active: true, name: 'secrets', title: 'Secrets', config: { options: { active: false } } } }
+    for (const lang of ['ts', 'go', 'c']) {
+      const one = await render(ReadmeErrors, lang, makeModel(key))
+      ok(one.includes('A client made with its\n`apikey` option unset is refused, so outside test mode'), lang + ': ' + one)
+      ok(one.includes('`request: 401: Unauthorized: auth is switched off for this client`'), lang)
+      ok(!/not set|neither ending/.test(one), lang + ': an ending the client cannot reach')
+      const two = await render(ReadmeErrors, lang, makeModel(basic))
+      ok(two.includes('`apikey` or `secret` option unset is refused'), lang + ': Basic')
+      ok(!/not set/.test(two), lang + ': Basic, an ending the client cannot reach')
+      const kept = await render(ReadmeErrors, lang, makeModel(key, secrets))
+      ok(kept.includes('option unset is refused unless its `secrets` feature\nis active'), lang + ': secrets')
+      ok(/Nor does a client whose `secrets` feature is active/.test(kept), lang + ': secrets')
+    }
+  })
+
   test('an SDK with the secrets feature says an active one leaves that message bare', async () => {
     const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
     const secrets = (active: boolean) => ({ secrets: {

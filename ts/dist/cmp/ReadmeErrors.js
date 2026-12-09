@@ -709,6 +709,28 @@ function unauthenticated(kit, secrets) {
     }
     const named = needs.map((need) => '`' + need + '`').join(' and ');
     const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set';
+    const signs = schemes.some((s) => 'hmac' === s.kind);
+    const secretsLine = secrets ? `
+Nor does a client whose \`secrets\` feature is active, since the feature
+places its credential after the step that decides the ending.` : '';
+    // Construction refuses a client without its credential, outside test mode
+    // and the secrets feature, so no request goes out with an option unset.
+    if (0 < (0, facts_1.fact)(kit, 'auth').credential.length) {
+        return `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. A client made with its
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
+            ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+is for a client with auth switched off:
+\`request: 401: Unauthorized: auth is switched off for this client\`.
+The ending states a fact about the client's options, not about what
+reached the server, so a credential added another way, such as another
+header, a cookie, a hook or the caller's own transport, does not change
+it. A request gets no ending where it carries a header the caller set in
+the \`headers\` option under the scheme's own header name.${signs ? `
+A request under a scheme that signs gets no ending.` : ''}${secretsLine}
+
+`;
+    }
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. Where the client put no credential on
 the request${1 < needs.length
@@ -724,10 +746,8 @@ another header, a cookie, a hook or the caller's own transport, does not
 change it. A request gets neither ending where the client put a credential
 on it, from its options or from a header the call passed, or where it
 carries a header the caller set in the \`headers\` option under the
-scheme's own header name.${schemes.some((s) => 'hmac' === s.kind) ? `
-A request under a scheme that signs gets neither ending.` : ''}${secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''}
+scheme's own header name.${signs ? `
+A request under a scheme that signs gets neither ending.` : ''}${secretsLine}
 
 `;
 }

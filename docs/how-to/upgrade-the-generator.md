@@ -905,13 +905,17 @@ the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
 option from the caller, neither adds anything. For an API whose primary
-scheme signs each request, neither adds anything. A script that reads the
-error output of the CLI gets the line after the error. The `py-data`
-package's `data()` passes an operation's error on as the SDK made it, so it
-shows the ending with no change of its own. The language pack's Dart,
-Haskell and Lean targets do not add the ending yet. A language pack target
-that writes the config sdkgen builds, as Haskell's `src/SdkConfig.hs` does,
-gains `needs` in that file, and nothing there reads it.
+scheme signs each request, neither adds anything. Where the project
+requires its credential, a client with a variable unset is refused before
+any request, and the line follows that refusal: the CLI prints it after
+the SDK's error, and the MCP server logs it after the error and exits. A
+script that reads the error output of the CLI gets the line after the
+error. The `py-data` package's `data()` passes an operation's error on as
+the SDK made it, so it shows the ending with no change of its own. The
+language pack's Dart, Haskell and Lean targets do not add the ending yet.
+A language pack target that writes the config sdkgen builds, as Haskell's
+`src/SdkConfig.hs` does, gains `needs` in that file, and nothing there
+reads it.
 
 ### `swift` reaches the `resumable` tier
 
@@ -941,10 +945,10 @@ change these files, and no other:
 | Each SDK target | its construction test | A test beside the one for a client made without its credential answers such a client `401` from its own stub, and prints what the message says: with every option the scheme takes unset, and where it takes two, with all but the first set. Where the scheme places a header, it then sets that header in the client's `headers` option, its first letter upper case, with auth on and then off, and prints how often the header went out and the message read bare. |
 | Each SDK target | its corpus runner | It sets the `out` a case gives on the context it builds, so a `resultBasic` case can carry the auth step's mark. |
 | Each SDK target | its `secrets` feature test | A test answers a client with the feature active `401`, once with a credential its chain resolved, once with a token it bought on the refusal, and once with a chain that resolves nothing, and prints that each message reads as the server sent it. Only an SDK that carries the feature has the file. |
-| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. |
-| `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. |
+| Each SDK target | `README.md` | Where the scheme takes the credential from the client's options and does not sign, the "Error handling" section gains a paragraph on the message of a `401` or `403` sent without one, which in an SDK that carries the `secrets` feature says that a client with the feature active gets no ending. Where the project requires its credential, the paragraph promises only the ending for auth switched off, since a client with an option unset is refused. |
+| `go-cli` | `main.go`, `words.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the CLI prints a line naming each credential variable that is unset. For an API whose scheme takes no option, `main.go` lists no variable. Where the project requires its credential, the line follows the client's refusal instead. |
 | `go-cli` | `README.md` | Under "Environment variables", a paragraph on that line. |
-| `go-mcp` | `tools.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the tool's error text ends with a sentence naming each credential variable that is unset. |
+| `go-mcp` | `main.go`, `tools.go`, and `files.go` where it is generated | After an operation fails with a `401` or `403`, the tool's error text ends with a sentence naming each credential variable that is unset. Where the project requires its credential, the server logs that line after the client's refusal and exits. |
 | `go-mcp` | `README.md` | Under "Environment variables", a paragraph on that sentence. |
 
 For an API that declares no scheme, the auth step and the README's "Error

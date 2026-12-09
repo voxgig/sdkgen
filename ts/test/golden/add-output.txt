@@ -806,9 +806,9 @@ model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
 model/target/go-cli.aontu 7a329ea5bf3b
 model/target/target-index.aontu fbd86a3a35fb
-src/cmp/go-cli/Main_go-cli.ts b117c7dadca0
+src/cmp/go-cli/Main_go-cli.ts e200a58bc3a0
 src/cmp/go-cli/fragment/files.fragment.go 576c044f11c5
-src/cmp/go-cli/fragment/main.fragment.go b27de5b54434
+src/cmp/go-cli/fragment/main.fragment.go 3d20a0341c86
 src/cmp/go-cli/fragment/words.fragment.go 4210ae7b606d
 tm/go-cli/src/feature/README.md 2c5a3094a7ed
 tm/go-cli/src/feature/base/.gitkeep e3b0c44298fc
@@ -820,10 +820,10 @@ model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 2fc6fa2b3c16
 model/target/target-index.aontu d043228b9b1a
-src/cmp/go-mcp/Main_go-mcp.ts b49d649ba66c
+src/cmp/go-mcp/Main_go-mcp.ts 3099f89acfae
 src/cmp/go-mcp/fragment/files.fragment.go 26f2d9bcbae1
-src/cmp/go-mcp/fragment/main.fragment.go c7fbb94b455f
-src/cmp/go-mcp/fragment/tools.fragment.go 9c10fb1389c1
+src/cmp/go-mcp/fragment/main.fragment.go eb496a949194
+src/cmp/go-mcp/fragment/tools.fragment.go 8a55327c0bcd
 tm/go-mcp/src/feature/README.md 2c5a3094a7ed
 tm/go-mcp/src/feature/base/.gitkeep e3b0c44298fc
 tm/go-mcp/src/feature/test/.gitkeep e3b0c44298fc
