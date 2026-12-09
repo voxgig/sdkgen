@@ -5951,7 +5951,8 @@ describe('auth null suppresses the credential', () => {
 
 // Runs a lane's runner in a generated SDK whose corpus is in place, and reads
 // the line each section prints.
-function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<string, string>) {
+function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<string, string>,
+  optionWant: Record<string, number | string[]> = OPTION_LANE) {
   ok(null != files[lane.runner],
     'the corpus runner was not generated into the SDK: expected ' +
     lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -6029,6 +6030,24 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
   ok(SKIPPED_LINE.test(ran.out),
     'the ' + lane.target + ' corpus runner did not skip, by name, a case ' +
     'composing a feature the SDK does not generate:\n' + tail(ran.out))
+
+  if (OPTION_RUNNERS.includes(lane.target)) {
+    for (const [name, want] of Object.entries(optionWant)) {
+      const counted = ran.out.match(optionRanLine(name))
+      t.diagnostic(lane.target + ': ' + (null == counted ? 'option.' + name + ': inert' : counted[0]))
+      if ('number' === typeof want) {
+        strictEqual(null == counted ? '' : counted[1] + ' of ' + counted[2],
+          want + ' of ' + OPTION_CASES[name].basic.set.length,
+          'the ' + lane.target + ' corpus runner did not run every option.' + name +
+          ' case:\n' + tail(ran.out))
+      }
+      else {
+        ok(optionInertLine(name, want).test(ran.out) && null == counted,
+          'the ' + lane.target + ' corpus runner did not say that option.' + name +
+          ' is inert:\n' + tail(ran.out))
+      }
+    }
+  }
 }
 
 
@@ -6738,12 +6757,253 @@ const HMAC_VENDOR = {
 }
 
 
+// The option sections, which the ts and js runners read: an option named by
+// its id (D36), set where it was (D8) and required. `#WAS` is an option's
+// earlier path and `#NOW` its path, `#RETIRED` a retired option and
+// `#REQUIRED` a required one; a case needing one an SDK lacks skips by name.
+const OPTION_CASES: Record<string, any> = {
+  rename: {
+    basic: {
+      set: [
+        {
+          name: 'an option named by its id reaches the request',
+          options: { headers: { 'x-corpus-option': 'by-id' } },
+          op: [{ op: '#OP1' }],
+          sent: [{ headers: { 'x-corpus-option': 'by-id' } }],
+        },
+        {
+          name: 'a feature option named by its id reaches the feature',
+          feature: [
+            { name: 'netsim', active: true, failTimes: 3, failStatus: 503 },
+            { name: 'retry', active: true, count: 3, 'delay.min': 1, jitter: false },
+          ],
+          op: [{ op: '#OP1' }],
+        },
+      ],
+    },
+  },
+  was: {
+    basic: {
+      set: [
+        {
+          name: 'an option set where it was is refused, naming where it is',
+          options: { '#WAS': 'corpus' },
+          refused: 'the #WAS option has moved: set #NOW instead',
+        },
+        {
+          name: 'a retired option is refused',
+          options: { '#RETIRED': 'corpus' },
+          refused: 'the #RETIRED option is retired',
+        },
+      ],
+    },
+  },
+  required: {
+    basic: {
+      set: [
+        {
+          name: 'a live client without the required #REQUIRED option is refused, naming it',
+          options: { test: { active: false } },
+          refused: 'the #REQUIRED option is required',
+        },
+        {
+          name: 'in test mode the required #REQUIRED option may be left unset',
+          op: [{ op: '#OP1' }],
+        },
+      ],
+    },
+  },
+}
+
+// The runners that read the option sections, and what the corpus lane's SDK,
+// which moves no option, makes of each: the cases it runs, or the tokens
+// every case lacks.
+const OPTION_RUNNERS = ['ts', 'js']
+const OPTION_LANE: Record<string, number | string[]> = {
+  rename: 2, was: ['#RETIRED', '#WAS'], required: ['#REQUIRED'],
+}
+
+// D37: every option a caller sets that a project can move, moved, each with
+// its earlier path as `was`, one required and one retired. The feature map,
+// the utility map, `extend`, `entity` and `test` hold what the SDK builds
+// itself, and stay. A read the accessor missed fails the corpus there.
+const MOVED_OPTIONS = `
+main: kit: option: {
+  apikey: { path: 'credential.key', was: ['apikey'], required: true }
+  password: { path: 'credential.secret', was: ['secret'] }
+  headers: { path: 'request.headers', was: ['headers'] }
+  params: { path: 'request.params', was: ['params'] }
+  base: { path: 'endpoint.base', was: ['base'] }
+  'server.name': { path: 'endpoint.server', was: ['server'] }
+  'path.prefix': { path: 'endpoint.prefix', was: ['prefix'] }
+  'path.suffix': { path: 'endpoint.suffix', was: ['suffix'] }
+  'allow.method': { path: 'permit.method', was: ['allow.method'] }
+  'allow.op': { path: 'permit.op', was: ['allow.op'] }
+  'system.fetch': { path: 'seam.fetch', was: ['system.fetch'] }
+  'system.nonce': { path: 'seam.nonce', was: ['system.nonce'] }
+  'system.now': { path: 'seam.now', was: ['system.now'] }
+  'tls.ca': { path: 'trust.ca', was: ['tls.ca'] }
+  'tls.fingerprint': { path: 'trust.fingerprint', was: ['tls.fingerprint'] }
+  'limit.buffer': { path: 'limit.buffer', was: ['maxBuffer'] }
+  auth: { path: 'security', was: ['auth'] }
+  'auth.basic': { path: 'security.basic', was: ['auth.basic'] }
+  'auth.in': { path: 'security.in', was: ['auth.in'] }
+  'auth.name': { path: 'security.name', was: ['auth.name'] }
+  'auth.prefix': { path: 'security.prefix', was: ['auth.prefix'] }
+  'auth.scheme': { path: 'security.scheme', was: ['auth.scheme'] }
+  'clean.active': { path: 'redact.active', was: ['clean.active'] }
+  'clean.hint': { path: 'redact.hint', was: ['clean.hint'] }
+  'clean.keys': { path: 'redact.keys', was: ['clean.keys'] }
+  'clean.mask': { path: 'redact.mask', was: ['clean.mask'] }
+  'clean.min': { path: 'redact.min', was: ['clean.min'] }
+  'clean.values': { path: 'redact.values', was: ['clean.values'] }
+  extend: { active: false, reason: 'not in this SDK' }
+  'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries'] }
+  'feature.retry.delay.min': { path: 'retry.delay.min', was: ['feature.retry.minDelay'] }
+}
+`
+
+// The moved-options lane runs every option case.
+const OPTION_MOVED: Record<string, number | string[]> = { rename: 2, was: 2, required: 2 }
+
+function optionRanLine(name: string): RegExp {
+  return new RegExp('option\\.' + name + ': ran (\\d+) of (\\d+) case')
+}
+
+function optionInertLine(name: string, lacking: string[]): RegExp {
+  return new RegExp('option\\.' + name + ': inert \\(every case needs an option this SDK ' +
+    'does not have: ' + lacking.map((l) => l.replace(/#/g, '\\\\?#')).join(', ') + '\\)')
+}
+
+
+describe('the corpus runs from an SDK whose options moved', () => {
+
+  let tmp = ''
+  let cwd = ''
+
+  before(() => {
+    cwd = process.cwd()
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-moved-'))
+  })
+
+  after(() => {
+    if ('' !== cwd) process.chdir(cwd)
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CORPUS_LANES.filter((l) => OPTION_RUNNERS.includes(l.target))) {
+    test(lane.target + ': the corpus executes against a client whose options moved',
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        const files = await generateTo(
+          lane.target, sdkroot, corpusModel(lane.target) + MOVED_OPTIONS, CORPUS_FEATURES)
+
+        writeCorpus(tmp)
+        return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
+      })
+  }
+})
+
+
+// P3: an option read through the accessor costs no more than a direct read of
+// the validated map, on a generated client. Each side keeps its best round, and
+// the margin allows for a runner other jobs share.
+const BENCH_MARGIN = 1.25
+
+function benchScript(lib: string): string {
+  return `const { SDK } = require('.')
+const { option } = require('./${lib}/utility/OptionUtility')
+const { OPTION } = require('./${lib}/Schema')
+
+const N = 1000000
+const ctxs = ['http://a.example', 'http://b.example'].map((base) => SDK.test({}, { base })._rootctx)
+
+function direct(n) {
+  let s = 0
+  for (let i = 0; i < n; i++) {
+    const ctx = ctxs[i & 1]
+    s += ctx.options.base.length + ('function' === typeof ctx.options.system.fetch ? 1 : 0)
+  }
+  return s
+}
+
+function accessor(n) {
+  let s = 0
+  for (let i = 0; i < n; i++) {
+    const ctx = ctxs[i & 1]
+    s += option(ctx, OPTION.base).length +
+      ('function' === typeof option(ctx, OPTION['system.fetch']) ? 1 : 0)
+  }
+  return s
+}
+
+if (direct(4) !== accessor(4)) {
+  throw new Error('the accessor and the options map disagree')
+}
+
+const best = { direct: Infinity, accessor: Infinity }
+let sum = 0
+for (let round = 0; round < 40; round++) {
+  for (const [name, fn] of [['direct', direct], ['accessor', accessor]]) {
+    const start = process.hrtime.bigint()
+    sum += fn(N)
+    best[name] = Math.min(best[name], Number(process.hrtime.bigint() - start) / N)
+  }
+}
+console.log('bench: direct ' + best.direct.toFixed(3) + ' ns, accessor ' +
+  best.accessor.toFixed(3) + ' ns (' + sum + ')')
+`
+}
+
+
+describe('an option read through the accessor costs no more than a direct read', () => {
+
+  let tmp = ''
+  let cwd = ''
+
+  before(() => {
+    cwd = process.cwd()
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bench-'))
+  })
+
+  after(() => {
+    if ('' !== cwd) process.chdir(cwd)
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of OPTION_RUNNERS) {
+    test(target + ': the accessor reads an option as fast as the options map', async (t) => {
+      const sdkroot = Path.join(tmp, target)
+      await generateTo(target, sdkroot)
+      linkDeps(sdkroot)
+
+      if ('ts' === target) {
+        const built = tsc(sdkroot, 'src')
+        ok(built.ok, 'ts: the generated SDK does not compile:\n' + tail(built.out))
+      }
+
+      Fs.writeFileSync(Path.join(sdkroot, 'bench.js'), benchScript('ts' === target ? 'dist' : 'src'))
+      const ran = run(process.execPath, ['bench.js'], sdkroot)
+      ok(ran.ok, target + ': the benchmark did not run:\n' + tail(ran.out))
+
+      const timed = ran.out.match(/bench: direct ([\d.]+) ns, accessor ([\d.]+) ns/)
+      ok(null != timed, target + ': the benchmark printed no timing:\n' + tail(ran.out))
+      t.diagnostic(target + ': ' + timed![0])
+      ok(Number(timed![2]) <= Number(timed![1]) * BENCH_MARGIN,
+        target + ': a read through the accessor costs more than a direct read of the ' +
+        'options map: ' + timed![0])
+    })
+  }
+})
+
+
 // A corpus in the shape create-sdkgen compiles: one section per shipped
 // feature whose behaviour is observable from its activity record. `#OP1` is
 // substituted by the runner with an operation found on the generated client.
 // A feature named here must also be in CORPUS_FEATURES, or every lane skips
 // the section and fails on the missing ran line.
-const CORPUS_FIXTURE: { feature: Record<string, any> } = {
+const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any> } = {
+  option: OPTION_CASES,
   feature: {
     // Not generated by the lane (see CORPUS_INERT); the binary corpus lane runs it.
     binary: { basic: { set: BINARY_CASES } },
