@@ -639,8 +639,8 @@ SDK target:
 | `ts` | `src/Config.ts` |
 | `zig` | `core/config.zig` |
 
-A project that carries a language pack target sees the same entry on each
-point in that target's config file: `lib/Config.dart` for `dart`,
+In a project that carries a language pack target, that target's config
+file gains the same entry on each point: `lib/Config.dart` for `dart`,
 `src/SdkConfig.hs` for `haskell` and `src/SdkConfig.lean` for `lean`.
 
 ### A notebook sets a placeholder key only where its call needs one
