@@ -9085,11 +9085,16 @@ main: kit: flow: BasicScanFlow: {
 }
 `
 
+// The sweeps whose content canary sends a stream, which the signer refuses:
+// where the primary signs it goes out on the scheme keyed pins, and where the
+// API declares none it is left out, saying why.
+const CLEAN_STREAMED = ['js', 'ts']
+
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
-  mixed?: boolean, only?: (target: string) => boolean,
+  mixed?: boolean, only?: (target: string) => boolean, dir?: string, unkeyed?: boolean,
 }[] = [
   {
     name: 'header',
@@ -9134,6 +9139,26 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
     features: [...CLEAN_FEATURES, 'hmac'],
     only: signs,
+  },
+  // The same API with the signer on for every client, the sweep's offline
+  // ones included: the signer refuses a stream, which it would have to buffer.
+  {
+    name: 'hmac',
+    server: 'a server for each scheme, the signer on by default',
+    extra: SIGNING_ON,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: signs,
+    dir: '-on',
+    unkeyed: false,
+  },
+  {
+    name: 'hmac',
+    server: 'the signer alone, on by default',
+    extra: SIGNING_ONLY,
+    features: [...CLEAN_FEATURES, 'hmac'],
+    only: (target) => CLEAN_STREAMED.includes(target),
+    dir: '-only',
+    unkeyed: true,
   },
 ]
 
@@ -9595,12 +9620,18 @@ describe('the canary sweep runs from a generated SDK', () => {
       test(lane.target + ': no credential leaves the SDK (' + auth.name + ' auth, ' +
         auth.server + ')',
         async (t) => {
-          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
+          const sdkroot = Path.join(tmp, lane.target + '-' + auth.name + (auth.dir ?? '') +
             (null == auth.features ? '' : '-bare'))
           const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
-          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+          const out = await cleanSweep(t, lane, sdkroot,
+            auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
             shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
             auth.name + ' auth')
+          if (null != out && null != auth.unkeyed && CLEAN_STREAMED.includes(lane.target)) {
+            strictEqual(out.includes(UNKEYED_REASON), auth.unkeyed, lane.target + ': the sweep ' +
+              (auth.unkeyed ? 'did not say why it left the stream out' : 'left the stream out') +
+              ':\n' + tail(out))
+          }
         })
     }
   }
