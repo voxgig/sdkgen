@@ -1125,7 +1125,7 @@ The `point_no_match` error is as it was. For a call that names an
 ### The test mock answers a file slot whose route has no path parameter
 
 In test mode, a file slot at a route with no path parameter, such as
-`GET /octocat`, named no record in the mock's store: a read answered `404`
+`GET /octocat`, named no record the mock held: a read answered `404`
 even where the test had seeded the bytes, and a write was lost. Such a slot
 now belongs to the entity's one record, which is the record with the first
 key in sorted order where several are seeded. Where none is seeded, a read
@@ -1167,9 +1167,9 @@ Three generated tests failed on APIs the SDK itself handled:
   that answers a record and names no action, and it passes the path
   parameters of that `load`.
 - The `rb` target's `Gemfile` named `minitest` with no version, beside a
-  gemspec that said `~> 5.0`, so Bundler installed minitest 6, where
-  `assert_equal nil` fails. Both files now say `">= 5.0", "< 7"`, and the
-  pipeline test uses `assert_nil`.
+  `.gemspec` file that said `~> 5.0`, so `bundle install` took release 6
+  of `minitest`, where `assert_equal nil` fails. Both files now say
+  `">= 5.0", "< 7"`, and the pipeline test uses `assert_nil`.
 
 ### Every target runs the endpoint cases of the shared corpus
 
@@ -1188,7 +1188,7 @@ change as the corpus.
 ### Know which generated files change in 4.65.1
 
 For the bundled targets, regenerating an SDK whose API has none of the
-shapes above changes these files, and no other:
+preceding shapes changes these files, and no other:
 
 | Target | File | What changes |
 | --- | --- | --- |
@@ -1226,7 +1226,7 @@ project's:
 | `ts` | `src/utility/MakePointUtility.ts` | `src/feature/test/TestFeature.ts` | |
 | `zig` | `core/utility.zig` | `feature/test.zig` | `test/primary_utility_test.zig` |
 
-An API with one of the shapes above changes these as well:
+An API with one of the preceding shapes changes these as well:
 
 | Shape | Target | File | What changes |
 | --- | --- | --- | --- |
@@ -1234,7 +1234,7 @@ An API with one of the shapes above changes these as well:
 | A file slot | each SDK target but `c`, `cpp`, `swift` and `zig` | the entity's test, which in `clojure` is `test/sdk/gentest.clj` | The file-flow tests seed the record the mock chooses. |
 | A file slot whose route has no path parameter | `c`, `cpp` | the entity's test | The file-flow tests seed the entity's one record. |
 | A file slot whose route has no path parameter | `ts`, `go`, `py`, `rb`, `lua`, `perl`, `php` | its README examples test | It seeds the entity's one record. |
-| A form, multipart or raw body, or a file slot | `py`, `go`, `csharp`, `swift`, `scala`, `clojure`, `elixir`, `lua`, `perl` | its codec test | In `py`, `go`, `csharp`, `swift`, `scala`, `clojure` and `elixir`, the kept-record case, as above. In `go`, `lua`, `perl` and `py`, the test asks for a record the mock does not hold, at a route with no path parameter, through a client that holds none. |
+| A form, multipart or raw body, or a file slot | `py`, `go`, `csharp`, `swift`, `scala`, `clojure`, `elixir`, `lua`, `perl` | its codec test | In `py`, `go`, `csharp`, `swift`, `scala`, `clojure` and `elixir`, the kept-record case, as the preceding section says. In `go`, `lua`, `perl` and `py`, the test asks for a record the mock does not hold, at a route with no path parameter, through a client that holds none. |
 | An endpoint that answers bytes | `ts`, `js` | `test/definition.test.ts`, `test/definition.test.js` | The plan names the point's slot. |
 | A path, a parameter name or an example that needs an escape | each SDK target | `README.md` and the root `README.md`; the entity's direct test, in each target but `clojure`, `elixir`, `ocaml`, `swift` and `zig`; the entity's test in `php` and `kotlin`; `test/generated_test.zig` in `zig` | The text is written as a literal of the language. |
 
