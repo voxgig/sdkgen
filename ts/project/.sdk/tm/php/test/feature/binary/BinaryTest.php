@@ -1588,6 +1588,38 @@ class BinaryTest extends TestCase
         };
     }
 
+    // A body that gives its pieces in turn and counts each time it is let
+    // go. A piece that is a Throwable is thrown; a Closure is called first.
+    private static function let(mixed ...$pieces): object
+    {
+        return new class($pieces) implements \IteratorAggregate {
+            public int $released = 0;
+
+            public function __construct(private array $pieces)
+            {
+            }
+
+            public function getIterator(): \Generator
+            {
+                while ([] !== $this->pieces) {
+                    $piece = array_shift($this->pieces);
+                    if ($piece instanceof \Closure) {
+                        $piece = $piece();
+                    }
+                    if ($piece instanceof \Throwable) {
+                        throw $piece;
+                    }
+                    yield $piece;
+                }
+            }
+
+            public function close(): void
+            {
+                $this->released++;
+            }
+        };
+    }
+
     // A system.fetch that answers each request from a script, and records
     // each with the size of the body it was sent, read whole first.
     private static function scripted(callable $reply, array &$calls): \Closure
@@ -1790,7 +1822,7 @@ class BinaryTest extends TestCase
                     'H11 names', 'H12 partial', 'H14 cancel', 'H22 save', 'H27 server name', 'A11 format names');
                 if (self::has('resume')) {
                     array_push($names, 'H24 continuation', 'H24 final', 'H40 continuation checked',
-                        'H25 kept partial', 'H25 swapped partial', 'H26 token on error');
+                        'H25 kept partial', 'H25 swapped partial', 'H26 token on error', self::LETGO);
                     if (self::has('digest')) {
                         $names[] = 'H41 resumed digest';
                     }
@@ -1901,6 +1933,8 @@ class BinaryTest extends TestCase
 
     // A resume's file in the hardening block: 20000 bytes, ETag "k1".
     private const KSIZE = 20000;
+
+    private const LETGO = 'every answer the loop leaves is let go once, a broken one before the rest is asked for';
 
     private static function kfull(): string
     {
@@ -2317,6 +2351,101 @@ class BinaryTest extends TestCase
                     gc_collect_cycles();
                     $this->assertTrue($left->cancelled, 'an abandoned stream() did not let its body go');
                 }
+                return;
+            case self::LETGO:
+                // Every answer the loop leaves behind is let go once: a cut one
+                // before the rest is asked for, a refused continuation as it
+                // fails, an aborted one where the signal stopped it.
+                $full = self::kfull();
+                $head = 5000;
+                $dir = self::tmpdir();
+                $problems = [];
+                $expect = function (bool $good, string $what) use (&$problems): void {
+                    if (!$good) {
+                        $problems[] = $what;
+                    }
+                };
+                $whole = fn (object $body): array => self::answer(200, self::typed(['etag' => '"k1"',
+                    'content-length' => (string)self::KSIZE]), $body);
+                $rest = fn (int $first, object $body): array => array_merge(self::krest($first), ['stream' => $body]);
+                $reset = fn () => new \RuntimeException('connection reset');
+                $asked = fn (array $seen): string => '[' . implode(', ', $seen) . ']';
+
+                $a = self::let(substr($full, 0, $head), $reset());
+                $b = self::let(substr($full, $head, $head), $reset());
+                $c = self::let(substr($full, 2 * $head));
+                $seen = [];
+                $calls = [];
+                $fetch = self::scripted(function ($_u, $_d, int $n) use ($whole, $rest, $a, $b, $c, $head, &$seen): array {
+                    if (1 === $n) {
+                        return $whole($a);
+                    }
+                    $seen[] = (2 === $n ? $a : $b)->released;
+                    return 2 === $n ? $rest($head, $b) : $rest(2 * $head, $c);
+                }, $calls);
+                self::h(self::via($fetch), $read)->save($dir . '/cut.bin');
+                $this->assertSame($full, file_get_contents($dir . '/cut.bin'), 'the file is not the whole');
+                $expect([1, 1] === $seen, 'cut: released before each ask ' . $asked($seen));
+                $expect([1, 1, 1] === [$a->released, $b->released, $c->released],
+                    "cut: released {$a->released}, {$b->released}, {$c->released}");
+
+                $d = self::let(substr($full, 0, $head), $reset());
+                $e = self::let(substr($full, $head + 1));
+                $calls = [];
+                $fetch = self::scripted(fn ($_u, $_d, int $n): array => 1 === $n ? $whole($d) : $rest($head + 1, $e),
+                    $calls);
+                $this->assertSame('binary_truncated',
+                    self::refused(fn () => self::h(self::via($fetch), $read)->save($dir . '/refused.bin'))->sdk_code);
+                $expect(1 === $d->released && 1 === $e->released, "refused: released {$d->released}, {$e->released}");
+
+                $f = self::let(substr($full, 0, $head), substr($full, $head));
+                $stopped = false;
+                $calls = [];
+                $fetch = self::scripted(fn (): array => $whole($f), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($dir . '/aborted.bin', null, [
+                    'signal' => function () use (&$stopped): bool { return $stopped; },
+                    'progress' => function () use (&$stopped): void { $stopped = true; },
+                ]));
+                $this->assertSame('request_aborted', $err->sdk_code);
+                $expect(1 === $f->released, "aborted: released {$f->released}");
+
+                // A supplied fetch holds its own clock, so the stalled body
+                // fails as the transport's reader does at the idle limit.
+                $g = self::let(substr($full, 0, $head), function () {
+                    usleep(200000);
+                    return \ProjectNameTransfer::timeoutError('idle', 200);
+                });
+                $g2 = self::let(substr($full, $head));
+                $stallSeen = [];
+                $calls = [];
+                $fetch = self::scripted(function ($_u, $_d, int $n) use ($whole, $rest, $g, $g2, $head, &$stallSeen): array {
+                    if (1 === $n) {
+                        return $whole($g);
+                    }
+                    $stallSeen[] = $g->released;
+                    return $rest($head, $g2);
+                }, $calls);
+                self::h(self::via($fetch, ['idle' => 200]), $read)->save($dir . '/stall.bin');
+                $this->assertSame($full, file_get_contents($dir . '/stall.bin'), 'the stalled file is not the whole');
+                $expect([1] === $stallSeen && 1 === $g->released && 1 === $g2->released,
+                    'stall: at ask ' . $asked($stallSeen) . ", released {$g->released}, {$g2->released}");
+
+                $s1 = self::let(substr($full, 0, $head));
+                $s2 = self::let(substr($full, $head));
+                $shortSeen = [];
+                $calls = [];
+                $fetch = self::scripted(function ($_u, $_d, int $n) use ($whole, $rest, $s1, $s2, $head, &$shortSeen): array {
+                    if (1 === $n) {
+                        return $whole($s1);
+                    }
+                    $shortSeen[] = $s1->released;
+                    return $rest($head, $s2);
+                }, $calls);
+                self::h(self::via($fetch), $read)->save($dir . '/short.bin');
+                $this->assertSame($full, file_get_contents($dir . '/short.bin'), 'the short file is not the whole');
+                $expect([1] === $shortSeen && 1 === $s1->released && 1 === $s2->released,
+                    'short: at ask ' . $asked($shortSeen) . ", released {$s1->released}, {$s2->released}");
+                $this->assertSame([], $problems, implode('; ', $problems));
                 return;
             case 'H17 weak':
                 $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);

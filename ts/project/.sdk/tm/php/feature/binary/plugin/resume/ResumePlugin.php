@@ -128,11 +128,20 @@ class ProjectNameBinaryResumePlugin
         $part = null;
         $entity = $ctx->entity;
 
-        $fail = function (\Throwable $failure) use (&$settled, &$res, &$offset, &$total, &$etag, $ctx, $env,
+        // An answer is let go once, whoever asks for it first.
+        $gone = new \WeakMap();
+        $letGo = function (?ProjectNameResponse $answer) use ($gone, $env): void {
+            if (null !== $answer && !isset($gone[$answer])) {
+                $gone[$answer] = true;
+                ($env['cancelBody'])($answer);
+            }
+        };
+
+        $fail = function (\Throwable $failure) use (&$settled, &$res, &$offset, &$total, &$etag, $ctx, $letGo,
             $transfer, $out, $feature, $entity): never {
             $settled = true;
             $err = ProjectNameTransfer::bodyFailure($ctx, $failure, $offset, $total);
-            ($env['cancelBody'])($res);
+            $letGo($res);
             $keep = true === ($transfer['keepPartial'] ?? null) && 0 < $offset && self::strong($etag) &&
                 null !== $total && $offset < $total && 'binary_digest_mismatch' !== $err->sdk_code;
             if ($keep) {
@@ -191,7 +200,7 @@ class ProjectNameBinaryResumePlugin
                     // Only a digest of the whole file can stand for it.
                     if (null === $digest && true === ($opts['requireDigest'] ?? null)) {
                         $settled = true;
-                        ($env['cancelBody'])($res);
+                        $letGo($res);
                         ($out['keep'])();
                         throw $ctx->make_error('binary_digest_required', 'The server offered no digest of the ' .
                             'whole file with the rest of it, and this SDK requires one (option requireDigest).');
@@ -200,7 +209,7 @@ class ProjectNameBinaryResumePlugin
                     $transfer['restarted'] = false;
                 } elseif (206 === $res?->status || !$restart) {
                     $settled = true;
-                    ($env['cancelBody'])($res);
+                    $letGo($res);
                     ($out['keep'])();
                     throw 206 === $res?->status ? self::invalid($ctx, 'the server answered a range other than ' .
                         'the rest of the file') : ($etag !== $from['etag'] ?
@@ -225,11 +234,13 @@ class ProjectNameBinaryResumePlugin
             $transfer['total'] = $total;
             $transfer['count'] = $offset;
 
-            // One answer's body appended to the partial: null when it is whole.
+            // One answer's body appended to the partial: null when it is whole. The
+            // answer is let go however its body ends, before the rest is asked for.
             $drain = function () use (&$res, &$offset, &$total, &$expect, &$hash, &$part, $env, $ctx, $out,
-                $transfer, $shorts): ?\Throwable {
+                $transfer, $shorts, $letGo): ?\Throwable {
+                $answer = $res;
                 try {
-                    foreach (($env['bodyChunks'])($res) as $chunk) {
+                    foreach (($env['bodyChunks'])($answer) as $chunk) {
                         $len = strlen($chunk);
                         if (null !== $total && $total < $offset + $len) {
                             throw $ctx->make_error('binary_truncated', "The server sent more than the {$total} " .
@@ -253,6 +264,8 @@ class ProjectNameBinaryResumePlugin
                     }
                 } catch (\Throwable $err) {
                     return $err;
+                } finally {
+                    $letGo($answer);
                 }
                 if (null !== $total && $offset !== $total) {
                     $short = $ctx->make_error('binary_truncated', "The server sent {$offset} of the {$total} " .
@@ -407,7 +420,7 @@ class ProjectNameBinaryResumePlugin
                     ($out['abort'])();
                 } catch (\Throwable $_e) {
                 }
-                ($env['cancelBody'])($res);
+                $letGo($res);
             }
         }
     }
