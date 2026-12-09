@@ -1723,7 +1723,7 @@ src/cmp/py/ReadmeTopHowto_py.ts 1831901eb938
 src/cmp/py/ReadmeTopQuick_py.ts c7cc6e587379
 src/cmp/py/ReadmeTopTest_py.ts 73ae87d5cf30
 src/cmp/py/Schema_py.ts ec7b0acb681d
-src/cmp/py/TestClean_py.ts ed71104a3441
+src/cmp/py/TestClean_py.ts 99ca04fe79b9
 src/cmp/py/TestDirect_py.ts 0cdaa140ec1f
 src/cmp/py/TestEntity_py.ts 1ea2b7c3ae77
 src/cmp/py/Test_py.ts 637c586815a4
@@ -1807,7 +1807,7 @@ tm/py/test/feature_harness.py 152f7c2587c1
 tm/py/test/omni.py a0c2cbc9c182
 tm/py/test/runner.py b96107933588
 tm/py/test/sdk-test-control.json ea9bf9046c8a
-tm/py/test/test_codec.py 9a04dac26e2a
+tm/py/test/test_codec.py c99812bc51b3
 tm/py/test/test_concurrency.py 6da2c2d9dee6
 tm/py/test/test_construction.py cb299fb18d8d
 tm/py/test/test_feature.py f7c5cc881785
