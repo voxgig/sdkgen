@@ -9,6 +9,7 @@
 #endif
 
 #include "ctest.h"
+#include "feature_harness.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -507,9 +508,20 @@ static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, con
     fetchdef, err);
 }
 
+static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
+  return cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
+    "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary));
+}
+
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
-  return projectname_sdk_new(cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
-    "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary)), NULL);
+  return projectname_sdk_new(binary_opts(base, binary), NULL);
+}
+
+// A signer that hashes the body cannot read a stream, so a stream goes out on
+// the scheme fh_keyed pins; NULL where the API declares none.
+static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
+  voxgig_value* opts = fh_keyed(binary_opts(base, binary));
+  return NULL == opts ? NULL : projectname_sdk_new(opts, NULL);
 }
 
 // A transfer's limits beside the timeout feature's deadline of 50 ms.
@@ -928,11 +940,17 @@ int main(void) {
   CHECK(NULL == err && 307 == to_int(getp(res, "status")), "O2: a PUT with a body answers the 307");
   seen_by(sdk, port);
 
+  ProjectNameSDK* streamer = stream_client(base, v_map());
   const char* upwhat[] = { "bytes, write", "a stream, write", "bytes, read" };
   for (int i = 0; i < 3; i++) {
+    ProjectNameSDK* via = 1 == i ? streamer : plain;
+    if (NULL == via) {
+      printf("transport: O3 (%s) skipped: %s\n", upwhat[i], FH_UNKEYED);
+      continue;
+    }
     at = 0;
     voxgig_value* body = 1 == i ? vfn(body_part, &at) : v_str("UP");
-    res = transfer_on(plain, 2 == i ? "read" : "write", url, cmap(3, "method", v_str("PUT"),
+    res = transfer_on(via, 2 == i ? "read" : "write", url, cmap(3, "method", v_str("PUT"),
       "headers", credential_headers(), "body", body), &err);
     snprintf(msg, sizeof(msg), "O3: an upload (%s) to another origin is refused", upwhat[i]);
     CHECK(mentions(err, "binary_redirect_refused", "an upload never follows"), msg);
@@ -950,25 +968,29 @@ int main(void) {
     !sent_credential(far), "O4: the other origin got the body and no credential");
 
   snprintf(url, sizeof(url), "%s/up-in", base);
-  at = 0;
-  res = transfer_on(plain, "write", url, cmap(3, "method", v_str("PUT"),
-    "headers", credential_headers(), "body", vfn(body_part, &at)), &err);
-  CHECK(mentions(err, "binary_redirect_refused", "cannot be sent again"),
-    "O5: a stream without reopen is refused");
-  CHECK(1 == count_of(seen_by(sdk, port)), "O5: one arrival");
+  if (NULL == streamer) {
+    printf("transport: O5 and O6 (a stream sent again) skipped: %s\n", FH_UNKEYED);
+  } else {
+    at = 0;
+    res = transfer_on(streamer, "write", url, cmap(3, "method", v_str("PUT"),
+      "headers", credential_headers(), "body", vfn(body_part, &at)), &err);
+    CHECK(mentions(err, "binary_redirect_refused", "cannot be sent again"),
+      "O5: a stream without reopen is refused");
+    CHECK(1 == count_of(seen_by(sdk, port)), "O5: one arrival");
 
-  at = 0;
-  REOPENED = 0;
-  res = transfer_on(plain, "write", url, cmap(4, "method", v_str("PUT"),
-    "headers", credential_headers(), "body", vfn(body_part, &at), "reopen", vfn(reopen_part, &at)),
-    &err);
-  api = seen_by(sdk, port);
-  CHECK(NULL == err && 200 == to_int(getp(res, "status")) && 1 == REOPENED,
-    "O6: a stream with reopen is sent again once");
-  CHECK(2 == count_of(api) && v_str_eq(getp(voxgig_as_list(api)->items[0], "body"), "one,two,three") &&
-    v_str_eq(getp(voxgig_as_list(api)->items[1], "body"), "one,two,three"),
-    "O6: both arrivals carry the body");
-  CHECK(NULL != get_str(headers_of(api, 1), "authorization"), "O6: the same origin keeps its credential");
+    at = 0;
+    REOPENED = 0;
+    res = transfer_on(streamer, "write", url, cmap(4, "method", v_str("PUT"),
+      "headers", credential_headers(), "body", vfn(body_part, &at), "reopen", vfn(reopen_part, &at)),
+      &err);
+    api = seen_by(sdk, port);
+    CHECK(NULL == err && 200 == to_int(getp(res, "status")) && 1 == REOPENED,
+      "O6: a stream with reopen is sent again once");
+    CHECK(2 == count_of(api) && v_str_eq(getp(voxgig_as_list(api)->items[0], "body"), "one,two,three") &&
+      v_str_eq(getp(voxgig_as_list(api)->items[1], "body"), "one,two,three"),
+      "O6: both arrivals carry the body");
+    CHECK(NULL != get_str(headers_of(api, 1), "authorization"), "O6: the same origin keeps its credential");
+  }
 
   ProjectNameSDK* cdn = binary_client(base, cmap(1, "hosts", clist(1, v_str("cdn.example.com"))));
   snprintf(url, sizeof(url), "%s/dl-out", base);
@@ -1043,9 +1065,14 @@ int main(void) {
   }
 
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
-  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(100))), "write", url,
-    cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);
-  CHECK(lapsed(err, "idle", 100), "L4: an upload the server never reads fails idle");
+  ProjectNameSDK* stalled = stream_client(lbase, cmap(1, "idle", v_num(100)));
+  if (NULL == stalled) {
+    printf("transport: L4 (an upload the server never reads) skipped: %s\n", FH_UNKEYED);
+  } else {
+    res = transfer_on(stalled, "write", url,
+      cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);
+    CHECK(lapsed(err, "idle", 100), "L4: an upload the server never reads fails idle");
+  }
 
   // The limit is many times the trickle's gap, for a loaded machine.
   snprintf(url, sizeof(url), "%s/trickle", lbase);
