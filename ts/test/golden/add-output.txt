@@ -1263,7 +1263,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts b5c1700d9d0e
 src/cmp/lua/ReadmeTopQuick_lua.ts 54bc678f9376
 src/cmp/lua/ReadmeTopTest_lua.ts a5647e458051
 src/cmp/lua/Schema_lua.ts e64ff9cff3b1
-src/cmp/lua/TestClean_lua.ts 18aa02db67be
+src/cmp/lua/TestClean_lua.ts 359605d1a876
 src/cmp/lua/TestDirect_lua.ts f0a67de65ffa
 src/cmp/lua/TestEntity_lua.ts 901e7acab965
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1293,7 +1293,7 @@ tm/lua/feature/test_feature.lua 573b181972cd
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
-tm/lua/test/codec_test.lua 78e4c834794f
+tm/lua/test/codec_test.lua b4996a6fa0c8
 tm/lua/test/construction_test.lua 31377fe4a15b
 tm/lua/test/extend_test.lua 5975d659b0ed
 tm/lua/test/filecontent_test.lua 83c86f2157d5
