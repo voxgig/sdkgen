@@ -228,11 +228,12 @@ final class PipelineTest: XCTestCase {
     let made = VList()
     let ctx = plCtx(client, utility, nil)
     ctx.op = Operation(vm(("entity", .string("x")), ("name", .string("list"))))
-    ctx.entity = PlEntity("x", made)
+    let ent = PlEntity("x", made)
+    ctx.entity = ent
     ctx.spec = Spec(vm(("step", .string("s"))))
     ctx.result = Result(vm(("resdata",
       .list([.map(vm(("a", .int(1)))), .map(vm(("a", .int(2))))]))))
-    let result = try! utility.makeResult(ctx)
+    let result = withExtendedLifetime(ent) { try! utility.makeResult(ctx) }
     XCTAssertEqual(result.resdata.asList?.items.count, 2)
     XCTAssertEqual(made.items.count, 2)
   }
@@ -242,10 +243,11 @@ final class PipelineTest: XCTestCase {
     let made = VList()
     let ctx = plCtx(client, utility, nil)
     ctx.op = Operation(vm(("entity", .string("x")), ("name", .string("list"))))
-    ctx.entity = PlEntity("x", made)
+    let ent = PlEntity("x", made)
+    ctx.entity = ent
     ctx.spec = Spec(vm(("step", .string("s"))))
     ctx.result = Result(vm(("resdata", .list([]))))
-    let result = try! utility.makeResult(ctx)
+    let result = withExtendedLifetime(ent) { try! utility.makeResult(ctx) }
     XCTAssertEqual(result.resdata.asList?.items.count, 0)
   }
 
