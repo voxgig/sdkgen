@@ -287,7 +287,7 @@ ${!header ? '' : `;; A header the caller set under the scheme's name in another 
 (defn- own-spelled? [headers options]
   (let [named (hash-set ${declared} (prepare-auth-name options))]
     (boolean (and (vs/ismap headers)
-                  (some #(contains? named (.toLowerCase (str %) java.util.Locale/ROOT)) (vs/keysof headers))))))
+                  (some #(contains? named (.toLowerCase ^String % java.util.Locale/ROOT)) (vs/keysof headers))))))
 
 `};; Whether a credential went onto this request under the scheme's name, kept on
 ;; the call's context for the error a 401 or 403 becomes. None where the secrets

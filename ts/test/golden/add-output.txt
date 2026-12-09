@@ -152,7 +152,7 @@ src/cmp/clojure/Gitignore_clojure.ts 02def6714f53
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts a598a98ed874
 src/cmp/clojure/Package_clojure.ts d675493d467e
-src/cmp/clojure/PrepareAuth_clojure.ts 812be1b61513
+src/cmp/clojure/PrepareAuth_clojure.ts 387299e4901a
 src/cmp/clojure/ReadmeEntity_clojure.ts 89c87aee76eb
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
 src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
