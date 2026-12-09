@@ -5,6 +5,7 @@ const {
   BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
 } = require('../../utility/BinaryUtility')
 const { RAW_BODY, headerInteger, headerValue, isStream } = require('../../utility/MediaUtility')
+const { OPTION, option } = require('../../utility/OptionUtility')
 const {
   answeredFile, bodyFailure, contentCoding, contentRange, lengthFailure, numericOption,
   rangeAnswered,
@@ -725,7 +726,7 @@ class BinaryFeature extends BaseFeature {
     transfer.total = length
 
     const memory = 'memory' === mode
-    const max = numericOption(ctx.options?.maxBuffer, MAX_BUFFER)
+    const max = numericOption(option(ctx, OPTION['limit.buffer']), MAX_BUFFER)
     if (memory && null != length && length > max) {
       throw ctx.error('binary_too_large', 'response: body of ' + length +
         ' bytes exceeds maxBuffer (' + max + ' bytes)')

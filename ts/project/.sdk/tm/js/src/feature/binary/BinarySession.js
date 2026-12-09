@@ -3,6 +3,7 @@
 const { BinarySourceBase, isBlob, isBytes, toBytes } = require('../../utility/BinaryUtility')
 const { RAW_BODY, headerValue } = require('../../utility/MediaUtility')
 const { numericOption, transferHosts } = require('../../utility/TransferUtility')
+const { OPTION, option } = require('../../utility/OptionUtility')
 
 
 const PLUGIN = new Map([['tus', 'session-tus'], ['ietf', 'session-rufh']])
@@ -234,7 +235,7 @@ function asSource(entity, source) {
 
 function apiOrigin(ctx) {
   try {
-    return new URL(ctx.options?.base).origin
+    return new URL(option(ctx, OPTION.base)).origin
   }
   catch (_e) {
     return undefined

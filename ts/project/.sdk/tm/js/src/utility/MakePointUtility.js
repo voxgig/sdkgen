@@ -1,6 +1,6 @@
 const { bytesRefused, liftSources } = require('./BinaryUtility')
 const { paramValue } = require('./ParamUtility')
-const { allowed } = require('./PrepareMethodUtility')
+const { DERIVED, OPTION, allows, option } = require('./OptionUtility')
 const { opAction, opKeys } = require('./OpKeyUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
@@ -144,13 +144,14 @@ function selectPoint(ctx) {
 
   const getprop = ctx.utility.struct.getprop
   const op = ctx.op
-  const options = ctx.options
 
-  if (!opKeys(ctx).some((key) => allowed(options.allow.op, key))) {
+  const allowop = option(ctx, DERIVED.allowop)
+  if (!opKeys(ctx).some((key) => allows(allowop, key))) {
     const action = opAction(ctx)
     return ctx.error('point_op_allow', 'Operation "' + op.name +
       (null == action ? '' : ':' + action) +
-      '" not allowed by SDK option allow.op value: "' + options.allow.op + '"')
+      '" not allowed by SDK option ' + OPTION['allow.op'].path + ' value: "' +
+      option(ctx, OPTION['allow.op']) + '"')
   }
 
   if (0 === op.points.length) {

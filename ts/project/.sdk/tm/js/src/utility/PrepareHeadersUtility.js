@@ -1,6 +1,7 @@
 
 const { callArgs } = require('./ParamUtility')
 const { mediaHeaders } = require('./MediaUtility')
+const { OPTION, option } = require('./OptionUtility')
 
 /** @typedef {InstanceType<typeof import('../types').Context>} Context */
 /** @typedef {InstanceType<typeof import('./StructUtility').StructUtility>} StructUtility */
@@ -12,14 +13,22 @@ const { mediaHeaders } = require('./MediaUtility')
 function prepareHeaders(ctx) {
   const struct = ctx.utility.struct
   const clone = struct.clone
-  const getprop = struct.getprop
   const stringify = struct.stringify
 
-  const client = ctx.client
+  // A call's own headers replace the client's of the same name, whatever its case.
+  const own = clone(option(ctx, OPTION.headers) || {})
+  const call = ctx.ctrl?.headers
+  if (null != call && 'object' === typeof call) {
+    for (const name of Object.keys(call)) {
+      const lower = name.toLowerCase()
+      for (const key of Object.keys(own)) {
+        if (lower === key.toLowerCase()) delete own[key]
+      }
+      own[name] = call[name]
+    }
+  }
 
-  const options = client.options()
-
-  let out = mediaHeaders(ctx.point, clone(getprop(options, 'headers', {})))
+  let out = mediaHeaders(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
   for (const arg of callArgs(ctx, 'header')) {
