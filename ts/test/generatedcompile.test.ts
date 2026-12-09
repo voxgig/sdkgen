@@ -854,7 +854,7 @@ function signaturesWritten(sdkroot: string, fence: string, call: RegExp,
   runs: (code: string) => boolean = () => true): number {
   return docBlocks(sdkroot, fence).filter((block) => runs(block.code)).flatMap((block) =>
     [...block.code.matchAll(call)].map((m) => m[1]).filter((name) => {
-      const at = name.replace(/[$]/g, '\\$')
+      const at = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       return !new RegExp('(?<![\\w$.])' + at + '\\s*(?::=|=(?![=>~]))').test(block.code) &&
         !new RegExp('\\b(?:my|our|local|const|let|var)\\b[^\\n;=]*' + at + '\\b').test(block.code)
     })).length
