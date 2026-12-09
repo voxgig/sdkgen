@@ -543,8 +543,9 @@ not affected. [The safe path](#the-safe-path) is the whole upgrade.
 
 ## Upgrade to 4.64.0
 
-4.64.0 changes what the generated documents show of the credential, and
-what the `py-data` package does without one. A README's quick start shows
+4.64.0 changes what the generated documents show of the credential, what
+the `py-data` package does without one, and what the README example tests
+check. A README's quick start shows
 the API key only where the calls it demonstrates need one, as the API's
 definition says of each operation; that changes documents, and nothing an
 SDK client does. The `py-data` quickstart notebook writes its placeholder
@@ -558,12 +559,15 @@ API answers or refuses each call itself. Where the project requires the
 credential, `data()` raises only where the SDK refuses, and no longer with
 `auth=None`, in test mode, or with an active `secrets` feature.
 In a project that requires its credential, the how-to guides pass it to
-each client they build outside test mode, as the quick starts do. apidef 8.39.0
+each client they build outside test mode, as the quick starts do.
+The README example tests of seven targets build each client a block
+constructs as written, outside test mode, so an example that the project's
+own credential refusal stops now fails its README test. apidef 8.39.0
 is the first release to record what an operation needs, so move it with the
 generator, as [Move apidef, the language pack and docgen with the
 generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
 describes. Under an older apidef the quick starts and the notebook read as
-they did, and `data()` and the how-to guides change all the same.
+they did, and `data()`, the how-to guides and the README tests change all the same.
 
 ### Read what a regeneration changes in a README
 
@@ -605,10 +609,12 @@ A regeneration with 4.64.0 changes these files, and no other:
 | `py-data` | `notebooks/quickstart.ipynb` | The same, in the credentials step, whose code cell writing a placeholder key is left out where the first table's call needs no key, or, with no table, where no operation does. |
 | `py-data` | `test/test_keyless.py` | New. It builds `data()` with no credential outside test mode, and checks that one request carries none, or that the SDK refuses and `data()` says where to set the key where the project requires the credential. It also builds `data()` with `auth=None`, in test mode, and with an active `secrets` feature, each of which the SDK exempts. |
 | `c`, `clojure`, `csharp`, `elixir`, `go`, `java`, `kotlin`, `lua`, `ocaml`, `perl`, `php`, `py`, `rb`, `rust`, `scala`, `swift`, `zig` | `README.md` | In a project that requires its credential, the clients of the how-to guides, as [Read the how-to guides of a project that requires its credential](#read-the-how-to-guides-of-a-project-that-requires-its-credential) lists. |
+| `go`, `lua`, `perl`, `php`, `py`, `rb`, `ts` | the README test | It builds each client a block constructs as written too, as [Build each README client as a reader would](#build-each-readme-client-as-a-reader-would) describes. |
 
 Under an apidef older than 8.39.0 no quick start changes, so only the config
-files, the `py-data` package's files and the how-to guides of a project that
-requires its credential change. The config file of each SDK target:
+files, the `py-data` package's files, the how-to guides of a project that
+requires its credential and the README tests change. The config file of each
+SDK target:
 
 | Target | Config file |
 | --- | --- |
@@ -728,6 +734,71 @@ These files change, and only in a project that requires its credential:
 In a project that does not require its credential these files are the
 same, byte for byte. The how-to guides of `ts` and `js` already pass the
 key, and that of `cpp` builds only a test client.
+
+### Build each README client as a reader would
+
+The README example tests of the TypeScript, Python, Ruby, PHP, Lua, Perl
+and Go SDKs now build each client a block constructs twice. The first
+build uses the options the block wrote, outside test mode. The second is
+the seeded test client, which runs the block's calls with no network, as
+before. Until 4.64.0 the test built only the seeded client, which the
+credential refusal exempts, so a quick start that a reader could not run
+passed. Each target's README test is regenerated:
+
+| Target | README test |
+| --- | --- |
+| `go` | `test/readme_examples_test.go` |
+| `lua` | `test/readme_examples_test.lua` |
+| `perl` | `t/readme_examples.t` |
+| `php` | `test/ReadmeExamplesTest.php` |
+| `py` | `test/test_readme_examples.py` |
+| `rb` | `test/readme_examples_test.rb` |
+| `ts` | `test/readme_examples.test.ts` |
+
+A project that requires its credential and keeps an example building its
+client without it now has a failing README test. So does a project whose
+example passes an option the SDK refuses for any other reason, an unknown
+server name for instance. The failure quotes the block and the error, and
+says how to fix it:
+
+```text
+snippet 3 builds a client the SDK refuses outside test mode, as a reader running it would see:
+    auth_required: Acme: the API requires a credential: set the apikey option, or, for a client that calls only endpoints needing no credential, pass auth: null
+  Pass the credential it names, or auth: null for a client that calls only operations needing none.
+```
+
+Two rules keep the check to what a block shows on its own:
+
+- A construction whose whole argument list is one name the block never
+  assigns is a signature, such as `client = AcmeSDK(options)` under a
+  Reference heading. The test does not build it as written, and runs it
+  seeded, as before. The rule also covers a README that sets `options` in
+  one block and builds the client in the next.
+- Only a refusal by the client itself fails the test: the SDK's own error,
+  with its code, such as `auth_required`. Any other error raised while the
+  arguments are evaluated or passed, a name another block defines or a
+  missing file for instance, means the test cannot evaluate that
+  construction. It counts the construction and passes.
+
+Each test prints one line with three counts, in the same words in every
+language:
+
+```text
+readme: built 7 as written, 2 signatures, 0 not evaluable
+```
+
+A construction the line counts as `not evaluable` is an example that a
+reader cannot run as it stands, so read the line after a change to a
+README.
+
+Change the block, not the test. Pass the credential, from an environment
+variable if you like: a variable the block reads and the test machine
+lacks holds a placeholder for that build, as does a credential option the
+block passes empty. Or pass `auth: null`, and `auth = false` in Lua, for a
+client that calls only operations needing none. A block that means to
+show test mode writes `<Name>SDK.test(...)`, which the test leaves alone.
+In Go the check covers the complete programs and the file examples, the
+blocks the test runs, and not the fragments it only compiles.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

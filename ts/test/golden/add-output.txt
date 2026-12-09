@@ -693,7 +693,7 @@ src/cmp/go/Main_go.ts b0ff9857ec97
 src/cmp/go/Package_go.ts 111b2b904994
 src/cmp/go/PrepareAuth_go.ts 2ad9d92a4ead
 src/cmp/go/ReadmeEntity_go.ts 5db5cd34c67a
-src/cmp/go/ReadmeExamplesTest_go.ts e3358fc26c02
+src/cmp/go/ReadmeExamplesTest_go.ts 9e133f45c77e
 src/cmp/go/ReadmeExplanation_go.ts beb59ccca103
 src/cmp/go/ReadmeHowto_go.ts d0af11c4c1fe
 src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
@@ -1251,7 +1251,7 @@ src/cmp/lua/Main_lua.ts 0f7240e4c959
 src/cmp/lua/Package_lua.ts 52ae8251c120
 src/cmp/lua/PrepareAuth_lua.ts f0edc530de67
 src/cmp/lua/ReadmeEntity_lua.ts b56b89249dc9
-src/cmp/lua/ReadmeExamplesTest_lua.ts 9f86afac6d11
+src/cmp/lua/ReadmeExamplesTest_lua.ts 53cd2c9d7f5e
 src/cmp/lua/ReadmeExplanation_lua.ts 92961440f875
 src/cmp/lua/ReadmeHowto_lua.ts be7577581153
 src/cmp/lua/ReadmeInstall_lua.ts 7b73e18637c2
@@ -1477,7 +1477,7 @@ src/cmp/perl/Main_perl.ts 8ca7f0b1e7a0
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts 12d6c9e22e79
 src/cmp/perl/ReadmeEntity_perl.ts 8c513d8a73dc
-src/cmp/perl/ReadmeExamplesTest_perl.ts ceee17253758
+src/cmp/perl/ReadmeExamplesTest_perl.ts a196ed4f4b40
 src/cmp/perl/ReadmeExplanation_perl.ts 955c9fd61eee
 src/cmp/perl/ReadmeHowto_perl.ts 25c036d00712
 src/cmp/perl/ReadmeInstall_perl.ts 911456ae0bbe
@@ -1595,7 +1595,7 @@ src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
 src/cmp/php/PrepareAuth_php.ts 2f202da4f8f9
 src/cmp/php/ReadmeEntity_php.ts f739b5a4df92
-src/cmp/php/ReadmeExamplesTest_php.ts 9b76ef67b36d
+src/cmp/php/ReadmeExamplesTest_php.ts 86d1c9ba19d1
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
 src/cmp/php/ReadmeHowto_php.ts 5c97137096b0
 src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
@@ -1711,7 +1711,7 @@ src/cmp/py/Main_py.ts 602b45e1494d
 src/cmp/py/Package_py.ts 9e33965159f7
 src/cmp/py/PrepareAuth_py.ts 18a3ca50cf14
 src/cmp/py/ReadmeEntity_py.ts 3b7500ebe57c
-src/cmp/py/ReadmeExamplesTest_py.ts a1c47b42163f
+src/cmp/py/ReadmeExamplesTest_py.ts f4ed6778f9f0
 src/cmp/py/ReadmeExplanation_py.ts 96d01b6f00b7
 src/cmp/py/ReadmeHowto_py.ts 1622b6b08e7c
 src/cmp/py/ReadmeInstall_py.ts b627488fce3b
@@ -1861,7 +1861,7 @@ src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 2391c7fb8c9b
 src/cmp/rb/PrepareAuth_rb.ts 0313475ecf56
 src/cmp/rb/ReadmeEntity_rb.ts 35fee75d4e36
-src/cmp/rb/ReadmeExamplesTest_rb.ts cb51a7ba3378
+src/cmp/rb/ReadmeExamplesTest_rb.ts a1c088d74286
 src/cmp/rb/ReadmeExplanation_rb.ts 413dee3011ac
 src/cmp/rb/ReadmeHowto_rb.ts f099f78b453d
 src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
@@ -2418,7 +2418,7 @@ src/cmp/ts/Package_ts.ts 265bd5032514
 src/cmp/ts/PrepareAuth_ts.ts e410cedc0d57
 src/cmp/ts/ReadmeEntity_ts.ts 1dc3d65a5bb5
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
-src/cmp/ts/ReadmeExamplesTest_ts.ts 1bd8c71c86cb
+src/cmp/ts/ReadmeExamplesTest_ts.ts 12e21a9a4917
 src/cmp/ts/ReadmeExplanation_ts.ts b4826fdb74b9
 src/cmp/ts/ReadmeHowto_ts.ts 9595f6cf37e2
 src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
