@@ -1,7 +1,8 @@
 # Design note: credentials as scheme kinds (D33)
 
-Status: **ruled** on Q1 to Q8 (2026-12-09), which are R29 to R36 of
-`docs/design/sdk-options-plan.md`; **Q9 is open**. Proposed on
+Status: **ruled** on Q1 to Q9 (2026-12-09), which are R29 to R37 of
+`docs/design/sdk-options-plan.md`, and on when `hmac_inactive` moves
+(C8.4), which is R38. Proposed on
 2026-12-04, for the maintainer before P7 writes any target, as that
 plan's D33 requires, and put in two parts (section 4). Nothing here is
 implemented. It works under the plan's D23 to D32 and rulings R8, R9,
@@ -403,7 +404,8 @@ project's own (C1.4, C4.3, C5.2, C5.5, C8.6).
   API can leave an operation open, as PayConex leaves 1 of its 44 (the
   plan's section 12). That is a default refusal of a client the API would
   answer, which AGENTS.md's rule since R28 does not allow, so P7 moves it
-  under the requirement in every target. Nothing changes for PayConex,
+  under the requirement in every target, and not sooner (R38). Nothing
+  changes for PayConex,
   whose model sets the requirement.
 - **C8.5** `main.kit.fact.auth.needs` becomes the `option` list of each
   set, and `main.kit.fact.auth.credential` the set's `credential` (C1.1),
@@ -411,7 +413,7 @@ project's own (C1.4, C4.3, C5.2, C5.5, C8.6).
   PayConex's model (D28).
 - **C8.6 The requirement's spelling.** The requirement stays one switch
   on the API's auth, `main.kit.config.auth.required`, which no record
-  takes over (Q9, open). A record's `required` (D1) refuses a client
+  takes over (Q9, R37). A record's `required` (D1) refuses a client
   without that one option, so on the records of every set it would demand
   every set at once, and read per set instead it would mean one thing on
   a credential and another on every other option. The exemptions of C8.3
@@ -435,8 +437,8 @@ project's own (C1.4, C4.3, C5.2, C5.5, C8.6).
 5. **D28.** Every set is named (C8.2, R36). A minor keeps two exemptions
    where the requirement is on (C8.3). A chosen set's feature is checked
    only under the requirement, and `hmac_inactive` moves under it (C8.4).
-   The requirement stays one switch that no record takes over (C8.6), on
-   which Q9 is open.
+   The requirement stays one switch that no record takes over (C8.6,
+   R37), and `hmac_inactive` moves under it in P7 (C8.4, R38).
 6. **D24, P6, P7.** Binding lands at P6 (C7.3, R35), counts every declared
    scheme from then, and the kinds but `client` and `refresh` apply from
    P6 (C7.4).
@@ -470,7 +472,8 @@ The maintainer ruled on Q1 to Q8 on 2026-12-09, in two dialogs, and chose
 the first option of each, which this note recommended. Each is recorded
 with its question, its options as put, and the label of the answer
 verbatim. They are R29 to R36 of the plan. Q9 was written after them, on
-what D28 leaves to this note, and is open.
+what D28 leaves to this note, and put in a third dialog beside a question
+on when `hmac_inactive` moves (C8.4); those two answers are R37 and R38.
 
 | Question | Dialog | Put | Answered | Answer | Ruling |
 | --- | --- | --- | --- | --- | --- |
@@ -482,6 +485,8 @@ what D28 leaves to this note, and is open.
 | Q6 | 12 | 2026-12-09T15:24:25Z | 2026-12-09T16:27:26Z | "The project (Recommended)" | R34 |
 | Q7 | 12 | 2026-12-09T15:24:25Z | 2026-12-09T16:27:26Z | "In 5.0.0 (Recommended)" | R35 |
 | Q8 | 12 | 2026-12-09T15:24:25Z | 2026-12-09T16:27:26Z | "Every set (Recommended)" | R36 |
+| Q9 | 13 | 2026-12-09T17:14:19Z | 2026-12-09T17:40:13Z | "Keep the one switch (Recommended)" | R37 |
+| C8.4 | 13 | 2026-12-09T17:14:19Z | 2026-12-09T17:40:13Z | "Move it in P7 (Recommended)" | R38 |
 
 **Q1. How does apidef publish every requirement set in declared order, and
 an exchange for each scheme?** Today it publishes one primary scheme, the
@@ -605,8 +610,8 @@ requires a credential (C8).
 
 **Q9. How does a project's model state that its SDK requires a
 credential, once credentials are option records, where its API accepts
-any one of several sets?** Open: written on 2026-12-09, after the
-rulings, and not yet put. Since 4.63.0 a project asks for the refusal
+any one of several sets?** Written on 2026-12-09, after the rulings,
+and put in dialog 13. Since 4.63.0 a project asks for the refusal
 with one line, `main: kit: config: auth: required: true` (R28), and D28
 says the records take that over. A record's `required` (D1) refuses a
 client without that one option, so written on the records of every set
@@ -628,3 +633,25 @@ first answer is the recommendation.
   grammar, the sets that satisfy it:
   `main: kit: config: auth: required: ['api_token']`. Cost: a second form
   of one key, for a need not yet seen.
+
+Answer: "Keep the one switch (Recommended)", option (a). R37; C8.6.
+
+**On `hmac_inactive` (C8.4).** Put in dialog 13 beside Q9: on sdkgen
+`main`, every bundled target refuses to construct a client with
+`hmac_inactive` when the chosen scheme signs and the `hmac` feature is
+off, which is its default, even for an operation the API leaves open.
+That is a default refusal under R28's rule, met only by an SDK whose
+project declares an HMAC scheme (PayConex today).
+
+- (a) Move it under the requirement in P7, with the credential mark's
+  `feature` field that tells a caller the signer is off, as C8.4 has it.
+  Until then a project with an HMAC scheme switches the `hmac` feature
+  on.
+- (b) Move it now, in a minor across the twenty targets' make-options, as
+  4.63.0 moved `auth_required`. Cost: a change out of the plan's order,
+  without the mark that explains the `401`.
+- (c) Keep it, as a check of a configuration rather than a refusal for a
+  missing credential, recorded as an exception to R28's rule. Cost: the
+  rule gains an exception.
+
+Answer: "Move it in P7 (Recommended)", option (a). R38; C8.4.

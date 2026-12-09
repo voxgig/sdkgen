@@ -3,7 +3,7 @@
 Status: **plan, approved by the maintainer** (drafted 2026-12-02, ruled
 and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 2026-12-08 by R28, which makes #579's credential refusal opt-in, and
-2026-12-09 by R29 to R36, the rulings on the design note of D33). The
+2026-12-09 by R29 to R38, the rulings on the design note of D33). The
 packages are built in the order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
@@ -22,10 +22,10 @@ is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the thirty-six rulings given on it: one replaces another, R24
+records the thirty-eight rulings given on it: one replaces another, R24
 approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
-and R29 to R36 answer the questions of the design note of D33. Sections
+and R29 to R38 answer the questions of the design note of D33. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
 of them after approval the amendment is dated in place. The draft the
 first thirteen were given on is commit 06453bf7 of this file; decisions
@@ -760,9 +760,12 @@ target keeps literal keys.
   rule, switched on in PayConex's own model. Where an API accepts
   alternatives, `required` on each record would demand every set at once,
   so how the records spell a requirement that any one set satisfies is
-  settled in the design note of D33. Its Q9 puts that to the maintainer
-  and is open: the note proposes that the switch stays and that no record
-  takes it over (the D33 note's C8.6).
+  settled in the design note of D33. *Amended 2026-12-09 by R37.* The
+  switch stays, and no record takes it over: with it on, any one set
+  satisfies the requirement, with the exemptions above, and `required:
+  true` on a record a scheme's slot binds is refused at generation,
+  naming the switch (the D33 note's C8.6). "The records take it over",
+  above, is withdrawn.
   As approved on 2026-12-04, D28 began: "The refusal that #579 builds
   (F26) generalises: the constructor refuses a client when the API
   declares security and no set can be satisfied". R28 replaced that
@@ -829,8 +832,9 @@ target keeps literal keys.
   `auth.scheme` names a set of several schemes.
   *Amended 2026-12-09.* The note is `docs/design/credentials-note.md`.
   Its eight questions were put on 2026-12-04 and 2026-12-09 and ruled on
-  2026-12-09, as R29 to R36. Its Q9, written after them, asks how the
-  records spell the requirement (D28), and is open.
+  2026-12-09, as R29 to R36. Its Q9, written after them on how the
+  records spell the requirement (D28), was ruled the same day as R37,
+  beside R38 on when `hmac_inactive` moves.
 
 By ruling Q9 of the PayConex review, credentials are not placed under
 `auth`. R9 keeps them at the top level, and a project that wants another
@@ -1126,7 +1130,7 @@ words and are quoted. The others chose one of the answers offered,
 except R28, which answers no question this plan put. On 2026-12-08 the
 maintainer called the refusal that #579 built a flaw and ruled on it,
 after the measurement section 12 records, and its row states the
-question it settles. R29 to R36 answer the eight questions of the design
+question it settles. R29 to R36 answer the first eight questions of the design
 note of D33 (`docs/design/credentials-note.md`, section 4), put on
 2026-12-04 (Q1 to Q4) and 2026-12-09 (Q5 to Q8) and ruled on 2026-12-09.
 Each chose the answer the note recommended, and the note records each
@@ -1170,6 +1174,8 @@ answer's words.
 | R34 | Does the generator bind PayConex's two schemes to one key pair itself? | No. PayConex's project writes the binding under `main.kit.config.auth.bind`, and the generator infers none. |
 | R35 | Does the binding of credential slots to options land in 5.0.0 or in the credentials minor after it? | In 5.0.0, with the role options (P6). |
 | R36 | Where the project requires a credential and the caller chose no set, what does the refusal name? | Every set, in declared order: "set `apiemail` and `apikey`, or `token`". |
+| R37 | How does a project's model state that its SDK requires a credential, once credentials are option records, where its API accepts any one of several sets? | The one switch, `main.kit.config.auth.required`, stays, and no record takes it over: with it on, any one set satisfies it. `required: true` on a record a scheme binds is refused at generation, naming the switch. |
+| R38 | When does `hmac_inactive`, a default refusal since #596, move under the project's requirement? | In P7, with the credential mark's `feature` field, as the D33 note has it. Until then a project with an HMAC scheme switches the `hmac` feature on. |
 
 What the rulings changed, against the draft:
 
@@ -1210,7 +1216,7 @@ What the rulings changed, against the draft:
   on a model that sets it, and a new case pins that a client made without
   its credential constructs where it is not set.
 
-R29 to R36 were given after approval, on the design note of D33:
+R29 to R38 were given after approval, on the design note of D33:
 
 - **R29** made D32 a replacement in apidef's next major, which S5 now
   needs, and has sdkgen cap its peer range on apidef from its next
@@ -1228,6 +1234,9 @@ R29 to R36 were given after approval, on the design note of D33:
   shared pair once.
 - **R36** made the refusal, where the project requires a credential, name
   every set where the caller chose none (D28).
+- **R37** kept `main.kit.config.auth.required` as the one statement of the
+  requirement, and withdrew D28's "the records take it over".
+- **R38** left `hmac_inactive` in place until P7 (section 12).
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
@@ -1374,12 +1383,11 @@ alone, so it is one window.
 
 ### P7. Credentials
 
-*Amended 2026-12-09 by R29, R35 and R36.* The design note is ruled, but
-for its Q9, the apidef change is a major, and the binding is P6's.
+*Amended 2026-12-09 by R29 and R35 to R38.* The design note is ruled,
+the apidef change is a major, and the binding is P6's.
 
 - The design note of D33, `docs/design/credentials-note.md`, ruled on
-  2026-12-09 (R29 to R36). Its Q9, how the model spells the requirement
-  (D28), is open.
+  2026-12-09 (R29 to R38). The requirement stays one switch (R37).
 - apidef's next major (D32, R29), released first, and sdkgen's peer range
   on apidef floored on it, with the helper that derives
   `main.kit.info.security` for a component that still reads it.
@@ -1389,7 +1397,8 @@ for its Q9, the apidef change is a major, and the binding is P6's.
   none (R36). No target refuses by default. A chosen set whose feature is
   off is refused only under the requirement, and otherwise the call's
   credential mark names the feature; `hmac_inactive`, which refuses by
-  default since #596, moves under it (the D33 note's C8.4).
+  default since #596, moves under it here and not sooner (R38, the D33
+  note's C8.4).
 - The `client` and `refresh` kinds bound to the `secrets` exchange (D31).
   The exchange keeps its source. The `hmac` kind is bound to its feature
   the same way, as #596, merged on 2026-12-04, binds it today.
@@ -1547,7 +1556,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   requires a credential (`tm/ts/src/utility/MakeOptionsUtility.ts`). An
   `hmac` API can leave an operation open, as PayConex leaves 1 of its 44,
   so this is a default of the kind R28 withdrew, made before R28. The D33
-  note moves it under the requirement in P7 (C8.4). Only a project's guide
+  note moves it under the requirement in P7 (C8.4), and R38 keeps it
+  there until then. Only a project's guide
   declares an `hmac` scheme (H2), and PayConex's, the one known, sets the
   requirement, so the move changes no SDK known.
 - java rethrows an invalid option as `IllegalArgumentException`
@@ -1625,21 +1635,16 @@ To be confirmed and filed, and fixed in P4 unless noted.
   strings today so that each target reads the same schema, as
   `docs/explanation/secret-redaction.md` says. P6 starts by finding which
   port needs that, before `allow` and `clean` are retyped.
-- **How the records spell a requirement of one set among several** (D28,
-  R28): `required` on each credential record demands every set, so the
-  note of D33 settles the form an API with alternatives takes. It is that
-  note's Q9, open since 2026-12-09. The note proposes that
-  `main.kit.config.auth.required` stays the one switch and that no record
-  takes it over (C8.6).
 - **Three retirements wait on a check.** `entity`, `test.entity` and
   `auth.in` are retired once P6 confirms that no packaged target reads
   them.
 - **The keys of a feature's `config.option` block** (D4), settled in P1.
 
-*Amended 2026-12-09.* Two points left this list. The binding of
+*Amended 2026-12-09.* Three points left this list. The binding of
 PayConex's two schemes is its project's to write (R34), in 5.0.0 (R35).
-The design note of D33 was put to the maintainer and ruled (R29 to R36),
-but for its Q9, the second point above.
+The design note of D33 was put to the maintainer and ruled (R29 to R38).
+How the records spell a requirement that any one of several sets
+satisfies is the one switch no record takes over (R37).
 
 ## 15. Sources for section 5
 
