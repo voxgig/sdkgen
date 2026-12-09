@@ -35,10 +35,11 @@ type Suite = {
 
 const count = (src: string, re: RegExp): number => (src.match(re) || []).length
 
-// Every top-level describe but the auth-off one carries the skip.
+// Every top-level describe but the auth-off one carries the skip, beside the
+// one for an SDK whose clients sign and that declares no scheme to pin.
 const describesSkip = (src: string): string | null => {
   const all = count(src, /^describe\(/gm)
-  const skipped = count(src, /^describe\('[^']+', \{ skip: NOAUTH \}, \(\) => \{$/gm)
+  const skipped = count(src, /^describe\('[^']+', \{ skip: NOAUTH \|\| KEYLESS \}, \(\) => \{$/gm)
   const off = count(src, /^describe\('secrets with auth off', \(\) => \{$/gm)
   return 1 < all && 1 === off && all === skipped + off ? null
     : skipped + ' of ' + all + ' describe blocks skip, ' + off + ' runs with auth off'
@@ -133,7 +134,7 @@ const SUITES: Record<string, Suite> = {
   },
   rust: {
     file: 'rust/tests/feature/secrets/main.rs',
-    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\)\s*\}/,
+    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&getp\(&RUSTCRATE::make_config\(\), "options"\), "auth"\), Value::Map\(_\)\)\s*\}/,
     each: {
       test: /^#\[test\]\nfn (?!auth_off_)/gm,
       guarded: /^#\[test\]\nfn \w+\(\) \{\n {4}if skipped_without_auth\(\) \{\n {8}return;\n {4}\}\n/gm,
@@ -141,7 +142,7 @@ const SUITES: Record<string, Suite> = {
   },
   zig: {
     file: 'zig/test/feature/secrets/secrets_test.zig',
-    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) == \.object\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;/,
+    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) == \.object\) return placesKey\(\);\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;\s*\}\s*(\/\/[^\n]*\n\s*)*fn placesKey\(\) bool \{\s*if \(keyed\(vnull\(\)\) != null\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: \{s\}\\n", \.\{UNKEYED\}\);\s*return false;/,
     each: {
       test: /^test "(?!auth off)/gm,
       guarded: /^test "[^"]*" \{\n {4}if \(!present\(\) or !placesCredential\(\)\) return error\.SkipZigTest;\n/gm,

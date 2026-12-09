@@ -73,9 +73,71 @@ fn present() bool {
 // Read from the config, never from a probe: an SDK whose config declares no
 // auth places no credential, and these tests assert on the one it places.
 fn placesCredential() bool {
-    if (h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object) return true;
+    if (h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object) return placesKey();
     std.debug.print("\n  SKIP secrets: this SDK's config declares no auth, so it places no credential\n", .{});
     return false;
+}
+
+// An SDK whose clients sign, and that declares no scheme to pin, places no key.
+fn placesKey() bool {
+    if (keyed(vnull()) != null) return true;
+    std.debug.print("\n  SKIP secrets: {s}\n", .{UNKEYED});
+    return false;
+}
+
+// fh.zig's keyed, which this module cannot import: where a client of these
+// options would sign, they are pinned to the first declared scheme placing a
+// key where the primary does; null where there is none.
+const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
+    "placing a credential where its primary does";
+
+fn placement(auth: Value) []const u8 {
+    const in = h.get_str(auth, "in") orelse "";
+    return if (0 == in.len) "header" else in;
+}
+
+fn keyed(opts: Value) ?Value {
+    const given = h.omap();
+    if (opts == .object) {
+        var it = opts.object.iterator();
+        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    const scope = h.omap();
+    for ([_][]const u8{ "auth", "server", "base" }) |key| {
+        if (given.object.get(key)) |val| h.setp(scope, key, val);
+    }
+    const config = sdk.make_config();
+    const schemes = h.getp(config, "schemes");
+    if (schemes != .array) return given;
+    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return given;
+    var signs = false;
+    for (schemes.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
+            signs = std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
+            break;
+        }
+    }
+    if (!signs) return given;
+    const primary = placement(h.getpath(&.{ "options", "auth" }, config));
+    for (schemes.array.data.items) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
+        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
+        const auth = h.omap();
+        const was = h.getp(given, "auth");
+        if (was == .object) {
+            var it = was.object.iterator();
+            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        h.setp(auth, "scheme", h.getp(s, "name"));
+        h.setp(given, "auth", auth);
+        return given;
+    }
+    return null;
+}
+
+// Where the API's scheme signs, each client is pinned to one placing a key.
+fn keyed_or(opts: Value) Value {
+    return keyed(opts) orelse opts;
 }
 
 // The header the credential travels in: the DEFAULT client's auth.name,
@@ -85,7 +147,7 @@ var credheader: ?[]const u8 = null;
 
 fn cred_header() []const u8 {
     if (credheader) |name| return name;
-    const client = sdk.test_sdk(vnull(), vnull());
+    const client = sdk.test_sdk(vnull(), keyed_or(vnull()));
     const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, client.options_map())) {
         .string => |s| if (s.len == 0) "authorization" else std.ascii.allocLowerString(h.A(), s) catch "authorization",
         else => "authorization",
@@ -263,7 +325,7 @@ fn live_client(w: *Wire, sdkopts: Value) *sdk.SDK {
     const opts: Value = if (sdkopts == .object) sdkopts else h.omap();
     h.setp(opts, "base", h.vstr(BASE));
     h.setp(opts, "system", h.jo(&.{.{ "fetch", w.fetch_fn() }}));
-    return sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok;
+    return sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
 }
 
 fn secrets_client(w: *Wire, sdkopts: Value, feature_opts: Value) *sdk.SDK {
@@ -291,7 +353,7 @@ fn count_named(client: *sdk.SDK, name: []const u8) usize {
 // client's auth gives: under Basic the token is the key half of the encoded
 // pair, and a prefix is space-joined.
 fn credential(token: []const u8, secret: []const u8) []const u8 {
-    const auth = h.getp(sdk.test_sdk(vnull(), vnull()).options_map(), "auth");
+    const auth = h.getp(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map(), "auth");
     const prefix: []const u8 = switch (h.getp(auth, "prefix")) {
         .string => |p| p,
         else => "",
@@ -919,7 +981,7 @@ test "secrets exchange: exchange.url is the token endpoint, and one not absolute
             .{ "system", h.jo(&.{.{ "fetch", Wire.new().fetch_fn() }}) },
             .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), h.jo(&.{.{ "url", h.vstr(b) }})) }}) },
         });
-        const msg: []const u8 = switch (sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()})) {
+        const msg: []const u8 = switch (sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()})) {
             .ok => "",
             .err => |e| e.msg,
         };
@@ -1048,7 +1110,7 @@ test "secrets exchange: test mode buys nothing and needs no token endpoint" {
         .{ "system", h.jo(&.{.{ "fetch", w.fetch_fn() }}) },
         .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()) }}) },
     });
-    const client = sdk.test_sdk(vnull(), opts);
+    const client = sdk.test_sdk(vnull(), keyed_or(opts));
     const sf = secrets_of(client) orelse return error.TestUnexpectedResult;
     _ = direct_probe(client);
     try testing.expectEqualStrings("test-access_token", sf.credential());
@@ -1065,7 +1127,7 @@ test "secrets exchange: without system.fetch the bundled HTTP transport buys the
         .{ "base", h.vstr("http://127.0.0.1:9/api") },
         .{ "feature", h.jo(&.{.{ "secrets", exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()) }}) },
     });
-    const client = sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok;
+    const client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
     const res = direct_probe(client);
     try testing.expect(!(h.get_bool(res, "ok") orelse true));
     const msg = h.get_str(res, "err") orelse "";
@@ -1187,7 +1249,7 @@ test "secrets exchange: a redirect answering the exchange is a failure, and noth
                 .{ "exchange", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "refresh", h.vstr("REFRESH01") } }) },
             }) }}) },
         });
-        const client = sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok;
+        const client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
 
         origin.close();
@@ -1285,7 +1347,7 @@ test "secrets exchange: with the option, a redirect on the exchange's own origin
                 }) },
             }) }}) },
         });
-        const client = sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok;
+        const client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
 
         const ok = h.get_bool(res, "ok") orelse false;
@@ -1455,7 +1517,7 @@ test "secrets client credentials: the grant buys a token with the client's own c
             .{ "base", h.vstr("http://127.0.0.1:9/api") },
             .{ "feature", h.jo(&.{.{ "secrets", grant_opts(vnull(), vnull()) }}) },
         });
-        res = direct_probe(sdk.SDK.new_with(opts, &.{sdk.SecretsFeature.make()}).ok);
+        res = direct_probe(sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok);
         try testing.expect(!(h.get_bool(res, "ok") orelse true));
         try testing.expect(contains(h.get_str(res, "err") orelse "", "[GET-ONLY GUARD] blocked POST /api/auth/token"));
         getonly += 1;

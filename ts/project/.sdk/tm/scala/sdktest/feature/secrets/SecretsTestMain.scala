@@ -49,7 +49,7 @@ object SecretsTestMain {
   // lower-cased as prepareAuth sends it. Read from a default client because
   // a test's `auth: null` leaves no name to read.
   private lazy val CREDHEADER: String =
-    ProjectNameSDK.testSDK(null, null).optionsMap().get("auth") match {
+    ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth") match {
       case auth: JMap[_, _] => auth.asInstanceOf[JMap[String, Object]].get("name") match {
         case s: String if s.nonEmpty => s.toLowerCase(java.util.Locale.ROOT)
         case _ => "authorization"
@@ -73,7 +73,7 @@ object SecretsTestMain {
   // the token is the key half of the encoded pair, and a prefix is
   // space-joined.
   private lazy val CREDFORM: (String, Boolean) =
-    ProjectNameSDK.testSDK(null, null).optionsMap().get("auth") match {
+    ProjectNameSDK.testSDK(null, keyed(null)).optionsMap().get("auth") match {
       case auth: JMap[_, _] =>
         (auth.get("prefix") match { case s: String => s; case _ => "" },
           java.lang.Boolean.TRUE == auth.get("basic"))
@@ -208,7 +208,13 @@ object SecretsTestMain {
   private def sdkopts(w: Wire, extra: (String, Object)*): JMap[String, Object] = {
     val opts = jmap("base" -> BASE, "system" -> jmap("fetch" -> w.fetch))
     extra.foreach { case (k, v) => opts.put(k, v) }
-    opts
+    keyed(opts)
+  }
+
+  // Where the API's scheme signs, each client is pinned to one placing a key.
+  private def keyed(opts: JMap[String, Object]): JMap[String, Object] = {
+    val pinned = SdkTestSupport.keyed(opts)
+    if (null == pinned) opts else pinned
   }
 
   // The feature options: a chain of one MEMORY store unless a case says
@@ -349,7 +355,7 @@ object SecretsTestMain {
   // The feature-inactive baseline: bit-identical behaviour.
 
   private def testInactive(): Unit = {
-    val client = ProjectNameSDK.testSDK(null, jmap("apikey" -> "OPTKEY01"))
+    val client = ProjectNameSDK.testSDK(null, keyed(jmap("apikey" -> "OPTKEY01")))
     val fetchdef = client.prepare(jmap("path" -> "/"))
     val headers = fetchdef.get("headers").asInstanceOf[JMap[String, Object]]
     credentialIs("inactive.apikey", headers.get(CREDHEADER).asInstanceOf[String], "OPTKEY01")
@@ -357,7 +363,7 @@ object SecretsTestMain {
     check("inactive.nofeature", null == secretsFeatureOf(client),
       "no model activation and no extend: the feature must not be installed")
 
-    val bare = ProjectNameSDK.testSDK(null, null)
+    val bare = ProjectNameSDK.testSDK(null, keyed(null))
     val bareheaders = bare.prepare(jmap("path" -> "/"))
       .get("headers").asInstanceOf[JMap[String, Object]]
     check("inactive.noapikey", !bareheaders.containsKey(CREDHEADER),
@@ -1201,7 +1207,7 @@ object SecretsTestMain {
           "name" -> "refresh_token",
           "exchange" -> x)))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(opts)
+      new ProjectNameSDK(keyed(opts))
     }
 
   // The direct call's result, and its error message (the result when none).
@@ -1385,7 +1391,7 @@ object SecretsTestMain {
         "allow" -> jmap("op" -> "direct"),
         "feature" -> grantOpts(clientStore()))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
-      new ProjectNameSDK(opts)
+      new ProjectNameSDK(keyed(opts))
     })._2
 
   private def testClientCredentialsGrant(): Unit = {
@@ -1560,7 +1566,11 @@ object SecretsTestMain {
     val cases: List[(String, () => Unit)] =
       (if (declared) placing else Nil) :+ ("authOff" -> (() => testAuthOff(declared)))
 
-    for ((name, body) <- cases) {
+    // Where the API's scheme signs and none places a key, only auth off runs.
+    val keyless = declared && null == SdkTestSupport.keyed(null)
+    if (keyless) println("SKIP secrets: " + SdkTestSupport.UNKEYED)
+
+    for ((name, body) <- cases if !keyless || "authOff" == name) {
       try body()
       catch { case err: Throwable => fail(name, "threw " + errtext(err)) }
     }

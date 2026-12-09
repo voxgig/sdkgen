@@ -1,7 +1,9 @@
 ;; ProjectName SDK test utilities (shared assertion + reporting helpers).
 (ns sdk.testutil
   (:require [voxgig.struct :as vs]
-            [sdk.core :as core]))
+            [sdk.core :as core]
+            [sdk.client :as client]
+            [sdk.config :as config]))
 
 (defn fail! [msg] (throw (ex-info (str msg) {:test-fail true})))
 
@@ -33,3 +35,38 @@
 (defn run-check [rec name thunk]
   (try (thunk) (rec name true nil)
        (catch Throwable e (rec name false (or (.getMessage e) (str e))))))
+
+
+;; A test of where the credential goes needs a scheme that places one. Where a
+;; client of these options would sign, they are pinned to the first declared
+;; scheme placing a key where the primary does; nil where there is none.
+(def UNKEYED (str "a client of these options signs, and this SDK declares no scheme "
+                  "placing a credential where its primary does"))
+
+(defn- placement [auth]
+  (let [in (when (vs/ismap auth) (vs/getprop auth "in"))]
+    (if (and (string? in) (seq in)) in "header")))
+
+(defn keyed
+  ([] (keyed nil))
+  ([opts]
+   (let [given (java.util.LinkedHashMap. ^java.util.Map (if (vs/ismap opts) opts (vs/jm)))
+         scope (vs/jm)
+         _ (doseq [k ["auth" "server" "base"]]
+             (when (.containsKey given k) (.put ^java.util.Map scope k (.get given k))))
+         config (config/make-config)
+         schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
+         signs? (fn [s] (= "hmac" (vs/getprop s "kind")))
+         name (vs/getpath (core/client-options-map (client/test-sdk nil scope)) "auth.scheme")
+         chosen (first (filter #(and (some? name) (= name (vs/getprop % "name"))) schemes))]
+     (if-not (and (some? chosen) (signs? chosen))
+       given
+       (let [primary (placement (vs/getpath config "options.auth"))
+             placing (first (filter #(and (not (signs? %)) (= primary (placement (vs/getprop % "auth"))))
+                                    schemes))]
+         (when (some? placing)
+           (let [auth (java.util.LinkedHashMap. ^java.util.Map (let [a (.get given "auth")]
+                                                                 (if (vs/ismap a) a (vs/jm))))]
+             (.put auth "scheme" (vs/getprop placing "name"))
+             (.put given "auth" auth)
+             given)))))))

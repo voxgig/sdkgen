@@ -48,16 +48,19 @@ import struct VoxgigPlugin.Definition
 // lower-cased as prepareAuth sends it. Read from a default client because a
 // test's `auth: nil` leaves no name to read.
 let secretsCredHeader: String = {
-  let name = gp(gp(ProjectNameSDK.testSDK(nil, nil).optionsMap(), "auth"), "name").asString ?? ""
+  let name = gp(gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth"), "name").asString ?? ""
   return "" == name ? "authorization" : name.lowercased()
 }()
 
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
 let secretsCredForm: (prefix: String, basic: Bool) = {
-  let auth = gp(ProjectNameSDK.testSDK(nil, nil).optionsMap(), "auth")
+  let auth = gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth")
   return (gp(auth, "prefix").asString ?? "", true == gp(auth, "basic").asBool)
 }()
+
+// Where the API's scheme signs, each client is pinned to one placing a key.
+private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
 
 // -------------------------------------------------------------------
 // The recording transport: system.fetch for a LIVE client, scripting one
@@ -270,7 +273,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(opts)
+      return ProjectNameSDK(keyed(opts))
     }
   }
 
@@ -370,13 +373,16 @@ final class SecretsFeatureTest: XCTestCase {
       || name.contains("testAuthOff") else {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
+    guard nil != SdkRunner.keyed(nil) || name.contains("testAuthOff") else {
+      throw XCTSkip(SdkRunner.UNKEYED)
+    }
   }
 
   // ===================================================================
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = ProjectNameSDK.testSDK(nil, vm(("apikey", .string("OPTKEY01"))))
+    let client = ProjectNameSDK.testSDK(nil, keyed(vm(("apikey", .string("OPTKEY01")))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let headers = gp(fetchdef, "headers").asMap ?? VMap()
     credentialIs(gp(headers, secretsCredHeader).asString ?? "", "OPTKEY01")
@@ -388,7 +394,7 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = ProjectNameSDK.testSDK(nil, nil)
+    let client = ProjectNameSDK.testSDK(nil, keyed())
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let headers = gp(fetchdef, "headers").asMap ?? VMap()
     XCTAssertNil(headers.entries[secretsCredHeader],
@@ -1150,7 +1156,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         use.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK.testSDK(nil, use)
+      return ProjectNameSDK.testSDK(nil, keyed(use))
     }
     XCTAssertEqual("test", client.mode)
 
@@ -1313,7 +1319,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(opts)
+      return ProjectNameSDK(keyed(opts))
     }
   }
 
@@ -1461,7 +1467,7 @@ final class SecretsFeatureTest: XCTestCase {
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
           }
-          return ProjectNameSDK(opts)
+          return ProjectNameSDK(keyed(opts))
         }
       }
       return secretsClient(w, [("feature", feature)])

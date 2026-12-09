@@ -811,13 +811,16 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
 
 // Where this SDK's prepare_auth puts the credential, probed once over empty
 // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-// credential, which rides the header bag under "cookie".
+// credential, which rides the header bag under "cookie". A `scheme` given is
+// the one the section's own client was pinned to.
 const AuthCred = struct { query: bool, name: []const u8, pair: []const u8 };
 
-fn authCredential() ?AuthCred {
+fn authCredential(scheme: Value) ?AuthCred {
+    const auth = h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "basic", h.vbool(false) } });
+    if (scheme == .string) h.setp(auth, "scheme", scheme);
     const client = sdk.test_sdk(vnull(), h.jo(&.{
         .{ "apikey", h.vstr("PROBE") },
-        .{ "auth", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "basic", h.vbool(false) } }) },
+        .{ "auth", auth },
     }));
     const ctx = makeTestCtx(client, client.get_utility());
     const spec = sdk.Spec.make(h.jo(&.{
@@ -923,8 +926,11 @@ test "primary corpus: prepareAuth, on this SDK's own credential" {
     var run = try omnirun.makeRunner(testing.allocator, "primary");
     defer run.deinit();
 
-    setup_auth = try setupOpts(&run, "prepareAuth");
-    const cred = authCredential() orelse {
+    setup_auth = fh.keyed(try setupOpts(&run, "prepareAuth")) orelse {
+        std.debug.print("\n  SKIP primary prepareAuth: {s}\n", .{fh.UNKEYED});
+        return error.SkipZigTest;
+    };
+    const cred = authCredential(h.getpath(&.{ "auth", "scheme" }, setup_auth)) orelse {
         std.debug.print("\n  prepare_auth placed no credential in headers or query\n", .{});
         return error.NoCredentialPlaced;
     };

@@ -19,12 +19,15 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
   companion object {
     private val COOKIE_PAIR = Regex("[^=;]+=K")
 
-    // Null is a public API, a legitimate shape.
-    fun probe(basic: Boolean): AuthCredential? {
+    // Null is a public API, a legitimate shape. A `scheme` given is the one
+    // the caller's own client was pinned to.
+    fun probe(basic: Boolean, scheme: Any? = null): AuthCredential? {
+      val auth = linkedMapOf<String, Any?>("prefix" to "Bearer", "basic" to basic)
+      if (null != scheme) auth["scheme"] = scheme
       val client = ProjectNameSDK.testSDK(null, linkedMapOf<String, Any?>(
         "apikey" to "K",
         "secret" to (if (basic) "S" else ""),
-        "auth" to linkedMapOf<String, Any?>("prefix" to "Bearer", "basic" to basic),
+        "auth" to auth,
       ))
       val utility = client.getUtility()
       val ctx = utility.makeContext(
@@ -45,9 +48,9 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
     // The second probe switches Basic on: an HTTP Basic API's config carries
     // `auth.basic: true`, whose branch writes nothing without a secret, so a
     // probe left on that branch would read an auth-active SDK as public.
-    fun discover(): AuthCredential? {
-      val cred = probe(false)
-      assertEquals(null == cred, null == probe(true), "credential probe missed Basic auth")
+    fun discover(scheme: Any? = null): AuthCredential? {
+      val cred = probe(false, scheme)
+      assertEquals(null == cred, null == probe(true, scheme), "credential probe missed Basic auth")
       return cred
     }
 

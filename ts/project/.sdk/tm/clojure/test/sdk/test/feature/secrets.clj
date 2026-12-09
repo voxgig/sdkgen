@@ -41,11 +41,14 @@
 
 (def ^:private BASE "http://secrets.test/api")
 
+;; Where the API's scheme signs, each client is pinned to one placing a key.
+(defn- keyed-or [opts] (or (t/keyed opts) opts))
+
 ;; The header the credential travels in: the DEFAULT client's auth.name,
 ;; lower-cased as u-prepare-auth sends it, else the name the API declares.
 ;; Read from a default client because a test's `auth: nil` leaves no name.
 (def ^:private CREDHEADER
-  (let [name (vs/getpath (core/client-options-map (client/test-sdk nil nil)) "auth.name")]
+  (let [name (vs/getpath (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth.name")]
     (if (and (string? name) (not= "" name))
       (.toLowerCase ^String name java.util.Locale/ROOT)
       core/HEADER-AUTH)))
@@ -166,7 +169,7 @@
     (when secret (.put ^java.util.Map opts "secret" secret))
     (when auth-nil (.put ^java.util.Map opts "auth" nil))
     (when secrets (.put ^java.util.Map opts "feature" (vs/jm "secrets" secrets)))
-    (client/make-sdk opts)))
+    (client/make-sdk (keyed-or opts))))
 
 
 (defn- sekopts [& kvs]
@@ -206,7 +209,7 @@
 ;; DEFAULT client's auth gives: under Basic the token is the key half of the
 ;; encoded pair, and a prefix is space-joined.
 (defn- credential [token secret]
-  (let [auth (vs/getprop (core/client-options-map (client/test-sdk nil nil)) "auth")
+  (let [auth (vs/getprop (core/client-options-map (client/test-sdk nil (keyed-or nil))) "auth")
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
         value (if (= true (vs/getprop auth "basic"))
                 (.encodeToString (java.util.Base64/getEncoder)
@@ -247,10 +250,10 @@
   (let [exchange (vs/jm "active" true "refresh" "REFRESH01")]
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (client/direct (client/make-sdk
-                    (vs/jm "base" (:base o)
-                           "allow" (vs/jm "op" ALLOWOP)
-                           "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
-                                                               "exchange" exchange))))
+                    (keyed-or (vs/jm "base" (:base o)
+                                     "allow" (vs/jm "op" ALLOWOP)
+                                     "feature" (vs/jm "secrets" (sekopts "name" "refresh_token"
+                                                                         "exchange" exchange)))))
                    (vs/jm "path" "/thing"))))
 
 
@@ -361,9 +364,9 @@
 ;; A grant client with no system.fetch, asked once: the refusal it gets.
 (defn grant-getonly-probe []
   (let [res (client/direct (client/make-sdk
-                            (vs/jm "base" "http://127.0.0.1:9/api"
-                                   "allow" (vs/jm "op" ALLOWOP)
-                                   "feature" (vs/jm "secrets" (grant-secrets {} (client-store)))))
+                            (keyed-or (vs/jm "base" "http://127.0.0.1:9/api"
+                                             "allow" (vs/jm "op" ALLOWOP)
+                                             "feature" (vs/jm "secrets" (grant-secrets {} (client-store))))))
                            (vs/jm "path" "/thing"))]
     (str (core/err-msg (vs/getprop res "err")))))
 
@@ -476,7 +479,7 @@
 
 ;; ---------------------------------------------------------------------------
 
-(defn- run-checks [rec]
+(defn- placement-checks [rec]
   (letfn [(chk [name thunk] (t/run-check rec name thunk))]
 
     ;; ---- INACTIVE COSTS NOTHING ----
@@ -1007,6 +1010,13 @@
                           "the missing-refresh-token message")))))
 
     (client-grant rec)))
+
+
+;; An SDK whose clients sign, and that declares no scheme to pin, places no key.
+(defn- run-checks [rec]
+  (if (nil? (t/keyed))
+    (println (str "SKIP secrets: " t/UNKEYED))
+    (placement-checks rec)))
 
 
 ;; Off by the config where it declares no auth, else by `auth: nil`: either

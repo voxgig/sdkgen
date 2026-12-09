@@ -482,8 +482,10 @@ defmodule ProjectName.HmacTest do
       assert counts(sdk) == {0, 0}
     end
 
+    # Switched off by name: an empty map keeps a model default that turns it on.
     test "a live client of the scheme without the feature is refused" do
-      err = assert_raise ProjectName.Error, fn -> client(test: false, feature: S.jm([])) end
+      off = S.jm(["hmac", S.jm(["active", false])])
+      err = assert_raise ProjectName.Error, fn -> client(test: false, feature: off) end
       assert Regex.match?(~r/hmac_inactive|signs every request/, "#{err.code} #{Exception.message(err)}")
     end
 

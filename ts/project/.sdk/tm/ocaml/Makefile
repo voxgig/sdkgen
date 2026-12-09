@@ -150,7 +150,7 @@ CORPUS_SRC = utility/vregex.ml utility/voxgig_struct.ml \
 # The primary-utility corpus needs the whole SDK, because it drives the SDK's
 # own request-shaping utilities — not just the struct library.
 PRIMARY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
-  $(OMNI) test/primary_utility_test.ml
+  test/testutil.ml $(OMNI) test/primary_utility_test.ml
 
 # The runner's own smoke test: an in-memory spec, no fixture file.
 SMOKE_SRC = utility/vregex.ml utility/voxgig_struct.ml \

@@ -39,13 +39,20 @@ local sdk = require("project-name-_sdk")
 local SecretsFeature = require("feature.secrets_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
+local runner = require("test.runner")
+
+
+-- Where the API's scheme signs, each client is pinned to one placing a key.
+local function keyed(opts)
+  return runner.keyed(opts) or opts
+end
 
 
 -- The header the credential travels in: the DEFAULT client's auth.name,
 -- lower-cased as prepare_auth sends it. Read from a default client because
 -- a test that clears `auth` leaves no name to read.
 local CREDHEADER = (function()
-  local auth = sdk.test(nil, nil):options_map().auth
+  local auth = sdk.test(nil, keyed()):options_map().auth
   local name = type(auth) == "table" and auth.name or nil
   if type(name) == "string" and name ~= "" then
     return string.lower(name)
@@ -58,7 +65,7 @@ end)()
 -- the token is the key half of the encoded pair, and a prefix is
 -- space-joined.
 local CREDFORM = (function()
-  local auth = sdk.test(nil, nil):options_map().auth
+  local auth = sdk.test(nil, keyed()):options_map().auth
   auth = type(auth) == "table" and auth or {}
   local prefix = type(auth.prefix) == "string" and auth.prefix or ""
   return { prefix = prefix, basic = auth.basic == true }
@@ -210,7 +217,7 @@ local function secrets_client(w, sdkopts)
     if extend then
       opts.extend = { SecretsFeature.new() }
     end
-    return sdk.new(opts)
+    return sdk.new(keyed(opts))
   end
 
   local client = build(false)
@@ -297,12 +304,16 @@ describe("secrets", function()
     pending("this SDK's config declares no auth, so it places no credential")
     return
   end
+  if nil == runner.keyed() then
+    pending(runner.UNKEYED)
+    return
+  end
 
   -- The feature-inactive baseline: bit-identical behaviour.
   describe("inactive", function()
 
     it("apikey option behaves exactly as before", function()
-      local client = sdk.test(nil, { apikey = "OPTKEY01" })
+      local client = sdk.test(nil, keyed({ apikey = "OPTKEY01" }))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert_credential(fetchdef.headers[CREDHEADER], "OPTKEY01")
@@ -311,7 +322,7 @@ describe("secrets", function()
     end)
 
     it("no apikey means no credential header", function()
-      local client = sdk.test(nil, nil)
+      local client = sdk.test(nil, keyed())
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert.is_nil(fetchdef.headers[CREDHEADER])

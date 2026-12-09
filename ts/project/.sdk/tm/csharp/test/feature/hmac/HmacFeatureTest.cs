@@ -560,11 +560,16 @@ public class HmacFeatureTest
         Assert.Equal((0, 0), Counts(sdk));
     }
 
+    // Switched off by name: an empty map keeps a model default that turns it on.
     [Fact]
     public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefused()
     {
         if (NoScheme()) return;
-        var err = Assert.Throws<ProjectNameError>(() => Client(new Dictionary<string, object?>(), test: false));
+        var off = new Dictionary<string, object?>
+        {
+            ["hmac"] = new Dictionary<string, object?> { ["active"] = false },
+        };
+        var err = Assert.Throws<ProjectNameError>(() => Client(off, test: false));
         Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
     }
 

@@ -23,6 +23,7 @@ declare(strict_types=1);
 // hooks - which is exactly why resolution lives at the transport seam.
 
 require_once __DIR__ . '/../../../projectname_sdk.php';
+require_once __DIR__ . '/../../Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
@@ -46,7 +47,7 @@ class ProjectNameSecretsWire
     public static function credheader(): string
     {
         if (null === self::$credheader) {
-            $client = ProjectNameSDK::test(null, null);
+            $client = ProjectNameSDK::test(null, ProjectNameTestRunner::keyed([]) ?? []);
             $name = $client->options_map()['auth']['name'] ?? null;
             self::$credheader = is_string($name) && '' !== $name
                 ? strtolower($name) : 'authorization';
@@ -160,6 +161,15 @@ class ProjectNameSecretsTest extends TestCase
         if (!array_key_exists('auth', ProjectNameConfig::shared_config()['options'] ?? [])) {
             $this->markTestSkipped("this SDK's config declares no auth, so it places no credential");
         }
+        if (null === ProjectNameTestRunner::keyed([])) {
+            $this->markTestSkipped(ProjectNameTestRunner::UNKEYED);
+        }
+    }
+
+    // Where the API's scheme signs, each client is pinned to one placing a key.
+    private static function keyed(array $opts): array
+    {
+        return ProjectNameTestRunner::keyed($opts) ?? $opts;
     }
 
     protected function tearDown(): void
@@ -190,7 +200,7 @@ class ProjectNameSecretsTest extends TestCase
     // the encoded pair, and a prefix is space-joined.
     private function credential(string $token, string $secret = ''): string
     {
-        $auth = ProjectNameSDK::test(null, null)->options_map()['auth'] ?? [];
+        $auth = ProjectNameSDK::test(null, self::keyed([]))->options_map()['auth'] ?? [];
         $prefix = is_string($auth['prefix'] ?? null) ? $auth['prefix'] : '';
         $value = true === ($auth['basic'] ?? null)
             ? base64_encode($token . ':' . $secret) : $token;
@@ -252,7 +262,7 @@ class ProjectNameSecretsTest extends TestCase
             if ($adopt) {
                 $opts['extend'] = [new ProjectNameSecretsFeature()];
             }
-            return new ProjectNameSDK($opts);
+            return new ProjectNameSDK(self::keyed($opts));
         });
     }
 
@@ -352,7 +362,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testInactiveApikeyOptionBehavesExactlyAsBefore(): void
     {
-        $client = ProjectNameSDK::test(null, ['apikey' => 'OPTKEY01']);
+        $client = ProjectNameSDK::test(null, self::keyed(['apikey' => 'OPTKEY01']));
         $fetchdef = $client->prepare(['path' => '/']);
         $this->assertCredential($fetchdef['headers'][ProjectNameSecretsWire::credheader()] ?? null, 'OPTKEY01');
 
@@ -362,7 +372,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testInactiveNoApikeyMeansNoCredentialHeader(): void
     {
-        $client = ProjectNameSDK::test(null, null);
+        $client = ProjectNameSDK::test(null, self::keyed([]));
         $fetchdef = $client->prepare(['path' => '/']);
         $this->assertArrayNotHasKey(ProjectNameSecretsWire::credheader(),
             $fetchdef['headers']);
@@ -936,7 +946,7 @@ class ProjectNameSecretsTest extends TestCase
             if ($adopt) {
                 $o['extend'] = [new ProjectNameSecretsFeature()];
             }
-            return new ProjectNameSDK($o);
+            return new ProjectNameSDK(self::keyed($o));
         });
         $client->direct(['path' => '/thing']);
 
@@ -950,7 +960,7 @@ class ProjectNameSecretsTest extends TestCase
             'auth.example.com/token', 'http://?x'] as $bad) {
             $message = '';
             try {
-                new ProjectNameSDK($opts(new ProjectNameSecretsWire(), ['url' => $bad]));
+                new ProjectNameSDK(self::keyed($opts(new ProjectNameSecretsWire(), ['url' => $bad])));
             } catch (\Throwable $err) {
                 // The struct port's stringify escapes a slash, as json_encode does.
                 $message = str_replace('\\/', '/', $err->getMessage());
@@ -1033,7 +1043,7 @@ class ProjectNameSecretsTest extends TestCase
             if ($adopt) {
                 $opts['extend'] = [new ProjectNameSecretsFeature()];
             }
-            return ProjectNameSDK::test(null, $opts);
+            return ProjectNameSDK::test(null, self::keyed($opts));
         });
 
         $this->driveUntil($client, 'resolved the fake token',
@@ -1102,7 +1112,7 @@ class ProjectNameSecretsTest extends TestCase
                 if ($adopt) {
                     $opts['extend'] = [new ProjectNameSecretsFeature()];
                 }
-                return new ProjectNameSDK($opts);
+                return new ProjectNameSDK(self::keyed($opts));
             });
         };
 
@@ -1190,11 +1200,11 @@ class ProjectNameSecretsTest extends TestCase
         // Nothing listens on port 9, so a purchase the guard let through
         // fails there. The guard writes to STDERR, so it runs in a child.
         if (function_exists('proc_open')) {
+            $childopts = self::keyed(['base' => 'http://127.0.0.1:9/api', 'feature' => ['secrets' => [
+                'active' => true, 'providers' => [['kind' => 'env', 'prefix' => self::ENVPREFIX]],
+                'exchange' => ['active' => true, 'grant' => 'client_credentials']]]]);
             $code = 'require ' . var_export(realpath(__DIR__ . '/../../../projectname_sdk.php'), true) . ';'
-                . ' $opts = ["base" => "http://127.0.0.1:9/api", "feature" => ["secrets" => ['
-                . ' "active" => true, "providers" => [["kind" => "env", "prefix" => '
-                . var_export(self::ENVPREFIX, true) . ']],'
-                . ' "exchange" => ["active" => true, "grant" => "client_credentials"]]]];'
+                . ' $opts = ' . var_export($childopts, true) . ';'
                 . ' $client = new ProjectNameSDK($opts);'
                 . ' $has = false; foreach ($client->features as $f) {'
                 . ' $has = $has || $f instanceof ProjectNameSecretsFeature; }'
@@ -1304,7 +1314,7 @@ class ProjectNameSecretsTest extends TestCase
                 if ($adopt) {
                     $opts['extend'] = [new ProjectNameSecretsFeature()];
                 }
-                return new ProjectNameSDK($opts);
+                return new ProjectNameSDK(self::keyed($opts));
             });
 
             // No system.fetch anywhere: the API call takes the SDK's default
@@ -1391,7 +1401,7 @@ ROUTER;
             if ($adopt) {
                 $opts['extend'] = [new ProjectNameSecretsFeature()];
             }
-            return new ProjectNameSDK($opts);
+            return new ProjectNameSDK(self::keyed($opts));
         });
     }
 

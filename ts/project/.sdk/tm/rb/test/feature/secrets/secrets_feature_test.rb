@@ -24,6 +24,7 @@ require "json"
 require "socket"
 
 require_relative "../../../ProjectName_sdk"
+require_relative "../../runner"
 
 class SecretsFeatureTest < Minitest::Test
   # EVERYTHING BUT THE TEST CLASS IS NESTED. Ruby has ONE constant namespace
@@ -38,7 +39,7 @@ class SecretsFeatureTest < Minitest::Test
   # lower-cased as prepare_auth sends it. Read from a default client because
   # a test's `auth: nil` leaves no name to read.
   CREDHEADER = begin
-    auth = ProjectNameSDK.test(nil, nil).options_map["auth"]
+    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
     name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
   end
@@ -47,7 +48,7 @@ class SecretsFeatureTest < Minitest::Test
   # the token is the key half of the encoded pair, and a prefix is
   # space-joined.
   CREDFORM = begin
-    auth = ProjectNameSDK.test(nil, nil).options_map["auth"]
+    auth = ProjectNameSDK.test(nil, ProjectNameTestRunner.keyed({}) || {}).options_map["auth"]
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
     { "prefix" => prefix, "basic" => auth["basic"] == true }
@@ -285,7 +286,7 @@ class SecretsFeatureTest < Minitest::Test
     with_secrets do |extend_it|
       o = opts.dup
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(o)
+      ProjectNameSDK.new(keyed(o))
     end
   end
 
@@ -382,13 +383,19 @@ class SecretsFeatureTest < Minitest::Test
     unless ProjectNameConfig.shared_config["options"].key?("auth")
       skip("this SDK's config declares no auth, so it places no credential")
     end
+    skip(ProjectNameTestRunner::UNKEYED) if ProjectNameTestRunner.keyed({}).nil?
+  end
+
+  # Where the API's scheme signs, each client is pinned to one placing a key.
+  def keyed(opts)
+    ProjectNameTestRunner.keyed(opts) || opts
   end
 
   # -------------------------------------------------------------------
   # The feature-inactive baseline: bit-identical behaviour.
 
   def test_inactive_apikey_option_behaves_exactly_as_before
-    client = ProjectNameSDK.test(nil, { "apikey" => "OPTKEY01" })
+    client = ProjectNameSDK.test(nil, keyed({ "apikey" => "OPTKEY01" }))
     fetchdef = client.prepare({ "path" => "/" })
     assert_credential(fetchdef["headers"][CREDHEADER], "OPTKEY01")
 
@@ -397,7 +404,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   def test_inactive_no_apikey_means_no_credential_header
-    client = ProjectNameSDK.test(nil, nil)
+    client = ProjectNameSDK.test(nil, keyed({}))
     fetchdef = client.prepare({ "path" => "/" })
     refute fetchdef["headers"].key?(CREDHEADER),
       "unexpected #{CREDHEADER} header: #{fetchdef['headers'][CREDHEADER].inspect}"
@@ -896,7 +903,7 @@ class SecretsFeatureTest < Minitest::Test
     client = with_secrets do |extend_it|
       o = opts.call(wire, { "url" => url, "path" => "not/here" })
       o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(o)
+      ProjectNameSDK.new(keyed(o))
     end
     client.direct({ "path" => "/thing" })
 
@@ -911,7 +918,7 @@ class SecretsFeatureTest < Minitest::Test
      "auth.example.com/token", "http://?x"].each do |bad|
       message = ""
       begin
-        ProjectNameSDK.new(opts.call(Wire.new, { "url" => bad }))
+        ProjectNameSDK.new(keyed(opts.call(Wire.new, { "url" => bad })))
       rescue StandardError => e
         message = e.message
       end
@@ -1025,7 +1032,7 @@ class SecretsFeatureTest < Minitest::Test
         }),
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.test(nil, opts)
+      ProjectNameSDK.test(nil, keyed(opts))
     end
 
     drive_until(client, "resolved the fake token") do
@@ -1087,7 +1094,7 @@ class SecretsFeatureTest < Minitest::Test
           } },
         }
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(opts)
+        ProjectNameSDK.new(keyed(opts))
       end
 
       # No system.fetch anywhere: the API call takes the SDK's default
@@ -1185,7 +1192,7 @@ class SecretsFeatureTest < Minitest::Test
         } },
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-      ProjectNameSDK.new(opts)
+      ProjectNameSDK.new(keyed(opts))
     end
   end
 
@@ -1342,7 +1349,7 @@ class SecretsFeatureTest < Minitest::Test
       with_secrets do |extend_it|
         o = opts.dup
         o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
-        ProjectNameSDK.new(o)
+        ProjectNameSDK.new(keyed(o))
       end
     end
 

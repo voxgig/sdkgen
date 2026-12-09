@@ -354,10 +354,12 @@
         (t/is-nil (sig (first @sent)) "unsigned")
         (t/is-eq (counts sdk) [0 0] "neither signed nor refused")))]
 
+   ;; Switched off by name: an empty map keeps a model default that turns it on.
    ["a live client of the scheme without the feature is refused"
     (fn []
       (scheme!)
-      (let [thrown (try (make-client :test false :feature (vs/jm)) nil (catch Throwable e e))
+      (let [off (vs/jm "hmac" (vs/jm "active" false))
+            thrown (try (make-client :test false :feature off) nil (catch Throwable e e))
             err (when thrown (core/ex->sdk thrown))]
         (t/is-some err "the client was refused")
         (t/is-true (re-find #"hmac_inactive|signs every request" (str (core/err-code err) " " (core/err-msg err)))

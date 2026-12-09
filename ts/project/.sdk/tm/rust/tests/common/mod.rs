@@ -475,6 +475,51 @@ pub fn err_from_map(m: &Value) -> Option<ProjectNameError> {
     Some(ProjectNameError::new(&code, &msg))
 }
 
+// ---- auth -----------------------------------------------------------------
+
+// A test of where the credential goes needs a scheme that places one. Where a
+// client of these options would sign, they are pinned to the first declared
+// scheme placing a key where the primary does; None where there is none.
+pub const UNKEYED: &str = "a client of these options signs, and this SDK declares no scheme \
+    placing a credential where its primary does";
+
+pub fn keyed(opts: Value) -> Option<Value> {
+    let given = match opts {
+        Value::Map(_) => vs::clone(&opts),
+        _ => Value::empty_map(),
+    };
+    let scope = Value::empty_map();
+    for key in ["auth", "server", "base"] {
+        let val = vs::lookup(&given, &Value::str(key));
+        if !val.is_noval() {
+            setp(&scope, key, val);
+        }
+    }
+    let config = RUSTCRATE::make_config();
+    let schemes = match getp(&config, "schemes") {
+        Value::List(l) => l.borrow().clone(),
+        _ => Vec::new(),
+    };
+    let signs = |s: &Value| Some("hmac".to_string()) == get_str(s, "kind");
+    let placement = |auth: &Value| {
+        get_str(auth, "in").filter(|s| !s.is_empty()).unwrap_or_else(|| "header".to_string())
+    };
+    let name = get_str(&getp(&test_sdk(Value::Noval, scope).options_map(), "auth"), "scheme");
+    let chosen = schemes.iter().find(|s| name.is_some() && get_str(s, "name") == name);
+    if !chosen.map_or(false, |s| signs(s)) {
+        return Some(given);
+    }
+    let primary = placement(&getp(&getp(&config, "options"), "auth"));
+    let placing = schemes.iter().find(|s| !signs(s) && placement(&getp(s, "auth")) == primary)?;
+    let auth = match getp(&given, "auth") {
+        Value::Map(_) => getp(&given, "auth"),
+        _ => Value::empty_map(),
+    };
+    setp(&auth, "scheme", getp(placing, "name"));
+    setp(&given, "auth", auth);
+    Some(given)
+}
+
 // ---- fh harness (mirrors go feature_test.go) ---------------------------------------
 
 /// fh_has_feature: true when this SDK was generated with the named feature.

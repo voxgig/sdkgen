@@ -387,9 +387,10 @@ subtest 'a test client without its credentials is sent unsigned' => sub {
   is_deeply($sdk->{_hmac}, { signed => 0, refused => 0 });
 };
 
+# Switched off by name: an empty map keeps a model default that turns it on.
 subtest 'a live client of the scheme without the feature is refused' => sub {
   plan skip_all => $NO_SCHEME if $NO_SCHEME;
-  my $built = eval { client(test => 0, feature => {}); 1 };
+  my $built = eval { client(test => 0, feature => { hmac => { active => 0 } }); 1 };
   ok(!$built, 'refused');
   like("$@", qr/hmac_inactive|signs every request/);
 };

@@ -24,6 +24,7 @@
 
 local sdk = require("project-name-_sdk")
 local omni = require("test.omni")
+local testrunner = require("test.runner")
 local Context = require("core.context")
 local Spec = require("core.spec")
 local Result = require("core.result")
@@ -1062,7 +1063,11 @@ describe("PrimaryUtility", function()
       return
     end
 
-    local setup_opts = omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a"))
+    local setup_opts = testrunner.keyed(omni.tostruct(get_spec(spec, "prepareAuth", "DEF", "setup", "a")))
+    if nil == setup_opts then
+      pending(testrunner.UNKEYED)
+      return
+    end
     local auth_client = sdk.test(nil, setup_opts)
     local auth_utility = auth_client:get_utility()
 

@@ -24,11 +24,13 @@ inline Value authBag(SpecPtr spec, const AuthCredential& cred) {
   return cred.bag == "query" ? spec->query : spec->headers;
 }
 
-// An empty name is a public API, a legitimate shape.
-inline AuthCredential authProbe(bool basic) {
+// An empty name is a public API, a legitimate shape. A `scheme` given pins
+// the probe's client to it.
+inline AuthCredential authProbe(bool basic, const Value& scheme = Value::undef()) {
+  Value auth = fhMap({{"prefix", Value("Bearer")}, {"basic", Value(basic)}});
+  if (scheme.is_string()) setp(auth, "scheme", scheme);
   auto client = ProjectNameSDK::testSDK(Value::undef(), fhMap({
-    {"apikey", Value("K")}, {"secret", Value(basic ? "S" : "")},
-    {"auth", fhMap({{"prefix", Value("Bearer")}, {"basic", Value(basic)}})}}));
+    {"apikey", Value("K")}, {"secret", Value(basic ? "S" : "")}, {"auth", auth}}));
   auto utility = client->getUtility();
   CtxSpec cs;
   cs.client = client.get();
@@ -56,9 +58,9 @@ inline AuthCredential authProbe(bool basic) {
 // The second probe switches Basic on: an HTTP Basic API's config carries
 // `auth.basic: true`, whose branch writes nothing without a secret, so a
 // probe left on that branch would read an auth-active SDK as public.
-inline AuthCredential authCredential() {
-  auto cred = authProbe(false);
-  ASSERT_EQ(cred.name.empty(), authProbe(true).name.empty(), "credential probe missed Basic auth");
+inline AuthCredential authCredential(const Value& scheme = Value::undef()) {
+  auto cred = authProbe(false, scheme);
+  ASSERT_EQ(cred.name.empty(), authProbe(true, scheme).name.empty(), "credential probe missed Basic auth");
   return cred;
 }
 

@@ -39,6 +39,8 @@ from projectname_sdk.config import shared_config
 from projectname_sdk.features import _has_feature
 from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
 
+from test.runner import keyed, UNKEYED
+
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
 
@@ -49,11 +51,15 @@ NOAUTH = "auth" not in shared_config().get("options", {})
 placing = pytest.mark.skipif(
     NOAUTH, reason="this SDK's config declares no auth, so it places no credential")
 
+# Where the API's scheme signs, each client is pinned to one placing a key.
+keying = pytest.mark.skipif(keyed() is None, reason=UNKEYED)
+
 def cred_header():
     """The header the credential travels in: the DEFAULT client's
     auth.name, lower-cased as prepare_auth sends it. Read from a default
     client because a test's `auth: None` leaves no name to read."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
+    default = {"base": "http://localhost:8080", "test": {"active": True}}
+    sdk = ProjectNameSDK(keyed(default) or default)
     name = (sdk.options_map().get("auth") or {}).get("name")
     if isinstance(name, str) and "" != name:
         return name.lower()
@@ -67,7 +73,8 @@ def cred_form():
     """The form prepare_auth writes, from the DEFAULT client's auth: under
     Basic the token is the key half of the encoded pair, and a prefix is
     space-joined."""
-    sdk = ProjectNameSDK({"base": "http://localhost:8080", "test": {"active": True}})
+    default = {"base": "http://localhost:8080", "test": {"active": True}}
+    sdk = ProjectNameSDK(keyed(default) or default)
     auth = sdk.options_map().get("auth") or {}
     prefix = auth.get("prefix")
     return (prefix if isinstance(prefix, str) else "", auth.get("basic") is True)
@@ -92,6 +99,7 @@ def secrets_sdk(sdkopts):
     the constructor's documented adopt path - init and the PreSpec hook
     then run exactly as generated code would run them.
     """
+    sdkopts = keyed(sdkopts) or sdkopts
     if not _has_feature("secrets"):
         sdkopts = dict(sdkopts)
         sdkopts["extend"] = [ProjectNameSecretsFeature()]
@@ -231,6 +239,7 @@ class StubFetch:
         return [c for c in self.calls if c["url"].endswith("/auth/token")]
 
 
+@keying
 @placing
 class TestSecrets(unittest.TestCase):
 
@@ -485,6 +494,7 @@ class _TokenEndpoint(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@keying
 @placing
 class TestSecretsReviewPins(unittest.TestCase):
 
@@ -885,6 +895,7 @@ _PAIR = base64.b64encode(b"CLIENT01:S3CR%3AET%2F01+x").decode("ascii")
 _GRANT = "grant_type=client_credentials"
 
 
+@keying
 @placing
 class TestSecretsClientCredentials(unittest.TestCase):
 

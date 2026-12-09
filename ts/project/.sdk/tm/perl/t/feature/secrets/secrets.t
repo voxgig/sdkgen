@@ -40,8 +40,11 @@ use lib "$FindBin::Bin/../../../lib";
 use MIME::Base64 ();
 use Scalar::Util ();
 use Time::HiRes ();
+use Cwd ();
 
 use ProjectNameSDK;
+
+require(Cwd::abs_path("$FindBin::Bin/../../runner.pm"));
 
 my $ENVPREFIX = 'PROJECTENV_TEST_SECRETS_';
 
@@ -149,11 +152,18 @@ sub wire {
 }
 
 
+# Where the API's scheme signs, each client is pinned to one placing a key.
+sub keyed {
+  my ($opts) = @_;
+  return ProjectNameTestRunner::keyed($opts) // $opts;
+}
+
+
 # The form prepare_auth writes, from the DEFAULT client's auth: under Basic
 # the token is the key half of the encoded pair, and a prefix is
 # space-joined.
 my $CREDFORM = do {
-  my $auth = ProjectNameSDK->test(undef, undef)->options_map->{auth};
+  my $auth = ProjectNameSDK->test(undef, keyed({}))->options_map->{auth};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
@@ -197,7 +207,7 @@ sub live_sdk {
   $o{allow} = { 'op' => 'direct,graphql,list,load,create,update,remove' }
     unless exists $o{allow};
   $o{system} = { 'fetch' => $stub->{fetch} };
-  return ProjectNameSDK->new(\%o);
+  return ProjectNameSDK->new(keyed(\%o));
 }
 
 
@@ -315,6 +325,15 @@ if (!exists ProjectNameConfig::make_config()->{options}{auth}) {
   auth_off('config');
   SKIP: {
     skip("this SDK's config declares no auth, so it places no credential", 1);
+  }
+  done_testing;
+  exit 0;
+}
+
+if (!defined ProjectNameTestRunner::keyed({})) {
+  auth_off('option', 'auth' => undef);
+  SKIP: {
+    skip(ProjectNameTestRunner::UNKEYED(), 1);
   }
   done_testing;
   exit 0;
@@ -1162,7 +1181,7 @@ sub exchange_sdk {
   $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
   my $stub = counting_fetch();
-  my $sdk = ProjectNameSDK->test({}, {
+  my $sdk = ProjectNameSDK->test({}, keyed({
     'base' => $XBASE,
     'system' => { 'fetch' => $stub->{fetch} },
     'feature' => {
@@ -1173,7 +1192,7 @@ sub exchange_sdk {
         'exchange' => { 'active' => 1 },
       },
     },
-  });
+  }));
 
   my $f = $sdk->{_secrets};
   ok(defined $f, 'test mode: the feature initialised');
@@ -1241,7 +1260,7 @@ sub redirect_exchange {
   close $_ for $seen_w, $api, $other;
 
   my $base = "http://127.0.0.1:$apiport/api";
-  my $sdk = ProjectNameSDK->new({
+  my $sdk = ProjectNameSDK->new(keyed({
     'base' => $base,
     'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
     'feature' => { 'secrets' => {
@@ -1249,7 +1268,7 @@ sub redirect_exchange {
       'name' => 'refresh_token',
       'exchange' => { 'active' => 1, 'refresh' => 'REFRESH01', %{ $exchange // {} } },
     } },
-  });
+  }));
   my $res = eval { $sdk->direct({ 'path' => '/thing' }) };
   my $message = defined $res ? (defined $res->{err} ? "$res->{err}" : 'ok') : "$@";
 
@@ -1442,7 +1461,7 @@ SKIP: {
   # Nothing listens on port 9, so a purchase the guard let through fails there.
   {
     local $ENV{'VOXGIG_GETONLY_GUARD'} = 'TRUE';
-    my $guarded = ProjectNameSDK->new({
+    my $guarded = ProjectNameSDK->new(keyed({
       'base' => 'http://127.0.0.1:9/api',
       'allow' => { 'op' => 'direct,graphql,list,load,create,update,remove' },
       'feature' => { 'secrets' => {
@@ -1450,7 +1469,7 @@ SKIP: {
         'providers' => [{ 'kind' => 'env', 'prefix' => $ENVPREFIX }],
         'exchange' => { 'active' => 1, 'grant' => 'client_credentials' },
       } },
-    });
+    }));
     $res = $guarded->direct({ 'path' => '/thing' });
   }
   my $refusal = $res->{err};

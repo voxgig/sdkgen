@@ -679,11 +679,12 @@ static void t_test_client_unsigned(void) {
   CHECK_INT_EQ(r, 0, "unsigned: refused none");
 }
 
+// Switched off by name: an empty map keeps a model default that turns it on.
 static void t_live_without_feature_refused(void) {
   if (skipped(no_scheme())) return;
   Over o = over();
   o.live = true;
-  o.feature = v_map();
+  o.feature = cmap(1, "hmac", cmap(1, "active", v_bool(false)));
   Wire w;
   PNError* err = NULL;
   ProjectNameSDK* sdk = client(o, &w, &err);

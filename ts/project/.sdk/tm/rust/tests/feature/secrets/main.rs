@@ -9,6 +9,10 @@ use RUSTCRATE::core::helpers::{
 use RUSTCRATE::core::spec::Spec;
 use RUSTCRATE::{ProjectNameSDK, Value};
 
+#[path = "../../common/mod.rs"]
+mod common;
+use common::{keyed, UNKEYED};
+
 const BASE: &str = "http://secrets.test/api";
 
 // Read from the config, never from a probe: an SDK whose config declares no
@@ -16,6 +20,10 @@ const BASE: &str = "http://secrets.test/api";
 // The test harness has no skip of its own at run time, so the skip is a
 // printed reason.
 fn skipped_without_auth() -> bool {
+    if declares_auth() && keyed(Value::Noval).is_none() {
+        println!("SKIP secrets: {}", UNKEYED);
+        return true;
+    }
     if declares_auth() {
         return false;
     }
@@ -25,6 +33,11 @@ fn skipped_without_auth() -> bool {
 
 fn declares_auth() -> bool {
     matches!(getp(&getp(&RUSTCRATE::make_config(), "options"), "auth"), Value::Map(_))
+}
+
+// Where the API's scheme signs, each client is pinned to one placing a key.
+fn keyed_or(opts: Value) -> Value {
+    keyed(opts.clone()).unwrap_or(opts)
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -219,7 +232,7 @@ fn response(status: i64, body: Value) -> Value {
 fn cred_header() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        let client = RUSTCRATE::test_sdk(Value::Noval, Value::Noval);
+        let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
         match getpath(&["auth", "name"], &client.options_map()) {
             Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
             _ => "authorization".to_string(),
@@ -240,7 +253,7 @@ fn authof(fetchdef: &Value) -> Option<String> {
 fn cred_form() -> &'static (String, bool) {
     static FORM: std::sync::OnceLock<(String, bool)> = std::sync::OnceLock::new();
     FORM.get_or_init(|| {
-        let auth = getp(&RUSTCRATE::test_sdk(Value::Noval, Value::Noval).options_map(), "auth");
+        let auth = getp(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map(), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
             _ => String::new(),
@@ -313,7 +326,7 @@ fn try_sdk_with(
         RUSTCRATE::core::helpers::setp(&opts, k, v);
     }
 
-    ProjectNameSDK::new(opts)
+    ProjectNameSDK::new(keyed_or(opts))
 }
 
 fn providers(list: Vec<Value>) -> (&'static str, Value) {
@@ -410,7 +423,7 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
     let wire = Wire::new();
 
     // Not `sdk()`: the point is a client with the feature OFF.
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("OPTKEY01")),
         ("secret", Value::str("PASS01")),
@@ -426,7 +439,7 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -453,7 +466,7 @@ fn apikey_option_still_wins_over_the_chain() {
     // The explicit credential is a CLIENT option, not a feature option -
     // that is the whole point: `apikey` keeps its old meaning and the
     // feature seats it first in the chain.
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("OPTKEY01")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -468,7 +481,7 @@ fn apikey_option_still_wins_over_the_chain() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -545,7 +558,7 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -560,7 +573,7 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -578,7 +591,7 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("auth", Value::Null),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -593,7 +606,7 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -621,7 +634,7 @@ fn auth_null_suppresses_an_explicit_apikey_too() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("OPTKEY01")),
         ("auth", Value::Null),
@@ -637,7 +650,7 @@ fn auth_null_suppresses_an_explicit_apikey_too() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1639,7 +1652,7 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("HELDTOKEN01")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -1656,7 +1669,7 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1672,7 +1685,7 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
         return;
     }
     let wire = Wire::new().apistatus(&[401, 200]);
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("apikey", Value::str("STALETOKEN01")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -1689,7 +1702,7 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1756,7 +1769,7 @@ fn exchange_auth_null_suppresses_and_is_never_retried() {
         return;
     }
     let wire = Wire::new().apistatus(&[401]);
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
         ("auth", Value::Null),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
@@ -1773,7 +1786,7 @@ fn exchange_auth_null_suppresses_and_is_never_retried() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1811,7 +1824,7 @@ fn the_exchange_goes_through_the_sdk_transport_when_no_system_fetch_is_given() {
     let _env = GETONLY_ENV.lock().unwrap_or_else(|held| held.into_inner());
     // Port 1 is reserved and never listening, so the connection is refused
     // immediately rather than hanging on a timeout.
-    let client = ProjectNameSDK::new(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str("http://127.0.0.1:1/api")),
         ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
         (
@@ -1826,7 +1839,7 @@ fn the_exchange_goes_through_the_sdk_transport_when_no_system_fetch_is_given() {
                 ]),
             )]),
         ),
-    ])).unwrap();
+    ]))).unwrap();
 
     let res = client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1967,7 +1980,7 @@ impl Origins {
     fn client(&self, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
         let mut xopts = vec![("refresh", Value::str(REFRESH))];
         xopts.extend(extra);
-        ProjectNameSDK::new(jo(vec![
+        ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str(self.base.clone())),
             ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
             (
@@ -1981,7 +1994,7 @@ impl Origins {
                     ]),
                 )]),
             ),
-        ]))
+        ])))
         .unwrap()
     }
 
@@ -2142,7 +2155,7 @@ fn test_mode_buys_nothing_and_needs_no_token_endpoint() {
     let wire = Wire::new();
     let client = RUSTCRATE::test_sdk(
         Value::Noval,
-        jo(vec![
+        keyed_or(jo(vec![
             ("base", Value::str(BASE)),
             ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
             ("system", jo(vec![("fetch", wire.fetch())])),
@@ -2158,7 +2171,7 @@ fn test_mode_buys_nothing_and_needs_no_token_endpoint() {
                     ]),
                 )]),
             ),
-        ]),
+        ])),
     );
 
     client
@@ -2345,11 +2358,11 @@ fn the_client_credentials_grant() {
         for (k, v) in grant(vec![]) {
             RUSTCRATE::core::helpers::setp(&fopts, k, v);
         }
-        let client = ProjectNameSDK::new(jo(vec![
+        let client = ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str("http://127.0.0.1:9/api")),
             ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
             ("feature", jo(vec![("secrets", fopts)])),
-        ]))
+        ])))
         .unwrap();
         let prior = std::env::var("VOXGIG_GETONLY_GUARD").ok();
         std::env::set_var("VOXGIG_GETONLY_GUARD", "TRUE");

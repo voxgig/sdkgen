@@ -680,4 +680,44 @@ public static class TestRunner
         }
         return outlist;
     }
+
+    public const string Unkeyed = "a client of these options signs, and this SDK declares" +
+        " no scheme placing a credential where its primary does";
+
+    // A test of where the credential goes needs a scheme that places one.
+    // Where a client of these options would sign, they are pinned to the
+    // first declared scheme placing a key where the primary does; null where
+    // there is none.
+    public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts)
+    {
+        var given = opts == null ? new Dictionary<string, object?>() : new Dictionary<string, object?>(opts);
+        var scope = new Dictionary<string, object?>();
+        foreach (var key in new[] { "auth", "server", "base" })
+        {
+            if (given.TryGetValue(key, out var v)) scope[key] = v;
+        }
+        var config = SdkConfig.SharedConfig();
+        var schemes = (StructUtils.GetProp(config, "schemes") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+        var name = StructUtils.GetPath(ProjectNameSDK.TestSDK(null, scope).OptionsMap(),
+            StructUtils.Jt("auth", "scheme"));
+        var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
+        if (!"hmac".Equals(StructUtils.GetProp(chosen, "kind")))
+        {
+            return given;
+        }
+        static object Placement(object? auth) => StructUtils.GetProp(auth, "in") ?? "header";
+        var primary = Placement(StructUtils.GetPath(config, StructUtils.Jt("options", "auth")));
+        var scheme = schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind"))
+            && primary.Equals(Placement(StructUtils.GetProp(s, "auth"))));
+        if (scheme == null)
+        {
+            return null;
+        }
+        var auth = given.TryGetValue("auth", out var a) && a is Dictionary<string, object?> am
+            ? new Dictionary<string, object?>(am) : new Dictionary<string, object?>();
+        auth["scheme"] = StructUtils.GetProp(scheme, "name");
+        given["auth"] = auth;
+        return given;
+    }
 }

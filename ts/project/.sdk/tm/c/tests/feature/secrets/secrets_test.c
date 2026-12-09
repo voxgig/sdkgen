@@ -65,6 +65,12 @@
 #endif
 
 static int CASES = 0;
+
+// Where the API's scheme signs, each client is pinned to one placing a key.
+static voxgig_value* keyed_or(voxgig_value* opts) {
+  voxgig_value* pinned = fh_keyed(opts);
+  return NULL == pinned ? opts : pinned;
+}
 #define RUN(fn)                                                                 \
   do {                                                                         \
     CASES++;                                                                   \
@@ -77,7 +83,7 @@ static int CASES = 0;
 static const char* cred_header(void) {
   static char* name = NULL;
   if (NULL != name) return name;
-  voxgig_value* v = getpath2(sdk_options_map(test_sdk(NULL, NULL)), "auth", "name");
+  voxgig_value* v = getpath2(sdk_options_map(test_sdk(NULL, keyed_or(NULL))), "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
   for (char* c = name; '\0' != *c; c++) {
@@ -173,7 +179,7 @@ static const char* call_auth(Rec* r, int i, bool* present) {
 // pair, and a prefix is space-joined.
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
-  voxgig_value* auth = getp(sdk_options_map(test_sdk(NULL, NULL)), "auth");
+  voxgig_value* auth = getp(sdk_options_map(test_sdk(NULL, keyed_or(NULL))), "auth");
   const char* prefix = get_str(auth, "prefix");
   bool basic = false;
   get_bool(auth, "basic", &basic);
@@ -222,7 +228,7 @@ static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* 
     voxgig_map* m = voxgig_as_map(extra);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  return projectname_sdk_new(opts, err);
+  return projectname_sdk_new(keyed_or(opts), err);
 }
 
 static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
@@ -472,7 +478,7 @@ static void t_provider_error_fails_entity_op(void) {
   Custom* broken = custom_new("NEVER", 99);
   broken->message = "vault unreachable";
   FhFeat feats[1] = {{feature_secrets_new(), providers1(custom_spec(broken, NULL))}};
-  FhHarness h = fh_make(server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -484,7 +490,7 @@ static void t_provider_error_fails_entity_op(void) {
   voxgig_value* calls2 = NULL;
   Fetcher* server2 = fh_recorder(NULL, NULL, &calls2);
   FhFeat feats2[1] = {{feature_secrets_new(), providers1(custom_spec(custom_new("CUSTOM01", 0), NULL))}};
-  FhHarness h2 = fh_make(server2, feats2, 1);
+  FhHarness h2 = fh_make_opts(keyed_or(NULL), server2, feats2, 1);
   FhOpResult res2 = fh_op(&h2, o);
   CHECK(res2.ok, "control: the entity op with a working chain succeeds");
   CHECK_INT_EQ(rec_count(calls2), 1, "control: the entity op reached the transport once");
@@ -907,7 +913,7 @@ static void t_exchange_test_mode_buys_nothing(void) {
   voxgig_value* calls = NULL;
   Fetcher* server = fh_recorder(NULL, NULL, &calls);
   FhFeat feats[1] = {{feature_secrets_new(), exchange_opts(refresh_store(), v_undef())}};
-  FhHarness h = fh_make(server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -946,13 +952,13 @@ static void t_exchange_redirect_query_supplied(void) {
   QueryFetch q = { v_list(), "http://api.test/auth/token", "http://api.test/auth/token?step=2" };
   voxgig_value* exchange = cmap(3, "active", v_bool(true), "refresh", v_str("REFRESH01"),
                                 "redirect", v_str("same-origin"));
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(3,
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(cmap(3,
     "base", v_str("http://api.test"),
     "system", cmap(1, "fetch", vfn(query_fetch, &q)),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
-      "exchange", exchange))), NULL);
+      "exchange", exchange)))), NULL);
   voxgig_value* res = direct(sdk);
   voxgig_value* first = voxgig_getelem(q.calls, v_int(0), voxgig_new_undef());
   voxgig_value* second = voxgig_getelem(q.calls, v_int(1), voxgig_new_undef());
@@ -1109,12 +1115,12 @@ static void redirect_run(int status, int where, const char* redirect, RedirectRu
   snprintf(r->base, sizeof(r->base), "http://127.0.0.1:%d/api", port);
   voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
   if (NULL != redirect) setp(exchange, "redirect", v_str(redirect));
-  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2,
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(cmap(2,
     "base", v_str(r->base),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
-      "exchange", exchange))), NULL);
+      "exchange", exchange)))), NULL);
   r->res = direct(sdk);
 
   kill(origin, SIGTERM);
@@ -1373,9 +1379,9 @@ static void t_exchange_client_credentials(void) {
 #endif
   voxgig_value* guardopts = grant_opts(v_undef());
   setp(guardopts, "active", v_bool(true));
-  ProjectNameSDK* guarded = projectname_sdk_new(cmap(2,
+  ProjectNameSDK* guarded = projectname_sdk_new(keyed_or(cmap(2,
     "base", v_str("http://127.0.0.1:9/api"),
-    "feature", cmap(1, "secrets", guardopts)), NULL);
+    "feature", cmap(1, "secrets", guardopts))), NULL);
   res = direct(guarded);
 #if defined(_WIN32)
   _putenv_s("VOXGIG_GETONLY_GUARD", "");
@@ -1494,49 +1500,55 @@ int main(void) {
     TEST_SUMMARY("secrets");
   }
 
-  RUN(t_inactive_apikey_as_before);
-  RUN(t_inactive_no_apikey_no_header);
-  RUN(t_apikey_wins_over_chain);
-  RUN(t_omitted_apikey_defers);
-  RUN(t_empty_apikey_defers);
-  RUN(t_resolved_key_paired);
-  RUN(t_auth_null_suppresses);
-  RUN(t_custom_provider_verbatim);
-  RUN(t_miss_everywhere_no_header);
-  RUN(t_provider_error_fails_direct);
-  RUN(t_provider_error_fails_graphql);
-  RUN(t_provider_error_fails_entity_op);
-  RUN(t_recovers_after_transient_failure);
-  RUN(t_cache_false_asks_every_time);
-  RUN(t_cache_false_miss_retracts);
-  RUN(t_secret_name_configurable);
-  RUN(t_sekreto_is_live);
-  RUN(t_unknown_kind_refused);
-  RUN(t_malformed_entry_never_dropped);
-  RUN(t_selected_kinds_in_vocabulary);
-  RUN(t_raw_paths_get_chain_credential);
-  RUN(t_exchange_buys_and_carries);
-  RUN(t_exchange_explicit_refresh_wins);
-  RUN(t_exchange_one_purchase_many_requests);
-  RUN(t_exchange_401_rebuys_and_retries);
-  RUN(t_exchange_retry_paired);
-  RUN(t_exchange_renews_on_expiry);
-  RUN(t_exchange_url);
-  RUN(t_exchange_retry_once_not_loop);
-  RUN(t_exchange_other_status_not_expiry);
-  RUN(t_exchange_statuses_configurable);
-  RUN(t_exchange_fields_configurable);
-  RUN(t_exchange_explicit_apikey_spent_first);
-  RUN(t_exchange_expired_apikey_falls_through);
-  RUN(t_exchange_no_refresh_is_error);
-  RUN(t_exchange_failing_endpoint_surfaces_refusal);
-  RUN(t_exchange_auth_null_suppresses);
-  RUN(t_exchange_off_leaves_feature_as_before);
-  RUN(t_exchange_test_mode_buys_nothing);
-  RUN(t_exchange_redirect_refused);
-  RUN(t_exchange_redirect_same_origin);
-  RUN(t_exchange_redirect_query_supplied);
-  RUN(t_exchange_client_credentials);
+  // Where the API's scheme signs, each client is pinned to one placing a key.
+  if (NULL == fh_keyed(NULL)) {
+    printf("SKIP [secrets]: %s\n", FH_UNKEYED);
+  }
+  else {
+    RUN(t_inactive_apikey_as_before);
+    RUN(t_inactive_no_apikey_no_header);
+    RUN(t_apikey_wins_over_chain);
+    RUN(t_omitted_apikey_defers);
+    RUN(t_empty_apikey_defers);
+    RUN(t_resolved_key_paired);
+    RUN(t_auth_null_suppresses);
+    RUN(t_custom_provider_verbatim);
+    RUN(t_miss_everywhere_no_header);
+    RUN(t_provider_error_fails_direct);
+    RUN(t_provider_error_fails_graphql);
+    RUN(t_provider_error_fails_entity_op);
+    RUN(t_recovers_after_transient_failure);
+    RUN(t_cache_false_asks_every_time);
+    RUN(t_cache_false_miss_retracts);
+    RUN(t_secret_name_configurable);
+    RUN(t_sekreto_is_live);
+    RUN(t_unknown_kind_refused);
+    RUN(t_malformed_entry_never_dropped);
+    RUN(t_selected_kinds_in_vocabulary);
+    RUN(t_raw_paths_get_chain_credential);
+    RUN(t_exchange_buys_and_carries);
+    RUN(t_exchange_explicit_refresh_wins);
+    RUN(t_exchange_one_purchase_many_requests);
+    RUN(t_exchange_401_rebuys_and_retries);
+    RUN(t_exchange_retry_paired);
+    RUN(t_exchange_renews_on_expiry);
+    RUN(t_exchange_url);
+    RUN(t_exchange_retry_once_not_loop);
+    RUN(t_exchange_other_status_not_expiry);
+    RUN(t_exchange_statuses_configurable);
+    RUN(t_exchange_fields_configurable);
+    RUN(t_exchange_explicit_apikey_spent_first);
+    RUN(t_exchange_expired_apikey_falls_through);
+    RUN(t_exchange_no_refresh_is_error);
+    RUN(t_exchange_failing_endpoint_surfaces_refusal);
+    RUN(t_exchange_auth_null_suppresses);
+    RUN(t_exchange_off_leaves_feature_as_before);
+    RUN(t_exchange_test_mode_buys_nothing);
+    RUN(t_exchange_redirect_refused);
+    RUN(t_exchange_redirect_same_origin);
+    RUN(t_exchange_redirect_query_supplied);
+    RUN(t_exchange_client_credentials);
+  }
   RUN(t_auth_off);
 
   // The generator's runtime lane reads this line: a suite that RAN fewer

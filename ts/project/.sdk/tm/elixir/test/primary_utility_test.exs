@@ -226,9 +226,12 @@ defmodule ProjectName.PrimaryUtilityTest do
 
   # Where this SDK's prepare_auth puts the credential, probed once over empty
   # headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-  # credential, which rides the header bag under "cookie".
-  defp auth_credential do
-    probe = ProjectName.test(nil, S.jm(["apikey", "PROBE", "auth", S.jm(["prefix", "", "basic", false])]))
+  # credential, which rides the header bag under "cookie". A `scheme` given
+  # is the one the section's own client was pinned to.
+  defp auth_credential(scheme) do
+    auth = S.jm(["prefix", "", "basic", false])
+    if scheme != nil, do: S.setprop(auth, "scheme", scheme)
+    probe = ProjectName.test(nil, S.jm(["apikey", "PROBE", "auth", auth]))
     specmap = S.jm(["headers", S.jm([]), "query", S.jm([]), "step", "s"])
     ctx = livectx(S.jm(["spec", specmap]), sdk: probe, client: true)
     U.prepare_auth(ctx)
@@ -428,18 +431,24 @@ defmodule ProjectName.PrimaryUtilityTest do
   defp prepare_auth_section(run) do
     O.reset_cases()
 
-    cred = auth_credential()
-    assert cred != nil, "prepare_auth placed no credential in headers or query"
+    authopts = O.keyed(setup_opts(run.spec, "prepareAuth"))
 
-    authsdk = ProjectName.test(nil, setup_opts(run.spec, "prepareAuth"))
-    node = auth_retarget(section(run.spec, "prepareAuth"), cred)
+    if authopts == nil do
+      IO.puts("SKIP the prepareAuth corpus section, on this SDK's own credential: " <> O.unkeyed())
+    else
+      cred = auth_credential(S.getpath(authopts, "auth.scheme"))
+      assert cred != nil, "prepare_auth placed no credential in headers or query"
 
-    run.runsetflags.(node, %{name: "primary.prepareAuth"}, fn args ->
-      ctxrun(args, [sdk: authsdk, client: true], &U.prepare_auth/1)
-    end)
+      authsdk = ProjectName.test(nil, authopts)
+      node = auth_retarget(section(run.spec, "prepareAuth"), cred)
 
-    ran = O.cases()
-    IO.puts("\nPRIMARY prepareAuth: CASES #{ran} (vendored omni)")
-    assert ran > 0, "the prepareAuth section executed no cases"
+      run.runsetflags.(node, %{name: "primary.prepareAuth"}, fn args ->
+        ctxrun(args, [sdk: authsdk, client: true], &U.prepare_auth/1)
+      end)
+
+      ran = O.cases()
+      IO.puts("\nPRIMARY prepareAuth: CASES #{ran} (vendored omni)")
+      assert ran > 0, "the prepareAuth section executed no cases"
+    end
   end
 end

@@ -209,7 +209,7 @@ public class SecretsFeatureTest
 
     private static string DefaultCredHeader()
     {
-        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, null).OptionsMap(), "auth");
+        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
         return StructUtils.GetProp(auth, "name") is string name && "" != name
             ? name.ToLowerInvariant() : "authorization";
     }
@@ -220,6 +220,11 @@ public class SecretsFeatureTest
     private static bool SkippedWithoutAuth(
         [System.Runtime.CompilerServices.CallerMemberName] string test = "")
     {
+        if (DeclaresAuth() && null == TestRunner.Keyed(null))
+        {
+            Console.WriteLine("SKIP " + test + ": " + TestRunner.Unkeyed);
+            return true;
+        }
         if (DeclaresAuth())
         {
             return false;
@@ -232,12 +237,16 @@ public class SecretsFeatureTest
         SdkConfig.SharedConfig()["options"] is Dictionary<string, object?> options &&
         options.ContainsKey("auth");
 
+    // Where the API's scheme signs, each client is pinned to one placing a key.
+    private static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts) =>
+        TestRunner.Keyed(opts) ?? opts;
+
     // The header value PrepareAuth writes for a token, in the form the
     // DEFAULT client's auth gives: under Basic the token is the key half of
     // the encoded pair, and a prefix is space-joined.
     private static string Credential(string token, string secret)
     {
-        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, null).OptionsMap(), "auth");
+        var auth = StructUtils.GetProp(ProjectNameSDK.TestSDK(null, Keyed(null)).OptionsMap(), "auth");
         var prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
         var value = true.Equals(StructUtils.GetProp(auth, "basic"))
             ? Convert.ToBase64String(Encoding.UTF8.GetBytes(token + ":" + secret)) : token;
@@ -308,7 +317,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return new ProjectNameSDK(opts);
+            return new ProjectNameSDK(Keyed(opts));
         });
     }
 
@@ -452,7 +461,7 @@ public class SecretsFeatureTest
         if (SkippedWithoutAuth()) return;
 
         var client = ProjectNameSDK.TestSDK(null,
-            new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" });
+            Keyed(new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" }));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var headers = fetchdef["headers"] as Dictionary<string, object?>;
@@ -468,7 +477,7 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, null);
+        var client = ProjectNameSDK.TestSDK(null, Keyed(null));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var headers = fetchdef["headers"] as Dictionary<string, object?>;
@@ -1858,7 +1867,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return ProjectNameSDK.TestSDK(null, opts);
+                return ProjectNameSDK.TestSDK(null, Keyed(opts));
             });
 
             DriveEntityOpUntil(client, "resolved the fake token",
@@ -1973,7 +1982,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return new ProjectNameSDK(opts);
+                return new ProjectNameSDK(Keyed(opts));
             });
 
             var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
@@ -2155,7 +2164,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return new ProjectNameSDK(opts);
+            return new ProjectNameSDK(Keyed(opts));
         });
     }
 
@@ -2509,7 +2518,7 @@ public class SecretsFeatureTest
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
                 }
-                return new ProjectNameSDK(opts);
+                return new ProjectNameSDK(Keyed(opts));
             });
             res = guarded.Direct(probe);
         }

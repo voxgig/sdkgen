@@ -474,10 +474,12 @@ class HmacTest {
     assertEquals(0 to 0, counts(sdk))
   }
 
+  // Switched off by name: an empty map keeps a model default that turns it on.
   @Test
   fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
     scheme()
-    val err = assertThrows(SdkError::class.java) { client(test = false, feature = linkedMapOf<String, Any?>()) }
+    val off = linkedMapOf<String, Any?>("hmac" to linkedMapOf<String, Any?>("active" to false))
+    val err = assertThrows(SdkError::class.java) { client(test = false, feature = off) }
     assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
       err.message)
   }

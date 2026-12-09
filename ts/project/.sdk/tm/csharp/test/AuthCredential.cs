@@ -13,14 +13,17 @@ internal record AuthCredential(string Bag, string Name, string Pair)
 {
     internal Dictionary<string, object?> Container(Spec spec) => Bag == "query" ? spec.Query : spec.Headers;
 
-    // Null is a public API, a legitimate shape.
-    internal static AuthCredential? Probe(bool basic)
+    // Null is a public API, a legitimate shape. A `scheme` given is the one
+    // the caller's own client was pinned to.
+    internal static AuthCredential? Probe(bool basic, object? scheme = null)
     {
+        var auth = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = basic };
+        if (scheme != null) auth["scheme"] = scheme;
         var client = ProjectNameSDK.TestSDK(null, new Dictionary<string, object?>
         {
             ["apikey"] = "K",
             ["secret"] = basic ? "S" : "",
-            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = basic },
+            ["auth"] = auth,
         });
         var utility = client.GetUtility();
         var ctx = utility.MakeContext(new Dictionary<string, object?>
@@ -46,10 +49,10 @@ internal record AuthCredential(string Bag, string Name, string Pair)
     // The second probe switches Basic on: an HTTP Basic API's config carries
     // `auth.basic: true`, whose branch writes nothing without a secret, so a
     // probe left on that branch would read an auth-active SDK as public.
-    internal static AuthCredential? Discover()
+    internal static AuthCredential? Discover(object? scheme = null)
     {
-        var cred = Probe(false);
-        Assert.True((cred == null) == (Probe(true) == null), "credential probe missed Basic auth");
+        var cred = Probe(false, scheme);
+        Assert.True((cred == null) == (Probe(true, scheme) == null), "credential probe missed Basic auth");
         return cred;
     }
 

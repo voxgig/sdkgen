@@ -379,7 +379,12 @@ object PrimaryCorpus {
     // credential is the regression this section exists to catch.
     if (SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]]
       .containsKey("auth")) {
-      runset("prepareAuth", clientFor("prepareAuth", sdk)) { (c, _) =>
+      val pinned = SdkTestSupport.keyed(sectionSetup(sectionRun("prepareAuth")) match {
+        case m @ VMap(_) => jmap(m)
+        case _           => null
+      })
+      if (null == pinned) REPORT.skip("prepareAuth", SdkTestSupport.UNKEYED)
+      else runset("prepareAuth", ProjectNameSDK.testSDK(null, pinned)) { (c, _) =>
         u.prepareAuth(c); specValue(c.spec)
       }
     }
