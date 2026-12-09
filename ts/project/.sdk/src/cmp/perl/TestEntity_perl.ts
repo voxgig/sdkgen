@@ -1025,8 +1025,12 @@ function routeTest(N: string, entity: ModelEntity): string {
   for my $call ([$client->${entity.Name}(${given}), {}], [$client->${entity.Name}(undef), ${given}],
     [$dflt->${entity.Name}(undef), {}]) {
     my ($ent, $data) = @$call;
-    is($ent->create($data, undef), $ent,
+    my $explain = {};
+    is($ent->create($data, { explain => $explain }), $ent,
       '${entity.name}: create takes its route parameters from the entity, the data or the params option');
+    my $url = $explain->{fetchdef}{url} // '';
+    my @missing = grep { index($url, "$_") < 0 } values %{${given}};
+    ok(!@missing, '${entity.name}: create reaches the route its parameters fill') or diag($url);
   }
 }
 `

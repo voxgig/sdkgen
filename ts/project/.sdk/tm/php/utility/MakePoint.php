@@ -26,6 +26,48 @@ class ProjectNameMakePoint
         return $missing;
     }
 
+    /** @return list<string> */
+    private static function pathParams(mixed $point): array
+    {
+        $pl = \Voxgig\Struct\Struct::getpath($point, 'args.params');
+        $names = [];
+        foreach (is_array($pl) ? $pl : [] as $pd) {
+            $name = \Voxgig\Struct\Struct::getprop($pd, 'name');
+            if (is_string($name)) {
+                $names[] = $name;
+            }
+        }
+        return $names;
+    }
+
+    // Whether the call or its entity holds a select.exist key of a point: one
+    // of the point's path parameters wherever param() would find it, any
+    // other key in the call's argument or the entity's selector.
+    private static function present(ProjectNameContext $ctx, mixed $reqselector, mixed $selector,
+        mixed $point, string $key): bool
+    {
+        if (in_array($key, self::pathParams($point), true)) {
+            return null !== ProjectNameParam::value($ctx, $point, $key);
+        }
+        return null !== \Voxgig\Struct\Struct::getprop($reqselector, $key) ||
+            null !== \Voxgig\Struct\Struct::getprop($selector, $key);
+    }
+
+    // How many of a point's path parameters the call's own argument names,
+    // under the parameter's name or the point's alias for it.
+    private static function named(mixed $reqselector, mixed $point): int
+    {
+        $count = 0;
+        foreach (self::pathParams($point) as $name) {
+            $akey = ProjectNameParam::alias($point, $name);
+            if (null !== \Voxgig\Struct\Struct::getprop($reqselector, $name) ||
+                ('' !== $akey && null !== \Voxgig\Struct\Struct::getprop($reqselector, $akey))) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
     // Once the point is known, a body of bytes it answers is refused and the
     // sources its binary fields carry are lifted out of the data.
     /**
@@ -88,8 +130,10 @@ class ProjectNameMakePoint
                 \Voxgig\Struct\Struct::getprop($op->points[0], 'select'), '$action')) {
             $ctx->point = $op->points[0];
         } else {
+            // Of the points the call satisfies, the one whose path it names
+            // most closely; the first of equals.
             $point = null;
-            $matched = false;
+            $best = -1;
             foreach ($op->points as $p) {
                 $select_def = ProjectNameHelpers::to_map(\Voxgig\Struct\Struct::getprop($p, 'select'));
                 $found = true;
@@ -100,9 +144,7 @@ class ProjectNameMakePoint
                     $exist = \Voxgig\Struct\Struct::getprop($select_def, 'exist');
                     if (is_array($exist)) {
                         foreach ($exist as $ek) {
-                            $rv = \Voxgig\Struct\Struct::getprop($reqselector, (string)$ek);
-                            $sv = \Voxgig\Struct\Struct::getprop($selector, (string)$ek);
-                            if ($rv === null && $sv === null) {
+                            if (!self::present($ctx, $reqselector, $selector, $p, (string)$ek)) {
                                 $found = false;
                                 break;
                             }
@@ -119,11 +161,14 @@ class ProjectNameMakePoint
                 }
 
                 if ($found) {
-                    $point = $p;
-                    $matched = true;
-                    break;
+                    $score = self::named($reqselector, $p);
+                    if ($best < $score) {
+                        $point = $p;
+                        $best = $score;
+                    }
                 }
             }
+            $matched = -1 < $best;
 
             // select.exist can list more than the params needed to pick a
             // point, so nothing matches — fall back to the entity's own
@@ -147,8 +192,7 @@ class ProjectNameMakePoint
                             \Voxgig\Struct\Struct::getprop($cand, 'select'), 'exist');
                         foreach (is_array($exist) ? $exist : [] as $ek) {
                             $key = (string)$ek;
-                            if (null === \Voxgig\Struct\Struct::getprop($reqselector, $key) &&
-                                null === \Voxgig\Struct\Struct::getprop($selector, $key) &&
+                            if (!self::present($ctx, $reqselector, $selector, $cand, $key) &&
                                 !in_array($key, $missing, true)) {
                                 $missing[] = $key;
                             }

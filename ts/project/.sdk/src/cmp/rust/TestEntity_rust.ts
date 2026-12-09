@@ -1187,6 +1187,7 @@ function routeTest(entity: ModelEntity, evar: string, method: string): string {
   const given = 'jo(vec![' + params.map((p) => '(' + JSON.stringify(p.name) + ', ' +
     ('number' === typeof p.value ? 'Value::Num(' + p.value + '.0)' : 'Value::str(' + JSON.stringify(p.value) + ')') +
     ')').join(', ') + '])'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
   return `
 #[test]
 fn ${evar}_entity_create_route() {
@@ -1194,8 +1195,16 @@ fn ${evar}_entity_create_route() {
     let dflt = test_sdk(Value::Noval, jo(vec![("params", ${given})]));
     for (ent, data) in [(client.${method}(${given}), jo(vec![])), (client.${method}(Value::Noval), ${given}),
         (dflt.${method}(Value::Noval), jo(vec![]))] {
-        let out = ent.create(data, Value::Noval).expect("create should reach its route");
+        let explain = jo(vec![]);
+        let out = ent.create(data, jo(vec![("explain", explain.clone())])).expect("create should reach its route");
         assert!(Rc::ptr_eq(&out, &ent));
+        let url = match getp(&getp(&explain, "fetchdef"), "url") {
+            Value::Str(s) => s,
+            _ => String::new(),
+        };
+        for val in [${shown}] {
+            assert!(url.contains(val), "{} lacks {}", url, val);
+        }
     }
 }
 `

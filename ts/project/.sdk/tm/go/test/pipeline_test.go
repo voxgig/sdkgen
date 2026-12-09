@@ -444,6 +444,66 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 	}
 }
 
+// A create reaches a route its match or a params default fills, and of the
+// routes a call fills, takes the one whose path it names most closely.
+func TestPipelineMakePointRoute(t *testing.T) {
+	byid := map[string]any{"method": "POST", "parts": []any{"pet", "{id}"},
+		"args":   map[string]any{"params": []any{map[string]any{"name": "id", "orig": "petId"}}},
+		"select": map[string]any{"exist": []any{"id"}}}
+	plain := map[string]any{"method": "POST", "parts": []any{"pet"},
+		"args": map[string]any{"params": []any{}}, "select": map[string]any{}}
+	create := func(sdkopts map[string]any, match, reqdata map[string]any) map[string]any {
+		client, utility := plClient(t, sdkopts)
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"name": "create", "entity": "pet",
+			"input": "data", "points": []any{byid, plain}})
+		ctx.Match = match
+		ctx.Reqmatch = map[string]any{}
+		ctx.Reqdata = reqdata
+		ctx.Data = map[string]any{}
+		got, err := utility.MakePoint(ctx)
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		return got
+	}
+	for _, c := range []struct {
+		name    string
+		sdkopts map[string]any
+		match   map[string]any
+		reqdata map[string]any
+		parts   int
+	}{
+		{"match", nil, map[string]any{"id": 101}, map[string]any{}, 2},
+		{"default", map[string]any{"params": map[string]any{"id": 101}}, map[string]any{}, map[string]any{}, 2},
+		{"default, API name", map[string]any{"params": map[string]any{"petId": 101}}, map[string]any{}, map[string]any{}, 2},
+		{"data", nil, map[string]any{}, map[string]any{"id": 101}, 2},
+		{"nothing given", nil, map[string]any{}, map[string]any{}, 1},
+	} {
+		if got := create(c.sdkopts, c.match, c.reqdata); c.parts != len(got["parts"].([]any)) {
+			t.Errorf("%s: expected %d parts, got %v", c.name, c.parts, got["parts"])
+		}
+	}
+
+	header := []any{map[string]any{"name": "lw_client", "orig": "Lw-Client"}}
+	users := map[string]any{"method": "GET", "parts": []any{"v2", "users"},
+		"args":   map[string]any{"header": header, "params": []any{}},
+		"select": map[string]any{"exist": []any{"lw_client"}}}
+	seat := map[string]any{"method": "GET", "parts": []any{"v2", "seats", "{seat_id}", "users"},
+		"args":   map[string]any{"header": header, "params": []any{map[string]any{"name": "seat_id", "orig": "id"}}},
+		"select": map[string]any{"exist": []any{"seat_id"}}}
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "list", "entity": "user",
+		"input": "match", "points": []any{users, seat}})
+	ctx.Reqmatch = map[string]any{"seat_id": "p1", "lw_client": "h1"}
+	ctx.Match = map[string]any{}
+	got, err := utility.MakePoint(ctx)
+	if err != nil || 4 != len(got["parts"].([]any)) {
+		t.Errorf("expected the seat route, got %v %v", got["parts"], err)
+	}
+}
+
 func TestPipelineFeatureAdd(t *testing.T) {
 	t.Run("appends-by-default", func(t *testing.T) {
 		client, utility := plClient(t, nil)

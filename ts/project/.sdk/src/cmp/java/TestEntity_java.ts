@@ -1167,11 +1167,21 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   public void createRoute() {
     ${SDK} client = ${SDK}.testSDK();
     SdkEntity onEntity = client.${accessor}(${given});
-    assertTrue(onEntity == onEntity.create(Struct.jm(), null));
-    SdkEntity inData = client.${accessor}(null);
-    assertTrue(inData == inData.create(${given}, null));
-    SdkEntity byOption = ${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null);
-    assertTrue(byOption == byOption.create(Struct.jm(), null));
+    routeReached(onEntity, Struct.jm());
+    routeReached(client.${accessor}(null), ${given});
+    routeReached(${SDK}.testSDK(null, Struct.jm("params", ${given})).${accessor}(null), Struct.jm());
+  }
+
+  @SuppressWarnings("unchecked")
+  private static void routeReached(SdkEntity ent, Map<String, Object> data) {
+    Map<String, Object> explain = new LinkedHashMap<>();
+    Map<String, Object> ctrl = new LinkedHashMap<>();
+    ctrl.put("explain", explain);
+    assertTrue(ent == ent.create(data, ctrl));
+    String url = String.valueOf(((Map<String, Object>) explain.get("fetchdef")).get("url"));
+    for (Object val : ${given}.values()) {
+      assertTrue(url.contains(String.valueOf(val)), url);
+    }
   }
 
 `

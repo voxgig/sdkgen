@@ -12432,18 +12432,18 @@ describe('a basic flow loads an entity with no id by the values its record holds
 })
 
 
-// Each target's generated create-route test creates an iframe under its
-// account with the account given on the entity, in the data, and by the
-// client's params option alone; a route left unfilled fails the create. Its
-// direct-route test prepares a direct() call of that route as the API writes
-// it, `{accountId}`, with the option naming the account `account_id`.
+// Each target's create-route test reaches the iframe's nested route with the
+// account given on the entity, in the data, or by the params option alone,
+// never the create's unnested route. Its direct-route test prepares a direct()
+// call of that route as the API writes it, `{accountId}`, with the option
+// naming the account `account_id`.
 describe('a create takes its route parameters from the entity, the data or the params option', () => {
 
   let tmp = ''
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-createroute-'))
-    const model = makeModel(['ts'], undefined, nestedEntity())
+    const model = makeModel(['ts'], undefined, nestedEntity(false, true))
     const dir = Path.join(tmp, '.sdk', 'test', 'entity', 'iframe')
     Fs.mkdirSync(dir, { recursive: true })
     Fs.writeFileSync(Path.join(dir, 'IframeTestData.json'),
@@ -12458,7 +12458,7 @@ describe('a create takes its route parameters from the entity, the data or the p
   for (const target of ['ts', 'js']) {
     test(target + ': the create-route and direct-route tests pass', async () => {
       const root = Path.join(tmp, target)
-      await generateTo(target, root, nestedEntity())
+      await generateTo(target, root, nestedEntity(false, true))
       linkDeps(root)
       if ('ts' === target) {
         for (const tree of ['src', 'test']) {
@@ -12479,7 +12479,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const go = toolchain('go')
     if (null == go) return t.skip('needs go')
     const root = Path.join(tmp, 'go')
-    await generateTo('go', root, nestedEntity())
+    await generateTo('go', root, nestedEntity(false, true))
     const res = run(go, ['test', './test/', '-count=1', '-v', '-run', '^TestIframeEntity$/^(create|direct)-route$'], root)
     if (res.timedOut) return t.skip('go: ' + res.out)
     ok(res.ok && res.out.includes('--- PASS: TestIframeEntity/create-route'), 'go: create-route failed:\n' + tail(res.out))
@@ -12491,7 +12491,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = pytest(['-v', 'test_iframe_entity.py', '-k', 'create_route_params or direct_route_params'])
     if (null == cmd) return t.skip('needs python3 with pytest')
     const root = Path.join(tmp, 'py')
-    await generateTo('py', root, nestedEntity())
+    await generateTo('py', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, Path.join(root, 'test'), cmd.env)
     if (res.timedOut) return t.skip('py: ' + res.out)
     ok(res.ok && /::test_should_take_create_route_params PASSED/.test(res.out), 'py: create-route failed:\n' + tail(res.out))
@@ -12503,7 +12503,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const rb = minitest([])
     if (null == rb) return t.skip('needs ruby with minitest')
     const root = Path.join(tmp, 'rb')
-    await generateTo('rb', root, nestedEntity())
+    await generateTo('rb', root, nestedEntity(false, true))
     const res = run(rb.bin, ['test/iframe_entity_test.rb', '-v', '-n', '/^test_(create|direct)_route$/'], root, rb.env)
     if (res.timedOut) return t.skip('rb: ' + res.out)
     ok(res.ok && /#test_create_route = [\d.]+ s = \./.test(res.out), 'rb: create-route failed:\n' + tail(res.out))
@@ -12515,7 +12515,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = phpunitViaComposer(['--filter', '/test_(create|direct)_route$/', 'test/IframeEntityTest.php'])
     if (null == cmd) return t.skip('needs php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)')
     const root = Path.join(tmp, 'php')
-    await generateTo('php', root, nestedEntity())
+    await generateTo('php', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root)
     if (res.timedOut) return t.skip('php: ' + res.out)
     ok(res.ok && /OK \(2 tests/.test(res.out), 'php: create-route or direct-route failed:\n' + tail(res.out))
@@ -12527,7 +12527,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     if (null == perl) return t.skip('needs perl')
     if (!probeOk(perl, ['-MTest::More', '-e', '1'])) return t.skip('perl is here but Test::More is not')
     const root = Path.join(tmp, 'perl')
-    await generateTo('perl', root, nestedEntity())
+    await generateTo('perl', root, nestedEntity(false, true))
     const res = run(perl, ['-Ilib', 't/iframe_entity.t'], root)
     if (res.timedOut) return t.skip('perl: ' + res.out)
     const passed = res.out.match(/^ok \d+ - iframe: create takes its route parameters from the entity, the data or the params option$/gm)
@@ -12541,7 +12541,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = maven(['-Dtest=IframeEntityTest#createRoute+directRoute'])
     if (null == cmd) return t.skip('needs java and maven')
     const root = Path.join(tmp, 'java')
-    await generateTo('java', root, nestedEntity())
+    await generateTo('java', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root, undefined, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('java: ' + res.out)
     ok(res.ok && /Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, .* in [\w.]*IframeEntityTest/.test(res.out),
@@ -12553,7 +12553,7 @@ describe('a create takes its route parameters from the entity, the data or the p
     const cmd = gradleTest('*IframeEntityTest.createRoute')
     if (null == cmd) return t.skip('needs gradle (and not windows, where it hangs)')
     const root = Path.join(tmp, 'kotlin')
-    await generateTo('kotlin', root, nestedEntity())
+    await generateTo('kotlin', root, nestedEntity(false, true))
     const res = run(cmd.bin, [...cmd.args, '--tests', '*IframeEntityTest.directRoute'], root, undefined, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('kotlin: ' + res.out)
     ok(res.ok && /tests="2" skipped="0" failures="0" errors="0"/.test(junitReport(root, 'IframeEntityTest')),
@@ -12566,7 +12566,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       'iframe_entity_create_route', 'iframe_entity_direct_route'])
     if (null == cmd) return t.skip('needs cargo')
     const root = Path.join(tmp, 'rust')
-    await generateTo('rust', root, nestedEntity())
+    await generateTo('rust', root, nestedEntity(false, true))
     const res = run(cmd.bin, cmd.args, root, cmd.env, 30 * 60 * 1000)
     if (res.timedOut) return t.skip('rust: ' + res.out)
     ok(res.ok && /^test iframe_entity_create_route \.\.\. ok$/m.test(res.out), 'rust: create-route failed:\n' + tail(res.out))
@@ -12584,7 +12584,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       return t.skip('needs make and a C compiler (make: ' + make + ', cc: ' + cc + ')')
     }
     const root = Path.join(tmp, 'c')
-    const files = await generateTo('c', root, nestedEntity())
+    const files = await generateTo('c', root, nestedEntity(false, true))
     ok(Object.values(files).some((text) => text.includes('from the params option')),
       'c: no create-route check reads the params option')
     ok(Object.values(files).some((text) => text.includes('"direct takes its route parameters from the params option"')),
@@ -12604,7 +12604,7 @@ describe('a create takes its route parameters from the entity, the data or the p
       return t.skip('needs make and a C++ compiler (make: ' + make + ', cxx: ' + cxx + ')')
     }
     const root = Path.join(tmp, 'cpp')
-    const files = await generateTo('cpp', root, nestedEntity())
+    const files = await generateTo('cpp', root, nestedEntity(false, true))
     ok(Object.values(files).some((text) => text.includes('from the params option')),
       'cpp: no create-route check reads the params option')
     ok(Object.values(files).some((text) => text.includes('T_RUN(iframe_entity_direct_route)')),

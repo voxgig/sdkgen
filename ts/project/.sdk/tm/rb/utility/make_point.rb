@@ -21,6 +21,34 @@ module ProjectNameUtilities
     end
   end
 
+  # @param point [Hash]
+  # @return [Array<String>]
+  def self.path_params(point)
+    params = ProjectNameStruct.getpath(point, "args.params")
+    (params.is_a?(Array) ? params : []).map { |pd| ProjectNameStruct.getprop(pd, "name") }
+      .select { |name| name.is_a?(String) }
+  end
+
+  # Whether the call or its entity holds a select.exist key of a point: one of
+  # the point's path parameters wherever param() would find it, any other key
+  # in the call's argument or the entity's selector.
+  # @return [Boolean]
+  def self.point_key_present(ctx, reqselector, selector, point, key)
+    return !param_value(ctx, point, key).nil? if path_params(point).include?(key)
+    !ProjectNameStruct.getprop(reqselector, key).nil? || !ProjectNameStruct.getprop(selector, key).nil?
+  end
+
+  # How many of a point's path parameters the call's own argument names, under
+  # the parameter's name or the point's alias for it.
+  # @return [Integer]
+  def self.point_named(reqselector, point)
+    path_params(point).count do |name|
+      akey = param_alias(point, name)
+      !ProjectNameStruct.getprop(reqselector, name).nil? ||
+        (akey && "" != akey && !ProjectNameStruct.getprop(reqselector, akey).nil?)
+    end
+  end
+
   # Once the point is known, a body of bytes it answers is refused and the
   # sources its binary fields carry are lifted out of the data.
   # @param ctx [ProjectNameContext]
@@ -71,8 +99,10 @@ module ProjectNameUtilities
           ProjectNameStruct.getprop(ProjectNameStruct.getprop(op.points[0], "select"), "$action")
       ctx.point = op.points[0]
     else
+      # Of the points the call satisfies, the one whose path it names most
+      # closely; the first of equals.
       point = nil
-      matched = false
+      best = -1
       op.points.each do |p|
         select_def = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select"))
         found = true
@@ -81,9 +111,7 @@ module ProjectNameUtilities
           exist = ProjectNameStruct.getprop(select_def, "exist")
           if exist.is_a?(Array)
             exist.each do |ek|
-              rv = ProjectNameStruct.getprop(reqselector, ek.to_s)
-              sv = ProjectNameStruct.getprop(selector, ek.to_s)
-              if rv.nil? && sv.nil?
+              unless ProjectNameUtilities.point_key_present(ctx, reqselector, selector, p, ek.to_s)
                 found = false
                 break
               end
@@ -98,11 +126,14 @@ module ProjectNameUtilities
         end
 
         if found
-          point = p
-          matched = true
-          break
+          score = ProjectNameUtilities.point_named(reqselector, p)
+          if best < score
+            point = p
+            best = score
+          end
         end
       end
+      matched = -1 < best
 
       # select.exist can list more than the params needed to pick a point, so
       # nothing matches — fall back to the entity's own route rather than
@@ -127,8 +158,7 @@ module ProjectNameUtilities
             exist = ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "exist")
             (exist.is_a?(Array) ? exist : []).each do |ek|
               key = ek.to_s
-              next unless ProjectNameStruct.getprop(reqselector, key).nil? &&
-                ProjectNameStruct.getprop(selector, key).nil?
+              next if ProjectNameUtilities.point_key_present(ctx, reqselector, selector, cand, key)
               missing << key unless missing.include?(key)
             end
           end

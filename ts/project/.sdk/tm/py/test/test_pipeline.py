@@ -145,6 +145,50 @@ class TestMakePointAndMakeSpec:
         assert point("load", RECORD) is plain
         assert point("list", RECORD).code == "point_op_allow"
 
+    def test_a_create_reaches_the_route_its_match_or_a_default_fills(self):
+        client = _client()
+        byid = {"method": "POST", "parts": ["pet", "{id}"],
+                "args": {"params": [{"name": "id", "orig": "petId"}]},
+                "select": {"exist": ["id"]}}
+        plain = {"method": "POST", "parts": ["pet"], "args": {"params": []}, "select": {}}
+
+        def create(params=None, match=None, reqdata=None):
+            ctx = _ctx(client, opname="create")
+            ctx.op = ProjectNameOperation({"name": "create", "entity": "pet",
+                                           "input": "data", "points": [byid, plain]})
+            ctx.options = {**ctx.options, "params": params or {}}
+            ctx.match = match or {}
+            ctx.reqmatch = {}
+            ctx.reqdata = reqdata or {}
+            ctx.data = {}
+            out, err = client._utility.make_point(ctx)
+            assert err is None
+            return out
+
+        assert create(match={"id": 101}) is byid
+        assert create(params={"id": 101}) is byid
+        assert create(params={"petId": 101}) is byid
+        assert create(reqdata={"id": 101}) is byid
+        assert create() is plain
+
+    def test_the_route_the_call_names_most_closely_wins(self):
+        client = _client()
+        header = [{"name": "lw_client", "orig": "Lw-Client"}]
+        users = {"method": "GET", "parts": ["v2", "users"],
+                 "args": {"header": header, "params": []},
+                 "select": {"exist": ["lw_client"]}}
+        seat = {"method": "GET", "parts": ["v2", "seats", "{seat_id}", "users"],
+                "args": {"header": header, "params": [{"name": "seat_id", "orig": "id"}]},
+                "select": {"exist": ["seat_id"]}}
+        ctx = _ctx(client, opname="list")
+        ctx.op = ProjectNameOperation({"name": "list", "entity": "user",
+                                       "input": "match", "points": [users, seat]})
+        ctx.reqmatch = {"seat_id": "p1", "lw_client": "h1"}
+        ctx.match = {}
+        out, err = client._utility.make_point(ctx)
+        assert err is None
+        assert out is seat
+
     def test_make_spec_short_circuits_a_feature_supplied_spec(self):
         client = _client()
         ctx = _ctx(client, opname="load")

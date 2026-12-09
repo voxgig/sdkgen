@@ -873,7 +873,10 @@ function routeTest(model: Model, entity: ModelEntity): string {
         dflt = ${model.const.Name}SDK.test(None, {"params": ${given}})
         for ent, data in [(client.${entity.Name}(${given}), {}), (client.${entity.Name}(None), ${given}),
                           (dflt.${entity.Name}(None), {})]:
-            assert ent.create(data, None) is ent
+            explain = {}
+            assert ent.create(data, {"explain": explain}) is ent
+            for val in ${given}.values():
+                assert str(val) in explain["fetchdef"]["url"], explain["fetchdef"]["url"]
 ${directRouteTest(model, entity)}`
 }
 

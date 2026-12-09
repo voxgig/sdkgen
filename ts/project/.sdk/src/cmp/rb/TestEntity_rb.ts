@@ -1047,7 +1047,10 @@ function routeTest(model: Model, entity: ModelEntity): string {
     dflt = ${model.const.Name}SDK.test(nil, { "params" => ${given} })
     [[client.${entity.Name}(${given}), {}], [client.${entity.Name}(nil), ${given}],
      [dflt.${entity.Name}(nil), {}]].each do |ent, data|
-      assert_same ent, ent.create(data, nil)
+      explain = {}
+      assert_same ent, ent.create(data, { "explain" => explain })
+      url = explain["fetchdef"]["url"].to_s
+      ${given}.each_value { |val| assert_includes url, val.to_s }
     end
   end
 ${directRouteTest(model, entity)}`

@@ -531,21 +531,30 @@ function routeTest(ProjectName: string, entity: ModelEntity, evar: string,
     return { code: '', tests: [] }
   }
   const given = 'vmap({' + params.map((p) => `{${JSON.stringify(p.name)}, Value(${JSON.stringify(p.value)})}`).join(', ') + '})'
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
   return {
     tests: [`${evar}_entity_create_route`],
     code: `
 static void ${evar}_entity_create_route() {
+  std::vector<Value> explains = { vmap(), vmap(), vmap() };
   auto rsdk = ${ProjectName}SDK::testSDK(Value::undef(), Value::undef());
   auto onent = rsdk->${method}(${given});
-  ASSERT_TRUE(onent.get() == onent->create(vmap(), Value::undef()).get(),
+  ASSERT_TRUE(onent.get() == onent->create(vmap(), vmap({{"explain", explains[0]}})).get(),
       "create takes its route parameters from the entity");
   auto indata = rsdk->${method}();
-  ASSERT_TRUE(indata.get() == indata->create(${given}, Value::undef()).get(),
+  ASSERT_TRUE(indata.get() == indata->create(${given}, vmap({{"explain", explains[1]}})).get(),
       "create takes its route parameters from the data");
   auto dsdk = ${ProjectName}SDK::testSDK(Value::undef(), vmap({{"params", ${given}}}));
   auto byopt = dsdk->${method}();
-  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), Value::undef()).get(),
+  ASSERT_TRUE(byopt.get() == byopt->create(vmap(), vmap({{"explain", explains[2]}})).get(),
       "create takes its route parameters from the params option");
+  for (const auto& explain : explains) {
+    Value url = getp(getp(explain, "fetchdef"), "url");
+    for (const std::string val : { ${shown} }) {
+      ASSERT_TRUE(url.is_string() && std::string::npos != url.as_string().find(val),
+          "create reaches the route its parameters fill");
+    }
+  }
 }
 `,
   }

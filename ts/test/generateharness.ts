@@ -1639,7 +1639,8 @@ main: kit: flow: BasicAttachmentUrlFlow: {
 // Bluefin PayConex's payment iframe: every operation is nested under
 // an account, whose `{accountId}` is renamed `account_id`. The flow passes it
 // in the data, so the generated tests reach the other route themselves.
-function nestedEntity(query = false): string {
+// `unnested` adds a create route after it, as petstore's `POST /pet`.
+function nestedEntity(query = false, unnested = false): string {
   const param = (n: string, or: string) => `{ k: "param", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`" }`
   const body = `{ currency: "\`reqdata.currency\`", label: "\`reqdata.label\`" }`
   const pageSize = `, query: [ { k: "query", n: "page_size", or: "pageSize", r: false, t: "\`$INTEGER\`" } ]`
@@ -1663,7 +1664,9 @@ main: kit: entity: iframe: {
     "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
   }
   op: {
-    create: { name: "create", points: [ ${point('POST', false, true)} ] }
+    create: { name: "create", points: [ ${point('POST', false, true)}${unnested ? ` {
+      bf: ["currency", "label"], g: {}, m: "POST", o: "/payment-iframe", s: [{ lit: "payment-iframe" }]
+      t: { req: ${body}, res: "\`body\`" } }` : ''} ] }
     list: { name: "list", points: [ ${point('GET', false, false)} ] }
     load: { name: "load", points: [ ${point('GET', true, false)} ] }
     update: { name: "update", points: [ ${point('PUT', true, true)} ] }

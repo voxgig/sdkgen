@@ -94,9 +94,47 @@ static char* join_names(voxgig_value* names) {
   return out;
 }
 
+static bool given(voxgig_value* val) {
+  return !v_is_noval(val) && !v_is_null(val);
+}
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param_util would find it, any other
+// key in the call's argument or the entity's selector.
+static bool point_has(Context* ctx, voxgig_value* reqselector, voxgig_value* selector,
+                      voxgig_value* point, const char* key) {
+  voxgig_value* pl = getpath2(point, "args", "params");
+  if (voxgig_is_list(pl)) {
+    voxgig_list* l = voxgig_as_list(pl);
+    for (size_t i = 0; i < l->len; i++) {
+      if (v_str_eq(getp(l->items[i], "name"), key)) return given(param_value(ctx, point, key));
+    }
+  }
+  return !v_is_noval(getp(reqselector, key)) || !v_is_noval(getp(selector, key));
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+static int64_t point_named(voxgig_value* reqselector, voxgig_value* point) {
+  int64_t count = 0;
+  voxgig_value* pl = getpath2(point, "args", "params");
+  if (!voxgig_is_list(pl)) return 0;
+  voxgig_list* l = voxgig_as_list(pl);
+  for (size_t i = 0; i < l->len; i++) {
+    voxgig_value* name = getp(l->items[i], "name");
+    if (!voxgig_is_string(name)) continue;
+    const char* akey = param_alias(point, voxgig_as_string(name));
+    if (given(getp(reqselector, voxgig_as_string(name))) ||
+        (NULL != akey && given(getp(reqselector, akey)))) {
+      count++;
+    }
+  }
+  return count;
+}
+
 // The fields the action's points' select.exist lists that neither the call
 // nor the entity holds, each named once; NULL when no point declares the action.
-static voxgig_value* absent_fields(voxgig_value* points, voxgig_value* action,
+static voxgig_value* absent_fields(Context* ctx, voxgig_value* points, voxgig_value* action,
                                    voxgig_value* reqselector, voxgig_value* selector) {
   voxgig_value* missing = NULL;
   voxgig_list* pl = voxgig_as_list(points);
@@ -110,7 +148,7 @@ static voxgig_value* absent_fields(voxgig_value* points, voxgig_value* action,
     for (size_t j = 0; j < el->len; j++) {
       if (!voxgig_is_string(el->items[j])) continue;
       const char* key = voxgig_as_string(el->items[j]);
-      if (!v_is_noval(getp(reqselector, key)) || !v_is_noval(getp(selector, key))) continue;
+      if (point_has(ctx, reqselector, selector, pl->items[i], key)) continue;
       bool seen = false;
       voxgig_list* ml = voxgig_as_list(missing);
       for (size_t k = 0; k < ml->len && !seen; k++) {
@@ -177,8 +215,10 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
            getp(to_map(getp(get_elem_i(points, 0), "select")), "$action"))) {
     ctx->point = get_elem_i(points, 0);
   } else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     voxgig_value* point = voxgig_new_undef();
-    bool matched = false;
+    int64_t best = -1;
     for (int64_t i = 0; i < plen; i++) {
       voxgig_value* cand = get_elem_i(points, i);
       voxgig_value* select_def = to_map(getp(cand, "select"));
@@ -191,10 +231,10 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
           for (size_t j = 0; j < el->len; j++) {
             voxgig_value* ek = el->items[j];
             if (voxgig_is_string(ek)) {
-              const char* existkey = voxgig_as_string(ek);
-              voxgig_value* rv = getp(reqselector, existkey);
-              voxgig_value* sv = getp(selector, existkey);
-              if (v_is_noval(rv) && v_is_noval(sv)) { found = false; break; }
+              if (!point_has(ctx, reqselector, selector, cand, voxgig_as_string(ek))) {
+                found = false;
+                break;
+              }
             }
           }
         }
@@ -207,11 +247,14 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
       }
 
       if (found) {
-        point = cand;
-        matched = true;
-        break;
+        int64_t score = point_named(reqselector, cand);
+        if (best < score) {
+          point = cand;
+          best = score;
+        }
       }
     }
+    bool matched = -1 < best;
 
     // select.exist can list more than the params needed to pick a point, so
     // nothing matches — fall back to the entity's own route rather than
@@ -224,7 +267,7 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
       // whenever the fallback lands on the action point itself.
       voxgig_value* unmatched_action = getp(reqselector, "$action");
       voxgig_value* absent = v_is_noval(unmatched_action) ? NULL :
-        absent_fields(points, unmatched_action, reqselector, selector);
+        absent_fields(ctx, points, unmatched_action, reqselector, selector);
       if (NULL != absent) {
         char* actstr = voxgig_stringify(unmatched_action, -1);
         char* names = join_names(absent);

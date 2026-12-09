@@ -1077,12 +1077,14 @@ function routeTest(SDK: string, entity: ModelEntity, accessor: string): string {
   return `  @Test
   fun createRoute() {
     val client = ${SDK}.testSDK(null, null)
-    val onEntity = client.${accessor}(${given})
-    assertTrue(onEntity === onEntity.create(linkedMapOf<String, Any?>(), null))
-    val inData = client.${accessor}(null)
-    assertTrue(inData === inData.create(${given}, null))
     val byOption = ${SDK}.testSDK(null, linkedMapOf<String, Any?>("params" to ${given})).${accessor}(null)
-    assertTrue(byOption === byOption.create(linkedMapOf<String, Any?>(), null))
+    for ((ent, data) in listOf(client.${accessor}(${given}) to linkedMapOf<String, Any?>(),
+        client.${accessor}(null) to ${given}, byOption to linkedMapOf<String, Any?>())) {
+      val explain = linkedMapOf<String, Any?>()
+      assertTrue(ent === ent.create(data, linkedMapOf<String, Any?>("explain" to explain)))
+      val url = ((explain["fetchdef"] as Map<*, *>)["url"]).toString()
+      for (v in ${given}.values) assertTrue(url.contains(v.toString()), url)
+    }
   }
 
 `

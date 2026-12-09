@@ -66,9 +66,49 @@ std::vector<std::string> unfilled(CtxPtr ctx, const Value& point) {
   return missing;
 }
 
+bool given(const Value& val) {
+  return !is_nullish(val);
+}
+
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param would find it, any other key in
+// the call's argument or the entity's selector.
+bool present(CtxPtr ctx, const Value& reqselector, const Value& selector,
+             const Value& point, const std::string& key) {
+  Value params = getp(getp(point, "args"), "params");
+  if (params.is_list()) {
+    for (const auto& pd : *params.as_list()) {
+      Value name = getp(pd, "name");
+      if (name.is_string() && key == name.as_string()) {
+        return given(paramValue(ctx, point, key));
+      }
+    }
+  }
+  return !getp(reqselector, key, Value(nullptr)).is_null() ||
+         !getp(selector, key, Value(nullptr)).is_null();
+}
+
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+size_t named(const Value& reqselector, const Value& point) {
+  size_t count = 0;
+  Value params = getp(getp(point, "args"), "params");
+  if (!params.is_list()) return count;
+  for (const auto& pd : *params.as_list()) {
+    Value name = getp(pd, "name");
+    if (!name.is_string()) continue;
+    std::string akey = paramAlias(point, name.as_string());
+    if (given(getp(reqselector, name.as_string())) ||
+        (!akey.empty() && given(getp(reqselector, akey)))) {
+      count++;
+    }
+  }
+  return count;
+}
+
 // The fields the points' select.exist lists that neither the call nor the
 // entity holds, each named once.
-std::vector<std::string> absent(const Value& reqselector, const Value& selector,
+std::vector<std::string> absent(CtxPtr ctx, const Value& reqselector, const Value& selector,
                                 const std::vector<Value>& points) {
   std::vector<std::string> missing;
   for (const auto& cand : points) {
@@ -76,8 +116,7 @@ std::vector<std::string> absent(const Value& reqselector, const Value& selector,
     if (!exist.is_list()) continue;
     for (const auto& ek : *exist.as_list()) {
       std::string key = ek.is_string() ? ek.as_string() : Struct::stringify(ek);
-      if (getp(reqselector, key, Value(nullptr)).is_null() &&
-          getp(selector, key, Value(nullptr)).is_null() &&
+      if (!present(ctx, reqselector, selector, cand, key) &&
           std::find(missing.begin(), missing.end(), key) == missing.end()) {
         missing.push_back(key);
       }
@@ -133,8 +172,10 @@ Value selectPoint(CtxPtr ctx) {
                  getp(Helpers::toMapAny(getp(op->points[0], "select")), "$action"))) {
     ctx->point = op->points[0];
   } else {
+    // Of the points the call satisfies, the one whose path it names most
+    // closely; the first of equals.
     Value point;
-    bool matched = false;
+    long best = -1;
     for (size_t i = 0; i < op->points.size(); i++) {
       Value cand = op->points[i];
       Value selectDef = Helpers::toMapAny(getp(cand, "select"));
@@ -145,9 +186,7 @@ Value selectPoint(CtxPtr ctx) {
         if (exist.is_list()) {
           for (const auto& ek : *exist.as_list()) {
             std::string existkey = ek.is_string() ? ek.as_string() : "";
-            Value rv = getp(reqselector, existkey, Value(nullptr));
-            Value sv = getp(selector, existkey, Value(nullptr));
-            if (rv.is_null() && sv.is_null()) {
+            if (!present(ctx, reqselector, selector, cand, existkey)) {
               found = false;
               break;
             }
@@ -162,11 +201,14 @@ Value selectPoint(CtxPtr ctx) {
       }
 
       if (found) {
-        point = cand;
-        matched = true;
-        break;
+        long score = static_cast<long>(named(reqselector, cand));
+        if (best < score) {
+          point = cand;
+          best = score;
+        }
       }
     }
+    bool matched = -1 < best;
 
     // select.exist can list more than the params needed to pick a point (for
     // /boards/{id} it is Trello's 17 optional query-includes), so a plain
@@ -190,7 +232,7 @@ Value selectPoint(CtxPtr ctx) {
               "Operation \"" + op->name + "\" action \"" +
               Struct::stringify(unmatchedAction) + "\" is not valid.");
         }
-        std::vector<std::string> missing = absent(reqselector, selector, acting);
+        std::vector<std::string> missing = absent(ctx, reqselector, selector, acting);
         std::string names;
         for (size_t i = 0; i < missing.size(); i++) names += (0 < i ? ", " : "") + missing[i];
         throw ctx->makeError("point_no_match",
