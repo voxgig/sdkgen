@@ -813,7 +813,8 @@ blocks the test runs, and not the fragments it only compiles.
 message can end by naming the options the scheme takes that are not set on
 the client, or by saying that auth is switched off. The request, the
 error's code and its status stay as they were. A client whose `secrets`
-feature is active keeps the message it had.
+feature is active keeps the message it had. It also brings `swift` to the
+`resumable` tier of the file transfer feature.
 
 ### Read the message of a 401 or 403 sent without a credential
 
@@ -908,11 +909,28 @@ scheme signs each request, neither adds anything. A script that reads the
 error output of the CLI gets the line after the error. The `py-data`
 package's `data()` passes an operation's error on as the SDK made it, so it
 shows the ending with no change of its own. The language pack's Dart,
-Haskell and Lean targets do not add the ending yet.
+Haskell and Lean targets do not add the ending yet. A language pack target
+that writes the config sdkgen builds, as Haskell's `src/SdkConfig.hs` does,
+gains `needs` in that file, and nothing there reads it.
+
+### `swift` reaches the `resumable` tier
+
+4.65.0 also brings the `swift` target to the `resumable` tier of the file
+transfer feature, where every other bundled SDK target already was: with
+the `binary` feature's `resume` plugin a download that broke continues,
+and with a session dialect plugin an upload session continues from the
+offset the server holds, as
+[How to move files with a generated SDK](move-files.md) describes. A
+regeneration of a `swift` SDK therefore changes many more files than the
+message does, among them `REFERENCE.md`, its transport, its transfer and
+result utilities, each entity's file, and, where the project has the
+`binary` feature, that feature's files and suites. Its error type gains
+`resume`, a failed download's resume token.
 
 ### Know which generated files change in 4.65.0
 
-A regeneration with 4.65.0 changes these files, and no other:
+For the bundled targets, the message, and the line the commands add,
+change these files, and no other:
 
 | Target | File | What changes |
 | --- | --- | --- |
