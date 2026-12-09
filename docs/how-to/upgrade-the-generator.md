@@ -935,6 +935,12 @@ transfer as handed over, as
 target: an `audit` entry for it has `streamed: true` in place of `bytes`,
 and `metrics` adds nothing to its byte totals for it.
 
+A call of a `swift` handle's `info()` now needs `try`. The method is
+declared `throws`, since it refuses a slot the entity does not have, as
+the handle's other calls do, so a call written without `try` no longer
+compiles against the regenerated SDK. Only an SDK whose API has a binary
+slot has a handle.
+
 4.65.0 also changes generated test files in seventeen targets: their
 codec, `binary`, transfer and clean suites take the reference's cases and
 words, with its timing margins. No SDK source changes with them.
