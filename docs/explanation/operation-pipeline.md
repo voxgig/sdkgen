@@ -117,37 +117,6 @@ the call fails with: its message is prefixed, then cleaned in place.
 the JVM, C# and Rust SDK errors no cause, so `errors.Is` and `errors.As`
 on an SDK error now also match the caller's fetcher error.
 
-## A 401 or 403 to a request without a credential
-
-The server decides whether a request needs a credential, so the client
-sends every request it is asked to send and reports the server's answer.
-The auth step, which runs while the spec is built, is the one place that
-knows whether a credential went onto the request under the scheme's name,
-whether the `apikey` option, the `secrets` feature or a header the call
-passed supplied it. At its exit it marks the call's own context with what it
-did, in `ctx.out.credential`, the same per-call slot every feature's mark
-uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
-`ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
-the options that set one, read from the scheme's facts in the generated
-config, and `off`, true when the client has auth switched off.
-
-When the response is a `401` or a `403` and the mark says nothing was sent,
-the `request_status` error's message gains an ending:
-
-```text
-request: 401: Unauthorized: no credential was sent: set the apikey option to send one
-request: 403: Forbidden: no credential was sent: set the apikey and secret options to send one
-request: 401: Unauthorized: no credential was sent: auth is switched off for this client
-```
-
-The error keeps its code, its status, and its leading text. A call with no
-mark reads as before: a scheme that signs, whose signature the `hmac`
-feature writes after this step; an API with no scheme; and a spec that a
-`PreSpec` hook supplied. So does a scheme that takes no option from the
-caller, such as a cookie the API sets itself or an `oauth2` scheme. `direct()` returns a
-`401` as a status with no error, so it carries no ending. Nor does the
-failure of a binary handle's transfer, which its own step reports.
-
 ## Beyond the pipeline: lifecycle and state hooks
 
 Features can also hook points that are not part of a single request:

@@ -18,15 +18,7 @@ object SdkConstructionTestMain {
 
   private def map(value: Object): JMap[String, Object] = Helpers.toMapAny(value)
 
-  // Each test reports into the one report; main finishes it.
   def main(args: Array[String]): Unit = {
-    val rep = new SdkTestReport()
-    keyless(rep)
-    keyless401(rep)
-    rep.finish("CONSTRUCTION")
-  }
-
-  private def keyless(rep: SdkTestReport): Unit = {
     val config = Config.makeConfig()
     val options = Option(map(config.get("options"))).getOrElse(om())
     val scheme = config.get("schemes") match {
@@ -54,6 +46,7 @@ object SdkConstructionTestMain {
       return
     }
 
+    val rep = new SdkTestReport()
     val urls = new ArrayList[String]()
     val sent = new ArrayList[JMap[String, String]]()
     val fetcher: (Context, String, JMap[String, Object]) => Object = (_, fullurl, fetchdef) => {
@@ -81,6 +74,7 @@ object SdkConstructionTestMain {
         rep.eqI("keyless.refused.sent", 0, sent.size())
       }
       if (rep.failures.isEmpty) println("keyless: refused without " + String.join(", ", credential))
+      rep.finish("CONSTRUCTION")
       return
     }
 
@@ -109,84 +103,6 @@ object SdkConstructionTestMain {
       }
     }
     if (rep.failures.isEmpty) println("keyless: sent 1 request, no credential")
-  }
-
-  // The keyless client's request answered 401, through the steps an operation
-  // takes from its point to its response: the error says no credential was
-  // sent and names the options that set one. With auth switched off it says
-  // that, and with a credential it reads as it always has.
-  private def keyless401(rep: SdkTestReport): Unit = {
-    val config = Config.makeConfig()
-    val options = Option(map(config.get("options"))).getOrElse(om())
-    val scheme = config.get("schemes") match {
-      case list: JList[_] if !list.isEmpty => map(list.get(0).asInstanceOf[Object])
-      case _ => null
-    }
-    def names(key: String): List[String] =
-      (if (scheme != null && scheme.get(key).isInstanceOf[JList[_]]) scheme.get(key) else config.get(key)) match {
-        case list: JList[_] => list.toArray.toList.map(one => String.valueOf(one))
-        case _ => Nil
-      }
-    val credential = names("credential")
-    val needs = names("needs")
-
-    if (scheme != null && "hmac" == scheme.get("kind")) {
-      println("keyless: skipped, the first scheme signs, which the hmac feature does")
-      return
-    }
-    if (List("apikey", "secret").exists(name => options.get(name) match {
-      case value: String => value.nonEmpty
-      case _ => false
-    })) {
-      println("keyless: skipped, this SDK's config sets a credential")
-      return
-    }
-
-    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, _) =>
-      om("status" -> Integer.valueOf(401), "statusText" -> "Unauthorized",
-        "headers" -> om("content-type" -> "application/json"),
-        "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
-    def point = om("parts" -> new ArrayList[Object](), "args" -> om("params" -> new ArrayList[Object]()),
-      "params" -> new ArrayList[Object](), "alias" -> om(), "transform" -> om())
-
-    def answer(extra: JMap[String, Object]): String = {
-      val opts = om("base" -> BASE, "utility" -> om("fetcher" -> fetcher))
-      opts.putAll(extra)
-      val client = new ProjectNameSDK(opts)
-      val utility = client.getUtility()
-      val ctx = utility.makeContext(om("opname" -> "list", "point" -> point), client.getRootCtx())
-      utility.makeSpec(ctx)
-      utility.makeRequest(ctx)
-      utility.makeResponse(ctx)
-      val err = ctx.result.err match {
-        case e: SdkError => e
-        case other => throw new AssertionError("expected a request_status error, got " + other)
-      }
-      rep.eq("keyless.401.code", "request_status", err.code)
-      rep.eqI("keyless.401.status", 401, ctx.result.status)
-      err.msg
-    }
-
-    // Each line is printed once what it reports has been checked.
-    def said(name: String, want: String, got: String, line: => String): Unit = {
-      rep.eq(name, want, got)
-      if (want == got) println(line)
-    }
-
-    rep.scope("keyless.401") {
-      val bare = "request: 401: Unauthorized"
-      val named = needs.mkString(" and ")
-      if (credential.isEmpty) {
-        said("keyless.401.names", if (needs.isEmpty) bare else bare + ": no credential was sent: set the " + named +
-          " option" + (if (1 < needs.size) "s" else "") + " to send one", answer(om()),
-          "keyless: 401 names " + (if (needs.isEmpty) "no option" else named))
-      }
-      if (needs.nonEmpty) {
-        said("keyless.401.off", bare + ": no credential was sent: auth is switched off for this client",
-          answer(om("auth" -> null)), "keyless: 401 with auth off says so")
-      }
-      val keyed = answer(om((if (needs.isEmpty) List("apikey") else needs).map(name => name -> "k1")*))
-      said("keyless.401.keyed", bare, keyed, "keyless: 401 with a credential reads " + keyed)
-    }
+    rep.finish("CONSTRUCTION")
   }
 }

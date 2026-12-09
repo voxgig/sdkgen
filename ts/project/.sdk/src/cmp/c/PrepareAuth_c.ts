@@ -124,7 +124,7 @@ static const char* auth_name(voxgig_value* options) {
   const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
   return (NULL == name || '\\0' == name[0]) ? CRED_NAME : name;
 }`}
-${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${MARK_HELPER}${header ? OWN_HELPER : ''}`
+${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}`
 
   const head = `
 // Places or clears the credential under name, the one in effect.
@@ -198,7 +198,6 @@ ${clear(spec.where, 'name', 6)}
 ${setHeader('b64', 6)}
     }
 
-    credential_mark(ctx, options, !skip);
     return spec;
   }
 `
@@ -210,7 +209,6 @@ ${clear(spec.where, 'name', 4)}
 ${place(spec.where)}
   }
 
-  credential_mark(ctx, options, !skip);
   return spec;
 }
 
@@ -224,15 +222,11 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 
   voxgig_value* ${bag} = spec->${bag};
   voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;
-${header ? `  if (own_header(ctx, options)) {
-    credential_mark(ctx, options, true);
-    return spec;
-  }
+${header ? `  if (own_header(ctx, options)) return spec;
 ` : ''}
   voxgig_value* auth = getp(options, "auth");
   if (v_is_noval(auth) || v_is_null(auth)) {
 ${clear(spec.where, 'CRED_NAME', 4)}
-    credential_mark(ctx, options, false);
     return spec;
   }
 ${signedBlock(spec)}${header ? `
@@ -266,25 +260,6 @@ ${clear(spec.where, 'CRED_NAME', 4)}
   }
 `
 }
-
-
-const MARK_HELPER = `
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
-static void credential_mark(Context* ctx, voxgig_value* options, bool sent) {
-  if (sent) {
-    ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
-    return;
-  }
-  voxgig_value* needs = getpath3(options, "__derived__", "scheme", "needs");
-  if (!v_is_list(needs)) needs = getp(ctx->config, "needs");
-  voxgig_value* auth = getp(options, "auth");
-  ctx_out_extra_set(ctx, "credential", cmap(3,
-    "sent", v_bool(false),
-    "off", v_bool(v_is_noval(auth) || v_is_null(auth)),
-    "needs", v_is_list(needs) ? v_clone(needs) : v_list()));
-}
-`
 
 
 const OWN_HELPER = `

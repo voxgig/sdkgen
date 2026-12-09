@@ -226,14 +226,12 @@ end
 
 
 
-// The servers a caller names, the options it needs and sets, and its schemes.
+// The servers a caller names, the options it needs, and its auth schemes.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `      "servers" => ${templateSafe('rb', formatRubyHash(configDef.servers, 3))},\n`) +
     (null == configDef.credential ? '' :
       `      "credential" => ${formatRubyHash(configDef.credential, 3)},\n`) +
-    (null == configDef.needs ? '' :
-      `      "needs" => ${formatRubyHash(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
       `      "schemes" => ${templateSafe('rb', formatRubyHash(configDef.schemes, 3))},\n`)
 }

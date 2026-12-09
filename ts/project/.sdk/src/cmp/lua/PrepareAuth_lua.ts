@@ -104,7 +104,7 @@ local function auth_name(options)
   end
   return ${CRED}
 end
-` + MARK + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
+` + (basic ? BASE64 : '') + ('cookie' === where ? COOKIE_SET : '') + `
 ---@param ctx ${spec.project}Context
 ---@return ${spec.project}Spec?
 ---@return ${spec.project}Error?
@@ -130,14 +130,12 @@ ${'header' !== where ? '' : `
     end
   end
   if own then
-    credential_mark(ctx, options, true)
     return spec, nil
   end
 `}
   -- Public APIs that need no auth omit the options.auth block entirely.
   if options.auth == nil then
 ${clear(where, CRED, 4)}
-    credential_mark(ctx, options, false)
     return spec, nil
   end
 ${!spec.signed ? '' : `
@@ -156,15 +154,14 @@ ${clear(where, CRED, 4)}
 
   local apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
 ` + (basic ? BASIC : '') + `
-  local sent = not (apikey == nil
-    or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
-  if sent then
-${place(where)}
-  else
+  if apikey == nil
+    or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == ""))
+  then
 ${clear(where, 'name', 4)}
+  else
+${place(where)}
   end
 
-  credential_mark(ctx, options, sent)
   return spec, nil
 end
 
@@ -260,9 +257,9 @@ const BASIC = `
       secret = ""
     end
 
-    local sent = not (apikey == nil
-      or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
-    if not sent then
+    if apikey == nil
+      or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == ""))
+    then
       headers[name] = nil
     else
       local auth_prefix = ""
@@ -281,35 +278,8 @@ const BASIC = `
       end
     end
 
-    credential_mark(ctx, options, sent)
     return spec, nil
   end
-`
-
-
-// Whether a credential went onto this request, kept on the call's context.
-const MARK = `
-local function credential_mark(ctx, options, sent)
-  if ctx.out == nil then
-    return
-  end
-  if sent then
-    ctx.out.credential = { sent = true }
-    return
-  end
-  local needs = vs.getpath(options, "__derived__.scheme.needs")
-  if not vs.islist(needs) then
-    needs = vs.getprop(ctx.config, "needs")
-  end
-  local copy = {}
-  if vs.islist(needs) then
-    for i, need in ipairs(needs) do
-      copy[i] = need
-    end
-  end
-  ctx.out.credential = { sent = false, off = options.auth == nil, needs = copy }
-end
-
 `
 
 

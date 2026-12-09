@@ -144,7 +144,7 @@ my $auth_name = sub {
   my $name = ${spec.Name}Helpers::gpath($options, 'auth.name');
   return (defined $name && !ref $name && '' ne $name) ? ${'header' === spec.where ? 'lc($name)' : '$name'} : $CRED_NAME;
 };
-${credentialMark(spec)}${cookieHelper(spec)}
+${cookieHelper(spec)}
 # (${spec.Name}Context $ctx) -> (${spec.Name}Spec|undef, ${spec.Name}Error|undef)
 $REGISTRY{prepare_auth} = sub {
   my ($ctx) = @_;
@@ -161,14 +161,12 @@ ${'header' !== spec.where ? '' : `
   if (@own) {
     # A redirect to another origin drops what the registry knows.
     $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_->[2])) for @own;
-    $credential_mark->($ctx, $options, 1);
     return ($spec, undef);
   }
 `}
   # Public APIs that need no auth omit the options.auth block entirely.
   if (!defined ${spec.Name}Helpers::gp($options, 'auth')) {
-${clear(spec, '$CRED_NAME', '    ')}    $credential_mark->($ctx, $options, 0);
-    return ($spec, undef);
+${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
   }
 ${signedBlock(spec)}
   my $name = $auth_name->($options);
@@ -191,43 +189,17 @@ ${basicBlock(spec, wantBasic)}${credBlock(spec)}
 // "no credential" shapes it distinguishes (undef, the NONE sentinel, a
 // JSON null, the not-found marker or an empty string) keep behaving
 // identically.
-const MISSING = `!defined $apikey || Voxgig::Struct::is_none($apikey)
+const MISSING = `  if (!defined $apikey || Voxgig::Struct::is_none($apikey)
     || Voxgig::Struct::is_jnull($apikey)
-    || (!ref $apikey && ($apikey eq $NOT_FOUND || $apikey eq ''))`
+    || (!ref $apikey && ($apikey eq $NOT_FOUND || $apikey eq ''))) {`
 
 
 function credBlock(spec: AuthSpec): string {
   return `
-  my $sent = !(${MISSING});
-  if ($sent) {
-${place(spec)}  }
-  else {
+${MISSING}
 ${clear(spec, '$name', '    ')}  }
-
-  $credential_mark->($ctx, $options, $sent);
-`
-}
-
-
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
-function credentialMark(spec: AuthSpec): string {
-  return `
-my $credential_mark = sub {
-  my ($ctx, $options, $sent) = @_;
-  return unless ref($ctx->{out}) eq 'HASH';
-  if ($sent) {
-    $ctx->{out}{credential} = { sent => Voxgig::Struct::JTRUE() };
-    return;
-  }
-  my $needs = ${spec.Name}Helpers::gpath($options, '__derived__.scheme.needs');
-  $needs = ${spec.Name}Helpers::gp($ctx->{config}, 'needs') unless Voxgig::Struct::islist($needs);
-  $ctx->{out}{credential} = {
-    sent => Voxgig::Struct::JFALSE(),
-    off => Voxgig::Struct::jbool(!defined ${spec.Name}Helpers::gp($options, 'auth')),
-    needs => Voxgig::Struct::islist($needs) ? [@$needs] : [],
-  };
-};
+  else {
+${place(spec)}  }
 `
 }
 
@@ -368,7 +340,6 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
         ('' eq $auth_prefix) ? $b64 : "$auth_prefix $b64";
     }
 
-    $credential_mark->($ctx, $options, !$no_apikey);
     return ($spec, undef);
   }
 `

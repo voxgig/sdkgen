@@ -95,25 +95,6 @@ func authName(options map[string]any) string {
 	return credName
 }
 
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes.
-func credentialMark(ctx *core.Context, options map[string]any, sent bool) {
-	if ctx.Out == nil {
-		return
-	}
-	if sent {
-		ctx.Out["credential"] = map[string]any{"sent": sent}
-		return
-	}
-	needs, listed := vs.GetPath(options, []any{"__derived__", "scheme", "needs"}).([]any)
-	if !listed {
-		needs, _ = ctx.Config["needs"].([]any)
-	}
-	ctx.Out["credential"] = map[string]any{
-		"sent": sent, "off": options["auth"] == nil, "needs": append([]any{}, needs...),
-	}
-}
-
 ${cookieHelper(spec.where)}func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	spec := ctx.Spec
 	if spec == nil {
@@ -137,14 +118,12 @@ ${'header' !== spec.where ? '' : `
 		}
 	}
 	if own {
-		credentialMark(ctx, options, true)
 		return spec, nil
 	}
 `}
 	// Public APIs that need no auth omit the options.auth block entirely.
 	if options["auth"] == nil {
 		${clear(spec.where, 'credName')}
-		credentialMark(ctx, options, false)
 		return spec, nil
 	}
 ${signedBlock(spec.signed, spec.where)}
@@ -201,7 +180,6 @@ ${signedBlock(spec.signed, spec.where)}
 			}
 		}
 
-		credentialMark(ctx, options, !skip)
 		return spec, nil
 	}
 `
@@ -213,7 +191,6 @@ ${signedBlock(spec.signed, spec.where)}
 ${place(spec.where, 'name')}
 	}
 
-	credentialMark(ctx, options, !skip)
 	return spec, nil
 }
 `

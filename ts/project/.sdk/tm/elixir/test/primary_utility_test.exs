@@ -113,14 +113,6 @@ defmodule ProjectName.PrimaryUtilityTest do
       S.setprop(ctx, "options", Keyword.get(opts, :options) || S.getprop(rootctx, "options"))
     end
 
-    # A context starts with no step output; a case may set some, such as the auth step's mark.
-    outmap = S.getprop(ctxmap, "out")
-
-    if S.ismap(outmap) do
-      out = S.getprop(ctx, "out")
-      Enum.each(S.keysof(outmap), fn k -> S.setprop(out, k, S.getprop(outmap, k)) end)
-    end
-
     specmap = S.getprop(ctxmap, "spec")
     if S.ismap(specmap), do: S.setprop(ctx, "spec", ProjectName.Spec.new(specmap))
 

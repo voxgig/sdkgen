@@ -95,7 +95,7 @@ OPTION_APIKEY = "apikey"
 ` + (spec.basic ? `OPTION_SECRET = "secret"
 ` : '') + `NOT_FOUND = "__NOTFOUND__"
 
-` + authName('HEADER_AUTH', true) + credentialFn(spec) + markFn(spec) + `
+` + authName('HEADER_AUTH', true) + credentialFn(spec) + `
 def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
@@ -114,13 +114,11 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         # A redirect to another origin drops what the registry knows.
         for val in own:
             ctx.utility.clean_add(ctx, vs.stringify(val))
-        _credential_mark(ctx, options, True)
         return spec, None
 
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         headers.pop(HEADER_AUTH, None)
-        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
     name = _auth_name(options)
@@ -131,12 +129,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 ` + basicBlock(spec) + `
-    sent = not (
+    if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    )
-    if sent:
+    ):
+        headers.pop(name, None)
+    else:
         auth_prefix = ""
         ap = vs.getpath(options, "auth.prefix")
         if isinstance(ap, str):
@@ -148,10 +147,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         headers[name] = (
             auth_prefix + " " + apikey_val if auth_prefix else apikey_val
         )
-    else:
-        headers.pop(name, None)
 
-    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -201,7 +197,6 @@ function basicBlock(spec: AuthSpec): string {
                 auth_prefix + " " + b64 if auth_prefix else b64
             )
 
-        _credential_mark(ctx, options, not no_apikey)
         return spec, None
 `
 }
@@ -224,7 +219,7 @@ QUERY_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('QUERY_AUTH', false) + credentialFn(spec) + markFn(spec) + `
+` + authName('QUERY_AUTH', false) + credentialFn(spec) + `
 def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None, Any]:
     spec = ctx.spec
     if spec is None:
@@ -237,7 +232,6 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         query.pop(QUERY_AUTH, None)
-        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, 'query.pop(QUERY_AUTH, None)') + `
     name = _auth_name(options)
@@ -248,12 +242,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 
-    sent = not (
+    if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    )
-    if sent:
+    ):
+        query.pop(name, None)
+    else:
         apikey_val = ""
         if isinstance(apikey, str):
             apikey_val = apikey
@@ -261,10 +256,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         # thing any API reads: the prefix is a header convention, so it is
         # dropped here deliberately rather than silently concatenated.
         query[name] = apikey_val
-    else:
-        query.pop(name, None)
 
-    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -280,7 +272,7 @@ COOKIE_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('COOKIE_AUTH', false) + credentialFn(spec) + markFn(spec) + `
+` + authName('COOKIE_AUTH', false) + credentialFn(spec) + `
 def _cookies_without_cred(headers: dict[str, Any], name: str) -> str:
     """The cookie header minus the named pair, every other cookie untouched."""
     existing = headers.get(COOKIE_HEADER)
@@ -321,7 +313,6 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     # Public APIs that need no auth omit the options.auth block entirely.
     if options.get("auth") is None:
         _apply_cookie(headers, COOKIE_AUTH, None)
-        _credential_mark(ctx, options, False)
         return spec, None
 ` + signedBlock(spec, '_apply_cookie(headers, COOKIE_AUTH, None)') + `
     name = _auth_name(options)
@@ -332,22 +323,20 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     apikey = ${credentialRead(spec)}
 
-    sent = not (
+    if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
         or apikey is None
         or apikey == ""
-    )
-    if sent:
+    ):
+        _apply_cookie(headers, name, None)
+    else:
         apikey_val = ""
         if isinstance(apikey, str):
             apikey_val = apikey
         # NO PREFIX IN A COOKIE either - a cookie carries a bare
         # \`name=value\` pair, not a header's scheme-prefixed credential.
         _apply_cookie(headers, name, apikey_val)
-    else:
-        _apply_cookie(headers, name, None)
 
-    _credential_mark(ctx, options, sent)
     return spec, None
 `
 }
@@ -391,26 +380,6 @@ def _credential(client: Any, options: dict[str, Any]) -> Any:
     if isinstance(held, str) and "" != held:
         return held
     return vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
-
-`
-}
-
-
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error of a 401 or 403.
-function markFn(spec: AuthSpec): string {
-  return `
-def _credential_mark(ctx: ${spec.Name}Context, options: dict[str, Any], sent: bool) -> None:
-    if not isinstance(getattr(ctx, "out", None), dict):
-        return
-    if sent:
-        ctx.out["credential"] = {"sent": True}
-        return
-    needs = vs.getpath(options, "__derived__.scheme.needs")
-    if not isinstance(needs, list):
-        needs = vs.getprop(ctx.config, "needs")
-    ctx.out["credential"] = {"sent": False, "off": options.get("auth") is None,
-                             "needs": list(needs) if isinstance(needs, list) else []}
 
 `
 }

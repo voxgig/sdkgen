@@ -95,9 +95,6 @@
     (doseq [[k kw] [["point" :point] ["reqdata" :reqdata]
                     ["reqmatch" :reqmatch] ["data" :data]]]
       (when-let [v (vs/getprop ctxmap k)] (core/oset! ctx kw v)))
-    ;; A context starts with no step output; a case may set some, such as the auth step's mark.
-    (when-let [o (vs/getprop ctxmap "out")]
-      (when (vs/ismap o) (.putAll ^java.util.Map (deref (core/ctx-out ctx)) ^java.util.Map o)))
     ctx))
 
 (defn run [rec]

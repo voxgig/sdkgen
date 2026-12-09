@@ -409,15 +409,6 @@ public static class OmniResolver
 
         var ctx = TestRunner.MakeCtxFromMap(ctxmap, client, utility);
         TestRunner.FixCtx(ctx, client);
-
-        // A context starts with no step output; a case may set some, such as the auth step's mark.
-        if (ctxmap.GetValueOrDefault("out") is Dictionary<string, object?> outmap)
-        {
-            foreach (var entry in outmap)
-            {
-                ctx.Out[entry.Key] = entry.Value;
-            }
-        }
         return ctx;
     }
 

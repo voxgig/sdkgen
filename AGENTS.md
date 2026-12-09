@@ -570,20 +570,6 @@ Three things follow. Each is checked BEFORE a change is proposed.
   wider version before it is built. The narrow form is nearly always
   available: a key in the project's model, off by default.
 
-A caller who forgets the credential learns it from the server's answer,
-made plain, not from a refusal. The auth step marks the call's own context
-with whether it put a credential on the request: `ctx.out.credential`
-(cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
-`{ sent: false, off, needs }`. A `401` or `403` to a call marked as sent
-without one ends its `request_status` message with `: no credential was
-sent: ` and then `set the apikey option to send one`, or, where the client
-has auth switched off, `auth is switched off for this client`. The names are
-`main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
-in the generated config. No mark reads as before: a signing scheme, whose
-signature `hmac` writes later, an API with no scheme, and an older corpus.
-Each bundled target's keyless construction test pins the words, and the
-lanes read them; the shared corpus cases follow in voxgig/create-sdkgen#85.
-
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section
 in [docs/how-to/upgrade-the-generator.md](./docs/how-to/upgrade-the-generator.md)

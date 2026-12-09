@@ -169,10 +169,6 @@ function sdkhooks(sdk) {
       const ctx = null == hook ? val : hook.call(utility, val)
       if (null != ctx && 'object' === typeof ctx) {
         ctx.utility = utility
-        // A context starts with no step output; a case may set some, such as the auth step's mark.
-        if (ctx !== val && null != val?.out && 'object' === typeof val.out) {
-          Object.assign(ctx.out, val.out)
-        }
 
         // Workaround (b): the runner assigns the provider here right after
         // this hook returns; hidden, the cycle never enters clone()'s walk.

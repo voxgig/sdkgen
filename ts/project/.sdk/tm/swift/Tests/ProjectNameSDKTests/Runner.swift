@@ -124,14 +124,6 @@ enum SdkRunner {
       }
     }
 
-    // A context starts with no step output; a case may set some, such as the
-    // auth step's mark. A map goes in as the VMap the pipeline stores there.
-    if let outMap = ctxmap.entries["out"]?.asMap {
-      for (k, v) in outMap.entries {
-        if let m = v.asMap { ctx.out[k] = m } else { ctx.out[k] = v }
-      }
-    }
-
     return ctx
   }
 
